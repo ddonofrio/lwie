@@ -232,6 +232,8 @@ pub struct Engine {
     rows: RowStore,
     /// What reads prompts, from the first one on.
     reader: Option<prompt::Reader>,
+    /// Experts that prompts have read from the SSD beside the store, which does not count them.
+    prompt_reads: u64,
     /// The uses of earlier replies, if the settings name a file for them.
     saved: Option<UsesFile>,
     device: Device,
@@ -328,7 +330,7 @@ impl Engine {
             form: Form::default(),
             room: None,
             settings, store, rows,
-            reader: None,
+            reader: None, prompt_reads: 0,
             saved: None,
             device: device.clone(),
         })
@@ -655,6 +657,12 @@ impl Engine {
 
     pub fn counters(&self) -> Counters {
         self.store.counters()
+    }
+
+    /// The experts that the prompts of this engine have read from the SSD. `counters`
+    /// has those of the other passes.
+    pub fn prompt_reads(&self) -> u64 {
+        self.prompt_reads
     }
 
     pub fn experts(&self) -> &ExpertStep {

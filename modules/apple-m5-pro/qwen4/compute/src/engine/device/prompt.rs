@@ -734,6 +734,7 @@ impl Engine {
         // SAFETY: `read_groups` waits for its commands, also after an error.
         let grown = unsafe { self.store.grow(slots.saturating_sub(lent).max(self.store.slots())) };
         let (mut read, tail) = read?;
+        self.prompt_reads += read.reads as u64;
         grown?;
         self.prime(session.tokens as usize, &tail, &mut read)?;
         for &token in tokens {

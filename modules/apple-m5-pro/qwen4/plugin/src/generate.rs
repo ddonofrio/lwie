@@ -221,7 +221,7 @@ mod device {
         })?;
         engine.set_keep(keep)?;
         let device = engine.device().clone();
-        let used = engine.counters();
+        let (used, prompt_used) = (engine.counters(), engine.prompt_reads());
         let start = Instant::now();
         let options = Options::default();
         let read = conversation.read(&device, engine, &mut guesser, prompt, &options)?;
@@ -254,7 +254,7 @@ mod device {
             "session_ms":ms(read.before),"prompt_ms":ms(reading),
             "experts":{"slots":engine.slots(),"routed":now.routed - used.routed,
                 "read":now.read - used.read,"read_bytes":now.bytes - used.bytes,
-                "waits":now.waits - used.waits}});
+                "waits":now.waits - used.waits,"prompt_read":engine.prompt_reads() - prompt_used}});
         if let Some(passes) = passes {
             result["passes"] = passes;
         }
