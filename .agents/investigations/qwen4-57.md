@@ -101,4 +101,10 @@ Run on 25 December 2026 at `a3247e1a`, on the Mac mini, without a change of the 
 
 ## Next step
 
-None for the time of a miss. The small reads during a long prompt are measured with [issue #91](https://github.com/ddonofrio/lwie/issues/91), if its passes hold them.
+**What the small reads cost in energy.** The two sessions disagree because every process is a level of its own: processes with the same setting differ by up to 8% in the system's counter, while the difference within a pair of processes keeps the same size from reply to reply, in three of four pairs within 1 to 2 points. With processes as the unit, 3% would take about 20 pairs of processes. So one process now runs both arms, `speculate --arms 1x4rq,1x4r`, where `q` leaves the small reads out. The counter reads the energy of the process just before and after a reply, and holds neither the device nor, as far as is known, the SSD. [`system_power.py`](../../benchmarks/system_power.py) therefore also logs the power of the whole machine.
+
+Fixed before the run: two prompts, three processes each, 12 visits, 256 tokens, so 72 pairs with equal texts in about 8 minutes. With the largest spread within a process so far, 3.5% for a pair, the mean has an error of ±0.8%. The figure that decides is the energy of the machine for a reply, over all pairs.
+
+- The upper end of its interval is at most +1%: the small reads stay on by default.
+- Its lower end is above 0: they are off by default.
+- Anything else is unresolved: they are off by default until more pairs settle it.

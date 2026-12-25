@@ -313,7 +313,7 @@ impl Engine {
             kernels: Kernels::new(device, weights, trunk, &settings)?,
             experts: ExpertStep::new(device, &experts)?,
             form: Form::default(),
-            awake: settings.awake.map(|every| store.keep_awake(every)).transpose()?,
+            awake: Self::keeper(&store, settings.awake)?,
             settings, store, rows,
             saved: None,
             device: device.clone(),
@@ -571,6 +571,17 @@ impl Engine {
     pub fn hidden_after(&self, row: usize) -> Vec<f32> {
         // SAFETY: as above.
         unsafe { self.kernels.work.mixed.read(row * ROW, ROW) }
+    }
+
+    fn keeper(store: &Slots, every: Option<Duration>) -> io::Result<Option<KeepAwake>> {
+        every.map(|every| store.keep_awake(every)).transpose()
+    }
+
+    /// Changes the setting `awake` for the next pass.
+    pub fn set_awake(&mut self, every: Option<Duration>) -> io::Result<()> {
+        self.awake = Self::keeper(&self.store, every)?;
+        self.settings.awake = every;
+        Ok(())
     }
 
     /// Adds what the steps since the last call used to the file of the settings,

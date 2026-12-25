@@ -13,7 +13,8 @@
 //!                      to 16 rows. Letters behind it add: `r` for `repeatable`, `s`
 //!                      to draw from the odds of the draft as they are, `z` to judge
 //!                      sampled guesses as at temperature 0, `w` to check every row that
-//!                      the tree has, `p` for a profile of the cycles.
+//!                      the tree has, `p` for a profile of the cycles,
+//!                      `q` without the small reads that keep the SSD awake.
 //!     --replays N      Cycles that a profile runs again, 128 by default.
 //!     --uses FILE      Fills the store by the uses of earlier replies.
 //!     --learn          Adds every reply to that file, or makes it.
