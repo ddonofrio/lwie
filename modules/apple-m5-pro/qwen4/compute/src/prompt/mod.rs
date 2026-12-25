@@ -8,15 +8,18 @@
 //! The experts of a block that are absent run from the memory that the SSD filled,
 //! in the order of the file. They take no slot, but for those that `Options::prime` keeps.
 
+mod forms;
 mod plan;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub mod attention;
 
+pub use forms::Forms;
 pub use plan::{chunks, places, Part, ATTENTION_BATCH, NOT_NOW, ROOM, TILE_SETS};
 
 /// The kernels, in the order in which `engine` compiles them.
 pub const ROWS_SOURCE: &str = include_str!("rows.metal");
 pub const PRODUCT_SOURCE: &str = include_str!("product.metal");
+pub const ROUTER_SOURCE: &str = include_str!("router.metal");
 pub const RECURRENT_SOURCE: &str = include_str!("recurrent.metal");
 pub const EXPERTS_SOURCE: &str = include_str!("experts.metal");
 pub const ATTENTION_SOURCE: &str = include_str!("attention.metal");
@@ -47,16 +50,18 @@ pub struct Options {
     /// Takes them from the memory where the pass reads them, if experts of earlier
     /// blocks can leave. The others, or all without this, are read after the prompt.
     pub hand_over: bool,
-    /// Scores the blocks of tokens in the matrix units first, where rows choose among them.
-    pub near: bool,
-    /// Rows that attend over one joined list of blocks: 1, 2 or 4. With 0 each row
-    /// reads its own list, in the kernels of the rows that see less.
-    pub together: usize,
+    /// Ends a command after each stage, so that `Prompt::stages` tells their times.
+    /// For measurements.
+    pub apart: bool,
+    /// The newer forms of the kernels that the pass takes.
+    pub forms: Forms,
+    /// Counts for `Prompt::strays`. For measurements.
+    pub checks: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Self { width: 2048, group: 4, sets: 4, rooms: 3, ahead_from: 512, borrow: true, window: 2048, prime: 0, hand_over: true, near: false, together: 0 }
+        Self { width: 2048, group: 4, sets: 4, rooms: 3, ahead_from: 512, borrow: true, window: 2048, prime: 0, hand_over: true, apart: false, forms: Forms::BEST, checks: false }
     }
 }
 
@@ -68,9 +73,6 @@ impl Options {
         }
         if ![1, 2, 4, 8].contains(&self.sets) || self.group == 0 || self.rooms < 2 || self.window == 0 {
             return Some("A prompt needs a group, two rooms, a window, and 1, 2, 4 or 8 sets of rows");
-        }
-        if ![0, 1, 2, 4].contains(&self.together) {
-            return Some("1, 2 or 4 rows share a list of blocks, or none do");
         }
         None
     }

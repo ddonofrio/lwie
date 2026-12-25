@@ -4,7 +4,7 @@ use lwie_qwen4_metal::engine::{Engine, Prompt, Session};
 use lwie_qwen4_metal::memory::EXPERT_BYTES;
 use lwie_qwen4_metal::metal::footprint;
 use lwie_qwen4_metal::ngram::store::ROW_BYTES;
-use lwie_qwen4_metal::prompt::Options;
+use lwie_qwen4_metal::prompt::{Forms, Options};
 use lwie_qwen4_metal::qwen4::WIDTH;
 use lwie_qwen4_metal::reference::DRAFT_BLOCKS;
 use std::error::Error;
@@ -35,15 +35,44 @@ fn arms() -> Vec<(&'static str, Options)> {
         ("rooms-4", Options { rooms: 4, ..best }),
         ("by-routes", Options { ahead_from: usize::MAX, ..best }),
         ("ahead", Options { ahead_from: 0, ..best }),
-        ("near", Options { near: true, ..best }),
-        ("lists-1", Options { near: true, together: 1, ..best }),
-        ("lists-2", Options { near: true, together: 2, ..best }),
-        ("lists-4", Options { near: true, together: 4, ..best }),
-        ("exact-lists-4", Options { together: 4, ..best }),
         // Its memory comes on top of the plan. Only for prompts of one short chunk.
         ("no-borrow", Options { borrow: false, ..best }),
+        // Counts the rows whose experts are not those of sums in f64. No times.
+        ("checks", Options { checks: true, group: 1, ..best }),
+        // Prints the time of each stage of the pass too.
+        ("stages", Options { apart: true, ..best }),
         (STEPS, best),
     ]
+}
+
+/// An arm of `arms`, or `best`, `stages` or another one with forms: `+sort` is the
+/// best one with that form too, `stages-sort` is `stages` without it, `+all` has every
+/// form and `-all` none.
+pub fn arm(name: &str) -> Result<Options, String> {
+    let known = arms();
+    // The longest name, because `sets-8` is an arm of its own.
+    let base = known.iter().filter(|(known, _)| name.strip_prefix(known).is_some_and(|rest| rest.is_empty() || rest.starts_with(['+', '-'])))
+        .max_by_key(|(known, _)| known.len());
+    let (mut options, mut rest) = match base {
+        Some(&(known, options)) => (options, &name[known.len()..]),
+        None if name.starts_with(['+', '-']) => (Options::default(), name),
+        None => {
+            let names: Vec<_> = known.iter().map(|(name, _)| *name).collect();
+            return Err(format!("Unknown arm {name}. There are {}", names.join(", ")));
+        }
+    };
+    while let Some(sign) = rest.chars().next() {
+        let end = rest[1..].find(['+', '-']).map_or(rest.len(), |end| end + 1);
+        let form = match &rest[1..end] {
+            "all" => Forms::all(),
+            form => Forms::named(form).ok_or_else(|| {
+                format!("Unknown form {form}. There are {}", Forms::NAMES.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(", "))
+            })?,
+        };
+        options.forms = if sign == '+' { options.forms | form } else { options.forms - form };
+        rest = &rest[end..];
+    }
+    Ok(options)
 }
 
 fn list(arguments: &[String], name: &str, default: &str) -> Result<Vec<String>, String> {
@@ -59,10 +88,7 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
         return Err(format!("A prompt takes 2 to {} tokens of this text", text.len()).into());
     }
     let names = list(arguments, "--arms", "best,again")?;
-    let known = arms();
-    let arms = names.iter().map(|name| known.iter().find(|(known, _)| known == name).ok_or_else(|| {
-        format!("Unknown arm {name}. There are {}", known.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(", "))
-    })).collect::<Result<Vec<_>, _>>()?;
+    let arms = names.iter().map(|name| Ok((name.as_str(), arm(name)?))).collect::<Result<Vec<_>, String>>()?;
     let visits = number(arguments, "--visits", 2)?;
     println!(
         "tokens\tvisit\tarm\tfirst token ms\tprompt ms\ttokens/s\tspan ms\tbusy ms\twaiting ms\texperts read\treading ms\tn-gram groups\t\
@@ -74,7 +100,7 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
             if visit % 2 == 1 {
                 order.reverse();
             }
-            for &&(name, options) in &order {
+            for &(name, options) in &order {
                 engine.prepare_prompt(&options)?;
                 let before = engine.counters().bytes;
                 let mut session = engine.session()?;
@@ -102,6 +128,13 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
                     ms(read.reading), read.ngram_reads, ms(read.fetching), bytes as f64 / 1e9, read.memory as f64 / 1e6,
                     footprint()? as f64 / 1e9, read.joined[1] as f64 / read.joined[0].max(1) as f64,
                 );
+                if options.checks {
+                    println!("# {} of {} rows have other experts than sums in f64", read.strays, read.checked);
+                }
+                println!("# before {:.1} ms, after {:.1} ms", ms(read.before), ms(read.after));
+                for (stage, time, commands) in &read.stages {
+                    println!("# {stage}\t{:.1} ms\t{commands} commands", ms(*time));
+                }
             }
         }
     }

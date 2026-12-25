@@ -136,8 +136,8 @@ mod timing {
                 match part {
                     Part::Store => attention.store(&mut command, &chunk)?,
                     Part::Score => self.score(&mut command, &chunk, attention.ring())?,
-                    Part::Choose => attention.choose(&mut command, &chunk, 0..ROWS)?,
-                    Part::Whole => attention.encode(&mut command, &chunk, true)?,
+                    Part::Choose => attention.choose(&mut command, &chunk, 0..ROWS, &|_, _| Ok(()))?,
+                    Part::Whole => attention.encode(&mut command, &chunk, true, &|_, _| Ok(()))?,
                 }
                 command.barrier();
             }

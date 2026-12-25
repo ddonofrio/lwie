@@ -41,6 +41,9 @@ struct Share {
     share: Pipeline,
 }
 
+/// Gets the name of what the command has done since the last call, and may commit it.
+pub type Ends<'a> = dyn Fn(&mut Command, &'static str) -> io::Result<()> + 'a;
+
 pub struct Attention {
     store: Pipeline,
     open: Pipeline,
@@ -141,7 +144,7 @@ impl Attention {
 
     /// Stores the keys and values of the rows. With `attends` each row then reads
     /// what it sees.
-    pub fn encode(&self, command: &mut Command, chunk: &Chunk<'_>, attends: bool) -> io::Result<()> {
+    pub fn encode(&self, command: &mut Command, chunk: &Chunk<'_>, attends: bool, ends: &Ends<'_>) -> io::Result<()> {
         self.store(command, chunk)?;
         if !attends {
             return Ok(());
@@ -151,17 +154,19 @@ impl Attention {
         let Some(share) = &self.share else {
             self.round(command, chunk, 0..chunk.rows)?;
             command.barrier();
-            self.attend_whole(command, chunk, 0..own)?;
-            return self.attend_apart(command, chunk, own..chunk.rows);
+            ends(command, "attention store")?;
+            self.attend_whole(command, chunk, 0..own, ends)?;
+            return self.attend_apart(command, chunk, own..chunk.rows, ends);
         };
+        ends(command, "attention store")?;
         if own > 0 {
             self.round(command, chunk, 0..own)?;
             command.barrier();
-            self.attend_whole(command, chunk, 0..own)?;
+            self.attend_whole(command, chunk, 0..own, ends)?;
         }
         if own < chunk.rows {
-            self.choose(command, chunk, own..chunk.rows)?;
-            self.attend_together(share, command, chunk, own..chunk.rows)?;
+            self.choose(command, chunk, own..chunk.rows, ends)?;
+            self.attend_together(share, command, chunk, own..chunk.rows, ends)?;
         }
         Ok(())
     }
@@ -192,24 +197,24 @@ impl Attention {
     }
 
     /// Attends from rows to the whole history before them.
-    fn attend_whole(&self, command: &mut Command, chunk: &Chunk<'_>, rows: Range<usize>) -> io::Result<()> {
+    fn attend_whole(&self, command: &mut Command, chunk: &Chunk<'_>, rows: Range<usize>, ends: &Ends<'_>) -> io::Result<()> {
         let mut first = rows.start;
         while first < rows.end {
             let batch = first..first + fitting(chunk.position + first, rows.end - first);
-            self.attend_batch(command, chunk, batch.clone(), false)?;
+            self.attend_batch(command, chunk, batch.clone(), false, ends)?;
             first = batch.end;
         }
         Ok(())
     }
 
     /// Chooses the blocks of rows and attends to them, each row over its own list.
-    fn attend_apart(&self, command: &mut Command, chunk: &Chunk<'_>, rows: Range<usize>) -> io::Result<()> {
+    fn attend_apart(&self, command: &mut Command, chunk: &Chunk<'_>, rows: Range<usize>, ends: &Ends<'_>) -> io::Result<()> {
         let mut first = rows.start;
         while first < rows.end {
             let start = chunk.position + first;
             let count = fitting(start, self.chosen(chunk, first..rows.end));
-            self.choose_batch(command, chunk, first..first + count, chunk.choice.lists())?;
-            self.attend_batch(command, chunk, first..first + count, true)?;
+            self.choose_batch(command, chunk, first..first + count, chunk.choice.lists(), ends)?;
+            self.attend_batch(command, chunk, first..first + count, true, ends)?;
             first += count;
         }
         Ok(())
@@ -220,20 +225,22 @@ impl Attention {
         rows.len().min(chunk.choice.prompt_rows(chunk.position + rows.end)).min(self.ring - (chunk.position + rows.start) % self.ring)
     }
 
-    fn choose_batch(&self, command: &mut Command, chunk: &Chunk<'_>, rows: Range<usize>, lists: &View) -> io::Result<()> {
+    fn choose_batch(&self, command: &mut Command, chunk: &Chunk<'_>, rows: Range<usize>, lists: &View, ends: &Ends<'_>) -> io::Result<()> {
         let start = chunk.position + rows.start;
         let rotations = chunk.rotations.part(start % self.ring * ROTATION * FLOAT, rows.len() * ROTATION * FLOAT)?;
         let seen = Seen::Prompt { first: start as u32, rows: rows.len(), rotations: &rotations };
         let index_queries = part(chunk.memory.index_queries, &rows, INDEX_QUERY_WIDTH * FLOAT)?;
         chunk.choice.score(command, chunk.cache, chunk.block, seen, &index_queries, [chunk.index_query_norm, &chunk.norms[2]])?;
         command.barrier();
+        ends(command, "attention scores of blocks")?;
         chunk.choice.select_into(command, chunk.cache, chunk.block, seen, lists);
         command.barrier();
+        ends(command, "attention choice of blocks")?;
         Ok(())
     }
 
     /// Attends from rows to the whole history, or to the blocks of the lists of `Choice`.
-    fn attend_batch(&self, command: &mut Command, chunk: &Chunk<'_>, rows: Range<usize>, chosen: bool) -> io::Result<()> {
+    fn attend_batch(&self, command: &mut Command, chunk: &Chunk<'_>, rows: Range<usize>, chosen: bool, ends: &Ends<'_>) -> io::Result<()> {
         let Memory { queries, rounded, scores, entry_weights, attended, .. } = chunk.memory;
         let (addresses, start, count) = (chunk.addresses, chunk.position + rows.start, rows.len());
         let pages = entries(start + count) / PAGE;
@@ -247,28 +254,33 @@ impl Attention {
         let lists = chunk.choice.lists();
         command.dispatch(score, &[addresses, &own, scores, lists][..listed(3)], &constants, (count * 2 * pages).div_ceil(8));
         command.barrier();
+        ends(command, "attention, scores")?;
         command.dispatch(weigh, &[addresses, scores, entry_weights, lists][..listed(3)], &constants, count * HEADS as usize);
         command.barrier();
+        ends(command, "attention, weights")?;
         command.dispatch(add, &[addresses, entry_weights, &gated, &output, lists][..listed(4)], &constants, count * 2);
         command.barrier();
+        ends(command, "attention, values")?;
         Ok(())
     }
 
     /// Lists the blocks of rows that all see more than `ATTENDED` tokens. The lists
     /// lie where rows with their own entries have weights.
-    pub fn choose(&self, command: &mut Command, chunk: &Chunk<'_>, rows: Range<usize>) -> io::Result<()> {
+    pub fn choose(&self, command: &mut Command, chunk: &Chunk<'_>, rows: Range<usize>, ends: &Ends<'_>) -> io::Result<()> {
         let mut first = rows.start;
         while first < rows.end {
             let count = self.chosen(chunk, first..rows.end);
             let lists = part(chunk.memory.entry_weights, &(first..first + count), LIST * ROUNDED)?;
-            self.choose_batch(command, chunk, first..first + count, &lists)?;
+            self.choose_batch(command, chunk, first..first + count, &lists, ends)?;
             first += count;
         }
         Ok(())
     }
 
     /// Attends from rows to the blocks that `choose` listed, a set of rows over one list.
-    fn attend_together(&self, share: &Share, command: &mut Command, chunk: &Chunk<'_>, rows: Range<usize>) -> io::Result<()> {
+    fn attend_together(
+        &self, share: &Share, command: &mut Command, chunk: &Chunk<'_>, rows: Range<usize>, ends: &Ends<'_>,
+    ) -> io::Result<()> {
         let Memory { queries, rotated, rounded, scores, entry_weights, attended, .. } = chunk.memory;
         let constants = [chunk.block, chunk.position + rows.start, rows.len()].map(|value| value as u32);
         let sets = rows.len().div_ceil(share.rows);
@@ -281,12 +293,14 @@ impl Attention {
         command.dispatch(&share.join, &[&lists, &joined, &self.joined.whole()], &constants, sets);
         command.dispatch(&share.sides, &[&part(rotated, &rows, OUTPUT_WIDTH * FLOAT)?, rounded], &constants, rows.len() * HEADS as usize / 4);
         command.barrier();
+        ends(command, "attention, joined lists")?;
         command.dispatch(
             &share.share,
             &[chunk.addresses, rounded, &joined, &part(queries, &rows, QUERY_WIDTH * FLOAT)?, &part(attended, &rows, OUTPUT_WIDTH * ROUNDED)?],
             &constants, sets * KV_HEADS as usize,
         );
         command.barrier();
+        ends(command, "attention over joined lists")?;
         Ok(())
     }
 }

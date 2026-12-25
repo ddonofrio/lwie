@@ -8,7 +8,7 @@ mod small;
 use lwie_qwen4_metal::check::{difference, Report};
 use lwie_qwen4_metal::engine::{Engine, Form, Session, Settings};
 use lwie_qwen4_metal::metal::{Device, HARDWARE};
-use lwie_qwen4_metal::prompt::Options;
+use lwie_qwen4_metal::prompt::{Forms, Options};
 use lwie_qwen4_metal::reference::{KeyValues, Reference, Run, Stage};
 use small::{engine, Small, CAPTURES, SLOTS, VOCABULARY};
 use std::fs::OpenOptions;
@@ -24,7 +24,8 @@ const LIMIT: f64 = 2e-2;
 const MARGIN: f32 = 0.02;
 /// Chunks of 64 rows in groups of two, so a prompt has three and two groups.
 const OPTIONS: Options =
-    Options { width: 64, group: 2, sets: 4, rooms: 2, ahead_from: 100, borrow: false, window: 100, prime: 0, hand_over: true, near: true, together: 4 };
+    Options { width: 64, group: 2, sets: 4, rooms: 2, ahead_from: 100, borrow: false, window: 100, prime: 0, hand_over: true, apart: false,
+        forms: Forms::BEST, checks: false };
 
 fn text() -> Vec<u32> {
     // Some n-grams come twice.
@@ -159,7 +160,7 @@ fn a_prompt_leaves_what_plain_steps_leave() {
     for (name, first, options) in [
         ("after three steps", 3, OPTIONS),
         ("after one step", 1, Options { sets: 1, group: 1, prime: 4, ..OPTIONS }),
-        ("one chunk, read by routes", 0, Options { width: 192, ahead_from: 1000, sets: 2, ..OPTIONS }),
+        ("one chunk, read by routes", 0, Options { width: 192, ahead_from: 1000, sets: 2, apart: true, ..OPTIONS }),
     ] {
         let mut session = own.session().unwrap();
         for &token in &text[..first] {
@@ -232,6 +233,42 @@ fn no_bit_depends_on_the_store_or_on_the_time_of_a_read() {
             }
         }
     }
+}
+
+/// The other sort and the lists together change no bit. The other routers sum in
+/// another order, and stay within the limit of the pass.
+#[test]
+fn every_form_of_the_router_and_the_sort_gives_the_same_rows() {
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        println!("{} has no matrix units, so no prompt pass", device.name());
+        return;
+    }
+    let text = text();
+    let small = Small::new(&text);
+    let clear = clear(&small.reference(), &text);
+    let mut own = engine(&device, &small, Settings::default());
+    let mut rows = |forms: Forms| {
+        let mut session = own.session().unwrap();
+        let options = Options { width: 128, forms, checks: true, ..OPTIONS };
+        let mut found = Vec::new();
+        let read = own.score_prompt(&mut session, &text, &options, 0, &mut |_, hidden, _| found.extend_from_slice(hidden)).unwrap();
+        println!("{forms:?}: {} of {} rows have other experts than sums in f64", read.strays, read.checked);
+        assert!(read.checked > 0 && read.strays <= 1);
+        found
+    };
+    let first = rows(Forms::NONE);
+    let bits = |rows: &[f32]| rows.iter().map(|value| value.to_bits()).collect::<Vec<_>>();
+    for forms in [Forms::SORT, Forms::LISTS] {
+        assert!(bits(&rows(forms)) == bits(&first), "{forms:?}");
+    }
+    let mut report = Report::default();
+    for router in [Forms::ROUTER_BLOCKS, Forms::ROUTER, Forms::ROUTER_APART] {
+        let found = rows(router | Forms::SORT | Forms::LISTS);
+        report.compare_rounded(format!("{router:?}"), LIMIT, &marked(&first, &clear), &marked(&found, &clear));
+    }
+    println!("{report}");
+    assert!(report.passed(), "{report}");
 }
 
 /// The experts of the last rows come from the rooms of the pass. The steps after the
@@ -317,23 +354,26 @@ fn rows_that_choose_their_blocks_are_those_of_the_reference() {
     }).unwrap();
     let (_, stored) = stored.unwrap();
 
-    let mut own = engine(&device, &small, Settings::default());
-    let mut session = own.session().unwrap();
-    let mut found = Vec::new();
-    let wide = Options { width: 512, ..OPTIONS };
-    own.score_prompt(&mut session, &text[..FIRST], &wide, FROM, &mut |_, hidden, _| found.extend_from_slice(hidden)).unwrap();
-    own.score_prompt(&mut session, &text[FIRST..TOKENS - 1], &OPTIONS, 0, &mut |_, hidden, _| found.extend_from_slice(hidden)).unwrap();
-    own.step(&mut session, text[TOKENS - 1]).unwrap();
-    found.extend(own.hidden());
-
-    for (name, rows) in [("rows that see every token", FROM..2051), ("rows that choose", 2051..TOKENS)] {
-        let part = &found[(rows.start - FROM) * WIDTH..(rows.end - FROM) * WIDTH];
-        astray(name, &run.hidden[rows.start * WIDTH..rows.end * WIDTH], part, &clear[rows]);
-    }
-    let kept = session.stored(0).unwrap();
-    astray("stored keys", &stored.keys, &kept.keys, &clear);
-    astray("stored values", &stored.values, &kept.values, &clear);
     // A block of tokens has a clear key if its four tokens are clear.
     let marks: Vec<_> = clear.as_chunks::<4>().0.iter().map(|four| four == &[true; 4]).collect();
-    astray("keys of the blocks", &stored.block_keys, &kept.block_keys, &marks);
+    for forms in [Forms::NONE, Forms::NEAR_BLOCKS | Forms::FOUR_LISTS] {
+        println!("{forms:?}");
+        let mut own = engine(&device, &small, Settings::default());
+        let mut session = own.session().unwrap();
+        let mut found = Vec::new();
+        let wide = Options { width: 512, forms, ..OPTIONS };
+        own.score_prompt(&mut session, &text[..FIRST], &wide, FROM, &mut |_, hidden, _| found.extend_from_slice(hidden)).unwrap();
+        own.score_prompt(&mut session, &text[FIRST..TOKENS - 1], &Options { forms, ..OPTIONS }, 0, &mut |_, hidden, _| found.extend_from_slice(hidden)).unwrap();
+        own.step(&mut session, text[TOKENS - 1]).unwrap();
+        found.extend(own.hidden());
+
+        for (name, rows) in [("rows that see every token", FROM..2051), ("rows that choose", 2051..TOKENS)] {
+            let part = &found[(rows.start - FROM) * WIDTH..(rows.end - FROM) * WIDTH];
+            astray(name, &run.hidden[rows.start * WIDTH..rows.end * WIDTH], part, &clear[rows]);
+        }
+        let kept = session.stored(0).unwrap();
+        astray("stored keys", &stored.keys, &kept.keys, &clear);
+        astray("stored values", &stored.values, &kept.values, &clear);
+        astray("keys of the blocks", &stored.block_keys, &kept.block_keys, &marks);
+    }
 }
