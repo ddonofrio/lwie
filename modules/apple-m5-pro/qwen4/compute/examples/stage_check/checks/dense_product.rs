@@ -24,8 +24,8 @@ pub(super) const TERM: f64 = 1.0 / 256.0 + 1.0 / 2048.0;
 pub enum Kind {
     /// The choices of the module.
     Best,
-    /// The same over rows stored in BF16. Where the module takes the matrix units over
-    /// rows of f32, both have to give the same bits.
+    /// The same over rows stored in BF16. Where they run in the matrix units, the same
+    /// kernel over rows of f32 has to give the same bits.
     Stored,
     /// Each product in registers.
     Registers,
@@ -110,13 +110,15 @@ impl Products {
         for rows in PASSES.into_iter().filter(|&rows| rows <= held) {
             let class = row_class(rows);
             let choice = Choice::new(shape, class);
-            let units = choice.matrix.then_some(choice);
             let choice = match self.kind {
                 Kind::Stored => Choice::over_bf16(shape, class),
                 Kind::Registers => choice.in_registers(),
                 Kind::Matrix => Choice::units(4, 4),
                 _ => choice,
             };
+            // `short` changes no bit, and only late codes allow it without `direct`.
+            let plain = Choice { rounded: false, direct: false, short: choice.short && choice.decode.late(), ..choice };
+            let units = (choice.matrix && plain.valid(shape) && plain.fits(shape, class)).then_some(plain);
             // The part of the name after the block.
             let name = tensor.name.splitn(3, '.').last().unwrap_or(&tensor.name).trim_end_matches(".weight");
             let name = if tensor.name.starts_with("blk.") { name } else { tensor.name.as_str() };
