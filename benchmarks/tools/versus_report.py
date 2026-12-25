@@ -97,6 +97,7 @@ def facts(visit):
         "pass_rows": [len(one["parents"]) for one in visit.get("result", {}).get("passes") or []],
         "reply_sha256": hashlib.sha256((visit["reasoning"] + visit["text"]).encode()).hexdigest(),
         "experts_read": (visit.get("result", {}).get("experts") or {}).get("read"),
+        "prompt_experts_read": (visit.get("result", {}).get("experts") or {}).get("prompt_read"),  # `read` leaves them out
         "eighth_s": eighth(visit),
         "early_misses": early_misses(visit),
         "cycles": passes,
@@ -871,7 +872,7 @@ def write(found, title, warning=None):
     return "\n".join(text)
 
 
-COLUMNS = ("engine", "stage", "process", "round", "series", "prompt", "seed", "tokens", "tok_s", "ttft_s", "request_s", "cycles", "experts_read", "slots", "copied", "peak_footprint_bytes", "peak_swap_bytes", "finish", "left_out")
+COLUMNS = ("engine", "stage", "process", "round", "series", "prompt", "seed", "tokens", "tok_s", "ttft_s", "request_s", "cycles", "experts_read", "prompt_experts_read", "slots", "copied", "peak_footprint_bytes", "peak_swap_bytes", "finish", "left_out")
 
 
 def tabulated(rows):
