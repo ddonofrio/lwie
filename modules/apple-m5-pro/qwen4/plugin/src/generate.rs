@@ -56,11 +56,12 @@ mod device {
     use compute::attention::ATTENDED;
     use compute::draft::Draft;
     use compute::engine::{self, Settings};
-    use compute::expert_store::SavedUses;
+    use compute::expert_store::{model_mark, SavedUses};
     use compute::gguf::Directory;
     use compute::memory::Plan;
     use compute::model::Model;
     use compute::output::{sampler, MOST_KEPT};
+    use compute::qwen4;
     use compute::speculation::{read_prompt, DFlash, Draws, Guesser, Joined, Nothing, Seeded};
     use lwie_module_api::Result;
     use serde_json::{json, Value};
@@ -76,6 +77,8 @@ mod device {
         capacity: usize,
         /// The file that keeps which experts the replies used.
         uses: Option<PathBuf>,
+        /// The experts that this file named at the load.
+        remembered: Option<usize>,
     }
 
     impl Loaded {
@@ -86,10 +89,17 @@ mod device {
             uses: Option<PathBuf>,
         ) -> io::Result<Self> {
             // The engine then starts without the file, which only costs reads.
-            if let Some(Err(error)) = uses.as_ref().map(|path| SavedUses::read(path)) {
-                if error.kind() != io::ErrorKind::NotFound {
-                    eprintln!("expert_uses: {error}");
-                }
+            let mut remembered = None;
+            if let Some(path) = &uses {
+                let bound = qwen4::bind(&directory).map_err(io::Error::other)?;
+                let mark = model_mark(&directory, &bound.trunk)?;
+                let found = SavedUses::read(path, mark).unwrap_or_else(|error| {
+                    if error.kind() != io::ErrorKind::NotFound {
+                        eprintln!("expert_uses: {error}");
+                    }
+                    SavedUses::new(mark)
+                });
+                remembered = Some(found.best().len());
             }
             let mut model = Model::load(directory, plan)?;
             let speculation = match found {
@@ -119,6 +129,7 @@ mod device {
                 speculation,
                 capacity: capacity as usize,
                 uses,
+                remembered,
             })
         }
 
@@ -128,7 +139,7 @@ mod device {
                 "plan":report_plan(&self.plan),"speculation":self.speculation,
                 "ngram_cache_bytes":self.plan.parts.ngram_cache,
                 "experts":{"slots":self.engine.slots(),"routed":used.routed,"read":used.read,
-                    "read_bytes":used.bytes,"waits":used.waits,"uses":self.uses}})
+                    "read_bytes":used.bytes,"waits":used.waits,"uses":self.uses,"remembered":self.remembered}})
         }
     }
 

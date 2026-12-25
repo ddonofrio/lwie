@@ -4,18 +4,25 @@
 //! An expert ranks by the chance that a reply uses it at all, not by how often.
 //! One use brings it into the store, and the later ones cost nothing.
 
+use crate::files::ModelFiles;
+use crate::gguf::Directory;
+use crate::qwen4::Trunk;
 use crate::routing::store::{Load, Use};
 use crate::routing::KEYS;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::JoinHandle;
 
 /// The chance counts for this many tokens of a reply. A shorter reply weighs less.
 const REACH: f64 = 256.0;
 /// Past this weight the earlier replies count half, so that the file follows
 /// what a person does now.
 const MOST_WEIGHT: f32 = 64.0;
-const MARK: &[u8; 8] = b"LWIEUSE1";
-const BYTES: usize = MARK.len() + (1 + KEYS) * size_of::<f32>() + size_of::<u64>();
+const MARK: &[u8; 8] = b"LWIEUSE2";
+/// The mark and the model.
+const HEAD: usize = MARK.len() + size_of::<u64>();
+const BYTES: usize = HEAD + (1 + KEYS) * size_of::<f32>() + size_of::<u64>();
 
 /// The uses of one reply, by key.
 #[derive(Debug, Clone, PartialEq)]
@@ -44,21 +51,39 @@ impl ReplyUses {
     }
 }
 
-/// The replies so far, each weighing at most one.
+/// A number that tells one model from another: from the size of its files, where
+/// its experts lie, and their first bytes. A key means nothing for another model.
+pub fn model_mark(directory: &Directory, trunk: &Trunk<'_>) -> io::Result<u64> {
+    let mut bytes = Vec::new();
+    for part in &directory.parts {
+        bytes.extend(std::fs::metadata(&part.path)?.len().to_le_bytes());
+    }
+    for tensor in trunk.layers.iter().flat_map(|layer| [layer.experts.gate, layer.experts.up, layer.experts.down]) {
+        bytes.extend([tensor.part as u64, tensor.offset, tensor.bytes].iter().flat_map(|value| value.to_le_bytes()));
+    }
+    if let Some(layer) = trunk.layers.first() {
+        let mut first = vec![0; layer.experts.gate.bytes.min(4096) as usize];
+        ModelFiles::open(directory)?.read(layer.experts.gate, 0, &mut first)?;
+        bytes.extend(first);
+    }
+    Ok(checksum(&bytes))
+}
+
+/// The replies so far of one model, each weighing at most one.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SavedUses {
+    model: u64,
     weight: f32,
     /// For each key, the sum of its chances over the replies.
     chances: Vec<f32>,
 }
 
-impl Default for SavedUses {
-    fn default() -> Self {
-        Self { weight: 0.0, chances: vec![0.0; KEYS] }
-    }
-}
-
 impl SavedUses {
+    /// Without a reply yet. [`model_mark`] gives `model`.
+    pub fn new(model: u64) -> Self {
+        Self { model, weight: 0.0, chances: vec![0.0; KEYS] }
+    }
+
     pub fn add(&mut self, reply: &ReplyUses) {
         if reply.tokens == 0 {
             return;
@@ -83,25 +108,27 @@ impl SavedUses {
         best
     }
 
-    /// An error of the kind `InvalidData` names a file that these uses did not write.
-    pub fn read(path: &Path) -> io::Result<Self> {
+    /// An error of the kind `InvalidData` names a file that these uses did not
+    /// write, or not for this model.
+    pub fn read(path: &Path, model: u64) -> io::Result<Self> {
         let bytes = std::fs::read(path)?;
-        let damaged = || io::Error::new(io::ErrorKind::InvalidData, format!("{} does not hold the uses of experts", path.display()));
+        let damaged = || io::Error::new(io::ErrorKind::InvalidData, format!("{} does not hold the uses of this model's experts", path.display()));
         if bytes.len() != BYTES || !bytes.starts_with(MARK) {
             return Err(damaged());
         }
         let (content, sum) = bytes.split_at(BYTES - size_of::<u64>());
-        if sum != checksum(content).to_le_bytes() {
+        if sum != checksum(content).to_le_bytes() || content[MARK.len()..HEAD] != model.to_le_bytes() {
             return Err(damaged());
         }
-        let mut values = content[MARK.len()..].as_chunks::<4>().0.iter().map(|value| f32::from_le_bytes(*value));
+        let mut values = content[HEAD..].as_chunks::<4>().0.iter().map(|value| f32::from_le_bytes(*value));
         let weight = values.next().ok_or_else(damaged)?;
-        Ok(Self { weight, chances: values.collect() })
+        Ok(Self { model, weight, chances: values.collect() })
     }
 
     /// Replaces the file in one step, so a reader never finds half of it.
     pub fn write(&self, path: &Path) -> io::Result<()> {
         let mut bytes = MARK.to_vec();
+        bytes.extend(self.model.to_le_bytes());
         bytes.extend(std::iter::once(&self.weight).chain(&self.chances).flat_map(|value| value.to_le_bytes()));
         bytes.extend(checksum(&bytes).to_le_bytes());
         let mut name = path.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "The uses need the name of a file"))?.to_os_string();
@@ -110,6 +137,98 @@ impl SavedUses {
         std::fs::write(&new, bytes).and_then(|()| std::fs::rename(&new, path)).inspect_err(|_| {
             let _ = std::fs::remove_file(&new);
         })
+    }
+}
+
+/// Keeps the file of a running engine. A thread of its own writes it, so a reply
+/// never waits for the SSD.
+pub struct UsesFile {
+    uses: SavedUses,
+    shared: Arc<Shared>,
+    writer: Option<JoinHandle<()>>,
+}
+
+#[derive(Default)]
+struct Shared {
+    state: Mutex<State>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct State {
+    /// What the file should hold next. A newer version takes the place of one that waits.
+    next: Option<SavedUses>,
+    stopping: bool,
+    failed: bool,
+    /// Of the failure, until somebody has seen it.
+    error: Option<io::Error>,
+}
+
+impl UsesFile {
+    /// Starts with the uses of the file, or with none if it cannot be read or is
+    /// of another model.
+    pub fn open(path: PathBuf, model: u64) -> io::Result<Self> {
+        let uses = SavedUses::read(&path, model).unwrap_or_else(|_| SavedUses::new(model));
+        let shared = Arc::new(Shared::default());
+        let own = shared.clone();
+        let writer = std::thread::Builder::new().name("lwie-expert-uses".into()).spawn(move || own.write(&path))?;
+        Ok(Self { uses, shared, writer: Some(writer) })
+    }
+
+    pub fn uses(&self) -> &SavedUses {
+        &self.uses
+    }
+
+    /// Adds a reply and returns before the file has it. The error is that of an
+    /// earlier write and comes once. After it nothing is written any more.
+    pub fn add(&mut self, reply: &ReplyUses) -> io::Result<()> {
+        let mut state = self.shared.lock();
+        if let Some(error) = state.error.take() {
+            return Err(error);
+        }
+        if !state.failed {
+            self.uses.add(reply);
+            state.next = Some(self.uses.clone());
+            drop(state);
+            self.shared.changed.notify_one();
+        }
+        Ok(())
+    }
+}
+
+impl Drop for UsesFile {
+    /// Returns once the last version is in the file.
+    fn drop(&mut self) {
+        self.shared.lock().stopping = true;
+        self.shared.changed.notify_one();
+        if let Some(writer) = self.writer.take() {
+            let _ = writer.join();
+        }
+    }
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn write(&self, path: &Path) {
+        let mut state = self.lock();
+        loop {
+            if let Some(uses) = state.next.take() {
+                drop(state);
+                let written = uses.write(path);
+                state = self.lock();
+                if let Err(error) = written {
+                    (state.failed, state.error) = (true, Some(error));
+                    return;
+                }
+            } else if state.stopping {
+                return;
+            } else {
+                state = self.changed.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
+            }
+        }
     }
 }
 

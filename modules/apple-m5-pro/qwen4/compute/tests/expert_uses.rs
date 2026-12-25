@@ -3,11 +3,13 @@
 #[path = "fixtures/routing/mod.rs"]
 mod routes;
 
-use lwie_qwen4_metal::expert_store::{first_fill, Recent, ReplyUses, Residency, SavedUses};
+use lwie_qwen4_metal::expert_store::{first_fill, Recent, ReplyUses, Residency, SavedUses, UsesFile};
 use lwie_qwen4_metal::routing::store::{Load, Replay, Use};
 use lwie_qwen4_metal::routing::{Session, BLOCKS, EXPERTS, KEYS};
 use std::collections::HashSet;
 use std::io::ErrorKind;
+
+const MODEL: u64 = 0x1234_5678_9abc_def0;
 
 /// A reply that uses each of these experts of block 0 in some of its tokens.
 fn reply(tokens: usize, uses: &[(u32, u32)]) -> ReplyUses {
@@ -18,7 +20,7 @@ fn reply(tokens: usize, uses: &[(u32, u32)]) -> ReplyUses {
 }
 
 fn saved(replies: &[ReplyUses]) -> SavedUses {
-    let mut saved = SavedUses::default();
+    let mut saved = SavedUses::new(MODEL);
     replies.iter().for_each(|reply| saved.add(reply));
     saved
 }
@@ -46,20 +48,48 @@ fn a_file_gives_back_what_it_got_and_a_damaged_one_is_an_error() {
     let folder = std::env::temp_dir().join(format!("lwie-uses-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     let path = folder.join("experts.uses");
-    assert_eq!(SavedUses::read(&path).unwrap_err().kind(), ErrorKind::NotFound);
+    assert_eq!(SavedUses::read(&path, MODEL).unwrap_err().kind(), ErrorKind::NotFound);
     let uses = saved(&[reply(900, &[(7, 300), (KEYS as u32 - 1, 2)])]);
     saved(&[reply(10, &[(1, 1)])]).write(&path).unwrap();
     uses.write(&path).unwrap();
-    assert_eq!(SavedUses::read(&path).unwrap(), uses);
+    assert_eq!(SavedUses::read(&path, MODEL).unwrap(), uses);
     assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1, "no other file stays");
+
+    assert_eq!(SavedUses::read(&path, MODEL + 1).unwrap_err().kind(), ErrorKind::InvalidData, "of another model");
 
     let good = std::fs::read(&path).unwrap();
     let mut changed = good.clone();
     changed[1000] ^= 1;
     for bad in [&good[..good.len() - 1], &changed, &[], &[0; 64]] {
         std::fs::write(&path, bad).unwrap();
-        assert_eq!(SavedUses::read(&path).unwrap_err().kind(), ErrorKind::InvalidData);
+        assert_eq!(SavedUses::read(&path, MODEL).unwrap_err().kind(), ErrorKind::InvalidData);
     }
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn a_thread_keeps_the_file_and_reports_a_failure_once() {
+    let folder = std::env::temp_dir().join(format!("lwie-uses-kept-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("experts.uses");
+    let replies: Vec<_> = (0..40).map(|expert| reply(300, &[(expert, 300 - expert)])).collect();
+    // Two engines, one after the other. Dropping each one finishes its last write.
+    for half in replies.chunks(20) {
+        let mut file = UsesFile::open(path.clone(), MODEL).unwrap();
+        half.iter().for_each(|reply| file.add(reply).unwrap());
+    }
+    assert_eq!(SavedUses::read(&path, MODEL).unwrap(), saved(&replies));
+    assert!(UsesFile::open(path.clone(), MODEL + 1).unwrap().uses().best().is_empty());
+    assert_eq!(SavedUses::read(&path, MODEL).unwrap(), saved(&replies), "an engine without a reply changes nothing");
+
+    let mut lost = UsesFile::open(folder.join("no folder/experts.uses"), MODEL).unwrap();
+    let start = std::time::Instant::now();
+    while lost.add(&replies[0]).is_ok() {
+        assert!(start.elapsed().as_secs() < 10, "the failure never came");
+        std::thread::yield_now();
+    }
+    (0..3).for_each(|_| lost.add(&replies[0]).unwrap());
+    drop(lost);
     std::fs::remove_dir_all(&folder).unwrap();
 }
 

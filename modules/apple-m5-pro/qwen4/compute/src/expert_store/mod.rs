@@ -16,6 +16,6 @@ mod slots;
 pub use files::{Arrived, ExpertFiles, Place, Reading, PAGE, STAGE_BYTES};
 pub use replacement::{Recent, Replacement};
 pub use residency::{first_fill, Admission, Counters, Move, Placed, Release, Residency, ABSENT};
-pub use uses::{ReplyUses, SavedUses};
+pub use uses::{model_mark, ReplyUses, SavedUses, UsesFile};
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub use slots::{Filled, Served, Slots, CHUNK, SLOTS_SOURCE, STAGED};
