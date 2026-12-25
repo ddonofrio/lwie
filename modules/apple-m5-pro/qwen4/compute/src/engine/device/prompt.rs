@@ -769,7 +769,7 @@ impl Engine {
         let rows = spans.iter().map(|span| span.rows.len()).max().unwrap_or(0).next_multiple_of(64);
         let slots = self.store.slots();
         let window = self.window_bytes(options, end);
-        self.kernels.choice.set_scoring(if options.forms.has(Forms::NEAR_BLOCKS) { Scoring::Near } else { Scoring::Exact });
+        self.kernels.choice.set_scoring(Some(if options.forms.has(Forms::NEAR_BLOCKS) { Scoring::Near } else { Scoring::Exact }));
         let borrowed = match options.borrow {
             // SAFETY: no command of this engine is running.
             true => unsafe { self.borrow(self.needed(options, rows, count, tokens.len(), end)) },
@@ -782,7 +782,7 @@ impl Engine {
             self.read_groups(session, tokens, options, &spans, rows, count, see)
         });
         let ended = start.elapsed();
-        self.kernels.choice.set_scoring(Scoring::Exact);
+        self.kernels.choice.set_scoring(None);
         // The caller has the window until the next pass, whose `make_room` takes
         // these slots back. A store without a plan does not wait for that.
         let lent = match (&read, &self.room) {
