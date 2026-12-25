@@ -7,7 +7,7 @@ use crate::dense::Weights;
 use crate::dense_product::{prepare, DenseProducts, Rows, Shape, MOST_ROWS};
 use crate::embedding::{Embedding, ROW_BYTES};
 use crate::expert_step::{Chain, Conversion, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Output, Pass};
-use crate::expert_store::{Counters, ExpertFiles, Reading, Recent, Slots, CHUNK};
+use crate::expert_store::{Counters, ExpertFiles, Growth, Reading, Recent, Slots, CHUNK};
 use crate::gguf::Tensor;
 use crate::memory;
 use crate::metal::{Command, Device, Kernel, Pipeline, Played, Times, View, HARDWARE};
@@ -22,6 +22,8 @@ use crate::reference::DRAFT_BLOCKS;
 use crate::stream_mix::{MixWeights, Scratch, StreamMixes};
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 mod prompt;
@@ -314,9 +316,12 @@ pub struct Engine {
     kernels: Kernels,
     experts: ExpertStep,
     store: Slots,
+    /// The slots that the store has once this thread has their memory.
+    growing: Option<(usize, JoinHandle<io::Result<Growth>>)>,
     /// Without a plan the store keeps its size.
     room: Option<Room>,
-    rows: RowStore,
+    /// A prompt has it while it reads its rows.
+    rows: Arc<Mutex<RowStore>>,
     /// What reads prompts, from the first one on.
     reader: Option<prompt::Reader>,
     device: Device,
@@ -404,11 +409,18 @@ impl Engine {
             experts: ExpertStep::new(device, &experts)?,
             form: Form::default(),
             room: None,
-            settings, store, rows,
+            growing: None,
+            rows: Arc::new(Mutex::new(rows)),
+            settings, store,
             reader: None,
             device: device.clone(),
             head_rounded: false,
         })
+    }
+
+    /// The n-gram rows. Waits for the end of a fetch that a failed prompt left behind.
+    fn table(&self) -> MutexGuard<'_, RowStore> {
+        self.rows.lock().expect("a fetch does not panic")
     }
 
     /// From now on the store gives memory to the keys and values of the sessions
@@ -497,6 +509,21 @@ impl Engine {
     /// a prompt calls it once before the first of them. After an error the session
     /// is as before. The store can have another size then, which the next call sets.
     pub fn make_room(&mut self, session: &mut Session, tokens: u64) -> io::Result<()> {
+        if let Some((slots, thread)) = &self.growing {
+            // A pass goes on without the slots that are still on their way, unless the
+            // plan has less room for them now.
+            let fits = match (&self.room, &session.share) {
+                (Some(room), Some(share)) => room.slots(share, tokens, *slots)? >= *slots,
+                _ => true,
+            };
+            if fits && !thread.is_finished() {
+                if let Some(share) = &mut session.share {
+                    share.take(tokens);
+                }
+                return Ok(());
+            }
+            self.grown()?;
+        }
         let (Some(room), Some(share)) = (&self.room, &mut session.share) else { return Ok(()) };
         let slots = room.slots(share, tokens, self.store.slots())?;
         // SAFETY: a pass waits for its commands, and no other command uses the store.
@@ -510,6 +537,25 @@ impl Engine {
         }
         share.take(tokens);
         Ok(())
+    }
+
+    /// Starts to give the store its memory back while the next pass runs.
+    fn grow_later(&mut self, slots: usize) -> io::Result<()> {
+        let growth = self.store.growth(slots)?;
+        let thread = std::thread::Builder::new().name("expert-memory".into()).spawn(move || growth.allocate())?;
+        self.growing = Some((slots, thread));
+        Ok(())
+    }
+
+    /// Waits for that memory, and adds it to the store. The other thread only allocates.
+    /// The store changes here, on the thread of the engine and before a pass has commands.
+    /// Until then nothing changes its size: `make_room` leaves the store alone while the
+    /// memory is on its way, or calls this first. `attach` refuses a growth for another size.
+    fn grown(&mut self) -> io::Result<()> {
+        let Some((_, thread)) = self.growing.take() else { return Ok(()) };
+        let growth = thread.join().expect("an allocation does not panic")?;
+        // SAFETY: a pass waits for its commands, and no other command uses the store.
+        unsafe { self.store.attach(growth) }.map(drop)
     }
 
     /// The rows of the next pass, if the session can read them.
@@ -568,8 +614,9 @@ impl Engine {
         let plan = Plan { form: *form, settings, session, step: &step, attended: &tree.attended, rows: count, keeps, arrived: &arrived };
 
         let packed = session.ngram.packed.part(0, count * TOKEN_BYTES)?;
-        let mut fetch = || {
+        let fetch = || {
             let start = Instant::now();
+            let mut rows = rows.lock().expect("a fetch does not panic");
             // SAFETY: no command that reads the rows is committed before this ends.
             let fetched = rows.fetch(&tree.windows, unsafe { packed.bytes_mut() });
             fetched.map(|fetched| {

@@ -68,11 +68,16 @@ pub struct Options {
     /// The experts of the blocks after the first are read only once the n-gram rows are
     /// there that those blocks wait for. So the rows have the SSD almost for themselves.
     pub rows_first: bool,
+    /// Starts to read the n-gram rows before the pass takes its working memory.
+    pub rows_early: bool,
     /// Threads that read the n-gram rows of a prompt from `ahead_from` tokens on. 0 takes
     /// the number of a decode step.
     pub row_readers: usize,
     /// Takes the working memory from the expert store, and gives it back.
     pub borrow: bool,
+    /// Another thread gives it back while the first pass after the prompt runs. That pass
+    /// has fewer slots.
+    pub grow_later: bool,
     /// Tokens at the end of the prompt whose captured rows `Prompt::window` has.
     pub window: usize,
     /// Tokens at the end of the prompt whose experts enter the store. They replace
@@ -114,7 +119,7 @@ impl Few {
 
 impl Default for Options {
     fn default() -> Self {
-        Self { width: 2048, group: 4, products: product::Selection::ByMatrix, experts: ExpertForm::COPIED, rooms: 3, room: ROOM, ahead_from: 512, lead: 3, rows_first: true, row_readers: 96, borrow: true, window: 2048, prime: 0, hand_over: true, apart: false, forms: Forms::BEST, checks: false, mixes: product::Staged::BEST, few: Few::BEST }
+        Self { width: 2048, group: 4, products: product::Selection::ByMatrix, experts: ExpertForm::COPIED, rooms: 3, room: ROOM, ahead_from: 512, lead: 6, rows_first: true, rows_early: true, row_readers: 96, borrow: true, grow_later: true, window: 2048, prime: 0, hand_over: true, apart: false, forms: Forms::BEST, checks: false, mixes: product::Staged::BEST, few: Few::BEST }
     }
 }
 

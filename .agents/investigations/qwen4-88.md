@@ -80,21 +80,74 @@ Mac mini, M5 Pro, 2026-12-25, 20:35 to 20:44 in Madrid, at 5b200225. One process
 
 **Limits**
 
-- Of the 201 ms at 4,000 tokens, 47 are gone. A group of rows takes 36 to 55 µs inside a pass, against about 11 in [QWEN4-37](qwen4-37.md), beside expert reads too. The cause is not known.
+- Of the 201 ms at 4,000 tokens, 47 are gone. The second turn takes more.
 - Prompts of 512 to 1,000 tokens and those between 1,000 and 4,000 were not timed.
+
+## Second turn: why the rows are slow, and what hides more
+
+Mac mini, 2026-12-25, 22:14 to 22:24 in Madrid, at 33ab4bd8. Swap stayed at 1,234 to 1,235 MB, the footprint at 19.02 GB at most. Each length has the same first token and margin in every arm.
+
+**The SSD is the limit.** `ngram_times chunks` fetches 2,048 fresh random tokens, 32,768 rows, without the engine. It also counts the bytes that the process reads from the disk. Mean ms of eight fetches, in the order of the three runs: memory free, 15 GB in use, free again.
+
+| Threads, block | Free | 15 GB in use | Free again | MB from the disk |
+| --- | ---: | ---: | ---: | ---: |
+| 32, 4,096 | 152.2 | 152.8 | 154.0 | 135 to 136 |
+| 48, 4,096 | 151.6 | 154.4 | 153.5 | 135 to 136 |
+| 96, 4,096 | 143.7 | 143.9 | 143.1 | 135 to 136 |
+| 192, 4,096 | 148.2 | 148.7 | 147.5 | 135 to 136 |
+| 48, 16,384 | 171.8 | 172.7 | 172.0 | 526 to 528 |
+
+That is 213,000 to 229,000 reads a second, all from the disk, and the same rate as inside a pass. The source of Splash states 230,000 from 32 threads on an M5 Pro (`model/SsdReaders.hpp`, 4250b866). So a fetch inside a pass is not slow, and the 36 to 46 ms of [QWEN4-37](qwen4-37.md) do not repeat. macOS probably still held those rows. That was not shown.
+
+**What else can hide the wait.** Three changes on top of the first turn:
+
+- `Options::rows_early`: a thread starts the fetch before the pass takes its working memory, which costs 8 to 26 ms
+- A longer lead
+- `Options::grow_later`: another thread gives the expert store its memory back while the first step runs. Before, every prompt waited for that before its first token, with cached rows too
+
+First token in ms with dropped rows, three visits, two at 32,000 tokens. `rows-late` hides nothing and `first turn` is the default of the first turn. The other arms are `rows_early` with their lead, and the last one adds `grow_later` to a lead of 3.
+
+| Tokens | `rows-late` | First turn | Lead 3 | Lead 4 | Lead 6 | Lead 8 | Lead 3, grow later |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 471.5 | 448.3 | 440.0 | 441.5 | 439.2 | 440.1 | 430.7 |
+| 2,000 | 880.4 | 855.2 | 846.8 | 846.9 | 844.4 | 845.9 | 832.7 |
+| 4,000 | 1,667.7 | 1,617.8 | 1,605.8 | 1,599.4 | 1,598.1 | 1,602.1 | 1,597.9 |
+| 8,000 | 3,190.3 | 3,087.8 | 3,065.1 | 3,061.2 | 3,063.8 | 3,063.6 | 3,051.1 |
+| 32,000 | 12,329.8 | 12,226.5 | 12,211.0 | | 12,205.9 | | 12,202.5 |
+| 1,000, second text | 481.4 | 455.3 | 444.6 | | 446.1 | | |
+| 4,000, second text | 1,646.7 | 1,584.5 | 1,572.1 | | 1,532.8 | | |
+
+With cached rows, three visits:
+
+| Tokens | `rows-late` | Lead 3 | Lead 6 | Lead 3, grow later |
+| ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 405.4 | 406.1 | 406.9 | 397.3 |
+| 4,000 | 1,494.9 | 1,494.9 | 1,497.6 | 1,485.9 |
+| 8,000 | 2,984.5 | 2,990.8 | 2,990.0 | 2,976.5 |
+
+The step after the first token takes 12.1 to 13.2 ms with the memory given back before, and 12.7 to 13.3 with `grow_later`, 0.1 to 0.6 more than lead 3 beside it (at 4,000 tokens with dropped rows 0.1 less).
+
+**Reading of it**
+
+- `rows_early` wins at every length and on both texts, by 8 to 23 ms.
+- A lead of 6 takes 39 ms more off the second text and is level with 3 on the first. A prompt of one chunk has no lead. 6 became the default.
+- `grow_later` wins at every length, by 8 to 14 ms, with cached rows too. It became the default. Its sum with a lead of 6 was not timed.
+- At 4,000 tokens 40 to 100 ms of the wait are left.
 
 ## Evidence
 
 - `the_order_of_the_first_group_changes_no_bit` and the tests of the n-gram store pass on the Mac mini at 5b200225, and at ef2ac2d8 with the three forms on by default: groups of one, two and three chunks, with `lead` from 0 to every block, at the start of a session and after 20 tokens
 - At ef2ac2d8 the 39 device tests of the library, `prompt`, `ngram` and `long` pass there too
-- Raw output: `~/lwie-router-results/rows` and `rows-203` on the Mac mini
+- At 33ab4bd8 the device tests of `prompt`, `ngram` and `expert_slots` pass, with `rows_early` on and `grow_later` off
+- Raw output: `~/lwie-router-results/rows`, `rows-2` and `rows-203` on the Mac mini
 - The first records are in `~/lwie-prompt-results/turn-2/long.tsv`, `~/lwie-prompt-results/turn-3/joint-99000.tsv`, `~/lwie-router-results/overlap` and `~/lwie-prompt-turn/late` there. One visit each at 99,000 tokens
 
 ## History
 
 - 2026-12-25 · Opened from recorded runs. `plain_step prompt` drops the first visit of a text, so its published times up to 32,000 tokens leave this wait out.
 - 2026-12-25 · Confirmed. The three forms are on, the lead only from two chunks on.
+- 2026-12-25 · The SSD limits the rows. `rows_early`, a lead of 6 and `grow_later` are on.
 
 ## Next step
 
-Find why the rows take four times as long inside a pass. Then time leads of 4 and 6 again.
+A first section of fewer rows than a chunk, whose n-gram rows arrive while block 0 runs. It has to win more than its smaller products lose.

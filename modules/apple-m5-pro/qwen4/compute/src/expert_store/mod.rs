@@ -19,4 +19,4 @@ pub use files::{Arrived, ExpertFiles, Place, Reading, PAGE, STAGE_BYTES};
 pub use replacement::{Recent, Replacement};
 pub use residency::{first_fill, Admission, Counters, Move, Placed, Release, Residency, ABSENT};
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub use slots::{Filled, Served, Slots, SLOTS_SOURCE, STAGED};
+pub use slots::{Filled, Growth, Served, Slots, SLOTS_SOURCE, STAGED};
