@@ -18,12 +18,12 @@ fn stored(shape: Shape, rows: usize) -> Vec<Choice> {
     groups.extend([(4, 1, false), (4, 2, true), (4, 4, false), (4, 4, true), (8, 4, true), (8, 8, false), (8, 8, true), (4, 8, true), (4, 16, true), (8, 32, true), (16, 16, true), (32, 32, true)]);
     groups.sort_unstable();
     groups.dedup();
-    let mut all = Vec::new();
+    let mut all = vec![Choice::over_bf16(shape, rows)];
     for (simds, parts, spread) in groups {
         let kinds = [(false, false, rows <= 4), (true, false, rows >= 2), (true, true, rows >= 2)];
         for (matrix, direct, _) in kinds.into_iter().filter(|kind| kind.2) {
             let choice = Choice { matrix, direct, rounded: true, spread, ..Choice::lanes(simds, parts) };
-            if choice.valid(shape) && choice.fits(shape, rows) {
+            if choice.valid(shape) && choice.fits(shape, rows) && !all.contains(&choice) {
                 all.push(choice);
             }
         }
