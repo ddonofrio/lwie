@@ -6,19 +6,20 @@ use crate::dense::Weights;
 use crate::dense_product::{prepare, DenseProducts, Rows, Shape, MOST_ROWS};
 use crate::embedding::{Embedding, ROW_BYTES};
 use crate::expert_step::{Chain, Conversion, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Output, Pass};
-use crate::expert_store::{Counters, ExpertFiles, Reading, Recent, Slots, CHUNK};
+use crate::expert_store::{Counters, ExpertFiles, Reading, Recent, SavedUses, Slots, CHUNK};
 use crate::gguf::Tensor;
 use crate::memory;
 use crate::metal::{now, Command, Device, Times, View};
 use crate::ngram::kernels::{Kernels as NgramKernels, State as NgramState, Tensors as NgramTensors};
 use crate::model::Model;
 use crate::ngram::store::{Reads, RowStore, Window, TOKEN_BYTES};
-use crate::output::{Candidate, Head, Selection};
+use crate::output::{Candidate, Head, Selection, MOST_KEPT};
 use crate::qwen4::{bind, Mixer, Trunk, NGRAM_BLOCK, WIDTH};
 use crate::recurrent::{self, Memory, Recurrent, Step, Tape};
 use crate::reference::DRAFT_BLOCKS;
 use crate::stream_mix::{MixWeights, Scratch, StreamMixes};
 use std::io;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -45,11 +46,15 @@ pub struct Settings {
     /// The same for these stages alone, to tell their share of a difference.
     pub register_stages: Vec<Stage>,
     pub experts: Options,
+    /// The file with the uses of earlier replies, which [`Engine::load`] fills the
+    /// store by and [`Engine::end_reply`] keeps. Without it, or if the file cannot
+    /// be read, the store starts with as many experts of each block.
+    pub uses: Option<PathBuf>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { keep: 20, captures: DRAFT_BLOCKS.to_vec(), registers: false, register_stages: Vec::new(), experts: Options::default() }
+        Self { keep: 20, captures: DRAFT_BLOCKS.to_vec(), registers: false, register_stages: Vec::new(), experts: Options::default(), uses: None }
     }
 }
 
@@ -241,6 +246,8 @@ pub struct Engine {
     rows: RowStore,
     /// What reads prompts, from the first one on.
     reader: Option<prompt::Reader>,
+    /// The uses of earlier replies, if the settings name a file for them.
+    saved: Option<SavedUses>,
     device: Device,
 }
 
@@ -341,6 +348,7 @@ impl Engine {
             room: None,
             settings, store, rows,
             reader: None,
+            saved: None,
             device: device.clone(),
         })
     }
@@ -360,10 +368,13 @@ impl Engine {
         let slots = plan.slots(tokens) as usize;
         let files = ExpertFiles::open(&directory, &trunk, Reading::default())?;
         let mut store = Slots::new(&device, files, slots, Box::new(Recent::new(slots)))?;
-        store.fill()?;
+        // The file saves reads and is no part of a result, so a damaged one is as none.
+        let saved = settings.uses.as_ref().map(|path| SavedUses::read(path).unwrap_or_default());
+        store.fill(&saved.as_ref().map(SavedUses::best).unwrap_or_default())?;
         let rows = RowStore::open(&directory, &trunk.ngram, plan.parts.ngram_cache, Reads::default())?;
         // SAFETY: the model was loaded for this engine and has run nothing.
-        unsafe { Ok(Self::new(&device, &dense, &trunk, store, rows, settings)?.with_plan(plan)) }
+        let engine = unsafe { Self::new(&device, &dense, &trunk, store, rows, settings)?.with_plan(plan) };
+        Ok(Self { saved, ..engine })
     }
 
     /// A session without tokens.
@@ -641,9 +652,28 @@ impl Engine {
         })
     }
 
+    /// Adds what the steps since the last call used to the file of the settings,
+    /// for the next process. Without such a file it only forgets it. The text of a
+    /// reply is not in the file, but which experts it used is.
+    pub fn end_reply(&mut self) -> io::Result<()> {
+        let reply = self.store.take_uses();
+        let (Some(path), Some(saved)) = (&self.settings.uses, &mut self.saved) else { return Ok(()) };
+        saved.add(&reply);
+        saved.write(path)
+    }
+
     /// For the commands of `keep`.
     pub fn device(&self) -> &Device {
         &self.device
+    }
+
+    /// Changes how many of the best tokens the next passes give, from 1 to `MOST_KEPT`.
+    pub fn set_keep(&mut self, keep: usize) -> io::Result<()> {
+        if !(1..=MOST_KEPT).contains(&keep) {
+            return Err(invalid(format!("A pass gives 1 to {MOST_KEPT} tokens, not {keep}")));
+        }
+        self.settings.keep = keep;
+        Ok(())
     }
 
     pub fn slots(&self) -> usize {
@@ -830,7 +860,7 @@ impl Kernels {
                 queries: rows(OUTPUT_WIDTH * FLOAT)?,
                 gated: rows(OUTPUT_WIDTH * FLOAT)?,
                 scratch: Scratch::new(device)?,
-                best: rows(Selection::bytes(settings.keep, 1))?,
+                best: rows(Selection::bytes(MOST_KEPT, 1))?,
             },
         })
     }

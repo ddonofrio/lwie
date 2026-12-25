@@ -260,7 +260,8 @@ impl<G: Guesser> Engine for Joined<'_, G> {
     }
 
     fn odds(&mut self, row: usize) -> io::Result<Vec<Share>> {
-        Ok(self.sampler.odds(&self.best[row])?.into_iter().map(|share| (share.id, share.odds)).collect())
+        let odds = self.sampler.odds_among(&self.best[row], || self.engine.scores_after(row))?;
+        Ok(odds.into_iter().map(|share| (share.id, share.odds)).collect())
     }
 
     fn settle(&mut self, kept: &[usize]) -> io::Result<()> {

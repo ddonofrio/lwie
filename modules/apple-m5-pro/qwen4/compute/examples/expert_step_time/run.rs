@@ -214,7 +214,7 @@ impl Setup<'_> {
     fn store(&self, slots: usize) -> io::Result<Slots> {
         let files = ExpertFiles::open(self.directory, &self.model.trunk, Reading::default())?;
         let mut store = Slots::new(self.device, files, slots, Box::new(Recent::new(slots)))?;
-        store.fill()?;
+        store.fill(&[])?;
         Ok(store)
     }
 }

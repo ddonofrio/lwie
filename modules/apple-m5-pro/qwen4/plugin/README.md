@@ -6,9 +6,10 @@ Read the [development guide](DEVELOPMENT.md) before changing this library. This 
 | --- | --- |
 | `describe` | Identity, hardware, architecture and the load settings below |
 | `probe` | Binds the model and returns `header_sha256`, `tensor_count`, the bytes of both files and the quantization |
-| `validate` | Checks the settings |
-| `load` | Plans the memory, reads the dense weights into device memory and returns the plan |
-| `run` | `Qwen4 execution is not available in this version` |
+| `validate` | Checks the settings and the template, `qwen4` |
+| `load` | Plans the memory, reads the tokenizer, the weights and the draft into memory, fills the expert store and returns the plan |
+| `run` | Checks the request, builds its prompt and generates with [the speculation loop](../speculation.md). **No device has run it yet** |
+| `embed` | `This module does not provide embeddings` |
 
 | Load setting | Default | Meaning |
 | --- | --- | --- |
@@ -16,9 +17,30 @@ Read the [development guide](DEVELOPMENT.md) before changing this library. This 
 | `memory_ceiling` | 20030000000 | Bytes that the process stays under |
 | `image_reserve` | 901939200 | Bytes left empty for an image model |
 | `draft` | `auto` | `auto` loads the folder `dflash2` beside the model, or beside the target of its link. A path loads that folder. `off` loads none |
+| `expert_uses` | `off` | A path names [a small file](../expert-store.md#the-uses-of-earlier-replies) that remembers which experts the replies used, and a load puts those in memory first. The file has no text, but it tells roughly what kind of text the replies were. What it saves is not measured yet |
 
-A [draft folder](../draft.md) holds `config.json` and the weights. A missing `dflash2` gives a load without a draft, and its room goes to the experts. A damaged folder, or a named one that is missing, fails the load. SDK `info` reports the draft or the reason for its absence in `device.speculation`, and `lwie status` prints it. No request uses the draft until generation exists.
+A [draft folder](../draft.md) holds `config.json` and the weights. A missing `dflash2` gives a load without a draft, and its room goes to the experts. A damaged folder, or a named one that is missing, fails the load. SDK `info` reports the draft or the reason for its absence in `device.speculation`, and `lwie status` prints it.
 
-SDK `info` reports the plan in `device.plan`: the bytes of each part, the size of an extent of keys and values, and the expert slots at an empty and at a full context. [The compute guide](../compute/README.md#memory-plan) explains the parts.
+SDK `info` reports the plan in `device.plan`: the bytes of each part, the size of an extent of keys and values, and the expert slots at an empty and at a full context. [The compute guide](../compute/README.md#memory-plan) explains the parts. `device.experts` has the slots of the store and the experts that all requests routed and read, with the file of `expert_uses` in `uses`, `device.ngram_cache_bytes` the size of the n-gram cache, and `device.context` the tokens that a conversation can hold now.
 
-The [fingerprint](../../../../profiles/README.md) covers the header region of the first file. The [development note](../../../../.agents/notes/2026-12-24-qwen4-module-base.md) records the one of the supported file. A profile follows once its template is ready.
+That is 2,051 at most, whatever the `context` setting says. A longer one needs the choice of tokens of [issue #92](https://github.com/ddonofrio/lwie/issues/92). A prompt goes through plain steps until [issue #91](https://github.com/ddonofrio/lwie/issues/91) reads many tokens in a pass, so its first token comes late, and a client that leaves is noticed at that token.
+
+The [fingerprint](../../../../profiles/README.md) covers the header region of the first file. The [development note](../../../../.agents/notes/2026-12-24-qwen4-module-base.md) records the one of the supported file. [The profile](../../../../profiles/qwen4-35b-a3b.json) names it and joins the SDK's bundled profiles once the module has generated on the device. Until then set `LWIE_PROFILE_DIR` to the `profiles` folder of the repository.
+
+## A request
+
+[`serve::run`](src/serve.rs) takes a request through the same steps for any engine behind its `Engine` trait: sampling, prompt, budget, delivery, result.
+
+- **Prompt.** [The renderer](src/prompt.rs) follows [the rules of Splash's prompt](../prompt.md). A request can hold `messages` with `tools`, a `prompt` text, or token IDs. A `prompt` text becomes ordinary tokens only.
+- **Reasoning** is high by default. `reasoning_effort` takes `none`, `off`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max`, and `enable_thinking: false` turns it off. `preserve_thinking: false` drops the reasoning of the turns before the last user message.
+- **Text only.** A message with an image or another kind of part is refused.
+- **Sampling.** Temperature, top_k, top_p, min_p and a seed. The head has no penalties, so a request with one is refused. The slow path over all the scores could apply them, and no launch setting needs it.
+- **Seed.** The profile sets none. A request without a seed takes a random one of 53 bits from the system for all its draws, and the result reports it in `seed`. A client that keeps numbers as doubles can hold it. The loop then learns from its timings which rows to check, and the rows decide which draws are used, so sending the reported seed again does not repeat that reply. A seed that the application or its client sends does repeat: no choice of rows reads the clock. The seed of a profile of your own starts the draws and does not make a reply repeat. With such a seed the loop keeps to its start costs. That cost no speed in a replay or in [the loop's first run](../../../../.agents/investigations/qwen4-42.md), and a paired comparison is still open. A request at temperature 0 without a seed takes the fastest form, and where two tokens are almost equal it can choose another one the next time.
+- **Candidates.** The device selects up to 64 tokens for a row, as many as top_k asks. A request with a larger top_k reads the scores of the whole vocabulary for every row, which is slower.
+- **Counters.** The result has the counters of the loop in `speculation`: `cycles`, `tokens` after the first one, `rows` checked, `pass_rows`, guesses `kept` by level, `missing_experts`, `milliseconds` and the `start_costs` that chose the first rows. These are the [measured times](../../../../.agents/investigations/qwen4-40.md) of passes of 1 to 16 rows, and a rate that a replay gave, not yet a run of the loop. `session_ms` is the time to make the state of the request and `prompt_ms` the time to read its prompt, both inside the time to the first token.
+- **Length.** The profile sets `max_tokens` to the whole context, because a reply of the launch without a limit can use all that remains.
+- **End.** `stop` at `<|endoftext|>` or `<|im_end|>`, also inside the reasoning, `length` at the budget, `cancelled` when the host refuses a token. [The delivery](src/delivery.rs) takes tokens one at a time, so the reply is the same for every number of tokens that a pass produces.
+- **Reply text.** The reasoning comes first, then `</think>`, then the answer. An assistant message that comes back in this form is split again at its first `</think>`, unless it has `reasoning_content` or `reasoning`. This is a rule of LWIE. Splash returns the two parts in separate fields.
+- **Calls.** With tools in the request, the control token `<tool_call>` starts a call, also inside the reasoning. The client then receives `</think>` in its place. [Values](src/calls.rs) follow the declared types. A broken call is delivered as text.
+
+Two differences from Splash remain in the [HTTP server](../../../../daemon/README.md), which serves every module. `tool_choice: none` leaves the tools out of the prompt, and a call in the history whose arguments are not an object is refused.

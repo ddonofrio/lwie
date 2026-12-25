@@ -219,7 +219,7 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
     let store = || {
         let files = ExpertFiles::open(&directory, &model.trunk, Reading::default()).unwrap();
         let mut store = Slots::new(&device, files, SLOTS, Box::new(Recent::new(SLOTS))).unwrap();
-        store.fill().unwrap();
+        store.fill(&[]).unwrap();
         store
     };
 
