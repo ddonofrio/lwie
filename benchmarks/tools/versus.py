@@ -148,6 +148,8 @@ class Lwie(Engine):
         private = self.shipped and found and self.home.resolve() in Path(found).resolve().parents
         if found != (own and str(own)) and not private:
             raise Refused(f"LWIE reports the file of expert uses {found} and not {own}")
+        if refusal := re.search(r"^.*expert_uses: .*$", log.read_text(errors="replace"), re.M):  # LWIE then starts as if it had no file
+            raise Refused(f"LWIE did not take the file of expert uses: {refusal[0]}")
         return splash.tree(self.process.pid), {"loaded": loaded, "status": status}
 
     def stop(self):
@@ -396,7 +398,7 @@ def make_uses(args):
     if sorted(names) != sorted(plan["uses_texts"]):
         raise Refused(f"The records hold {', '.join(names) or 'no text'}, and the plan wants each of {', '.join(plan['uses_texts'])} once")
     prompts = ",".join(str(plan["uses_texts"][name]["prompt"]) for name in names)
-    subprocess.run([str(args.program), "uses", str(args.file), *map(str, args.records), "--prompts", prompts], check=True)
+    subprocess.run([str(args.program), "uses", str(args.file), str(args.model), *map(str, args.records), "--prompts", prompts], check=True)
     note.write_text(json.dumps({"texts": names, "sha256": protocol.digest(args.file)}, indent=2) + "\n")
     return 0
 
@@ -512,6 +514,7 @@ def main(argv=None):
     one.add_argument("file", type=Path)
     one.add_argument("--plan", type=Path, required=True)
     one.add_argument("--program", type=Path, required=True, help="the built example expert_store")
+    one.add_argument("--model", type=Path, required=True, help="its first file. The file of uses names the model")
     one.add_argument("--records", type=Path, nargs="+", required=True, help="folders of recorded routes")
     one.set_defaults(action=make_uses)
     one = commands.add_parser("fidelity")

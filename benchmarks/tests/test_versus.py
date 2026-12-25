@@ -466,6 +466,12 @@ class Runs(unittest.TestCase):
         self.assertEqual(stub_engines.run(self.out, self.STARTS, PROMPTS, {"splash": 4000, "lwie": 1000}, uses=False), 2)
         self.assertEqual(self.rows("processes.jsonl"), [])
 
+    def test_a_file_that_the_engine_cannot_use_stops_the_run(self):
+        self.assertEqual(stub_engines.run(self.out, self.STARTS, PROMPTS | {"prose": "c"}, {"splash": 4000, "lwie": 1000}, STUB_REFUSES="1"), 2)
+        last = self.rows("processes.jsonl")[-1]
+        self.assertEqual((last["process"], last["event"]), ("start-lwie-uses-1", "failed"))
+        self.assertIn("does not hold the uses", last["reason"])
+
     def test_the_file_sees_the_texts_of_the_plan_and_no_other(self):
         folder = self.out.parent / "records"
         plan = self.out.parent / "plan.json"
@@ -473,9 +479,9 @@ class Runs(unittest.TestCase):
         known = {name: {"prompt": len(name), "first_4000_sha256": hashlib.sha256(line.encode()).hexdigest()} for name, line in lines.items()}
         plan.write_text(json.dumps({"uses_texts": known}))
         folder.mkdir()
-        program = stub_engines.script(self.out.parent / "expert_store", '#!/bin/sh\n[ "$1" = uses ] && [ "$5" = 1,1 ] && echo made > "$2"\n')
+        program = stub_engines.script(self.out.parent / "expert_store", '#!/bin/sh\n[ "$1" = uses ] && [ "$3" = /model ] && [ "$6" = 1,1 ] && echo made > "$2"\n')
         file = self.out.parent / "uses"
-        command = ["uses", str(file), "--plan", str(plan), "--program", str(program), "--records", str(folder)]
+        command = ["uses", str(file), "--plan", str(plan), "--program", str(program), "--model", "/model", "--records", str(folder)]
         for text in ("1 2 3\n7 8 9\n", "1 2 3\n"):  # A text of its own, and one that is missing
             (folder / "sequences.txt").write_text(text)
             self.assertEqual(versus.main(command), 2)

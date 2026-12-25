@@ -101,6 +101,8 @@ def control(path):
                     uses = os.environ.get("STUB_USES") or (None if uses == "off" else uses)
                     if uses and Path(uses).exists():
                         Path(uses).write_text("It has seen a measured reply")
+                    if os.environ.get("STUB_REFUSES") and uses:
+                        print(f"expert_uses: {uses} does not hold the uses of this model's experts", file=sys.stderr, flush=True)
                     Handler.ready.set()
                 result = {"model": {"device": {"experts": {"slots": 8265, "uses": uses}, "settings": chosen}}} if op == "status" else {"profile": "stub"}
                 file.write(json.dumps({"result": result}).encode() + b"\n")
