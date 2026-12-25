@@ -130,7 +130,7 @@ The kernel is the closer of the two, and its errors lean to no side. Safe math a
 
 A pass takes this way when one of its rows sees more than 2,051 tokens.
 
-**Not measured yet with the real model:** the fidelity of its predictions past 2,051 tokens, the memory of the whole engine at a full context, and the time of its passes there. The tests that hold these passes to the scalar reference use a small made model. [QWEN4-44](../../../.agents/investigations/qwen4-44.md) holds the open measurements.
+**With the real model,** replies after prompts of 8,000 and 32,000 tokens keep the fidelity mark, and passes were timed up to 97,000 tokens with the process at 18.8 GB ([report](../../../benchmarks/results/qwen4-long-context/README.md)). The tests that hold these passes to the scalar reference use a small made model.
 
 | Step of a block | Kernel | Waits for |
 | --- | --- | --- |
@@ -157,7 +157,7 @@ So a block has one more wait than in a short context. The scores need no step be
 
 **The short form keeps its own reads.** It reads whole pages of committed values, and the long form reads four tokens at a time. It also takes the addresses of its one extent once. With the address computed at each read, as the long form has to, the attention alone took 2% longer at 1 and 2 rows and 1,000 tokens (0.2118 ms against 0.2078 at one row). With its own lines it is level with the kernel before the choice: 0.248 ms against 0.249 to 0.250 at one row, store included.
 
-**Which form.** `Form::new` takes the fastest one for the rows of the pass. The order of the forms is the same at 4,000 and at 32,000 tokens, because a row always attends to 512 blocks.
+**Which form.** **The times below are withdrawn** and are taken again. The timing program left every stored index key at zero, so all scores were equal and every row attended to the first 512 blocks, which lie together in memory. With real scores the blocks lie apart, and the selection meets other bins. `Form::new` still takes the form that was fastest there for the rows of the pass, so the order of the forms is open too.
 
 | Rows | Form | 4,000 tokens | One head in registers | 32,000 tokens | One head in registers |
 | ---: | --- | ---: | ---: | ---: | ---: |
@@ -174,7 +174,7 @@ GPU time of the ten blocks in ms, store, choice and attention in a chain, on App
 
 The figures hold the first form of the scores. The one of [QWEN4-64](../../../.agents/investigations/qwen4-64.md) takes 0.34, 1.29 and 2.50 ms off those three rows. The order of the attention's forms does not depend on it.
 
-**These figures come from equal scores.** The timing program left every stored index key at zero, so every row attended to the first 512 blocks, which lie together in memory. With real scores the blocks lie apart, and the selection meets other bins. The program is corrected, and the times have to be taken again. The ones up to 2,051 tokens choose nothing and stand.
+The times up to 2,051 tokens choose nothing and stand. So do those of the scores.
 
 ### Memory from the experts
 
