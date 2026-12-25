@@ -474,7 +474,11 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "lwie"
+<<<<<<< HEAD
 version = "0.20.0-alpha"
+=======
+version = "0.20.2-alpha"
+>>>>>>> origin/main
 dependencies = [
  "libc",
  "libloading",
@@ -487,7 +491,11 @@ dependencies = [
 
 [[package]]
 name = "lwie-cli"
+<<<<<<< HEAD
 version = "0.20.0-alpha"
+=======
+version = "0.20.2-alpha"
+>>>>>>> origin/main
 dependencies = [
  "clap",
  "ctrlc",
@@ -497,7 +505,11 @@ dependencies = [
 
 [[package]]
 name = "lwie-control"
+<<<<<<< HEAD
 version = "0.20.0-alpha"
+=======
+version = "0.20.2-alpha"
+>>>>>>> origin/main
 dependencies = [
  "libc",
  "serde",
@@ -506,7 +518,11 @@ dependencies = [
 
 [[package]]
 name = "lwie-module-api"
+<<<<<<< HEAD
 version = "0.20.0-alpha"
+=======
+version = "0.20.2-alpha"
+>>>>>>> origin/main
 dependencies = [
  "serde",
  "serde_json",
@@ -514,7 +530,11 @@ dependencies = [
 
 [[package]]
 name = "lwie-module-qwen35"
+<<<<<<< HEAD
 version = "0.20.0-alpha"
+=======
+version = "0.20.2-alpha"
+>>>>>>> origin/main
 dependencies = [
  "libc",
  "lwie-module-api",
@@ -526,7 +546,11 @@ dependencies = [
 
 [[package]]
 name = "lwie-module-qwen4"
+<<<<<<< HEAD
 version = "0.20.0-alpha"
+=======
+version = "0.20.2-alpha"
+>>>>>>> origin/main
 dependencies = [
  "lwie-module-api",
  "lwie-qwen4-metal",
@@ -537,6 +561,7 @@ dependencies = [
 
 [[package]]
 name = "lwie-qwen35-metal"
+<<<<<<< HEAD
 version = "0.20.0-alpha"
 
 [[package]]
@@ -546,6 +571,17 @@ version = "0.20.0-alpha"
 [[package]]
 name = "lwie-test-fixture"
 version = "0.20.0-alpha"
+=======
+version = "0.20.2-alpha"
+
+[[package]]
+name = "lwie-qwen4-metal"
+version = "0.20.2-alpha"
+
+[[package]]
+name = "lwie-test-fixture"
+version = "0.20.2-alpha"
+>>>>>>> origin/main
 dependencies = [
  "lwie-module-api",
  "serde_json",
@@ -553,7 +589,11 @@ dependencies = [
 
 [[package]]
 name = "lwied"
+<<<<<<< HEAD
 version = "0.20.0-alpha"
+=======
+version = "0.20.2-alpha"
+>>>>>>> origin/main
 dependencies = [
  "async-stream",
  "axum",
