@@ -1,5 +1,5 @@
 #!/bin/bash
-# First token of long prompts: Splash, LWIE, and LWIE with `state_joined` on (off by default). About 23 minutes with the builds.
+# First token of long prompts: Splash, LWIE, and LWIE with `state_joined` on (off by default). About 30 minutes with the tests and builds.
 # The comparison tool looks for other running engines by their command lines and stops if it finds one.
 # A shell whose command line names the service looks like one to it, so this is a file.
 #   WORK=TREE TREE=COMMIT OUT=NEW-FOLDER bash run.sh
@@ -13,7 +13,7 @@ repo=/Users/diego/code/lwie
 tools=$HOME/lwie-versus-tools
 splash=/Users/diego/code/splash
 export PATH=$repo/.build/qwen4-drafts-evidence/venv/bin:$PATH PYTHONPATH=$tools/benchmarks
-git -C "$tools" checkout --detach "${TOOLS:-dbe8e807d}"
+git -C "$tools" checkout --detach "dbe8e807d"
 [ -d "$work" ] || git -C "$repo" worktree add --detach "$work" "$tree"
 [ -z "$(git -C "$work" status --porcelain --untracked-files=no)" ] || { echo "$work has changes"; exit 1; }
 # The trees that read the rows of new texts ahead (issue 201), the newest first. The first whose device tests pass is measured, or else TREE.
@@ -54,7 +54,7 @@ python3 -B "$here/plan.py" "$tools/benchmarks/results/qwen4-m5-pro/long-prompts.
 python3 -B "$here/plan.py" "$tools/benchmarks/results/qwen4-m5-pro/long-prompts.json" "$out/alone.json" alone
 sysctl vm.swapusage
 session() {  # FOLDER PLAN
-    python3 -B "$here/arms.py" "$out/joined.dylib" "$out/texts.json" "${LIMIT:-1080}" run "$out/$1" --plan "$out/$2" --prompts "$HOME/lwie-versus-trial/prompts.json" --splash "$splash" \
+    python3 -B "$here/arms.py" "$out/joined.dylib" "$out/texts.json" "${REST:-60}" run "$out/$1" --plan "$out/$2" --prompts "$HOME/lwie-versus-trial/prompts.json" --splash "$splash" \
         --lwied "$out/lwied" --module "$out/usual.dylib" \
         --model "$splash/models/gguf/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf" \
         --set prefix_snapshots=0 --set "draft=$repo/.build/qwen4-drafts-evidence/incoai"

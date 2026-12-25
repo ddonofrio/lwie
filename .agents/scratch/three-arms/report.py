@@ -97,6 +97,8 @@ def main(folder):
     for prompt in PROMPTS:
         print(prompt, "tokens:", sorted({(row.get("usage") or {}).get("prompt_tokens") for row in long if row["prompt"] == prompt}, key=str))
     print("\nLeft out:", left or "nothing")
+    gaps = [later["wall"] - row["wall"] for row, later in zip(ends, [event for event in events if event["event"] == "start"][1:])]
+    print(f"Rest between processes: {min(gaps):.0f} to {max(gaps):.0f} s")
     print("Swap, MB:", *(round(row["swap_after_bytes"] / 1e6) for row in ends))
     free = [row["before"]["free_disk_bytes"] / 2**30 for row in ends]
     print(f"Free disk before each process: {min(free):.2f} to {max(free):.2f} GiB. Splash's slots:", sorted({row["started"]["slots"] for row in ends if row["engine"] == "splash"}))

@@ -5,16 +5,14 @@ import sys
 
 SPLASH, USUAL, JOINED = "splash", "lwie", "lwie-joined"
 FIRST = [SPLASH, USUAL, USUAL, JOINED, JOINED, SPLASH, JOINED, USUAL, SPLASH]
-AGAIN = [SPLASH, *FIRST[-2::-1]]  # The same way back, so that a slow drift of the machine cancels
 
 
 ALONE = [USUAL, JOINED, JOINED, USUAL]  # Behind a discarded LWIE, for a Splash that comes up short of slots
 
 
 def main(source, target, *alone):
-    for order in (FIRST, AGAIN):
-        pairs = list(itertools.pairwise([SPLASH, *order]))
-        assert len(set(pairs)) == len(pairs) == 9, pairs
+    pairs = list(itertools.pairwise([SPLASH, *FIRST]))
+    assert len(set(pairs)) == len(pairs) == 9, pairs
     plan = json.load(open(source))
     plan["tokens"] = 128  # Only the first token is timed
     plan["free_disk_gib"] = 0  # By the coordinator, run anyway. The runner still refuses a Splash without 6,614 slots
@@ -26,11 +24,10 @@ def main(source, target, *alone):
     plan["stages"] = {
         "discarded": stage([SPLASH], [*four, "D:code-32k"]),
         "long": stage(FIRST, [*four, "D:code-32k", "D:code-100k", *four, *four]),
-        "four": stage(AGAIN, four * 3),
     }
     if alone:
         plan["stages"]["discarded"]["processes"] = [USUAL]
-        plan["stages"]["long"]["processes"] = plan["stages"]["four"]["processes"] = ALONE * 2
+        plan["stages"]["long"]["processes"] = ALONE * 2
     json.dump(plan, open(target, "w"), indent=2)
 
 

@@ -1,8 +1,9 @@
-"""`tools.versus` with one more arm and new texts. arms.py MODULE TEXTS SECONDS run ...
+"""`tools.versus` with one more arm and new texts. arms.py MODULE TEXTS REST run ...
 
 `lwie-joined` is LWIE with another build of the module. TEXTS is the file of texts, which the
-first Splash that starts makes, because it counts tokens. After SECONDS no process of the
-stage `four` starts any more.
+first Splash that starts makes, because it counts tokens. Every process but the first starts
+REST seconds after the one before it ended, because the GPU's clock falls with work and an
+engine that starts right after another one is slower.
 """
 import argparse
 import json
@@ -16,9 +17,9 @@ from tools import versus
 
 LENGTHS = {"code-4k": 4000, "code-32k": 32000, "code-100k": 100000}
 
-module, file, limit = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), float(sys.argv[3])
-began, drive, slots_in = time.monotonic(), versus.drive, versus.slots_in
-wanted, pool = {}, {}
+module, file, rest = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), float(sys.argv[3])
+drive, slots_in = versus.drive, versus.slots_in
+wanted, pool, ended = {}, {}, []
 
 
 def slots_then_texts(log):
@@ -36,9 +37,6 @@ class Prompts(texts.Fresh):
 
 
 def with_joined(arm, name, stage, chosen, plan, prompts, args, first):
-    if stage == "four" and time.monotonic() - began > limit:
-        print("Time is up before", name, flush=True)
-        sys.exit(0)
     if not wanted:
         uses = Counter()
         for own in plan["stages"].values():
@@ -46,7 +44,12 @@ def with_joined(arm, name, stage, chosen, plan, prompts, args, first):
                 uses[cell.split(":")[1]] += len(own["processes"])
         wanted.update({key: (tokens, uses[key]) for key, tokens in LENGTHS.items()})
     args.engines.setdefault("lwie-joined", versus.Lwie(argparse.Namespace(**{**vars(args), "module": module}), plan))
-    return drive(arm, name, stage, chosen, plan, Prompts(prompts, pool), args, first)
+    if ended:
+        time.sleep(max(0, ended[-1] + rest - time.monotonic()))
+    try:
+        return drive(arm, name, stage, chosen, plan, Prompts(prompts, pool), args, first)
+    finally:
+        ended.append(time.monotonic())
 
 
 versus.drive, versus.slots_in = with_joined, slots_then_texts
