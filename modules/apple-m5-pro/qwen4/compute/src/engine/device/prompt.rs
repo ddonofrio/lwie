@@ -24,7 +24,7 @@ use crate::prompt::experts::{Operands as ExpertOperands, PromptExperts, Stage};
 use crate::prompt::attention::{self as prompt_attention, ring, Attention, Memory};
 use crate::prompt::product::{Form, Operand, Products, Staged, Stored};
 use crate::prompt::recurrent::{PromptState, StateForm, StateRows};
-use crate::prompt::{self, chunks, Forms, Options, Part, ATTENTION_BATCH, ROOM};
+use crate::prompt::{self, chunks, Forms, Options, Part, ATTENTION_BATCH};
 use crate::qwen4::{EXPERTS, EXPERT_WIDTH, MIX_RANK, NGRAM_BLOCK, STREAMS};
 use crate::recurrent::{self, Recurrent};
 use crate::routing::store::{Load, Use};
@@ -74,6 +74,8 @@ pub struct Prompt {
     pub stages: Vec<(&'static str, Duration, usize)>,
     /// The time before the pass, for the room and the memory, and after it.
     pub before: Duration,
+    /// Then the time until the threads start, for the working memory.
+    pub made: Duration,
     pub after: Duration,
     /// Rows whose experts are not those of sums in f64, and the rows that
     /// `Options::checks` compared.
@@ -105,9 +107,9 @@ impl<'a> From<&'a Matrix> for Operand<'a> {
 }
 
 /// The products of the mixes, each with the small step after it, by the format of the
-/// matrix. `up` also goes by whether it gates the streams in FP32.
+/// matrix. `down` also goes by its parts, and `up` by whether it gates the streams in FP32.
 struct MixProducts {
-    down: HashMap<Format, Pipeline>,
+    down: HashMap<(Format, usize), Pipeline>,
     up: HashMap<(Format, bool), Pipeline>,
     form: Staged,
 }
@@ -145,30 +147,35 @@ impl MixProducts {
     }
 
     fn kernel(device: &Device, format: Format, form: Staged, half: [(&'static str, i64); 2]) -> io::Result<Pipeline> {
-        Self::library(device, format, form, half)?.pipeline("lwie_prompt_product", form.simds * 32)
+        Self::library(device, format, form, half)?.pipeline("lwie_prompt_product", form.simds * form.parts * 32)
     }
 
-    fn new<'a>(device: &Device, form: Staged, mixes: impl IntoIterator<Item = &'a MixWeights>) -> io::Result<Self> {
+    fn new<'a>(device: &Device, form: Staged, parts: [usize; 2], mixes: impl IntoIterator<Item = &'a MixWeights>) -> io::Result<Self> {
         let (mut down, mut up) = (HashMap::new(), HashMap::new());
         for mix in mixes {
             let (first, second) = (mix.down_shape.format, mix.up_shape.format);
-            if let Entry::Vacant(place) = down.entry(first) {
-                place.insert(Self::kernel(device, first, form, FIRST_HALF)?);
+            for parts in parts {
+                if let Some(problem) = Form::Staged(Staged { parts, ..form }).problem_with(mix.down_shape) {
+                    return Err(invalid(problem.into()));
+                }
+                if let Entry::Vacant(place) = down.entry((first, parts)) {
+                    place.insert(Self::kernel(device, first, Staged { parts, ..form }, FIRST_HALF)?);
+                }
             }
             for exact in [false, true] {
                 if let Entry::Vacant(place) = up.entry((second, exact)) {
-                    place.insert(Self::kernel(device, second, form, second_half(exact))?);
+                    place.insert(Self::kernel(device, second, Staged { parts: 1, ..form }, second_half(exact))?);
                 }
             }
         }
         Ok(Self { down, up, form })
     }
 
-    fn encode_down(&self, command: &mut Command, mix: &MixWeights, own: &MixRows<'_>, scratch: &Scratch, rows: usize) {
+    fn encode_down(&self, command: &mut Command, mix: &MixWeights, own: &MixRows<'_>, scratch: &Scratch, parts: usize, rows: usize) {
         let shape = mix.down_shape;
         let constants = [shape.inputs, shape.outputs, rows, shape.inputs, 0].map(|value| value as u32);
         let views = [&mix.down, &scratch.normed, &scratch.low, own.weights];
-        command.dispatch(&self.down[&shape.format], &views, &constants, Form::Staged(self.form).groups(shape, rows));
+        command.dispatch(&self.down[&(shape.format, parts)], &views, &constants, Form::Staged(Staged { parts, ..self.form }).groups(shape, rows));
     }
 
     fn encode_up(&self, command: &mut Command, mix: &MixWeights, own: &MixRows<'_>, streams: &View, scratch: &Scratch, rows: usize) {
@@ -208,7 +215,7 @@ struct Kernels {
 pub(super) struct Reader {
     width: usize,
     forms: Forms,
-    mixes: Staged,
+    mixes: [Staged; 2],
     kernels: Kernels,
 }
 
@@ -312,7 +319,7 @@ impl Reader {
             products: Products::new(device, options.products, products)?,
             mixes: options.forms.has(Forms::MIXES).then(|| {
                 let mixes = own.blocks.iter().flat_map(|block| [&block.mixer_mix, &block.expert_mix]).chain([&own.output_mix]);
-                MixProducts::new(device, options.mixes, mixes)
+                MixProducts::new(device, options.mixes, [options.mixes, options.at(0).mixes].map(|form| form.parts), mixes)
             }).transpose()?,
             norm: rows.pipeline("lwie_prompt_norm", 256)?,
             low: rows.pipeline("lwie_prompt_low", 64)?,
@@ -328,9 +335,15 @@ impl Reader {
             tail: rows.pipeline("lwie_prompt_tail", 32)?,
             recurrent: PromptState::new(device, StateForm::of(forms))?,
             experts: PromptExperts::new(device, options.expert_form(), forms.has(Forms::SORT))?,
-            attention: Attention::new(device, options.width, options.forms.together())?,
+            attention: {
+                let attention = Attention::new(device, options.width)?;
+                match forms.listed() {
+                    Some(rows) => attention.with_tiles(device, rows)?,
+                    None => attention,
+                }
+            },
         };
-        Ok(Self { width: options.width, forms, mixes: options.mixes, kernels })
+        Ok(Self { width: options.width, forms, mixes: [options.mixes, options.at(0).mixes], kernels })
     }
 }
 
@@ -633,7 +646,7 @@ impl Work {
         // SAFETY: nothing else has the new memory.
         unsafe { ngram_slots.write(0, &slots) };
 
-        let rooms = (0..options.rooms).map(|_| device.buffer(ROOM * STAGE_BYTES)).collect::<io::Result<Vec<_>>>()?;
+        let rooms = (0..options.rooms).map(|_| device.buffer(options.room * STAGE_BYTES)).collect::<io::Result<Vec<_>>>()?;
         memory += chunk_memory + rooms.iter().map(Buffer::length).sum::<usize>();
         Ok(Self { rows, host, chunks, whole, scratch, ngram_values, ngram_factors, ngram_slots, rooms, memory })
     }
@@ -657,7 +670,7 @@ impl Work {
             + 2 * OUTPUT_WIDTH * ROUNDED) + ATTENTION_BATCH;
         let ngram = (REACH + rows) * (ROW + FACTORS) * FLOAT + rows * 16;
         SETS * count * host + count * chunk + shared + recurrent.max(experts).max(attention).max(router) + ngram
-            + options.rooms * ROOM * STAGE_BYTES
+            + options.rooms * options.room * STAGE_BYTES
     }
 }
 
@@ -698,7 +711,7 @@ impl Engine {
         if let Some(problem) = options.problem() {
             return Err(invalid(problem.into()));
         }
-        let same = |reader: &Reader| reader.width == options.width && (reader.forms, reader.mixes) == (options.forms, options.mixes) && reader.kernels.products.forms() == options.products
+        let same = |reader: &Reader| reader.width == options.width && (reader.forms, reader.mixes) == (options.forms, [options.mixes, options.at(0).mixes]) && reader.kernels.products.forms() == options.products
             && reader.kernels.experts.form() == options.expert_form();
         if !self.reader.as_ref().is_some_and(same) {
             self.reader = Some(Reader::new(self, options)?);
@@ -752,6 +765,7 @@ impl Engine {
         }
         let end = session.tokens as usize + tokens.len();
         self.prepare_prompt(options)?;
+        let options = &options.at(tokens.len());
         self.make_room(session, end as u64)?;
         self.settle(session)?;
 
@@ -834,6 +848,7 @@ impl Engine {
         see: Option<(usize, &mut See<'_>)>,
     ) -> io::Result<(Prompt, Vec<Vec<u16>>)> {
         let end = session.tokens as usize + tokens.len();
+        let begun = Instant::now();
         let work = Work::new(&self.device, options, rows, count)?;
         // SAFETY: no command of this session is running, and the work is new.
         unsafe {
@@ -869,7 +884,7 @@ impl Engine {
         };
 
         let views = [&kept, &tail].into_iter().flatten().map(View::length).sum::<usize>();
-        let mut read = Prompt { memory: work.memory + views, ..Prompt::default() };
+        let mut read = Prompt { memory: work.memory + views, made: begun.elapsed(), ..Prompt::default() };
         let (outcome, prepared, loaded) = std::thread::scope(|scope| {
             let (freed, free) = channel();
             let (prepare, preparations) = channel();
@@ -881,7 +896,7 @@ impl Engine {
             let preparing = scope.spawn(move || prepare_groups(fetch, tokens, start, groups, host, options.width, &free, prepare));
             let files = &files;
             let load = |keys: &[u32], room: &Buffer| {
-                // SAFETY: the room has `ROOM` places, starts on a page, and no command reads it now.
+                // SAFETY: the room has `Options::room` places, starts on a page, and no command reads it now.
                 unsafe { files.read(keys, room.whole().bytes_mut().as_mut_ptr()) }.map(drop)
             };
             let loading = scope.spawn(move || load_experts(load, rooms, &jobs, &used, arrive));
@@ -1299,7 +1314,7 @@ impl Pass<'_> {
         let absent: Vec<_> = (0..EXPERTS as u32)
             .filter(|&expert| used.is_none_or(|used| used[expert as usize]) && store.slot_of(first + expert).is_none())
             .map(|expert| first + expert).collect();
-        absent.chunks(ROOM).map(<[u32]>::to_vec).collect()
+        absent.chunks(self.options.room).map(<[u32]>::to_vec).collect()
     }
 
     fn ask(&self, block: usize, used: Option<&[bool; EXPERTS as usize]>, jobs: &Sender<Job>) {
@@ -1571,7 +1586,7 @@ impl Pass<'_> {
         command.barrier();
         self.ends(command, "mixes, norm")?;
         if let Some(products) = &kernels.mixes {
-            products.encode_down(command, mix, own, scratch, rows);
+            products.encode_down(command, mix, own, scratch, self.options.mixes.parts, rows);
             command.barrier();
             self.ends(command, "mixes, down product with low rows")?;
             products.encode_up(command, mix, own, &chunk.streams, scratch, rows);
@@ -1812,9 +1827,9 @@ mod tests {
     fn every_source_compiles() {
         let device = Device::open().unwrap();
         device.library(prompt::ROWS_SOURCE, &[]).unwrap();
-        for form in [Staged::BEST, Staged { gather: true, ..Staged::new(32) }] {
+        for form in [Staged::BEST, Staged { gather: true, ..Staged::new(32) }, Staged { parts: 4, ..Staged::BEST }] {
             for (format, half) in [(Format::Q8_0, FIRST_HALF), (Format::Q6_K, second_half(false)), (Format::Q6_K, second_half(true))] {
-                MixProducts::library(&device, format, form, half).unwrap();
+                MixProducts::library(&device, format, Staged { parts: if half == FIRST_HALF { form.parts } else { 1 }, ..form }, half).unwrap();
             }
         }
         for layout in [4, 0] {
@@ -2032,7 +2047,6 @@ mod tests {
     /// their rotations go around the ring.
     #[test]
     fn the_rows_of_a_chunk_attend_as_those_of_steps_do() {
-        const FIRST: usize = 2030;
         const ROWS: usize = 64;
         let device = Device::open().unwrap();
         if device.name() != HARDWARE {
@@ -2041,73 +2055,100 @@ mod tests {
         }
         let options = Options { width: ROWS, rooms: 2, ..Options::default() };
         let norm = device.buffer_of(&noise(3, 256).iter().map(|value| 1.0 + value / 4.0).collect::<Vec<_>>()).unwrap().whole();
-        let mut plain = Cache::new(&device).unwrap();
-        let expected = steps(&device, &mut plain, &norm, 0..FIRST + ROWS).split_off(FIRST * OUTPUT_WIDTH);
+        // The first chunk has rows on both sides of the choice, with nearly all blocks in
+        // their lists. The rows of the second leave out half of the blocks, and
+        // neighbors choose different ones.
+        for first in [2030, 3935] {
+            let mut plain = Cache::new(&device).unwrap();
+            let expected = steps(&device, &mut plain, &norm, 0..first + ROWS).split_off(first * OUTPUT_WIDTH);
 
-        // Near scores or not, and the rows that share a list. The first arm gives the
-        // lists that all the others have to choose too.
-        let mut listed: Option<Vec<Vec<u16>>> = None;
-        for (scoring, together) in [
-            (Scoring::Exact, 0), (Scoring::Near, 0), (Scoring::Exact, 1), (Scoring::Exact, 2), (Scoring::Exact, 4), (Scoring::Near, 4),
-        ] {
-            let mut cache = Cache::new(&device).unwrap();
-            steps(&device, &mut cache, &norm, 0..FIRST);
-            let extents = cache.reserve(&device, (FIRST + ROWS) as u64).unwrap();
-            let addresses: Vec<_> = extents.iter().map(|extent| extent.address().unwrap()).collect();
-            let addresses = device.buffer_of(&addresses).unwrap().whole();
-            let work = Work::new(&device, &options, ROWS, 1).unwrap();
-            let (scratch, rotations) = (&work.scratch, &work.host[0][0].rotations);
-            let kernels = Attention::new(&device, ROWS, together).unwrap();
-            let mut choice = BlockChoice::new(&device).unwrap().always(scoring);
-            choice.prepare(&device, Seen::Prompt { first: (FIRST + ROWS - 1) as u32, rows: 1, rotations }).unwrap();
-            // SAFETY: no command uses the work yet.
-            unsafe {
-                for position in FIRST - 3..FIRST + ROWS {
-                    rotations.write(position % kernels.ring() * ROTATION, &attention::rotation(position as u32));
+            // The first arm gives the lists that all the others have to choose too.
+            let mut listed: Option<Vec<Vec<u16>>> = None;
+            // Tiles of rows have their lists and the macros of their kernels. With little room
+            // for their weights to grow the rows take new references often.
+            type Tiles = Option<(usize, &'static [(&'static str, i64)])>;
+            let arms: [(Scoring, Tiles); 7] = [
+                (Scoring::Exact, None), (Scoring::Near, None),
+                (Scoring::Exact, Some((1, &[]))), (Scoring::Exact, Some((1, &[("ROOM", 1), ("LOADS", 1)]))),
+                (Scoring::Near, Some((2, &[]))), (Scoring::Exact, Some((2, &[("ROOM", 1), ("SIDES_APART", 0)]))),
+                (Scoring::Near, Some((4, &[]))),
+            ];
+            for (scoring, tiles) in arms {
+                let together = tiles.map_or(1, |(rows, ..)| rows);
+                let mut cache = Cache::new(&device).unwrap();
+                steps(&device, &mut cache, &norm, 0..first);
+                let extents = cache.reserve(&device, (first + ROWS) as u64).unwrap();
+                let addresses: Vec<_> = extents.iter().map(|extent| extent.address().unwrap()).collect();
+                let addresses = device.buffer_of(&addresses).unwrap().whole();
+                let work = Work::new(&device, &options, ROWS, 1).unwrap();
+                let (scratch, rotations) = (&work.scratch, &work.host[0][0].rotations);
+                let mut kernels = Attention::new(&device, ROWS).unwrap();
+                if let Some((rows, macros)) = tiles {
+                    kernels = kernels.with_tiles_of(&device, rows, macros).unwrap();
                 }
-                let views = [&scratch.queries, &scratch.keys, &scratch.values, &scratch.index_keys, &scratch.index_queries];
-                views.into_iter().zip(products(FIRST..FIRST + ROWS)).for_each(|(view, values)| view.write(0, &values));
-            }
-            let mut command = device.command().unwrap();
-            let norms = [(); 3].map(|()| norm.clone());
-            let chunk = prompt_attention::Chunk {
-                cache: &cache, choice: &choice, extents: &extents, addresses: &addresses, rotations, memory: scratch.attention(), block: BLOCK,
-                position: FIRST, rows: ROWS, norms: &norms, index_query_norm: &norm,
-            };
-            kernels.encode(&mut command, &chunk, true, &|_, _| Ok(())).unwrap();
-            command.commit().wait().unwrap();
-            // SAFETY: every command has ended.
-            let (found, [expected_cache, found_cache]) = unsafe {
-                let found = scratch.attended.read::<u16>(0, ROWS * OUTPUT_WIDTH);
-                (found, [&plain, &cache].map(|cache| cache.read(BLOCK, FIRST + ROWS).unwrap()))
-            };
-            assert!(expected_cache.keys == found_cache.keys && expected_cache.values == found_cache.values);
-            assert!(expected_cache.block_keys == found_cache.block_keys);
-
-            let all = ATTENDED as usize - FIRST;
-            let lists: Vec<Vec<u16>> = (all..ROWS).map(|row| {
-                let seen = FIRST + row + 1;
-                let count = BUDGET + usize::from(!seen.is_multiple_of(4));
-                // SAFETY: as above.
+                let mut choice = BlockChoice::new(&device).unwrap().always(scoring);
+                choice.prepare(&device, Seen::Prompt { first: (first + ROWS - 1) as u32, rows: 1, rotations }).unwrap();
+                // SAFETY: no command uses the work yet.
                 unsafe {
-                    if together == 0 {
-                        return choice.lists().read((row - all) * LIST, count);
+                    for position in first - 3..first + ROWS {
+                        rotations.write(position % kernels.ring() * ROTATION, &attention::rotation(position as u32));
                     }
-                    let joined: Vec<u32> = scratch.scores.read((row - all) / together * together * LIST, together * LIST);
-                    let own = |place: &&u32| **place >> ((row - all) % together) & 1 == 1;
-                    joined[1..][..joined[0] as usize].iter().filter(own).map(|place| (place >> 4) as u16).collect()
+                    let views = [&scratch.queries, &scratch.keys, &scratch.values, &scratch.index_keys, &scratch.index_queries];
+                    views.into_iter().zip(products(first..first + ROWS)).for_each(|(view, values)| view.write(0, &values));
                 }
-            }).collect();
-            assert!(*listed.get_or_insert_with(|| lists.clone()) == lists, "{scoring:?}, {together} rows with a list");
+                let mut command = device.command().unwrap();
+                let norms = [(); 3].map(|()| norm.clone());
+                let chunk = prompt_attention::Chunk {
+                    cache: &cache, choice: &choice, extents: &extents, addresses: &addresses, rotations, memory: scratch.attention(), block: BLOCK,
+                    position: first, rows: ROWS, norms: &norms, index_query_norm: &norm,
+                };
+                kernels.encode(&mut command, &chunk, true, &|_, _| Ok(())).unwrap();
+                command.commit().wait().unwrap();
+                // SAFETY: every command has ended.
+                let (found, [expected_cache, found_cache]) = unsafe {
+                    let found = scratch.attended.read::<u16>(0, ROWS * OUTPUT_WIDTH);
+                    (found, [&plain, &cache].map(|cache| cache.read(BLOCK, first + ROWS).unwrap()))
+                };
+                assert!(expected_cache.keys == found_cache.keys && expected_cache.values == found_cache.values);
+                assert!(expected_cache.block_keys == found_cache.block_keys);
 
-            let found: Vec<_> = found.into_iter().map(|bits| f32::from_bits(u32::from(bits) << 16)).collect();
-            let mut report = Report::default();
-            for (name, rows) in [("every token", 0..all), ("chosen blocks", all..ROWS)] {
-                let part = rows.start * OUTPUT_WIDTH..rows.end * OUTPUT_WIDTH;
-                report.compare_rounded(name, 1e-2, &expected[part.clone()], &found[part]);
+                let all = (ATTENDED as usize).saturating_sub(first);
+                // The row before the first whole set reads a list apart, which the later ones replace.
+                let sets = (first + all).next_multiple_of(together) - first;
+                let lists: Vec<Vec<u16>> = (all..ROWS).map(|row| {
+                    let seen = first + row + 1;
+                    let count = BUDGET + usize::from(!seen.is_multiple_of(4));
+                    // SAFETY: as above.
+                    unsafe {
+                        if tiles.is_none() {
+                            return choice.lists().read((row - all) * LIST, count);
+                        }
+                        if together == 1 || row < sets {
+                            return scratch.entry_weights.read(row * LIST, count);
+                        }
+                        let joined: Vec<u32> = scratch.scores.read((row - sets) / together * together * LIST, together * LIST);
+                        let own = |place: &&u32| **place >> ((row - sets) % together) & 1 == 1;
+                        let blocks: Vec<_> = joined[1..][..joined[0] as usize].iter().filter(own).map(|place| (place >> 4) as u16).collect();
+                        blocks
+                    }
+                }).collect();
+                // The kernels apart take many rows in batches, whose lists replace each other.
+                if tiles.is_some() || all > 0 {
+                    assert!(*listed.get_or_insert_with(|| lists.clone()) == lists, "{scoring:?}, tiles {tiles:?}");
+                }
+
+                let found: Vec<_> = found.into_iter().map(|bits| f32::from_bits(u32::from(bits) << 16)).collect();
+                let mut report = Report::default();
+                for (name, rows) in [("every token", 0..all), ("chosen blocks", all..ROWS)] {
+                    if rows.is_empty() {
+                        continue;
+                    }
+                    let part = rows.start * OUTPUT_WIDTH..rows.end * OUTPUT_WIDTH;
+                    report.compare_rounded(name, 1e-2, &expected[part.clone()], &found[part]);
+                }
+                println!("From {first}, {scoring:?}, tiles {tiles:?}\n{report}");
+                assert!(report.passed(), "{report}");
             }
-            println!("{scoring:?}, {together} rows with a list\n{report}");
-            assert!(report.passed(), "{report}");
         }
     }
 }

@@ -30,7 +30,11 @@ The router reads its rows in FP32, and the matrix units take no such numbers. So
 
 ## Attention
 
-**Fidelity past 2,051 tokens is not measured with the real model yet.** A row attends to the whole history up to 2,051 tokens. Past that, [the choice of blocks](attention.md) gives each row a list of 512 blocks of four tokens, for up to 64 rows at a time. The matrix units take the stored int8 codes as they are when the history is whole. For a list, each SIMD group first gathers the codes of 32 entries in its threadgroup memory, 32 dimensions at a time.
+**Past 2,051 tokens** replies keep the fidelity mark after prompts of 8,000 and 32,000 tokens, and so do the prompt's own rows ([report](../../../benchmarks/results/qwen4-long-context/README.md)). A row attends to the whole history up to 2,051 tokens. Past that, [the choice of blocks](attention.md) gives each row a list of 512 blocks of four tokens, for up to 64 rows at a time.
+
+One kernel, [`attention_tile.metal`](compute/src/prompt/attention_tile.metal), then runs for each tile of neighboring rows and each key head. In a turn its eight SIMD groups score a page of 32 tokens each, turn the scores into weights in their registers, and leave the weights in threadgroup memory. Then each adds the values of all eight pages to its 32 dimensions of the output. So no score is stored. A weight is relative to the row's largest score in the first turn, and the rare turn with a much larger one runs again after the sums shrink.
+
+A tile over the whole history has four rows, and the matrix units read the stored codes as they are. Past 2,051 tokens a tile has two rows. The first of them has an even position, wherever the chunk starts, so the bits of a prompt do not depend on its cuts. Their lists are joined first (`shared.metal`), a mask keeps each row to its own blocks, and the lanes load the codes into the operands of the matrix units.
 
 ## The three threads
 
@@ -41,6 +45,8 @@ The router reads its rows in FP32, and the matrix units take no such numbers. So
 | Caller | Encodes the commands, and waits only for the other two |
 
 A room or a set is filled again once the commands that read it have ended. A group with fewer than `Options::ahead_from` rows waits for its routes and reads only the experts that it uses. A larger one uses nearly all of them, so the reads run ahead of the routes.
+
+A pass that reads up to `Few::tokens` tokens takes rooms of 8 experts and not 32, so its experts run after fewer arrivals and less memory leaves the store. Two SIMD groups also share the inputs of the first product of a mix, because its few tiles leave GPU cores idle. The limit counts the tokens that the pass reads, not those of the conversation. The shared product adds in another order, so a row can have other bits than in a longer pass ([QWEN4-82](../../../.agents/investigations/qwen4-82.md)).
 
 A fetch takes its [n-gram rows](ngram.md) in the order of the file, and rows in the same 4,096 bytes cost one read. The cache of the plan holds 57,056 groups of rows and a token uses two, so after a longer prompt it has the rows of its last 28,528 new tokens. Filling it from the last tokens only would leave the same rows and save no read. The Mac mini reads a chunk of 2,048 tokens with every row absent in 36 to 40 ms, on a thread beside the pass ([the measurement](../../../.agents/investigations/qwen4-37.md)).
 
@@ -82,7 +88,7 @@ cargo run --release --example plain_step -- MODEL prompt TEXT --tokens 4000,3200
 
 `+sort` is the default with that form, `-sort` without it, and `+all` and `-all` have every form or none. The forms can follow any other arm. The arm `stages` ends a command after each stage and prints the time of the device in each, which costs 2% of the whole. So `best` decides, and `stages` shows where the time went.
 
-The rows past 2,051 tokens have three forms, and [QWEN4-75](../../../.agents/investigations/qwen4-75.md) has their evidence. `near_blocks`, the default, scores the blocks of tokens in the matrix units, and computes the exact score only where the rounding could change the choice. `pair_lists` and `four_lists` join the lists of two or four neighboring rows, and a mask keeps each row to its own blocks: both lost at 32,000 tokens. No form changes the blocks that a row chooses. The column `blocks a list` has the length of a joined list. This times each step of a chunk alone, without a model:
+The rows past 2,051 tokens have more forms. `near_blocks`, on by default, scores the blocks of tokens in the matrix units, and computes the exact score only where the rounding could change the choice ([QWEN4-75](../../../.agents/investigations/qwen4-75.md)). `attention_tiles`, on by default, is the kernel in tiles, and without it three kernels store the scores and the weights ([QWEN4-84](../../../.agents/investigations/qwen4-84.md)). With it `pair_lists`, on by default, and `four_lists` say how many rows share a list. No form changes the blocks that a row chooses. The column `blocks a list` has the length of a joined list. `margin` is how far the first token's score is above that of the `next` one, so a small one says that rounding can swap them. This times each step of a chunk alone, without a model:
 
 ```sh
 cargo run --release --example prompt_attention_time -- 2 0.5 4098 32000 100000 129000
@@ -127,4 +133,4 @@ A mix adds the output of the block before to the streams, norms them, multiplies
 | `mixes` | Three dispatches and not five. Both products take [`staged.metal`](compute/src/prompt/staged.metal), and the small step after each runs in its kernel: the first gives the low rows and the weights of the streams, and the second the mean of the gated streams | Within the limit of the pass |
 | `mixonce` | A block stores its streams once, at the second mix, and the norms add the outputs that wait. Needs `mixes` | Those of `mixes` |
 
-`Options::mixes` holds the size of the two products.
+`Options::mixes` holds the size of the two products, and `Options::few` what changes for a prompt of few tokens.
