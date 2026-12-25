@@ -1,5 +1,7 @@
 # The ends of heavy dispatches
 
+> **Speeds on this page are provisional.** [Why](../../../benchmarks/results/README.md#speed-is-being-measured-again)
+
 [Back to the module](README.md) · Investigation [QWEN4-50](../../../.agents/investigations/qwen4-50.md) · [The plain step](plain-step.md)
 
 A barrier waits for the last threadgroup of the dispatch before it, and the other cores are idle until then. On the M5 Pro all waits together cost 2.7 ms of a pass of one row and 3.9 ms of one of four. Seven forms let work start inside those ends, and [whole passes](../../../benchmarks/results/qwen4-tails/README.md) timed them. **None of them makes a pass of today's engine shorter**, so none is in the code. The router of the experts came closest, with 0.05 to 0.10 ms at 4 rows on an older engine.

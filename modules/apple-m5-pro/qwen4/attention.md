@@ -1,5 +1,7 @@
 # Attention over int8 keys and values
 
+> **Speeds on this page are provisional.** [Why](../../../benchmarks/results/README.md#speed-is-being-measured-again)
+
 [Back to the module](README.md) · [QWEN4-34](../../../.agents/investigations/qwen4-34.md) · [Issue #82](https://github.com/ddonofrio/lwie/issues/82)
 
 Every fourth block of the trunk has full attention, ten in all. This note covers how their keys and values are stored and the kernels that read them. A row attends to every token up to 2,051 of them: 512 complete blocks of four tokens and the three after them. [Past that](#past-2051-tokens) it chooses 512 blocks, and **that has not been timed yet**. At 1,000 tokens the ten blocks take 0.25 ms at 1 to 4 rows and 0.28 ms at 8 ([times](#times)).

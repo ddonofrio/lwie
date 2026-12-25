@@ -1,5 +1,7 @@
 # The verify pass
 
+> **Speeds on this page are provisional.** [Why](../../../benchmarks/results/README.md#speed-is-being-measured-again)
+
 [Back to the module](README.md) · Investigation [QWEN4-40](../../../.agents/investigations/qwen4-40.md) · [The plain step](plain-step.md)
 
 A verify pass reads up to 16 tokens at once and gives the best ones to follow each. The first one is the last known token of the text and the others are guesses. On the M5 Pro a tree of 8 rows takes 22.3 ms and one row 12.7. [The results](../../../benchmarks/results/qwen4-verify-pass/README.md) have every size.
