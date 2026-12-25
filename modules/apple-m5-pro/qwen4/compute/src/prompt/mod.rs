@@ -48,7 +48,7 @@ pub struct Options {
     /// The most chunks of a group.
     pub group: usize,
     /// How the products with the dense matrices divide their work.
-    pub products: product::Form,
+    pub products: product::Selection,
     /// How the products of the routed experts run.
     pub experts: ExpertForm,
     /// Rooms of 32 experts on their way from the SSD.
@@ -79,7 +79,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Self { width: 2048, group: 4, products: product::Form::BEST, experts: ExpertForm::COPIED, rooms: 3, ahead_from: 512, borrow: true, window: 2048, prime: 0, hand_over: true, apart: false, forms: Forms::BEST, checks: false, mixes: Mixes::DEFAULT }
+        Self { width: 2048, group: 4, products: product::Selection::One(product::Form::BEST), experts: ExpertForm::COPIED, rooms: 3, ahead_from: 512, borrow: true, window: 2048, prime: 0, hand_over: true, apart: false, forms: Forms::BEST, checks: false, mixes: Mixes::DEFAULT }
     }
 }
 
