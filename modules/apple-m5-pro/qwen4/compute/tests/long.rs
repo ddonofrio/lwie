@@ -257,12 +257,25 @@ fn a_long_text_gives_the_choices_and_the_rows_of_the_reference() {
     }
     let share = |count: usize| count as f64 / left as f64;
     println!("The reference leaves out {left} blocks, the engine {:.4} of them, the latest 512 {:.4}", share(same), share(latest));
-    let mut report = Report::default();
-    for (block, (expected, found)) in expected.routed.iter().zip(&routed).enumerate() {
-        report.compare_rounded(format!("scores of the experts in block {block}"), LIMIT, expected, found);
-    }
-    report.compare_rounded("rows of the head", LIMIT, &expected.hidden, &found);
+    let compare = |routed: &[Vec<f32>], hidden: &[f32]| {
+        let mut report = Report::default();
+        for (block, (expected, found)) in expected.routed.iter().zip(routed).enumerate() {
+            report.compare_tokens(format!("scores of the experts in block {block}"), LIMIT, EXPERTS, expected, found);
+        }
+        report.compare_tokens("rows of the head", LIMIT, WIDTH, &expected.hidden, hidden);
+        report
+    };
+    let report = compare(&routed, &found);
     println!("{report}");
     assert!(left > 0 && share(same) > SAME && share(latest) < SAME);
     assert!(report.passed(), "{report}");
+
+    // One token with the values of the token before it does not pass.
+    let row = text.len() - 1;
+    let mut other = routed.clone();
+    other[BLOCKS - 1].copy_within((row - 1) * EXPERTS..row * EXPERTS, row * EXPERTS);
+    assert!(!compare(&other, &found).passed());
+    let mut other = found.clone();
+    other.copy_within((row - 1) * WIDTH..row * WIDTH, row * WIDTH);
+    assert!(!compare(&routed, &other).passed());
 }

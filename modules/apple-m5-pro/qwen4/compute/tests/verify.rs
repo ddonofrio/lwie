@@ -419,6 +419,20 @@ mod device {
         bench.engine.form = Form::default();
     }
 
+    /// An engine that loses a pass at `block`. While the GPU is busy with other commands,
+    /// the probe of a new engine can wait too long and choose the host's step, which loses
+    /// no pass. Then this tries again.
+    fn losing(device: &Device, small: &Small, block: usize) -> Engine {
+        for _ in 0..5 {
+            let engine = engine(device, small, apart(Options { loses_at: Some(block), ..Options::default() }));
+            if engine.experts().mechanism() == Mechanism::Spin {
+                return engine;
+            }
+            println!("The GPU was busy: {:?}", engine.experts().reason());
+        }
+        panic!("five engines in a row do not wait in their kernels");
+    }
+
     /// A pass whose expert comes too late runs twice. The first run can already have
     /// written the state with the kept rows that waited, and wrong rows everywhere else.
     fn a_lost_pass_leaves_no_trace(bench: &mut Bench, small: &Small) {
@@ -431,7 +445,7 @@ mod device {
         for block in 0..BLOCKS {
             for patience in [0, ROWS] {
                 // The store of a new engine is empty, so its passes miss experts.
-                let mut losing = engine(&bench.device, small, apart(Options { loses_at: Some(block), ..Options::default() }));
+                let mut losing = losing(&bench.device, small, block);
                 bench.engine.form.patience = patience;
                 losing.form.patience = patience;
                 let name = format!("block {block}, patience {patience}");

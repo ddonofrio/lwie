@@ -19,7 +19,7 @@
 
 ## Validation
 
-Nothing has run on the Mac yet. The device code ran on Linux in an emulator that compiles the Metal source as C++ and replaces the bridge. It checks results, missing barriers and missing waits. It says nothing about speed and does not replace the Mac.
+The device tests pass on the Mac mini, and no time has been measured there. Before that, the device code ran on Linux in an emulator that compiles the Metal source as C++ and replaces the bridge. It checks results, missing barriers and missing waits. It says nothing about speed and does not replace the Mac.
 
 On the small made model of four blocks, 150 tokens in chunks of 64 leave rows, scores and captured rows within 1.1% (root mean square) of the scalar reference, and plain steps after the prompt go on within 0.8% of plain steps from the start. The comparison leaves out tokens whose eighth and ninth expert score within 2% of the best, because rounding decides those on every route. The test passes too when commands run late and when the dispatches between two barriers run in reverse.
 
