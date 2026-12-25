@@ -64,10 +64,15 @@ def groups():
 
 
 def order(members, index, iteration):
-    """Start each case with another arm, and mirror each round after the one before it."""
-    shift = (index + (iteration - 1) // 2) % len(members)
+    """Start each case with another arm. Even rounds mirror the odd ones."""
+    shift = index % len(members)
     turned = members[shift:] + members[:shift]
     return turned if iteration % 2 else turned[::-1]
+
+
+def attempts():
+    """Every iteration that can run. A spare round keeps the parity, and so the order, of the one it replaces."""
+    return range(1, ROUNDS * (1 + SPARES) + 1)
 
 
 def event(study, case_id, arm, iteration, place):
@@ -87,7 +92,7 @@ def round_events(iteration, only=None):
 
 
 def study_events(study):
-    return {e["trial_id"]: e for i in range(1, ROUNDS + SPARES + 1)
+    return {e["trial_id"]: e for i in attempts()
             for owner, e in round_events(i) if owner == study}
 
 
@@ -138,7 +143,7 @@ def manifest(study, base, builds, lanes, created_at):
         m["configuration"].update(lookup=True, speculation="adaptive")
     m["protocol"].update(
         aa_blocks=1, repetitions=ROUNDS, warmups=1, default_check=None, rest_s=0, timeout_s=3600,
-        stopping_rule=f"Run {ROUNDS} complete rounds. Repeat a whole case, with all its arms, when a rule excludes one of its processes or one ends without output, up to {SPARES} times. Report the first {ROUNDS} complete rounds. A divergent output completes its round and stays out of the performance values.",
+        stopping_rule=f"Run {ROUNDS} complete rounds. Repeat a whole case, with all its arms, when a rule excludes one of its processes or one ends without output, up to {SPARES} times per round and in the order of that round. Report the first complete run of each round. A divergent output completes its round and stays out of the performance values.",
         declared_differences=[
             "Both engines run side by side in every case. No value comes from an earlier study.",
             "Stock runs the binaries, libraries and options pinned in its first study.",

@@ -32,7 +32,7 @@ Each process serves two requests. The first one follows the load of the model, s
 
 One round launches 83 processes. Each process loads the model once and serves both requests. All arms of a case run one after another. The arm that starts rotates from case to case, and round 2 runs each case in the reverse order of round 1.
 
-A process that breaks a host rule or the measuring rule repeats its whole case, up to twice. The report uses the first two complete rounds of each case. An output that differs from the stock reference completes its round, stays out of the performance values and is listed.
+A process that breaks a host rule or the measuring rule repeats its whole case, up to twice per round and in the order of the round that it replaces. The report uses the first complete run of each round. It also counts the excluded processes of each engine and shows their values beside the ones that count, because an engine that heats the GPU more could break the rule more often. An output that differs from the stock reference completes its round, stays out of the performance values and is listed.
 
 The ledgers of the earlier studies predict 4.2 hours of requests per round. Two rounds take about 9 hours, and the wait for the starting condition adds to that. Each minute of wait per process adds 2.8 hours. These are estimates.
 

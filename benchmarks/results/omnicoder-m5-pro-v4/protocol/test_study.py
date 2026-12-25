@@ -16,8 +16,9 @@ from unittest.mock import patch
 import run
 from analyze import Index, summarize_all
 from publish import acceptance, replace_section
-from rehearse import FASTER, build
-from study import (CANDIDATE, ROUNDS, SERVED, SPARES, STOCK, STUDIES, Study, groups, process_count, round_events)
+from rehearse import BROKEN, FASTER, build
+from study import (CANDIDATE, ROUNDS, SERVED, STOCK, STUDIES, Study, attempts, groups, process_count,
+                   round_events)
 from tools.metrics import require
 
 SHORT = "code-10000-1024-x1"
@@ -48,8 +49,13 @@ class Schedule(unittest.TestCase):
         first = Counter(e["engine"].startswith(STOCK) for i in (1, 2) for _, e in round_events(i) if e["order"] == 1)
         self.assertLessEqual(abs(first[True] - first[False]), 6)
 
+    def test_a_spare_round_keeps_the_order_that_it_replaces(self):
+        for first, spare in ((1, 3), (1, 5), (2, 4), (2, 6)):
+            orders = [[(o, e["case_id"], e["engine"]) for o, e in round_events(i)] for i in (first, spare)]
+            self.assertEqual(*orders)
+
     def test_trials_are_unique(self):
-        ids = Counter((o, e["trial_id"]) for i in range(1, ROUNDS + SPARES + 1) for o, e in round_events(i))
+        ids = Counter((o, e["trial_id"]) for i in attempts() for o, e in round_events(i))
         self.assertEqual(set(ids.values()), {1})
 
 
@@ -160,6 +166,13 @@ class Execution(unittest.TestCase):
         _, case, _, _ = host.launched[6]
         self.assertEqual({(c, i) for _, c, _, i in host.launched[ROUNDS * process_count():]}, {(case, 3)})
 
+    def test_a_second_round_repeats_in_its_own_order(self):
+        host = Host()
+        host.execute(Bed([process_count() + 7]))
+        _, case, _, _ = host.launched[process_count() + 6]
+        arms = [a for _, c, a, i in host.launched if c == case and i == 2]
+        self.assertEqual([a for _, _, a, i in host.launched if i == 4], arms)
+
     def test_divergent_output_completes_its_round(self):
         host = Host(lambda o, e: "mismatch" if e["case_id"] == SHORT else "completed")
         host.execute()
@@ -223,6 +236,12 @@ class Values(unittest.TestCase):
         rows = [r for r in self.summary["results"] if r["diagnostic"]]
         self.assertTrue(rows)
         self.assertTrue(all(not r["stats"] for r in rows))
+
+    def test_excluded_process_is_shown_and_replaced(self):
+        rows = self.summary["excluded"]
+        self.assertEqual({(r["case_id"], r["arm"], r["iteration"], r["rule"]) for r in rows}, {(BROKEN, CANDIDATE, 2, "conditions")})
+        self.assertTrue(all(r["values"]["total_ns"] for r in rows))
+        self.assertEqual(Index(self.summary).row("individual", BROKEN, STOCK)["rounds"], [1, 4])
 
     def test_draft_counts_stand_under_their_names(self):
         lines = acceptance(self.summary)

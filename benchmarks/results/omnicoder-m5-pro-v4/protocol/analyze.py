@@ -34,13 +34,13 @@ def usable(row):
 
 
 def complete_rounds(members, case_id, indexed):
-    """The first rounds in which every arm finished both visits on a quiet host."""
-    found = []
+    """The first run of each round in which every arm finished both visits under the rules."""
+    found = {}
     for i in sorted({key[3] for key in indexed if key[1] == case_id}):
         rows = [indexed.get((owner, case_id, arm, i, v)) for owner, arm in members for v in VISITS]
         if all(row is not None and usable(row) for row in rows):
-            found.append(i)
-    return found[:ROUNDS]
+            found.setdefault(i % ROUNDS, i)
+    return sorted(found.values())
 
 
 def measured(bundles, records):
@@ -106,19 +106,40 @@ def repeatability(rows):
     return out
 
 
+def judged(bundle, row):
+    return bundle.root.parents[1] / "conditions" / bundle.m["experiment_id"] / row["trial_id"] / "judged.json"
+
+
 def machine(bundles, records):
     """How the Mac ran during the accepted processes, as the lowest and highest value of each engine."""
     found = {}
     for key, b in bundles.items():
         for row in records[key]:
             if usable(row):
-                state = read(b.root.parents[1] / "conditions" / b.m["experiment_id"] / row["trial_id"] / "judged.json")
+                state = read(judged(b, row))
                 engine = found.setdefault(("llama.cpp" if row["engine"].startswith(STOCK) else "LWIE", row["visit"]), [])
                 engine.append(dict(state["visits"][row["visit"]], start_c=state["start"]["gpu_c"]))
     return [dict(engine=engine, visit=visit, requests=len(rows), **{
         name: [min(r[name] for r in rows), max(r[name] for r in rows)]
         for name in ("start_c", "mhz", "slow_share", "gpu_c_max", "rpm_min")})
         for (engine, visit), rows in sorted(found.items())]
+
+
+def left_out(bundles, records):
+    """The requests that a rule excluded, with their reason and the values they gave."""
+    found = []
+    for key, b in bundles.items():
+        for row in records[key]:
+            if not row["excluded"]:
+                continue
+            state = read(judged(b, row))
+            stats = {}
+            if row["status"] == "completed":
+                stats, _ = summarize([row], [], [], b.p["noise_budget_ns"])
+            found.append(dict(study=key, case_id=row["case_id"], arm=row["engine"], iteration=row["iteration"], visit=row["visit"],
+                              rule=row["exclusion_reason"], reason=state["reason"],
+                              values={m: stats[m]["median"] for m in REPEATED if m in stats}))
+    return found
 
 
 def summarize_all(bundles):
@@ -130,6 +151,7 @@ def summarize_all(bundles):
         schema_version=1, rounds=ROUNDS, synthetic=any(b.m["synthetic"] for b in bundles.values()),
         dates=sorted({r["started_at"][:10] for rs in records.values() for r in rs}),
         repeatability=repeatability(rows), machine=machine(bundles, records),
+        excluded=left_out(bundles, records),
         studies={k: dict(experiment_id=b.m["experiment_id"], manifest_sha256=b.sha,
                          ledger_sha256=digest(b.root / "runs.jsonl"), visits=len(records[k]),
                          excluded=sum(r["excluded"] for r in records[k]),

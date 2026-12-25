@@ -50,7 +50,7 @@ To pause, create the file `$WORK/stop`. The run ends before the next process. Re
 "$BENCHPY" -B "$PROTO/publish.py" readme "$SERIES" README.md
 ```
 
-The last command replaces the Performance section of the repository README.
+The last command replaces the Performance section of the repository README, with charts. The charts of the earlier studies were withdrawn at the maintainer's request, so run it only when the maintainer asks for new ones.
 
 ## Rebuild the figures offline
 

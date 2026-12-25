@@ -4,6 +4,7 @@ import argparse
 import csv
 import shutil
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 from study import CANDIDATE, ID, ISSUE, ROUNDS, SERVED, STOCK, STUDIES, VISITS, Study
@@ -255,6 +256,22 @@ def report(root):
                      *(" to ".join(form(v) for v in r[name]) for name, form in (
                          ("start_c", "{:.0f}".format), ("mhz", "{:,.0f}".format), ("slow_share", "{:.1%}".format),
                          ("gpu_c_max", "{:.0f}".format), ("rpm_min", "{:,.0f}".format)))] for r in summary["machine"]], 2)
+    lines += ["## Excluded requests", ""]
+    if summary["excluded"]:
+        lines += ["A process that breaks a rule leaves the results with both of its requests, and its case runs again. An engine that heats the GPU more would break the rule more often, so this table counts each engine and shows the values that were left out beside the ones that count.", ""]
+        tally = Counter((r["arm"], r["rule"]) for r in summary["excluded"] if r["visit"] == "first")
+        lines += table(["Arm", "Rule", "Processes"], [[label(summary, arm), rule, str(n)] for (arm, rule), n in sorted(tally.items())], 2)
+        rows = []
+        for r in summary["excluded"]:
+            study = "individual" if r["study"] == "served" else r["study"]
+            pairs = []
+            for metric, scale in (("total_ns", 1e9), ("prefill_tps", 1), ("generation_tps", 1)):
+                kept = index.value(study, r["case_id"], r["arm"], metric, r["visit"])
+                pairs.append(" / ".join(number(v / scale) if v else "none" for v in (r["values"].get(metric), kept)))
+            rows.append([size(r["case_id"]), label(summary, r["arm"]), VISIT_NAMES[r["visit"]], (r["reason"] or r["rule"]).replace("|", "/"), *pairs])
+        lines += table(["Input × lanes", "Arm", "Request", "Reason", "Request time, out / kept (s)", "Prefill, out / kept (tokens/s)", "Generation, out / kept (tokens/s)"], rows, 4)
+    else:
+        lines += ["No process broke a rule.", ""]
     lines += ["## Observed timings", ""]
     rows = []
     for study, case in (("individual", SWEEP[0]), ("individual", SWEEP[9]), ("pair", PAIR_CASE), ("scale", SCALE_CASE)):

@@ -7,7 +7,7 @@ import tarfile
 import time
 from pathlib import Path
 
-from study import (BASE, CANDIDATE, ROUNDS, SERVED, SPARES, STUDIES, Study, cases, groups, manifest, round_events,
+from study import (BASE, CANDIDATE, ROUNDS, SERVED, STUDIES, Study, attempts, cases, groups, manifest, round_events,
                    stock_builds)
 import conditions
 from conditions import verdicts
@@ -233,14 +233,15 @@ def spoiled(rows):
             if row["excluded"] or row["status"] not in ("completed", "mismatch")}
 
 
-def replacements(events, records):
-    """Name the cases that still lack complete rounds after the given iterations."""
+def replacements(events, records, iteration):
+    """Name the cases that still lack a complete round in the order of this iteration."""
     short = set()
     for study, case_id, members in groups():
         owners = {owner for owner, _ in members}
         bad = set().union(*(spoiled(records[o]) for o in owners))
-        done = {e["iteration"] for o, e in events if o in owners and e["case_id"] == case_id}
-        if sum((case_id, i) not in bad for i in done) < ROUNDS:
+        done = {e["iteration"] for o, e in events if o in owners and e["case_id"] == case_id
+                and (e["iteration"] - iteration) % ROUNDS == 0}
+        if all((case_id, i) in bad for i in done):
             short.add((study, case_id))
     return short
 
@@ -294,10 +295,8 @@ def measure(work, bundles, bed):
         base = clock(), time.time_ns()
         past = []
         failures = 0
-        for iteration in range(1, ROUNDS + SPARES + 1):
-            only = None if iteration <= ROUNDS else replacements(past, records)
-            if only is not None and not only:
-                break
+        for iteration in attempts():
+            only = None if iteration <= ROUNDS else replacements(past, records, iteration)
             for owner, ev in round_events(iteration, only):
                 past.append((owner, ev))
                 b, ledger = bundles[owner], ledgers[owner]
