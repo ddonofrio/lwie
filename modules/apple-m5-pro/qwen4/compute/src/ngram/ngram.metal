@@ -7,9 +7,13 @@ using namespace metal;
 // gated row that the convolution reads. So a slot takes a quarter of the bytes
 // of the four gated rows. history.rs gives the slots.
 //
-//   ROWS  most rows of one product
+//   ROWS   most rows of one product
+//   PARTS  threadgroups that add the stage into the streams of one row, 1 to 8
 #ifndef ROWS
 #define ROWS 1
+#endif
+#ifndef PARTS
+#define PARTS 1
 #endif
 
 constant constexpr uint WIDTH = 2048, STREAMS = 4, WIDE = WIDTH * STREAMS;
@@ -124,18 +128,20 @@ kernel void lwie_ngram_gate(device const float4 *keys [[buffer(0)]],
     factors[slot * 2 * STREAMS + STREAMS + stream] = gate * rsqrt(gate * gate * square / float(WIDTH) + EPSILON);
 }
 
-// One group adds the stage into the streams of a row, eight values of each stream a thread.
+// `PARTS` groups add the stage into the streams of a row, eight values of each stream
+// for a thread of one group.
 kernel void lwie_ngram_add(device const float *values [[buffer(0)]],
                            device const float *factors [[buffer(1)]],
                            device const uint4 *slots [[buffer(2)]],
                            device const half4 *convolution [[buffer(3)]],
                            device const float *convolution_norm [[buffer(4)]],
                            device float *streams [[buffer(5)]],
-                           uint row [[threadgroup_position_in_grid]],
+                           uint group [[threadgroup_position_in_grid]],
                            uint thread_index [[thread_index_in_threadgroup]]) {
     constexpr uint THREADS = 256;
+    const uint row = group / PARTS;
     const uint4 source = slots[row];
-    for (uint i = thread_index; i < WIDTH; i += THREADS) {
+    for (uint i = group % PARTS * THREADS + thread_index; i < WIDTH; i += PARTS * THREADS) {
         const float4 taps(values[source.x * WIDTH + i], values[source.y * WIDTH + i],
                           values[source.z * WIDTH + i], values[source.w * WIDTH + i]);
         for (uint stream = 0; stream < STREAMS; ++stream) {

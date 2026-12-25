@@ -37,7 +37,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     )))?;
     let _rounded = count("rows of BF16", || Ok((
         DenseProducts::over_bf16(&device, &shapes, sizes)?, DenseProducts::over_bf16(&device, &head, sizes)?, StreamMixes::into_bf16(&device, sizes)?,
-        Recurrent::into_bf16(&device, sizes)?, attention::Kernels::compile(&device, &[("ROUNDED", 1)])?.sharing(&exact.4),
+        Recurrent::into_bf16(&device, 8, sizes)?, attention::Kernels::compile(&device, &[("ROUNDED", 1)])?.sharing(&exact.4),
     )))?;
     Ok(())
 }

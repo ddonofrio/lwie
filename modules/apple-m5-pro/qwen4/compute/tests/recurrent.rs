@@ -463,7 +463,7 @@ mod device {
     use super::*;
     use lwie_qwen4_metal::dense_product::Sizes;
     use lwie_qwen4_metal::decode::{from_bf16, to_bf16};
-    use lwie_qwen4_metal::metal::Device;
+    use lwie_qwen4_metal::metal::{Device, HARDWARE};
     use lwie_qwen4_metal::recurrent::{Memory, Recurrent, Weights};
 
     /// Random weights and rows of the sizes of the model.
@@ -553,7 +553,12 @@ mod device {
         let weights = weights(&device, &block);
         let tokens: Vec<_> = (0..24).collect();
         let (expected, expected_state) = plain(&block, &mut Emulation::new(&block), &inputs, &tokens);
-        for (simd_groups, sizes) in [(4, Sizes::Powers), (8, Sizes::Powers), (8, Sizes::Between)] {
+        for (simd_groups, sizes) in [(4, Sizes::Powers), (8, Sizes::Powers), (8, Sizes::Between), (16, Sizes::Powers)] {
+            // The virtual GPU of the CI has no groups of 512 threads.
+            if simd_groups == 16 && device.name() != HARDWARE {
+                println!("Skipped 16 SIMD groups on {}", device.name());
+                continue;
+            }
             let kernel = Recurrent::compile(&device, simd_groups, sizes).unwrap();
             let machine = || {
                 let memory = Memory::new(&device, 1).unwrap();
@@ -576,7 +581,7 @@ mod device {
             plain(&block, &mut Kernel { device: &device, kernel: &kernel, weights: &weights, memory, rounded }, &inputs, &tokens)
         };
         let (exact, state) = run(Recurrent::new(&device).unwrap(), false);
-        let (stored, stored_state) = run(Recurrent::into_bf16(&device, Sizes::default()).unwrap(), true);
+        let (stored, stored_state) = run(Recurrent::into_bf16(&device, 8, Sizes::default()).unwrap(), true);
         assert!(exact.concat().into_iter().map(|value| from_bf16(to_bf16(value))).eq(stored.concat()));
         assert!(state == stored_state);
     }

@@ -47,11 +47,11 @@ impl Check for Streams {
                 let mut command = setup.device.command()?;
                 self.kernels.decode(&mut command, &state, rows);
                 command.barrier();
-                self.kernels.products(&mut command, &self.tensors, &state, rows);
+                self.kernels.products(&mut command, &self.tensors, &state, rows, false);
                 command.barrier();
                 self.kernels.gate(&mut command, &self.tensors, &state, &streams, rows);
                 command.barrier();
-                self.kernels.add(&mut command, &self.tensors, &state, &streams, rows);
+                self.kernels.add(&mut command, &self.tensors, &state, &streams, rows, false);
                 command.commit().wait()?;
                 // SAFETY: the only command that uses the streams has ended.
                 found.extend(unsafe { streams.read::<f32>(0, before.len()) });

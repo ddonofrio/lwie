@@ -145,10 +145,13 @@ fn a_choice_adds_three_dispatches_and_one_wait(engine: &mut Engine, text: &[u32]
     engine.form = Form::default();
     let mut session = engine.session().unwrap();
     read(engine, &mut session, &text[..2050]);
-    let [short, long] = [0, 1].map(|_| engine.step(&mut session, 5).unwrap().times);
+    // The commands of a step together, because the first one can hold a block alone.
+    let [short, long] = [0, 1].map(|_| {
+        let times = engine.step(&mut session, 5).unwrap().times;
+        times.iter().fold((0, 0), |sums, one| (sums.0 + one.dispatches, sums.1 + one.barriers))
+    });
     if engine.experts().mechanism() == Mechanism::Spin {
-        assert_eq!(long[0].dispatches - short[0].dispatches, 3);
-        assert_eq!(long[0].barriers - short[0].barriers, 1);
+        assert_eq!((long.0 - short.0, long.1 - short.1), (3, 1));
     }
 }
 

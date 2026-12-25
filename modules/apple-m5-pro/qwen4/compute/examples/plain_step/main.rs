@@ -1,7 +1,7 @@
 //! Runs the engine by plain steps, one token after another.
 //!
 //!     cargo run --release --example plain_step -- MODEL score SEQUENCES FOLDER --prompts 49,38,42,43 [--rows 1] [--against FOLDER]
-//!         [--passes REPLIES --choices CHOICES] [--bf16 ROWS] [--rounded] [--registers STAGE,STAGE]
+//!         [--passes REPLIES --choices CHOICES] [--bf16 ROWS] [--unrounded] [--registers STAGE,STAGE]
 //!     cargo run --release --example plain_step -- MODEL generate SEQUENCES COUNT [--seed N]
 //!     cargo run --release --example plain_step -- MODEL prompt SEQUENCES [--tokens 1000,8000] [--arms best,wide] [--visits 2]
 //!     cargo run --release --example plain_step -- MODEL prime SEQUENCES [--from 1000] [--steps 256] [--visits 2]
@@ -14,8 +14,8 @@
 //! `--slots N` holds fewer experts than the plan has room for.
 //!
 //! MODEL is the first file of the model, and SEQUENCES has a line of token IDs for
-//! each text. With `--rounded` the outputs of the experts are BF16. `score` writes a new folder that `benchmarks/fidelity.py` reads, and
-//! compares its rows with the ones that the example `reference` wrote. With
+//! each text. With `--unrounded` the outputs of the experts stay f32 and not BF16.
+//! `score` writes a new folder that `benchmarks/fidelity.py` reads, and compares its rows with the ones that the example `reference` wrote. With
 //! `--rows` it reads the text in chains of that many tokens, and with `--passes` in
 //! the passes that a generation recorded. `--bf16` sets the rows of a pass from which
 //! on the dense products read BF16, and a number above 16 keeps f32. `generate`
@@ -95,7 +95,7 @@ mod run {
         let rounded_from = option(rest, "--bf16")?.map(str::parse::<usize>).transpose()?;
         let register_stages = option(rest, "--registers")?.map_or(Ok(Vec::new()), Stage::list)?;
         let mut settings = Settings { register_stages, ..Settings::default() };
-        settings.experts.form.rounded = rest.iter().any(|argument| argument == "--rounded");
+        settings.experts.form.rounded = !rest.iter().any(|argument| argument == "--unrounded");
         if mode == "waits" {
             settings.experts.scratches = 2 * LAYERS;
         }

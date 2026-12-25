@@ -71,7 +71,7 @@ const HALF: f64 = 4096.0;
 /// What a trial of a copy weighs against the ones before it.
 const PART: f64 = 0.25;
 /// A match of this length shows by itself that the text repeats.
-const SURE: usize = 32;
+const SURE: usize = 16;
 
 /// Finds the copied guesses of each cycle, and none while the text does not repeat.
 ///

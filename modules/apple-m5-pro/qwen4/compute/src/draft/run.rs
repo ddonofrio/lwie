@@ -164,6 +164,9 @@ pub struct Draft {
     targets: usize,
     /// The positions whose rows are in the window, without a gap.
     held: Range<usize>,
+    /// The places of the window that the block's own rows take from the oldest tokens. A
+    /// text that goes back does not find those again.
+    taken: usize,
 }
 
 impl Draft {
@@ -205,6 +208,7 @@ impl Draft {
             epsilon: folder.epsilon,
             targets: folder.targets.len(),
             held: 0..0,
+            taken: if tuning.window.in_matrix_units() { BLOCK } else { 0 },
         };
         draft.plan = draft.plan(folder.layers, &weights, head, &listed.whole(), &cache, tuning)?;
         // The rows of the guesses begin with the same token in every run.
@@ -451,7 +455,7 @@ impl Draft {
             self.held = first..first;
         }
         self.keep(first);
-        self.held = self.held.start.max(request.known.saturating_sub(WINDOW))..request.known;
+        self.held = self.held.start.max((request.known + self.taken).saturating_sub(WINDOW))..request.known;
         let mut step = self.nothing();
         let cut = if request.temperature > 0.0 { request.cut } else { 1.0 };
         step[..8].copy_from_slice(&[

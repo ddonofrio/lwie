@@ -143,7 +143,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     let arms: Vec<_> = ARMS.iter().filter(|arm| named.is_empty() || named.iter().any(|name| name == arm.name)).collect();
     let bench = Bench::new()?;
     println!("state and tape of {BLOCKS} blocks: {} bytes", bench.memory.bytes());
-    let kernels = [Recurrent::new(&bench.device)?, Recurrent::into_bf16(&bench.device, Sizes::default())?];
+    let kernels = [Recurrent::new(&bench.device)?, Recurrent::into_bf16(&bench.device, 8, Sizes::default())?];
 
     println!("{:<8} {:<14} {:>8} {:>8} {:>8} {:>10} {:>8}", "rows", "arm", "median", "lowest", "mean", "- first", "spread");
     for shape in shapes() {

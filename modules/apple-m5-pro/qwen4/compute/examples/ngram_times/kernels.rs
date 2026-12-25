@@ -41,13 +41,13 @@ pub fn times(directory: &Directory, trunk: &Trunk<'_>) -> Result<(), Box<dyn Err
                     if first {
                         kernels.decode(&mut command, &state, rows);
                         command.barrier();
-                        kernels.products(&mut command, &tensors, &state, rows);
+                        kernels.products(&mut command, &tensors, &state, rows, false);
                         command.barrier();
                     }
                     if second {
                         kernels.gate(&mut command, &tensors, &state, &streams, rows);
                         command.barrier();
-                        kernels.add(&mut command, &tensors, &state, &streams, rows);
+                        kernels.add(&mut command, &tensors, &state, &streams, rows, false);
                         command.barrier();
                     }
                 }
