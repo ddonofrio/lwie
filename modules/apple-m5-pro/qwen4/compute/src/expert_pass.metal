@@ -1207,7 +1207,10 @@ inline void gate_up_pieces(Bytes<F> gate, Bytes<F> up, GateRows source, HiddenOu
     for (uint group = piece / 2 * runs * 2, end = group + runs * 2; group < end; ++group) {
         set_group<F>(right, matrix, INNER, WIDTH, first, group, at, pairs);
 #pragma unroll
-        for (uint t = 0; t < 2; ++t) set_left_row(left, source, row, group * 32 + t * 16, t);
+        for (uint t = 0; t < 2; ++t) {
+            set_left_row(left, source, row, group * 32 + t * 16, t);
+            if (HALVES > 1) set_left_row<1>(left, source, later_row, group * 32 + t * 16, t);
+        }
         op.run(left, right, part);
     }
 #else
@@ -1257,7 +1260,10 @@ inline void down_matrix(Bytes<F> down, HiddenRows source, OutputRows output, uin
             stage_scales(Header<F>{down, WIDTH, INNER, first + lane}, group / 8, staged[0], lane);
         set_group<F>(right, down, WIDTH, INNER, first, group, at, pairs, staged);
 #pragma unroll
-        for (uint t = 0; t < 2; ++t) set_left_row(left, source, row, group * 32 + t * 16, t);
+        for (uint t = 0; t < 2; ++t) {
+            set_left_row(left, source, row, group * 32 + t * 16, t);
+            if (HALVES > 1) set_left_row<1>(left, source, later_row, group * 32 + t * 16, t);
+        }
         op.run(left, right, part);
     }
 #else
