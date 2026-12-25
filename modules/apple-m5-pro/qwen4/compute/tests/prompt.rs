@@ -331,18 +331,7 @@ fn every_form_of_the_kernels_gives_the_same_rows() {
         let expected = reference.run_through(&text, KeyValues::Int8, &[], chosen, see).unwrap();
         println!("{forms:?}: a taken expert is at most {furthest:.4} of the best score below the eighth");
         assert!(furthest <= MARGIN, "{forms:?} takes experts that are not among the best");
-        if !forms.has(Forms::STATE_ROUNDED) {
-            return report.compare_rounded(format!("{forms:?}"), LIMIT, &expected.hidden, found);
-        }
-        // One value that rounds the other way can carry a token far off. The roundings of this
-        // form alone, put into the reference with 16 seeds, move the token in the middle by
-        // up to 2.3e-2 and the worst one by up to 0.20. A row from a wrong place is off by one or
-        // more. `each_mixer_alone_agrees` holds the arithmetic.
-        let mut apart: Vec<_> = expected.hidden.chunks(WIDTH).zip(found.chunks(WIDTH)).map(|(expected, found)| difference(expected, found).mean).collect();
-        apart.sort_by(f64::total_cmp);
-        let (middle, worst) = (apart[apart.len() / 2], apart[apart.len() - 1]);
-        println!("{forms:?}: the token in the middle is {middle:.1e} off, the worst one {worst:.1e}");
-        assert!(middle <= 2.0 * LIMIT && worst <= 0.4);
+        report.compare_rounded(format!("{forms:?}"), LIMIT, &expected.hidden, found);
     };
     let first = rows(Forms::NONE);
     compare(Forms::NONE, &first);
