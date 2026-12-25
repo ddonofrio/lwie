@@ -23,12 +23,13 @@ pub struct Costs {
 }
 
 impl Costs {
-    /// Trees over a code text on the Mac mini, with almost every expert in memory
-    /// (`.agents/investigations/qwen4-40.md`), and the rate that the replay of issue
-    /// #121 gives with them. The timed trees keep their time: their rows 2, 3 and 6
+    /// Trees over a code text on the Mac mini, with almost every expert in memory, in
+    /// the joined engine at 45ec8830. What a row takes beside a sibling comes from
+    /// slower passes (`.agents/investigations/qwen4-40.md`), and so does the rate, from
+    /// the replay of issue #121. The timed trees keep their time: their rows 2, 3 and 6
     /// have no sibling before them, and the others have one.
     pub const MEASURED: Self = Self {
-        pass: [12.9, 15.1, 17.7, 19.1, 20.4, 21.3, 22.0, 22.5, 24.9, 25.5, 26.3, 26.7, 27.4, 28.0, 28.5, 28.9],
+        pass: [12.1, 13.7, 15.0, 15.9, 16.7, 17.5, 18.0, 18.6, 20.0, 20.6, 21.0, 21.5, 22.0, 22.5, 23.0, 23.5],
         alone: [0.0, 0.0, 0.0, 0.169, 0.169, 0.0, 0.203, 0.204, 0.204, 0.204, 0.204, 0.204, 0.204, 0.204, 0.204, 0.204],
         beside: [0.0, 0.0, -0.137, 0.0, 0.0, -0.2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         rate: 0.11,
