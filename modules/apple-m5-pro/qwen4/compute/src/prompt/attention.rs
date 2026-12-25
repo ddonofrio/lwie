@@ -97,8 +97,15 @@ impl Attention {
     /// For chunks of up to `width` rows. `together` rows share a list of blocks: 1, 2
     /// or 4, or 0 for the kernels without shared lists.
     pub fn new(device: &Device, width: usize, together: usize) -> io::Result<Self> {
+        Self::with_values_in(device, width, together, PAGE)
+    }
+
+    /// `new`, whose rows with a list of blocks read values stored in runs of `run`
+    /// tokens. The store writes runs of `PAGE`, so another run serves to time the reads.
+    pub fn with_values_in(device: &Device, width: usize, together: usize, run: usize) -> io::Result<Self> {
+        let run = ("RUN", run as i64);
         let attend = |chosen| {
-            let library = device.library(ATTENTION_SOURCE, &[("CHOSEN", chosen)])?;
+            let library = device.library(ATTENTION_SOURCE, &[("CHOSEN", chosen), run])?;
             io::Result::Ok(Attend {
                 score: library.pipeline("lwie_prompt_score", 256)?,
                 weigh: library.pipeline("lwie_prompt_weigh", 256)?,
@@ -106,7 +113,7 @@ impl Attention {
             })
         };
         let share = if together > 0 {
-            let library = device.library(&format!("{ATTENTION_SOURCE}\n{SHARED_SOURCE}"), &[("TOGETHER", together as i64)])?;
+            let library = device.library(&format!("{ATTENTION_SOURCE}\n{SHARED_SOURCE}"), &[("TOGETHER", together as i64), run])?;
             Some(Share {
                 rows: together,
                 join: library.pipeline("lwie_prompt_join", 256)?,

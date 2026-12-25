@@ -233,7 +233,7 @@ kernel void lwie_prompt_share(device const Extent *extents_in [[buffer(0)]],
                 const uint token = (listed >> 4) * POOL, slot = token % EXTENT;
                 device const uchar *stored = region_of(extents_in, pass.block, token) + VALUES + ulong(side) * EXTENT * HEAD;
                 codes[lane * (ADDED / POOL) + i] =
-                    *(device const uint *)(stored + ulong(slot / PAGE * HEAD + simd * LANES + lane) * PAGE + slot % PAGE);
+                    *(device const uint *)(stored + ulong(slot / RUN * HEAD + simd * LANES + lane) * RUN + slot % RUN);
             }
             simdgroup_barrier(mem_flags::mem_threadgroup);
             SetWeights left(&weights[0][piece * ADDED], extents<int, ADDED, SET>(), array<int, 2>{1, int(TURN)});

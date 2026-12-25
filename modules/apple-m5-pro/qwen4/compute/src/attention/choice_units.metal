@@ -31,7 +31,7 @@ constant constexpr uint PLACES = 2048;
 constant constexpr uint QUERY = INDEX_HEADS * INDEX_HEAD;
 // What the matrix units may add to a product, and the exact score to its own, over
 // the lengths of the query and the key. Metal states no bound for the units. The
-// device test finds errors far below this one.
+// device test finds 2.3e-8 at most on the M5 Pro, 1/10,000 of this one.
 constant constexpr float UNITS = 1.0f / 4096;
 typedef tensor<device bfloat, extents<int, INDEX_HEAD, NEAR_QUERIES>, tensor_inline> NearQueries;
 typedef tensor<device bfloat, extents<int, INDEX_HEAD, LANES>, tensor_inline> NearKeys;

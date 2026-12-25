@@ -60,6 +60,7 @@ Milliseconds of eight matrices, and 1e12 products a second in brackets. The best
 - **The falsifier does not hold.** The peak is about 12 to 12.7, not the 17 of the design, and Splash's kernel works at it.
 - **Weights shared by several SIMD groups lose** 13% to 390%, so that switch is gone. 64 rows lose 24% or more, and 32 rows gain nothing over registers.
 - **A whole prompt of 4,000 tokens takes 2,564 ms with `staged-48-2-subnormal` against 2,678**, two visits, 11 ms between equal arms. The recurrent products give most of it, 551 to 450 ms. The second product of a mix and the n-gram table lose, so one form for all matrices is not the best choice.
+- `staged-48-2-subnormal` is the default since. It took 2,466 against 2,552 ms in another run, and the fidelity gate passes with it.
 
 ## Next step
 
