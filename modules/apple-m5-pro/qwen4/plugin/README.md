@@ -15,7 +15,9 @@ Read the [development guide](DEVELOPMENT.md) before changing this library. This 
 | `context` | 131072 | Tokens that the context can reach |
 | `memory_ceiling` | 20030000000 | Bytes that the process stays under |
 | `image_reserve` | 901939200 | Bytes left empty for an image model |
-| `draft` | `auto` | `auto`, `off` or a folder. No draft loads yet. The plan keeps its room unless the setting is `off` |
+| `draft` | `auto` | `auto` loads the folder `dflash2` beside the model, or beside the target of its link. A path loads that folder. `off` loads none |
+
+A [draft folder](../draft.md) holds `config.json` and the weights. A missing `dflash2` gives a load without a draft, and its room goes to the experts. A damaged folder, or a named one that is missing, fails the load. SDK `info` reports the draft or the reason for its absence in `device.speculation`, and `lwie status` prints it. No request uses the draft until generation exists.
 
 SDK `info` reports the plan in `device.plan`: the bytes of each part, the size of an extent of keys and values, and the expert slots at an empty and at a full context. [The compute guide](../compute/README.md#memory-plan) explains the parts.
 

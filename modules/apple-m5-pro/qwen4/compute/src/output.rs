@@ -6,7 +6,7 @@ pub mod sampler;
 use std::cmp::Ordering;
 
 /// The most tokens that the device selects for a row.
-pub const MOST_KEPT: usize = 64;
+pub const MOST_KEPT: usize = 128;
 
 /// The ID of an empty place in a selection, whose score is minus infinity.
 pub const NO_TOKEN: u32 = u32::MAX;
@@ -26,8 +26,8 @@ pub struct Candidate {
 /// the higher score first, and the lower ID first among equals. A NaN is no score.
 /// `admitted` has a bit for each token, the lowest of the first word for token 0.
 ///
-/// This is the scalar form of the selection, and the slow path of a request that
-/// keeps more tokens than the device selects.
+/// This is the scalar form of the selection, and serves a request that keeps
+/// more tokens than the device selects.
 pub fn best_of(scores: &[f32], admitted: Option<&[u32]>, keep: usize) -> Vec<Candidate> {
     let order = |a: &Candidate, b: &Candidate| {
         b.score.partial_cmp(&a.score).unwrap_or(Ordering::Equal).then(a.id.cmp(&b.id))
@@ -66,8 +66,8 @@ mod device {
     #[derive(Debug)]
     pub struct Selection {
         blocks: Pipeline,
-        /// For up to 32 tokens and for up to 64.
-        tokens: [Pipeline; 2],
+        /// For up to 32 tokens, up to 64 and up to 128.
+        tokens: [Pipeline; 3],
         /// The best key of each block, for each row.
         keys: View,
         vocabulary: usize,
@@ -93,7 +93,11 @@ mod device {
             };
             Ok(Self {
                 blocks: compile(32, "lwie_best_blocks", simds * 32)?,
-                tokens: [compile(32, "lwie_best_tokens", SELECT_THREADS)?, compile(MOST_KEPT, "lwie_best_tokens", SELECT_THREADS)?],
+                tokens: [
+                    compile(32, "lwie_best_tokens", SELECT_THREADS)?,
+                    compile(64, "lwie_best_tokens", SELECT_THREADS)?,
+                    compile(MOST_KEPT, "lwie_best_tokens", SELECT_THREADS)?,
+                ],
                 keys: device.buffer(rows * vocabulary.div_ceil(BLOCK) * WORD)?.whole(),
                 vocabulary,
                 rows,
@@ -136,7 +140,7 @@ mod device {
             assert!(Self::bytes(keep, rows) <= best.length(), "No room for {keep} tokens in {rows} rows");
             let constants = self.constants(scores, admitted, keep, rows);
             let mask = admitted.unwrap_or(scores.view);
-            command.dispatch(&self.tokens[usize::from(keep > 32)], &[scores.view, mask, &self.keys, best], &constants, rows);
+            command.dispatch(&self.tokens[usize::from(keep > 32) + usize::from(keep > 64)], &[scores.view, mask, &self.keys, best], &constants, rows);
         }
 
         /// Panics when an operand is too small.

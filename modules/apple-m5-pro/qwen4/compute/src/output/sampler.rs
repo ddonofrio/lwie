@@ -42,7 +42,7 @@ impl Settings {
     }
 
     /// How many tokens the device has to select for `odds` to be exact. `None`
-    /// asks for the slow path: `best_of` over the scores of the whole vocabulary.
+    /// asks for `best_of` over the scores of the whole vocabulary.
     pub fn kept(&self) -> Option<usize> {
         match self.top_k {
             _ if self.temperature == 0.0 => Some(1),
