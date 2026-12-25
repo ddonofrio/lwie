@@ -170,6 +170,8 @@ fn a_prompt_leaves_what_plain_steps_leave() {
         ("staged products of small batches", 0, Options { products: product::Selection::One(product::Form::Staged(product::Staged { batch: 32, gather: true, ..product::Staged::new(48) })), ..OPTIONS }),
         ("joined mixes", 3, Options { width: 192, forms: Forms::MIXES, ..OPTIONS }),
         ("streams stored once", 0, Options { width: 192, forms: Forms::MIXES | Forms::MIX_ONCE, ..OPTIONS }),
+        // 128 rows end with a tile that takes 16 rows again, and 20 with one that most rows miss.
+        ("mixes whose tiles do not fit the rows", 0, Options { width: 128, forms: Forms::MIXES | Forms::MIX_ONCE, ..OPTIONS }),
         ("joined mixes of 32 rows", 1, Options {
             width: 192, forms: Forms::MIXES | Forms::MIX_ONCE, mixes: product::Staged { gather: true, ..product::Staged::new(32) }, ..OPTIONS
         }),
