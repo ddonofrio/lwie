@@ -104,7 +104,7 @@ cargo run --release --locked --example attention_time -- 6 1000 2000 4000 8000 3
 
 ## Time a long context
 
-[The program](examples/long_context/time.rs) reads a text of the real model in passes of 16 tokens and stops at each length of `--at`. There it times passes of 1 and 8 rows, whole and then part by part. Run the stage check of the attention first, and leave the machine idle.
+[The program](examples/long_context/time.rs) reads a text of the real model in passes of 16 tokens and stops at each length of `--at`. There it times passes of 1 and 8 rows, or those of `--rows`, there and back, whole and then part by part. Run the stage check of the attention first, and leave the machine idle.
 
 ```sh
 cargo run --release --locked --example long_context -- MODEL-00001-of-00002.gguf SEQUENCES --at 1000,32000,100000 > long.tsv
@@ -117,7 +117,7 @@ cargo run --release --locked --example long_context -- MODEL-00001-of-00002.gguf
 | `part` | The same visit with every part in its own command. `Choice` is the scores and the choice of blocks, and `Attention` the store and the reads |
 | `memory` | The tokens, the slots and the footprint of the process |
 
-After the last length a new text starts, so the store grows back and its passes are timed again. Every timed pass keeps its rows, so the text needs 2,304 tokens past the last length. [The tests of long texts](tests/long.rs) compare the chosen blocks and the rows with the scalar reference only in a release build: `cargo test --release --locked --test long -- --ignored`.
+With `--prompt` the prompt pass reads all but the last 1,024 tokens of each length, which takes far less time, and the program ends there. Without it, a new text starts after the last length, so the store grows back and its passes are timed again. Every timed pass keeps its rows, so with 1 and 8 rows the text needs 2,304 tokens past the last length. [The tests of long texts](tests/long.rs) compare the chosen blocks and the rows with the scalar reference only in a release build: `cargo test --release --locked --test long -- --ignored`.
 
 ## Time the dense products
 

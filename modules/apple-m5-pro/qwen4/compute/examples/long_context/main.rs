@@ -1,7 +1,7 @@
 //! Times passes of the real model as its context grows, and what the expert store
 //! gives up for the keys and values.
 //!
-//!     cargo run --release --example long_context -- MODEL SEQUENCES [--line 0] [--at 1000,32000,100000] [--passes 64]
+//!     cargo run --release --example long_context -- MODEL SEQUENCES [--line 0] [--at 1000,32000,100000] [--passes 64] [--rows 1,8] [--prompt]
 //!
 //! MODEL is the first file of the model, and SEQUENCES has a line of token IDs for
 //! each text. `../../DEVELOPMENT.md` explains what it prints.
