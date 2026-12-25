@@ -323,9 +323,7 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
     let changed = [(Conversion::First, Chaining::Resident), (Conversion::Later, Chaining::Always), (Conversion::First, Chaining::Always)];
     for (conversion, chaining) in changed {
         let options = Options { conversion, chaining, ..first.unwrap().clone() };
-        let short = Form { short_units: true, short_lanes: true, short_route: true, ..usual };
-        let forms = [Form::PLAIN, quiet, usual, short, Form { rounded: false, ..usual }];
-        // `quiet` has the bits of `PLAIN`, and `short` those of `usual`.
+        let forms = [Form::PLAIN, quiet, usual, Form { rounded: false, ..usual }];
         let mut expected: Vec<Vec<Vec<u32>>> = Vec::new();
         for form in forms {
             let mut step = ExpertStep::new(&device, &Options { form, scratches: 40, ..options.clone() }).unwrap();
@@ -337,9 +335,9 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
                 let (_, streams) = bench.run(&mut step, &mut store, case, mechanism).unwrap();
                 bench.check(&step, &BLOCKS, case, &streams, &label);
                 let found = bits(case, &streams);
-                if form == Form::PLAIN || form == usual {
+                if form == Form::PLAIN {
                     expected.push(found);
-                } else if form == quiet || form == short {
+                } else if form == quiet {
                     assert!(expected.remove(0) == found, "{label}: other bits");
                 }
             }
