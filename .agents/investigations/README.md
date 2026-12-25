@@ -134,7 +134,7 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-67](qwen4-67.md) | What keeps the chained expert pass from the bandwidth? | Open | Routed and shared experts of Qwen4-35B-A3B, 1 to 8 rows |
 | [QWEN4-36](qwen4-36.md) | Can the device run the expert step without waiting for the host? | Confirmed | Expert step of Qwen4-35B-A3B, 40 blocks as a chain |
 | [QWEN4-50](qwen4-50.md) | How much time do the ends of heavy dispatches lose, and can the next dispatch start inside them? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, passes of 1 to 8 rows |
-| [QWEN4-68](qwen4-68.md) | Do the dispatches of a pass lose time because they end on few cores? | Rejected | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, passes of 1 to 16 rows |
+| [QWEN4-71](qwen4-71.md) | Do the dispatches of a pass lose time because they end on few cores? | Rejected | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, passes of 1 to 16 rows |
 | [QWEN4-70](qwen4-70.md) | Does a pass gain from a recurrent step in less code? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, passes of 1 to 16 rows |
 | [QWEN4-37](qwen4-37.md) | Do the n-gram rows arrive before the pass that needs them, and how large a cache do they need? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS, n-gram stage on Apple M5 Pro |
 | [QWEN4-38](qwen4-38.md) | Do the head, the best 20 and the sampler fit in the time Splash's head takes? | Open | Qwen4-35B-A3B UD-IQ4_XS, isolated kernels |

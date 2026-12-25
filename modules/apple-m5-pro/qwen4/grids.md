@@ -1,6 +1,6 @@
 # Dispatches of a pass and the GPU's cores
 
-The Apple M5 Pro has 16 GPU cores. The next stage of a pass waits for the last threadgroup of this one, so a dispatch that ends on few cores leaves the others idle. This page lists the dispatches of a pass and what may shorten those ends. [Issue #161](https://github.com/ddonofrio/lwie/issues/161) asks for it, and [QWEN4-68](../../../.agents/investigations/qwen4-68.md) has the state.
+The Apple M5 Pro has 16 GPU cores. The next stage of a pass waits for the last threadgroup of this one, so a dispatch that ends on few cores leaves the others idle. This page lists the dispatches of a pass and what may shorten those ends. [Issue #161](https://github.com/ddonofrio/lwie/issues/161) asks for it, and [QWEN4-71](../../../.agents/investigations/qwen4-71.md) has the state.
 
 **No other order or split of the dispatches makes a pass faster.** What does is less code in the mixes, from 0.17 ms at 1 row to 0.83 at 16, and the engine uses it.
 

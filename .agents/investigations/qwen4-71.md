@@ -1,4 +1,4 @@
-# QWEN4-68 · Do the dispatches of a pass lose time because they end on few cores?
+# QWEN4-71 · Do the dispatches of a pass lose time because they end on few cores?
 
 **Status.** Rejected · **Stage.** Prototype · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, passes of 1 to 16 rows · **Opened.** 2026-12-25
 
