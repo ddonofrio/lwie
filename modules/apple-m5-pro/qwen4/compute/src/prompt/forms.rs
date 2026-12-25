@@ -18,7 +18,10 @@ impl Forms {
     /// where a group has up to 8,192 rows.
     pub const GROUPED: Self = Self(1 << 6);
     /// Those that won on whole prompts.
-    pub const BEST: Self = Self(Self::SORT.0 | Self::ROUTER.0 | Self::EXPERTS.0 | Self::GROUPED.0);
+    pub const BEST: Self = Self(
+        Self::SORT.0 | Self::ROUTER.0 | Self::EXPERTS.0 | Self::GROUPED.0
+            | Self::STATE_SUMS.0 | Self::NEAR_BLOCKS.0 | Self::MIXES.0 | Self::MIX_ONCE.0,
+    );
     /// A mix takes three dispatches: the small step after each product runs in its
     /// kernel (`mixes.metal`). The next three forms need this one.
     pub const MIXES: Self = Self(1 << 23);
@@ -38,7 +41,7 @@ impl Forms {
     /// what the form changes.
     pub const NAMES: &'static [(&'static str, Self)] = &[
         ("experts", Self::EXPERTS), ("grouped", Self::GROUPED),
-        ("sort", Self::SORT), ("router", Self::ROUTER), ("router_staged", Self::ROUTER_STAGED),
+        ("sort", Self::SORT), ("router", Self::ROUTER),
         ("state_sums", Self::STATE_SUMS), ("state_pairs", Self::STATE_PAIRS), ("state_blocks", Self::STATE_BLOCKS),
         ("near_blocks", Self::NEAR_BLOCKS), ("pair_lists", Self::PAIR_LISTS), ("four_lists", Self::FOUR_LISTS),
         ("mixes", Self::MIXES), ("mixonce", Self::MIX_ONCE), ("mixslices", Self::MIX_SLICES), ("mixnormed", Self::MIX_NORMED),
@@ -59,15 +62,12 @@ impl Forms {
     /// before `STATE_SUMS`.
     pub const STATE_PAIRS: Self = Self(1 << 16);
     /// Updates the recurrent state for 16 rows at a time in the matrix units. The state
-    /// differs by rounding, so the forms that change no bit go before this one.
+    /// differs by rounding. It goes before the other two.
     pub const STATE_BLOCKS: Self = Self(1 << 17);
     /// Sorts the routes on 32 threadgroups, and not on one.
     pub const SORT: Self = Self(1 << 18);
     /// Scores 64 rows by 32 experts at a time in the matrix units.
     pub const ROUTER: Self = Self(1 << 19);
-    /// The same with the weights in threadgroup memory and the rows in a buffer. It goes
-    /// before `ROUTER`.
-    pub const ROUTER_STAGED: Self = Self(1 << 20);
 
     /// Whether every form of `other` is in this set.
     pub const fn has(self, other: Self) -> bool {

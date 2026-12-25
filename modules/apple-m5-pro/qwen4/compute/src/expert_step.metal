@@ -50,6 +50,9 @@
 #ifndef GUESSES
 #define GUESSES 0
 #endif
+#ifndef SIGNALS
+#define SIGNALS 0
+#endif
 #ifndef EACH_ROW
 #define EACH_ROW 1
 #endif
@@ -110,6 +113,7 @@ struct Pass {
     uint next;    // whether another block follows, for GUESSES 2
     uint plain;   // 1 writes the output of a row as it is, for a kernel after the step
                   // that adds it into the streams. `streams` is then a row and not four
+    uint mixed;   // what the counts of the rows reach, for a route beside their mix
 };
 constant constexpr uint RESIDENT = 1, MISSING = 2;
 
@@ -147,9 +151,19 @@ constant constexpr uint NEXT_SCORES = MOST_ROWS * SCORES;
 #if GUESSES
 #define GUESS_ARGUMENTS HostWords guesses [[buffer(8)]], device const float4 *next_router [[buffer(9)]],
 #define PASS_BUFFER 10
+#define EARLY_ARGUMENTS device Counts &counts [[buffer(10)]], constant Pass &pass [[buffer(11)]],
 #else
 #define GUESS_ARGUMENTS
 #define PASS_BUFFER 8
+#define EARLY_ARGUMENTS device Counts &counts [[buffer(8)]], constant Pass &pass [[buffer(9)]],
+#endif
+// The rows of the mix, which can still be writing them.
+#if SIGNALS
+typedef device coherent(device) const float4 *MixedRows;
+#define ROUTE_PASS EARLY_ARGUMENTS
+#else
+typedef device const float4 *MixedRows;
+#define ROUTE_PASS constant Pass &pass [[buffer(PASS_BUFFER)]],
 #endif
 
 // What the host reads of a step, in words: the experts used in key order, each
@@ -245,13 +259,13 @@ inline void multiply(device const float4 *router, device const float4 *extra, ui
 // also round the rows for the expert passes, one each. `next_router` is null
 // without a block to guess for.
 inline void score(device const float4 *router, device const float4 *shared_router, device const float4 *next_router,
-                  device const float4 *input, device bfloat4 *rounded, device coherent(device) float *scores, uint first, uint rows,
+                  MixedRows input, device bfloat4 *rounded, device coherent(device) float *scores, uint first, uint rows,
                   uint group, uint simd, uint lane, threadgroup Partial &partial) {
     const uint at = (simd * 32 + lane) * 4;
     float4 x[SCORED][4];
 #pragma unroll
     for (uint r = 0; r < SCORED; ++r) {
-        device const float4 *row = input + min(r, rows - 1) * (WIDTH / 4) + at;
+        const MixedRows row = input + min(r, rows - 1) * (WIDTH / 4) + at;
 #pragma unroll
         for (uint i = 0; i < 4; ++i) x[r][i] = row[i];
         if (r == group && r < rows) {
@@ -628,17 +642,19 @@ inline void choose(device coherent(device) const float *scores, device const uin
 }
 
 // The grid is ROUTE_GROUPS threadgroups of 128 threads, with SLICED for each four rows.
+// With SIGNALS it starts beside the mix that writes its rows, and a SIMD group waits
+// for its 512 columns.
 kernel void lwie_expert_route(
     device const float4 *router [[buffer(0)]],
     device const float4 *shared_router [[buffer(1)]],
-    device const float4 *input [[buffer(2)]],
+    MixedRows input [[buffer(2)]],
     device const uint *table [[buffer(3)]],
     device bfloat4 *rounded [[buffer(4)]],
     device coherent(device) float *scores [[buffer(5)]],
     device Step *step [[buffer(6)]],
     HostWords record [[buffer(7)]],
     GUESS_ARGUMENTS
-    constant Pass &pass [[buffer(PASS_BUFFER)]],
+    ROUTE_PASS
     uint group [[threadgroup_position_in_grid]],
     uint simd [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
@@ -649,6 +665,9 @@ kernel void lwie_expert_route(
     const device float4 *next = pass.next ? next_router : nullptr;
 #else
     const device float4 *next = nullptr;
+#endif
+#if SIGNALS
+    await(counts, (simd * 32 + lane) * 16, pass.mixed, pass.polls, lane);
 #endif
     threadgroup Partial partial;
 #if SLICED

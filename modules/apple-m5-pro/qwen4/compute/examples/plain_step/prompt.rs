@@ -6,7 +6,7 @@ use lwie_qwen4_metal::engine::{Engine, Prompt, Session};
 use lwie_qwen4_metal::memory::EXPERT_BYTES;
 use lwie_qwen4_metal::metal::footprint;
 use lwie_qwen4_metal::ngram::store::ROW_BYTES;
-use lwie_qwen4_metal::prompt::product::{Form, Staged};
+use lwie_qwen4_metal::prompt::product::{Form, Held, Staged};
 use lwie_qwen4_metal::prompt::state::distance;
 use lwie_qwen4_metal::prompt::{Forms, Mixes, Options, Tile};
 use lwie_qwen4_metal::qwen4::{LAYERS, WIDTH};
@@ -33,6 +33,9 @@ fn arms() -> Vec<(String, Options)> {
         ("width-4096", Options { width: 4096, group: 2, ..best }),
         ("group-1", Options { group: 1, ..best }),
         ("group-2", Options { group: 2, ..best }),
+        // Before the forms of issues 169 to 175 were the default.
+        ("first", Options { products: Form::Sets(4), forms: Forms::NONE, ..best }),
+        ("sets-4", Options { products: Form::Sets(4), ..best }),
         ("sets-2", Options { products: Form::Sets(2), ..best }),
         ("sets-8", Options { products: Form::Sets(8), ..best }),
         ("rooms-2", Options { rooms: 2, ..best }),
@@ -48,19 +51,20 @@ fn arms() -> Vec<(String, Options)> {
         (STEPS, best),
     ];
     let staged = Staged::new(48);
+    let quick = Staged { decode: Decode::Subnormal, ..staged };
     // Each has the name that `Form::name` gives it.
     let forms = [
         staged,
-        Staged { height: 32, ..staged },
-        Staged { height: 64, ..staged },
-        Staged { height: 32, share: true, ..staged },
-        Staged { height: 64, share: true, ..staged },
-        Staged { walk: 1, ..staged },
-        Staged { walk: 0, ..staged },
-        Staged { decode: Decode::Subnormal, ..staged },
+        quick,
+        Staged { step: 64, ..quick },
+        Staged { step: 64, gather: true, ..quick },
+        Staged { batch: 32, ..quick },
+        Staged { batch: 32, gather: true, ..quick },
     ].map(Form::Staged);
+    let held = Held { decode: Decode::Subnormal, ..Held::new(2) };
+    let forms = forms.into_iter().chain([held, Held { once: true, ..held }, Held { sets: 3, ..held }, Held { inputs: 64, ..held }, Held { sets: 3, inputs: 64, ..held }].map(Form::Held));
     named.map(|(name, options)| (name.to_owned(), options)).into_iter()
-        .chain(forms.into_iter().flat_map(|products| {
+        .chain(forms.flat_map(|products| {
             [("", false), ("stages-", true)].map(|(stages, apart)| (stages.to_owned() + &products.name(), Options { products, apart, ..best }))
         }))
         .chain(mixes().into_iter().flat_map(|(name, more, mixes)| {
@@ -75,15 +79,15 @@ fn mixes() -> Vec<(&'static str, Forms, Mixes)> {
     let (usual, none) = (Mixes::DEFAULT, Forms::NONE);
     let up = |sets, simds| Mixes { up: Tile { sets, simds }, ..usual };
     let staged = |own: Staged| Mixes { staged: Some(own), ..usual };
-    let first = Staged { step: 64, decode: Decode::Subnormal, ..Staged::new(48) };
+    let first = Mixes::STAGED;
     vec![
         ("mixes-usual", none, usual),
         ("mixes-alone", Forms::MIX_ALONE, usual),
         ("mixes-normed", Forms::MIX_NORMED, usual),
-        ("mixes-registers", none, Mixes { staged: None, ..usual }),
+        ("mixes-staged", none, staged(first)),
         ("mixes-down-1", none, staged(Staged { simds: 1, ..first })),
         ("mixes-down-64", none, staged(Staged { height: 64, simds: 1, ..first })),
-        ("mixes-down-shared", none, staged(Staged { share: true, ..first })),
+        ("mixes-down-32", none, staged(Staged { batch: 32, step: 32, ..first })),
         ("mixes-slice-512", Forms::MIX_SLICES, Mixes { slice: 512, ..usual }),
         ("mixes-slice-1024", Forms::MIX_SLICES, usual),
         ("mixes-copied", none, Mixes { hold: false, ..usual }),
@@ -289,7 +293,7 @@ pub fn compare(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) ->
     let width = DRAFT_BLOCKS.len() * WIDTH as usize;
     let mut first: Option<(Vec<Vec<f32>>, Vec<f32>)> = None;
     println!("arm\tstate values with other bits\tmean distance of a block's state, 2^-24\tlargest\tlast row with other bits\tits distance, 2^-24");
-    for name in list(arguments, "--arms", "best,+state_sums,+state_pairs,+state_blocks,steps")? {
+    for name in list(arguments, "--arms", "best-state_sums,best,+state_pairs,+state_blocks,steps")? {
         let mut session = engine.session()?;
         let row: Vec<f32> = if name == STEPS {
             for &token in text {

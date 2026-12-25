@@ -27,6 +27,8 @@ pub const ROWS_SOURCE: &str = include_str!("rows.metal");
 pub const MIXES_SOURCE: &str = include_str!("mixes.metal");
 pub const PRODUCT_SOURCE: &str = include_str!("product.metal");
 pub const STAGED_SOURCE: &str = include_str!("staged.metal");
+/// `lwie_prompt_product` with weights in the operands of the matrix units.
+pub const HELD_SOURCE: &str = include_str!("held.metal");
 pub const ROUTER_SOURCE: &str = include_str!("router.metal");
 pub const RECURRENT_SOURCE: &str = include_str!("recurrent.metal");
 /// Follows `RECURRENT_SOURCE`.
@@ -77,7 +79,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Self { width: 2048, group: 4, products: product::Form::Sets(4), experts: ExpertForm::COPIED, rooms: 3, ahead_from: 512, borrow: true, window: 2048, prime: 0, hand_over: true, apart: false, forms: Forms::BEST, checks: false, mixes: Mixes::DEFAULT }
+        Self { width: 2048, group: 4, products: product::Form::BEST, experts: ExpertForm::COPIED, rooms: 3, ahead_from: 512, borrow: true, window: 2048, prime: 0, hand_over: true, apart: false, forms: Forms::BEST, checks: false, mixes: Mixes::DEFAULT }
     }
 }
 
@@ -142,11 +144,12 @@ pub struct Mixes {
     pub slice: usize,
 }
 
-const STAGED_DOWN: product::Staged = product::Staged { step: 64, decode: crate::dense_product::Decode::Subnormal, ..product::Staged::new(48) };
-
 impl Mixes {
     pub const DEFAULT: Self =
-        Self { down: Tile { sets: 4, simds: 1 }, staged: Some(STAGED_DOWN), up: Tile { sets: 2, simds: 1 }, hold: true, slice: 1024 };
+        Self { down: Tile { sets: 4, simds: 1 }, staged: None, up: Tile { sets: 2, simds: 1 }, hold: true, slice: 1024 };
+
+    /// The form of `staged` that won. Whole prompts do not gain with it.
+    pub const STAGED: product::Staged = product::Staged { step: 64, decode: crate::dense_product::Decode::Subnormal, ..product::Staged::new(48) };
 
     fn tiles(&self) -> [Tile; 2] {
         [self.down, self.up]

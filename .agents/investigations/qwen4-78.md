@@ -33,6 +33,9 @@
 - 2026-12-25 · First whole prompts of 4,000 tokens, two visits: 2,552 ms for the control, 2,492 with `mixes`, 2,483 with `mixonce` too. Slices of 256 rows lost 436 ms. With them, the staged product down took about 300 ms less than the registers.
 - 2026-12-25 · `mixalone` chose another token in that run. It added the squares of a stream in another order. It now adds in the order of the usual norm, and a test compares the bits.
 
+- 2026-12-25 · At `4a4eec6b`, 4,000 tokens, two visits: 2,150 ms without the forms, 2,062 with `mixes` and `mixonce`, 2,051 with the staged product down too, 2,052 with `mixalone`, and 2,084 with slices of 1,024 rows. `mixalone` now chooses the usual token. `mixnormed` gave 1,911 against 1,902 in a run with all the other forms.
+- 2026-12-25 · `mixes` and `mixonce` are the default. The staged product down is off: its 0.5% is within the noise. With it the fidelity gate gave 95.34% of first choices, and it passes too.
+
 ## Next step
 
-Time the arms on the Mac mini.
+The five stages of 379 ms are now three of 294: 89 for the norm and 103 for each product. The target of 180 needs another idea for them.
