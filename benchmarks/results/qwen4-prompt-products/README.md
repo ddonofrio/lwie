@@ -99,13 +99,15 @@ The same idea as in "held", for the scores of the experts. `router_two` writes t
 
 `router_shared` against `router_two`, on the Mac mini at `98af632b`, 2026-12-25, in one process with the arms in mirrored order. That tree holds other forms too, all off. The differences are `router_shared` minus `router_two`, medians of the pairs of a visit. [router-shared.tsv](router-shared.tsv) has every visit.
 
-| Tokens | Pairs | First token, difference | Faster pairs | GPU time, difference | Faster pairs |
-| ---: | ---: | ---: | ---: | ---: | ---: |
-| 1,025 | 12 | -2.1 ms (-0.5%) | 9 | -2.2 ms | 11 |
-| 4,000 | 12 | -10.3 ms (-0.6%) | 10 | -8.9 ms | 10 |
+| Tokens | Pairs | First token, median | Mean, 95% interval | Range | Faster pairs | GPU time, median | Faster pairs |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,025 | 12 | -2.1 ms | -2.8 (-5.3 to -0.4) | -13.1 to +0.7 | 9 | -2.2 ms | 11 |
+| 4,000 | 12 | -10.3 ms | -8.1 (-14.6 to -1.5) | -23.0 to +13.6 | 10 | -8.9 ms | 10 |
+
+That is about half a percent at both lengths.
 
 - **The stage of the router takes 0.92 s against 1.28 at 99,000 tokens**, one visit each at `4ad31677`.
-- **The scores of the fidelity gate have the same bits** with both forms: the logits, hidden rows and captured blocks of its texts of 1,062 to 1,073 tokens. The gate passes with 95.43% of first choices and 95.94% of odds. The marks are 94.51% and 95.07%.
+- **The scores of the fidelity gate have the same bits** with both forms: the logits, hidden rows and captured blocks of its texts of 1,062 to 1,073 tokens. That was seen on these texts and is no promise for others. The gate passes with 95.43% of first choices and 95.94% of odds. The marks are 94.51% and 95.07%.
 - **Compare the pairs and not the medians of an arm.** The first token at 1,025 tokens rose from 424 to 460 ms during the visits, with both arms. The cause is not known.
 - Prompts under 1,025 tokens are not timed.
 - Footprint 18.9 GB at 99,000 tokens, swap flat.
