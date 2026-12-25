@@ -722,7 +722,8 @@ impl Engine {
         unsafe { spare.ngram.place(&[None]) };
         let step = spare.tape.pass(&[None]);
         let arrived = AtomicBool::new(true);
-        let form = Form { early: false, ..Form::default() };
+        // One row, whose route waits for its mix.
+        let form = Form { early: false, early_route: false, ..Form::default() };
         let plan = Plan { form, settings, session: spare, step: &step, attended: &attended, rows: 1, keeps: true, arrived: &arrived, later: None };
         // SAFETY: the chain before has finished.
         let mut chain = unsafe { experts.begin(Pass { rows: 1, session: 0, token: spare.tokens as usize }, experts.mechanism())? };
