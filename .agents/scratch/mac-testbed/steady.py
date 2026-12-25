@@ -108,8 +108,9 @@ def judge(samples, windows=None):
                 break
     if not windows:
         reasons.append("no timed interval")
-    # A sample across an edge of an interval also holds what ran beside it
-    full = [row for row in inside if row["busy"] >= FULL and overlap(row, windows) == row["end_ns"] - row["start_ns"]]
+    # A sample across an edge of an interval also holds what ran beside it. It counts only where a short interval has no other
+    busy = [row for row in inside if row["busy"] >= FULL]
+    full = [row for row in busy if overlap(row, windows) == row["end_ns"] - row["start_ns"]] or busy
     weight = sum(row["end_ns"] - row["start_ns"] for row in full)
     found = {"busy_s": weight / 1e9, "samples": len(inside)}
     if weight:
@@ -123,6 +124,8 @@ def judge(samples, windows=None):
         }
         if slow > SLOW:
             reasons.append(f"the GPU ran under {CLOCK * full[0]['top_mhz']:.0f} MHz for {slow:.0%} of its busy time")
+    elif windows:
+        reasons.append("no sample has a busy GPU, so nothing shows its clock")
     if hot:
         found |= {"gpu_c_max": max(row["gpu_c"] for row in hot), "rpm_min": min(row["rpm"] for row in hot), "system_w_max": max(row["system_w"] for row in hot)}
         if any(row["rpm"] < FAN * row["rpm_max"] for row in hot):
@@ -273,7 +276,7 @@ class Testbed:
     def during(self, label):
         """Keeps every sample from here to the end of the block in a file."""
         run = Run(self.out / f"{label}.samples.jsonl")
-        with run.path.open("w", encoding="utf-8") as file:
+        with run.path.open("w", encoding="utf-8", buffering=1) as file:
             def sink(sample):
                 run.samples.append(sample)
                 file.write(json.dumps(sample) + "\n")

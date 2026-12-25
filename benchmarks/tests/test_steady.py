@@ -63,6 +63,14 @@ class Judgement(unittest.TestCase):
         samples = clocks(9) + clocks(1, mhz=700, busy=60, start=9) + clocks(9, start=10) + fans(20)
         self.assertTrue(steady.judge(samples, [(0, 19 * SECOND)])["accepted"])
 
+    def test_a_run_without_a_busy_sample_proves_no_clock(self):
+        found = steady.judge(clocks(9, mhz=0, busy=3) + fans(9), [(0, 9 * SECOND)])
+        self.assertEqual(found["reasons"], ["no sample has a busy GPU, so nothing shows its clock"])
+
+    def test_an_interval_shorter_than_a_sample_takes_the_one_that_holds_it(self):
+        found = steady.judge(clocks(9) + fans(9), [(SECOND * 11 // 10, SECOND * 12 // 10)])
+        self.assertEqual((found["accepted"], found["mhz"]), (True, 1620))
+
     def test_the_fan_and_holes_in_the_record_refuse_a_run(self):
         self.assertIn("the fan fell to 3000 rpm", steady.judge(clocks(9) + fans(9, rpm=3000), [(0, 9 * SECOND)])["reasons"])
         self.assertIn("no clock sample for over 3 s", steady.judge(clocks(4) + fans(9), [(0, 9 * SECOND)])["reasons"])

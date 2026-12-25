@@ -16,6 +16,7 @@ for name in ("lwied", "module", "model", "splash", "prompts", "draft"):
     p.add_argument("--" + name, type=Path, required=True)
 p.add_argument("--minutes", type=float, default=80)
 p.add_argument("--usual-only", action="store_true", help="change no setting and use no sudo, so there is no clock or GPU power")
+p.add_argument("--only", nargs=2, metavar=("NAME", "COUNT"), help="this many prompts back to back in the state that the Mac is in, with the clock, and no setting changed")
 p.add_argument("--prompt", default="code-32k")
 a = p.parse_args()
 a.out.mkdir(parents=True)
@@ -112,6 +113,8 @@ def ladder(state):
 
 def run():
     prompt("discarded", 0); prompt("discarded", 1)
+    if a.only:
+        return series(a.only[0], int(a.only[1]))
     series("usual-row", 10)  # Back to back until it settles
     if a.usual_only:
         return ladder("usual")
@@ -155,7 +158,7 @@ try:
     start()
     run()
 finally:
-    for step in (stop,) if a.usual_only else (stop, fan.free, lambda: before and mode() != before and set_mode(before)):
+    for step in (stop,) if a.usual_only or a.only else (stop, fan.free, lambda: before and mode() != before and set_mode(before)):
         try:
             step()
         except Exception as error:
