@@ -267,7 +267,7 @@ kernel void lwie_prompt_tiles_in(device const LwieChunk *chunks [[buffer(0)]],
     const uint first = group % IN_BLOCKS * 32, sets = (tile.rows + SET - 1) / SET;
     const Matrices own = matrices(chunks, room, part, tile.source);
     const uint2 at = matrix_place(lane);
-    for (uint i = simd * LANES + lane; i < 256; i += IN_SIMDS * LANES) local_pairs[i] = code_pair(pairs, i);
+    for (uint i = simd * LANES + lane; i < 256; i += IN_SIMDS * LANES) local_pairs[i] = pairs[i];
     threadgroup_barrier(mem_flags::mem_threadgroup);
     SetRows rows;
     for (uint t = 0; t < SETS; ++t)

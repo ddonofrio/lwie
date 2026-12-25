@@ -1,6 +1,6 @@
 # QWEN4-81 · Which form of the routed experts suits a prompt chunk of 32 to 512 rows?
 
-**Status.** Open · **Stage.** Device test · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 32 to 2,048 rows · **Opened.** 2026-12-25
+**Status.** Rejected · **Stage.** Device test · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 32 to 2,048 rows · **Opened.** 2026-12-25
 
 ## Reason
 
@@ -17,7 +17,7 @@
 | Order, measurement | Kernels alone over recorded routes, two blocks and four chunks, six rounds. Then whole prompts with `plain_step MODEL prompt`, in mirrored visits |
 | Invariants | At 2,048 rows no time gets worse. The limits of the tests stay |
 | Falsifier | No size from 32 to 512 rows gains in the whole prompt |
-| Decision | `eights` is rejected and its kernels left the code. The control stays on at every size. The form under Next step is open |
+| Decision | `eights` is rejected and its kernels left the code. The control stays on at every size |
 
 ## Forms
 
@@ -27,6 +27,7 @@
 | `pair-4` | Tiles of 64 rows | As fast or slower at every size |
 | `both` | One SIMD group multiplies gate and up | Slower from 32 to 512 rows |
 | `pair-eights` | A tile of at most eight rows runs products of eight rows | Slower at every size |
+| `pair-fill` | A threadgroup computes its table of code pairs | Level at every size, in prompts and in replies |
 | Both products in one dispatch, as Splash does for small steps | | Not written. Splash's own figure is a gain of 1% at 24 to 128 rows |
 | The decode path's kernel for experts with one or two rows | | Not written. It takes about 7.3 µs for an expert at one row, and the tiles take 7.6 µs at 64 rows with 6.3 rows for an expert. *Quotients of measured times from two programs* |
 
@@ -87,6 +88,14 @@ Whole prompts at the same commit, medians of eight visits in milliseconds. Both 
 | 512 | 222.5 | 229.0 | 312.8 | 313.4 |
 | 2,048 | 802.6 | 816.1 | 846.4 | 859.6 |
 
+`fill` at `044d581a`. Kernels as above, 0.604 against 0.617 ms at 64 rows, 1.017 against 1.040 at 256, 1.579 against 1.579 at 512 and 4.828 against 4.815 at 2,048, the control first. Whole passes of a reply on two texts, 64 passes each, milliseconds of the device less than the control in the same pass:
+
+| Rows | `fill` | The control again |
+| ---: | ---: | ---: |
+| 1 | 0.026 and 0.046 | 0.035 and 0.040 |
+| 4 | 0.048 and 0.000 | 0.071 and 0.003 |
+| 8 | 0.009 and 0.053 | 0.049 and 0.026 |
+
 ## Results
 
 - **A product of eight rows takes as long as one of 16.** The same number of rows takes the matrix units twice as long in products of eight, from 64 rows on. So the empty rows of a tile cost no time that a shorter product could save, and the prediction was wrong.
@@ -101,7 +110,8 @@ Whole prompts at the same commit, medians of eight visits in milliseconds. Both 
 - 2026-12-25 · The first `eights` did not compile on the Mac: "M must be 16 or 32 if both inputs are cooperative tensors". The emulator had accepted it, and now refuses it too.
 - 2026-12-25 · Written again with its rows in threadgroup memory. It keeps every bit with steps of 16, passes its test on the Mac and loses. The code is commit `1d5dd9e4`, in the history of the pull request.
 - 2026-12-25 · Four variants of the control timed beside Splash's kernels. None wins.
+- 2026-12-25 · `fill` written for the prompt and for the kernels of a reply: a threadgroup computes its table of code pairs, as Splash does, and does not copy it. Level everywhere, so it left the code. It is commit `044d581a`, in the history of the pull request.
 
 ## Next step
 
-Splash's first product takes about 0.45 µs of a core less for each threadgroup at 128 to 2,048 rows, whatever the rows of its tile. *Arithmetic from the tables, over 20 cores.* So the cause lies in the start of a threadgroup or in the decode. One difference there: each of our threadgroups copies its table of 256 code pairs from device memory, and Splash's computes it. `fill` computes ours too, with the same bits in the emulator. It is not timed.
+None for the forms of a tile. **Not explained:** Splash's first product takes about 0.45 µs of a core less for each threadgroup at 128 to 2,048 rows, whatever the rows of its tile (*arithmetic from the tables, over 20 cores*). Closing it would be worth about 3 ms of a prompt of 256 tokens and 17 ms at 4,000, 1% (*estimates*). The table of code pairs and the scales are ruled out. One difference is left that nobody timed: Splash keeps the codes of 64 outputs together for each 32 inputs, and our store keeps those of 32 outputs for each 64 inputs. The replies read the same order, so another one has to win there too, or at least not lose.

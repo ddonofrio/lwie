@@ -74,18 +74,16 @@ pub struct Form {
     /// The outputs of the experts are BF16 until their sum (`OUTPUT_BF16`).
     /// Passes of 1, 2, 4 and 8 rows stay within the fidelity marks with it.
     pub rounded: bool,
-    /// A threadgroup computes its table of code pairs, and does not copy it (`LOCAL_TABLE`).
-    pub fills: bool,
 }
 
 impl Form {
     /// Without any of these changes. For comparisons.
-    pub const PLAIN: Self = Self { narrow: false, ahead: false, wide: false, rounded: false, fills: false };
+    pub const PLAIN: Self = Self { narrow: false, ahead: false, wide: false, rounded: false };
 }
 
 impl Default for Form {
     fn default() -> Self {
-        Self { narrow: true, ahead: true, wide: true, rounded: true, fills: false }
+        Self { narrow: true, ahead: true, wide: true, rounded: true }
     }
 }
 
@@ -414,7 +412,7 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize, chaine
         // `tiles-walk-chained-once-split2`.
         ("LAYOUT", 4),
         ("METHOD", 1),
-        ("LOCAL_TABLE", if form.fills { 2 } else { 1 }),
+        ("LOCAL_TABLE", 1),
         ("PIECES", if alike { 2 } else { 4 }),
         ("SIMDS", if alike { 2 } else { 4 }),
         ("CHAINED", if chained { 2 } else { 0 }),

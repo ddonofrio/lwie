@@ -31,7 +31,7 @@ using namespace mpp::tensor_ops;
 //                clears the rows past the tile once, not at every step
 //   INT8_CODES   matrix units, with SCALE_FIRST 0: 1 passes the codes as int8
 //   HOLD         rows method: up to this many rows keep their inputs in registers
-//   LOCAL_TABLE  1 copies the code pairs to threadgroup memory, 2 computes them there
+//   LOCAL_TABLE  1 copies the code pairs to threadgroup memory
 //   HIDDEN_BF16  1 stores hidden rows in BF16, which the matrix units need
 //   COHERENT_BF16  0 has threadgroups share hidden rows, and output rows in BF16,
 //                as whole numbers with the same bits. An Apple M1 hangs in a kernel
@@ -195,14 +195,6 @@ typedef threadgroup const half2 *Pairs;
 #else
 typedef constant half2 *Pairs;
 #endif
-
-// What the 16 codes of IQ4_XS stand for.
-constant constexpr half IQ4_VALUES[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113};
-
-// The values of the two codes of a byte, for a table in threadgroup memory.
-inline half2 code_pair(constant half2 *pairs, uint byte) {
-    return LOCAL_TABLE == 2 ? half2(IQ4_VALUES[byte & 15], IQ4_VALUES[byte >> 4]) : pairs[byte];
-}
 
 constant constexpr uint WIDTH = 2048, INNER = 512;
 constant constexpr uint IQ4_XS = 0, Q4_K = 1, Q8_0 = 2;
@@ -1279,7 +1271,7 @@ inline void down_tile(Bytes<F> down, HiddenRows source, OutputRows output, uint 
 #if LOCAL_TABLE
 #define TAKE_PAIRS \
     threadgroup half2 local_pairs[256]; \
-    for (uint i = simd * 32 + lane; i < 256; i += SIMDS * 32) local_pairs[i] = code_pair(pairs, i); \
+    for (uint i = simd * 32 + lane; i < 256; i += SIMDS * 32) local_pairs[i] = pairs[i]; \
     threadgroup_barrier(mem_flags::mem_threadgroup); \
     const Pairs table = local_pairs;
 #else
@@ -1442,7 +1434,7 @@ kernel void lwie_expert_pass(
     threadgroup PassMemory memory;
     if (begins) {
 #if LOCAL_TABLE
-        for (uint i = thread_index; i < 256; i += SIMDS * 32) memory.gate_up.pairs[i] = code_pair(pairs, i);
+        for (uint i = thread_index; i < 256; i += SIMDS * 32) memory.gate_up.pairs[i] = pairs[i];
         threadgroup_barrier(mem_flags::mem_threadgroup);
         const Pairs table = memory.gate_up.pairs;
 #else

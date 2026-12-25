@@ -323,9 +323,8 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
     let changed = [(Conversion::First, Chaining::Resident), (Conversion::Later, Chaining::Always), (Conversion::First, Chaining::Always)];
     for (conversion, chaining) in changed {
         let options = Options { conversion, chaining, ..first.unwrap().clone() };
-        let filled = Form { fills: true, ..usual };
-        let forms = [Form::PLAIN, quiet, usual, Form { rounded: false, ..usual }, filled];
-        let (mut expected, mut whole): (Vec<Vec<Vec<u32>>>, Vec<Vec<Vec<u32>>>) = (Vec::new(), Vec::new());
+        let forms = [Form::PLAIN, quiet, usual, Form { rounded: false, ..usual }];
+        let mut expected: Vec<Vec<Vec<u32>>> = Vec::new();
         for form in forms {
             let mut step = ExpertStep::new(&device, &Options { form, scratches: 40, ..options.clone() }).unwrap();
             let mechanism = step.mechanism();
@@ -340,10 +339,6 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
                     expected.push(found);
                 } else if form == quiet {
                     assert!(expected.remove(0) == found, "{label}: other bits");
-                } else if form == usual {
-                    whole.push(found);
-                } else if form == filled {
-                    assert!(whole.remove(0) == found, "{label}: other bits");
                 }
             }
         }
