@@ -102,7 +102,7 @@ pub struct Sharing {
     /// The router product adds the lanes of four rows in one reduction.
     pub packed: bool,
     /// The router product has 64 threadgroups for up to eight rows, and not 16 for each
-    /// slice. A core of the 16 that is late then holds back less of the work.
+    /// slice. Why this is faster has not been shown.
     pub spread: bool,
 }
 
