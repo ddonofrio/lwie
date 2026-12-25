@@ -8,7 +8,7 @@ use lwie_qwen4_metal::metal::footprint;
 use lwie_qwen4_metal::ngram::store::ROW_BYTES;
 use lwie_qwen4_metal::prompt::product::{Form, Staged};
 use lwie_qwen4_metal::prompt::state::distance;
-use lwie_qwen4_metal::prompt::{Forms, Options};
+use lwie_qwen4_metal::prompt::{Forms, Mixes, Options, Tile};
 use lwie_qwen4_metal::qwen4::{LAYERS, WIDTH};
 use lwie_qwen4_metal::reference::DRAFT_BLOCKS;
 use std::error::Error;
@@ -63,7 +63,29 @@ fn arms() -> Vec<(String, Options)> {
         .chain(forms.into_iter().flat_map(|products| {
             [("", false), ("stages-", true)].map(|(stages, apart)| (stages.to_owned() + &products.name(), Options { products, apart, ..best }))
         }))
+        .chain(mixes().into_iter().flat_map(|(name, mixes)| {
+            let forms = best.forms | Forms::MIXES | Forms::MIX_ONCE | Forms::MIX_SLICES | Forms::MIX_ALONE;
+            [("", false), ("stages-", true)].map(|(stages, apart)| (stages.to_owned() + name, Options { mixes, apart, forms, ..best }))
+        }))
         .collect()
+}
+
+/// The mixes with all their forms but `mixnormed`, each arm with one choice of another size.
+fn mixes() -> Vec<(&'static str, Mixes)> {
+    let all = Mixes::DEFAULT;
+    let (down, up) = (|sets, simds| Mixes { down: Tile { sets, simds }, ..all }, |sets, simds| Mixes { up: Tile { sets, simds }, ..all });
+    vec![
+        ("mixes-all", all),
+        ("mixes-copied", Mixes { hold: false, ..all }),
+        ("mixes-slice-128", Mixes { slice: 128, ..all }),
+        ("mixes-slice-512", Mixes { slice: 512, ..all }),
+        ("mixes-down-2", down(2, 1)),
+        ("mixes-down-3", down(3, 1)),
+        ("mixes-down-wide", down(4, 3)),
+        ("mixes-up-1", up(1, 1)),
+        ("mixes-up-4", up(4, 1)),
+        ("mixes-up-wide", up(2, 4)),
+    ]
 }
 
 /// An arm of `arms`, or `best`, `stages` or another one with forms: `+sort` is the
