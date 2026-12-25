@@ -45,7 +45,7 @@ None yet. The replays and variants pass their tests in the Linux emulation: the 
 
 - Code: [the orders](../../modules/apple-m5-pro/qwen4/compute/src/order.rs), `Engine::replay`, `Command::hold` and `Device::compile_variants` of [the device layer](../../modules/apple-m5-pro/qwen4/compute/src/metal/mod.rs), and [the program](../../modules/apple-m5-pro/qwen4/compute/examples/verify_pass/kernels.rs)
 - [How to run it](../../modules/apple-m5-pro/qwen4/compute/DEVELOPMENT.md#time-the-verify-pass)
-- **Missing.** Any time on the device. The law of the cost comes from `kernel_change`, which belongs to [QWEN4-51](qwen4-51.md).
+- **Missing.** Any time on the device. The law of the cost comes from `kernel_change`, which belongs to [QWEN4-51](qwen4-51.md). It shows that the bytes of code decide and not the number of kernels: a dispatch of 16 threadgroups gains 0.11 µs with four kernels of 64 statements in turn, and 1.61 with four of 256. That favours the arms with less code.
 
 ## History
 
