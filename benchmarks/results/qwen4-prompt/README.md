@@ -34,7 +34,7 @@ The run is of the joined tree `3faf4c52`: main at 0.37.0-alpha with pull request
 
 Where the time of a long prompt goes in each engine, in seconds. These are not one session. LWIE read 99,000 tokens of code on the joined tree `4ad31677`, which has [182](https://github.com/ddonofrio/lwie/pull/182), without a server, one visit, each stage timed apart. Splash's times are those of its own profile of [issue #44](https://github.com/ddonofrio/lwie/issues/44), 99,885 tokens of another text, where every kernel ran alone. So the table shows where to look and measures no lead.
 
-| Part | LWIE | Splash |
+| Part | LWIE, one visit | Splash, its profile |
 | --- | ---: | ---: |
 | Recurrent state | 5.67 | 2.11 |
 | Router | 1.28 | at most 0.53 |
@@ -44,6 +44,7 @@ Where the time of a long prompt goes in each engine, in seconds. These are not o
 | Norms of the mixes | 2.14 | 2.73 |
 | Routed experts, both products and the sum | 9.23 | 12.17, one chunk at a time |
 
+- **Outside the table** lie 5.1 of LWIE's 40.7 s and 7.7 of the 41.0 s that Splash's kernels add up to. The attention over the chosen blocks takes 4.2 in LWIE and about 4.3 in Splash. In Splash another 3.1 load experts, which LWIE's stages do not show apart.
 - **The recurrent state is the largest gap.** With `state_rounded`, which is off, the same prompt spent 2.22 s there.
 - **Splash chooses the blocks by scores of rounded queries.** LWIE settles the open ones by exact scores after that.
 - The whole prompt took 40.67 s in LWIE's engine, and 37.39 with `state_rounded` and a router that is not in main. That is another text and no server, so it does not replace the 45.5 s above.
