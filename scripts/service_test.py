@@ -234,6 +234,10 @@ class LocalService(unittest.TestCase):
         completion = self.http('completions', dict(model='first', prompt=[3, 5], lwie_details=True, stop=' é'))
         self.assertEqual(completion['choices'][0]['text'], 'Hi')
         self.assertEqual(completion['lwie_token_ids'], [0, 1, 2])
+        self.assertEqual(completion['lwie_result']['seed'], 7)
+        chunks = self.http('chat/completions', dict(data, stream=True, lwie_details=True))
+        self.assertEqual(chunks[-1]['lwie_result'], {'finish_reason': 'stop', 'prompt_tokens': 1, 'cached_tokens': 0,
+                                                     'completion_tokens': 4, 'seed': 7})
         self.http('completions', dict(model='first', prompt='slow', stream=True), disconnect=True)
         self.assertEqual(self.call('set', settings={'top_k': 25})['settings']['top_k'], 25)
         self.call('set', settings={'context': 1}, expect_error=True)
