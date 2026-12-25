@@ -37,9 +37,18 @@
 | Head | 0.24 / 0.24 | | 0.14 / 0.13 | |
 
 - So at 9 rows about half of the jump is in the experts, where copies show the second tile. The dense parts give about 1.1 ms and gain only about 0.3 from 9 to 12 rows, which fits the compiled size. The products of the recurrent blocks gain as much at 4 rows as at 3 with one kernel, so there the compiled size is not the cause
+- The dense products alone, from the thread of [issue 120](https://github.com/ddonofrio/lwie/issues/120): Mac mini at `fe0fbac`, f32 rows, in a chain, medians of 12 rounds, milliseconds. The last column takes the fastest kernels compiled for three rows, picked by family
+
+| Products | 2 rows | 3 | 4 | 8 | 9 | 16 | 3, picked |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Projections | 7.731 | 8.794 | 9.317 | 9.449 | 9.996 | 10.377 | 8.607 |
+| All | 9.859 | 11.141 | 11.750 | 11.903 | 12.717 | 13.125 | 10.735 |
+
+- So kernels of their own at three rows give the dense products 0.41 ms at most, 0.15 of it in the head
 
 ## History
 
 - 2026-12-24: opened. The kernels for 3, 5, 6 and 12 rows are written behind the switch and wait for the Mac.
 - 2026-12-24: the parts show the experts as half of the ninth row's jump. Tiles of 16 rows are written behind `Options::wide_tiles`. They change the last bits of a row, not its arithmetic, and agree with the reference in the emulator.
 - 2026-12-24: the device test of the expert step could not see the shared expert, because its random weights were about 30 times smaller than those of the others. A kernel with zeros for half of its rows passed. The weights now have equal sizes, and that kernel fails.
+- 2026-12-25: the dense products' times at three rows arrived. The whole pass with the new forms still waits for the Mac.
