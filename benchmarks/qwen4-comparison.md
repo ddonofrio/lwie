@@ -112,7 +112,7 @@ PYTHONPATH=benchmarks python3 -B -m tools.versus run $OUT --plan benchmarks/resu
 
 **Prompts by length alone.** `--stages depth` with the same plan and an `OUT` of its own measures the first token and the speed of a reply at seven lengths. It takes about 75 minutes.
 
-`--stages main`, or another name, runs a part. Only `start` needs `--uses`. The same command continues a run that stopped: a complete process is not repeated, and an incomplete one starts again under a new name, with its visits kept and not counted. `--set KEY=VALUE` gives LWIE a load setting. The program stops only the engines that it started.
+`--stages main`, or another name, runs a part. Only `start` needs `--uses`. The same command continues a run that stopped: a complete process is not repeated, and an incomplete one starts again under a new name, with its visits kept and not counted. A file `stop` in `OUT` ends the run after the process that runs. `--set KEY=VALUE` gives LWIE a load setting. The program stops only the engines that it started.
 
 ## Score the fidelity
 

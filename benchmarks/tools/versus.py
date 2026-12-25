@@ -464,6 +464,8 @@ def run(args):
         for name, stage, arm in processes:
             if name in done:
                 print(name, "is done", flush=True)
+            elif (args.out / "stop").exists():
+                raise Refused(f"{args.out / 'stop'} asks to stop. Remove it and call again to go on")
             else:
                 if behind and args.last != behind:
                     load(f"{stage}-discarded-{behind}-1", stage, behind, chosen, discarded=True)

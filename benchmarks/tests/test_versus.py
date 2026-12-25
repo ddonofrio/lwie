@@ -736,6 +736,15 @@ class Runs(unittest.TestCase):
         self.assertEqual([found["main"]["L", "code"]["tok_s"][engine]["processes"] for engine in versus_report.NAMES], [2, 2])
         self.assertIn("| Splash | – | – | – |", versus_report.write(found, "T"))
 
+    def test_a_file_stops_the_run_between_two_processes(self):
+        self.out.mkdir(parents=True)
+        (self.out / "stop").touch()
+        rates = {"splash": 4000, "lwie": 1000}
+        self.assertEqual(stub_engines.run(self.out, SMALL, PROMPTS, rates), 2)
+        self.assertEqual(self.rows("processes.jsonl"), [])
+        (self.out / "stop").unlink()
+        self.assertEqual(stub_engines.run(self.out, SMALL, PROMPTS, rates), 0)
+
     def test_a_smaller_store_of_splash_stops_the_run(self):
         self.assertEqual(stub_engines.run(self.out, SMALL, PROMPTS, {"splash": 4000, "lwie": 1000}, STUB_SLOTS="5637"), 2)
         self.assertIn("5637", self.rows("processes.jsonl")[-1]["reason"])
