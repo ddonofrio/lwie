@@ -778,6 +778,11 @@ impl Engine {
     pub fn experts(&self) -> &ExpertStep {
         &self.experts
     }
+
+    /// `ExpertStep::probe_again`, between two passes.
+    pub fn probe_experts_again(&mut self) {
+        self.experts.probe_again();
+    }
 }
 
 impl Session {

@@ -76,6 +76,8 @@ pub struct Options {
     /// A block whose kernels never look for a missing expert, so that the pass is
     /// lost there if the block misses one. For tests only.
     pub loses_at: Option<usize>,
+    /// For checks: the probe at the start fails, as on a device that is busy.
+    pub fails_probe: bool,
     /// What the route guesses for reading ahead. Nothing reads ahead yet.
     pub guesses: Guesses,
     pub conversion: Conversion,
@@ -140,7 +142,7 @@ impl Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            mechanism: None, joined: true, registers: false, scratches: 1, loses_at: None, guesses: Guesses::Off, conversion: Conversion::First,
+            mechanism: None, joined: true, registers: false, scratches: 1, loses_at: None, fails_probe: false, guesses: Guesses::Off, conversion: Conversion::First,
             chaining: Chaining::Resident, sharing: Sharing::default(), one_buffer: None,
         }
     }
@@ -357,6 +359,8 @@ pub struct ExpertStep {
     unfinished: bool,
     mechanism: Mechanism,
     reason: Option<String>,
+    /// The kernels that wait and the library of their probe, after a probe that failed.
+    unproven: Option<(Kernels, Library)>,
     chaining: Chaining,
     sharing: Sharing,
     /// The threadgroups for a slice of the router, for each of `CLASSES`.
@@ -439,12 +443,13 @@ impl Kernels {
         Ok((kernels, libraries.into_iter().next().expect("there are five")))
     }
 
-    /// The kernels that wait, if they do on this machine.
-    fn waiting(device: &Device, options: &Options) -> io::Result<Self> {
-        let (kernels, library) = Self::new(device, true, options)?;
-        probe::host_writes_reach_a_running_kernel(device, &library, POLLS)?;
-        Ok(kernels)
+}
+
+fn probe_start(device: &Device, library: &Library, options: &Options) -> io::Result<()> {
+    if options.fails_probe {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, "the options ask for a probe that fails"));
     }
+    probe::host_writes_reach_a_running_kernel(device, library, POLLS)
 }
 
 /// The two code values of each byte of IQ4_XS, in FP16.
@@ -489,16 +494,27 @@ impl ExpertStep {
             let kernels = Kernels::new(device, false, options)?.0;
             io::Result::Ok((kernels, Mechanism::HostStep, reason))
         };
+        let mut unproven = None;
         let (kernels, mechanism, reason) = match options.mechanism {
             Some(Mechanism::HostStep) => host_step(None)?,
-            Some(Mechanism::Spin) => (Kernels::waiting(device, options)?, Mechanism::Spin, None),
-            None => match Kernels::waiting(device, options) {
-                Ok(kernels) => (kernels, Mechanism::Spin, None),
+            Some(Mechanism::Spin) => {
+                let (kernels, library) = Kernels::new(device, true, options)?;
+                probe_start(device, &library, options)?;
+                (kernels, Mechanism::Spin, None)
+            }
+            None => match Kernels::new(device, true, options) {
+                Ok((kernels, library)) => match probe_start(device, &library, options) {
+                    Ok(()) => (kernels, Mechanism::Spin, None),
+                    Err(error) => {
+                        unproven = Some((kernels, library));
+                        host_step(Some(error.to_string()))?
+                    }
+                },
                 Err(error) => host_step(Some(error.to_string()))?,
             },
         };
         Ok(Self {
-            kernels, mechanism, reason,
+            kernels, mechanism, reason, unproven,
             chaining: options.chaining,
             sharing: options.sharing,
             route_groups: CLASSES.map(|class| options.sharing.route_groups(options.compiled(class))),
@@ -522,9 +538,28 @@ impl ExpertStep {
         self.mechanism
     }
 
-    /// Why this machine does not run `Spin`, for the information of the engine.
+    /// Why the step does not run `Spin`, for the information of the engine.
     pub fn reason(&self) -> Option<&str> {
         self.reason.as_deref()
+    }
+
+    /// Whether `probe_again` can change the mechanism. A device that was busy during the
+    /// probe can fail it.
+    pub fn unproven(&self) -> bool {
+        self.unproven.is_some()
+    }
+
+    /// Repeats a probe that failed. The step runs `Spin` from the next pass on if it
+    /// passes now, and otherwise `reason` tells why not. It takes milliseconds on an idle
+    /// device, and seconds where it fails. Commands that already run keep their kernels.
+    pub fn probe_again(&mut self) {
+        let Some((kernels, library)) = self.unproven.take() else {
+            return;
+        };
+        match probe::host_writes_reach_a_running_kernel(&self.device, &library, POLLS) {
+            Ok(()) => (self.kernels, self.mechanism, self.reason) = (kernels, Mechanism::Spin, None),
+            Err(error) => (self.reason, self.unproven) = (Some(error.to_string()), Some((kernels, library))),
+        }
     }
 
     /// Starts a pass. `mechanism` is that of the step, or `HostStep`.

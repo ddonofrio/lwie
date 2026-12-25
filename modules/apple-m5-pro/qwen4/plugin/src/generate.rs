@@ -4,7 +4,10 @@ use crate::serve::Sampling;
 use compute::speculation::{Costs, Counts, Draws, Engine, Generation, Reply, Shape};
 use compute::tokenizer::{END_OF_TEXT, IM_END};
 use serde_json::{json, Value};
-use std::io;
+use std::{
+    io,
+    time::{Duration, Instant},
+};
 
 /// Gives `first` and the tokens after it to `deliver`, up to `budget` of them or until
 /// `deliver` returns false. The prompt's last row gave `first`, and no pass has read it.
@@ -45,18 +48,49 @@ pub fn report(counts: &Counts) -> Value {
         "start_costs":{"pass_ms":Costs::MEASURED.pass,"tokens_per_ms":Costs::MEASURED.rate}})
 }
 
+/// When to try again something that failed at the load. The pauses double, because a try
+/// that fails holds a request for seconds.
+#[derive(Debug, Clone, Copy)]
+pub struct Retries {
+    next: Instant,
+    pause: Duration,
+}
+
+impl Retries {
+    pub const FIRST_PAUSE: Duration = Duration::from_secs(10);
+
+    /// The first try is due at once.
+    pub fn new(now: Instant) -> Self {
+        Self {
+            next: now,
+            pause: Self::FIRST_PAUSE,
+        }
+    }
+
+    pub fn due(&self, now: Instant) -> bool {
+        now >= self.next
+    }
+
+    /// Counts a try that ended at `now`.
+    pub fn failed(&mut self, now: Instant) {
+        self.next = now + self.pause;
+        self.pause *= 2;
+    }
+}
+
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub use device::Loaded;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
-    use super::{reply, report};
+    use super::{reply, report, Retries};
     use crate::serve::{Engine, Sampling};
     use crate::{report as report_plan, Found};
     use compute::attention::MOST_TOKENS;
     use compute::dense_product::MOST_ROWS;
     use compute::draft::Draft;
     use compute::engine::{self, Settings};
+    use compute::expert_step::Mechanism;
     use compute::gguf::Directory;
     use compute::memory::{Plan, EXTENT_TOKENS};
     use compute::model::Model;
@@ -80,6 +114,8 @@ mod device {
         snapshots: usize,
         /// The file that keeps which experts the replies used.
         uses: Option<PathBuf>,
+        /// Of the probe that lets the kernels wait for missing experts.
+        probes: Retries,
     }
 
     impl Loaded {
@@ -119,7 +155,10 @@ mod device {
             if let Some(reason) = refused {
                 eprintln!("expert_uses: {reason}");
             }
-            Ok(Self {
+            if let Some(reason) = engine.experts().reason() {
+                eprintln!("expert_step: this load runs the slower host step: {reason}");
+            }
+            let mut loaded = Self {
                 engine,
                 draft,
                 plan,
@@ -128,16 +167,41 @@ mod device {
                 conversation: Conversation::new(snapshots),
                 snapshots,
                 uses,
-            })
+                probes: Retries::new(Instant::now()),
+            };
+            // What held the device can have ended while the rest was read.
+            loaded.leave_host_step();
+            Ok(loaded)
+        }
+
+        /// A device that was busy at the load leaves the engine with the slower step. This
+        /// tries for the faster one again. No pass may be running.
+        fn leave_host_step(&mut self) {
+            if !self.engine.experts().unproven() || !self.probes.due(Instant::now()) {
+                return;
+            }
+            self.engine.probe_experts_again();
+            match self.engine.experts().reason() {
+                Some(reason) => {
+                    self.probes.failed(Instant::now());
+                    eprintln!("expert_step: still the slower host step: {reason}");
+                }
+                None => eprintln!("expert_step: the faster step runs from now on"),
+            }
         }
 
         pub fn status(&self) -> Value {
             let used = self.engine.counters();
+            let step = self.engine.experts();
+            let mechanism = match step.mechanism() {
+                Mechanism::Spin => "spin",
+                Mechanism::HostStep => "host_step",
+            };
             json!({"context":self.capacity,"metal_bytes":self.engine.device().allocated(),
                 "plan":report_plan(&self.plan),"speculation":self.speculation,
                 "ngram_cache_bytes":self.plan.parts.ngram_cache,
                 "prefix":{"snapshots":self.snapshots,"snapshot_bytes":self.engine.copy_bytes()},
-                "experts":{"slots":self.engine.slots(),"routed":used.routed,"read":used.read,
+                "experts":{"mechanism":mechanism,"mechanism_reason":step.reason(),"slots":self.engine.slots(),"routed":used.routed,"read":used.read,
                     "read_bytes":used.bytes,"waits":used.waits,"uses":self.uses,"remembered":self.engine.uses_at_start().map(|start| start.experts)}})
         }
     }
@@ -155,6 +219,7 @@ mod device {
             budget: usize,
             deliver: &mut dyn FnMut(u32) -> bool,
         ) -> Result<Value> {
+            self.leave_host_step();
             let prompt = Prompt {
                 tokens: prompt,
                 stable,
