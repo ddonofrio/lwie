@@ -378,6 +378,8 @@ def drive(arm, name, stage, chosen, plan, prompts, args, first, discarded=False)
                 fresh = chosen.get("fresh", False)  # The first reply of the process counts, and each process begins with the next prompt
                 place = int(name.rpartition("-")[2]) - 1 if fresh else 0
                 visits = splash.order(cells, chosen["rounds"], place, chosen["rotate"], warm_up=not fresh)
+                if chosen.get("warm_up") and not fresh:  # The first long visit of a process takes longer, most in Splash
+                    visits[0] = ("warm-up", *chosen["warm_up"].split(":"))
                 if discarded:  # It costs no new text
                     visits = [("discarded", *cell) for cell in cells if not chosen.get("new_texts") or cell[1] in prompts]
                 own = pool(args, plan, prompts, stage) if chosen.get("new_texts") and not discarded else prompts
@@ -398,6 +400,8 @@ def wanted(plan):
     for stage in plan["stages"].values():
         if stage.get("new_texts"):
             uses.update({cell.split(":")[1]: len(stage["processes"]) * stage["rounds"] * count for cell, count in Counter(stage["cells"]).items()})
+            if "warm_up" in stage:
+                uses[stage["warm_up"].split(":")[1]] += len(stage["processes"])
     return {name: (tokens, uses[name] + max(SPARES, uses[name] // 8)) for name, tokens in plan.get("new_texts", {}).items() if uses[name]}
 
 

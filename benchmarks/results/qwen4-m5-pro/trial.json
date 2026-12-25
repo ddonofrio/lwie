@@ -25,7 +25,7 @@
   "new_texts": {"code-64": 64, "code-256": 256, "code-1k": 1024, "code-4k": 4000, "code-32k": 32000, "code-100k": 100000, "code-129k": 129000},
   "stages": {
     "main": {"behind": "splash", "processes": ["splash", "lwie"], "cells": ["L:code", "G:code"], "rounds": 1, "rotate": true},
-    "depth": {"processes": ["lwie", "splash"], "cells": ["G:code", "D:code-64", "D:code-4k", "D:code-129k"], "new_texts": true, "rounds": 1, "rotate": false},
+    "depth": {"warm_up": "D:code-4k", "processes": ["lwie", "splash"], "cells": ["G:code", "D:code-64", "D:code-4k", "D:code-129k"], "new_texts": true, "rounds": 1, "rotate": false},
     "repeat": {"processes": ["lwie", "splash-all"], "cells": ["E:edit", "EG:edit-prose"], "rounds": 1, "rotate": false},
     "shipped": {"processes": ["lwie-default", "lwie"], "cells": ["S:code", "S:code-4k"], "rounds": 1, "rotate": false},
     "start": {"processes": ["lwie-uses"], "cells": ["L:code"], "rounds": 1, "rotate": true, "fresh": true}

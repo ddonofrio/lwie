@@ -397,6 +397,7 @@ class Checks(unittest.TestCase):
                 self.assertEqual(own["processes"].count(engine) * own["rounds"], wanted)
         self.assertEqual(set(PLAN["stages"]["depth"]["cells"]), {"G:code", *(f"D:{prompt}" for prompt in versus_report.DEPTH)})
         self.assertEqual(tuple(PLAN["new_texts"]), versus_report.DEPTH)
+        self.assertEqual(PLAN["stages"]["depth"]["warm_up"], "D:code-32k")
         start = PLAN["stages"]["start"]["processes"]
         trios = [start[place:place + 3] for place in range(0, len(start), 3)]
         self.assertTrue(all(len(set(trio)) == 3 for trio in trios))
@@ -447,14 +448,16 @@ class Trial(unittest.TestCase):
 
     def test_the_prompts_by_length_run_alone_and_each_visit_gets_a_new_text(self):
         cells = ["G:code", "D:code-64", "D:code-4k", "D:code-64"]
-        plan = SMALL | {"testbed": True, "new_texts": {"code-64": 64, "code-4k": 4000, "code-32k": 32000}, "stages": {"depth": {"behind": "splash", "processes": ["splash", "lwie", "lwie", "splash"], "cells": cells, "rounds": 1, "rotate": False, "new_texts": True}}}
-        self.assertEqual(versus.wanted(plan), {"code-64": (64, 8 + versus.SPARES), "code-4k": (4000, 4 + versus.SPARES)})
+        plan = SMALL | {"testbed": True, "new_texts": {"code-64": 64, "code-4k": 4000, "code-32k": 32000}, "stages": {"depth": {"behind": "splash", "warm_up": "D:code-32k", "processes": ["splash", "lwie", "lwie", "splash"], "cells": cells, "rounds": 1, "rotate": False, "new_texts": True}}}
+        self.assertEqual(versus.wanted(plan), {"code-64": (64, 8 + versus.SPARES), "code-4k": (4000, 4 + versus.SPARES), "code-32k": (32000, 4 + versus.SPARES)})
         with tempfile.TemporaryDirectory() as name:
             out = Path(name) / "run"
             self.assertEqual(steadily(out, plan, {"code": "x"}, {"splash": 4000, "lwie": 1000}), 0)
             visits = versus.lines(out / "visits.jsonl")
             asked = [json.loads(row["request_body"])["messages"][0]["content"] for row in visits if row["prompt"] != "code"]
-            self.assertEqual((len(asked), len(set(asked))), (12, 12))
+            self.assertEqual((len(asked), len(set(asked))), (16, 16))
+            first = {row["process"]: (row["round"], row["prompt"]) for row in reversed(visits) if row["round"] not in ("check", "discarded")}
+            self.assertEqual(set(first.values()), {("warm-up", "code-32k")})
             found = versus_report.reduce(*versus_report.read(out), plan, None, BETS)
             cell = found["depth"]["D", "code-64"]["ttft_s"]
             self.assertEqual([cell[engine]["visits"] for engine in versus_report.NAMES], [4, 4])
@@ -462,6 +465,9 @@ class Trial(unittest.TestCase):
             self.assertIsNone(found["result"])
             text = versus_report.write(found, "T")
             self.assertIn("## Prompts by length", text)
+            self.assertIn("The clock was read during", text)
+            self.assertEqual(text.count("Visits without a steady Mac"), 1)
+            self.assertIn("one engine. It left out none in `main` and `depth`.", text)
             self.assertIn("| 60 | 1620 (1620) of 1620 | 0 |", text)
 
 
@@ -677,7 +683,7 @@ class Runs(unittest.TestCase):
         self.assertEqual((key, one["refused"]), (("main", "G", "code"), {"lwie": 0, "splash": 1}))
         self.assertEqual([one["tok_s"][side]["splash"]["visits"] for side in ("without", "with")], [4, 5])
         text = versus_report.write(found, "T")
-        self.assertIn("the Mac was not steady: the GPU ran under", text)
+        self.assertIn("the Mac was not steady: the GPU ran at 1400 of 1620 MHz", text)
         self.assertIn("| main, G `code` | 0 | 1 | Tokens/s |", text)
 
     def test_an_unsteady_visit_with_another_fault_is_never_counted(self):

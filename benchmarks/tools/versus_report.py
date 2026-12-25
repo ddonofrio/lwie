@@ -848,9 +848,12 @@ def steady_part(found):
     if not found["plan"].get("testbed"):
         return []
     text = ["", "**Visits without a steady Mac.** The rule looks at the GPU's clock, which an engine lowers itself when it loads the GPU more. So it could leave out the slow visits of one engine. "]
+    shares = [one["clock_share"] for row in found["processes"] for one in row.get("steady") or [] if one["accepted"] and "clock_share" in one]
+    if shares:  # Half seconds with a pause of the GPU show no clock
+        text = ["", f"The clock was read during {statistics.median(shares):.0%} of a counted visit in the median, and {min(shares):.0%} in the lowest. For the rest the temperature and the fan decide alone.", *text]
     if not found["steadiness"]:
-        return [text[0], text[1] + "It left out none in `main` and `depth`."]
-    text[1] += "Each request with such a visit is compared here without them, as in the tables, and with them. If both lines show the same, the rule decided nothing."
+        return [*text[:-1], text[-1] + "It left out none in `main` and `depth`."]
+    text[-1] += "Each request with such a visit is compared here without them, as in the tables, and with them. If both lines show the same, the rule decided nothing."
     body = []
     for (stage, series, prompt), one in found["steadiness"].items():
         for metric in ("tok_s", "ttft_s"):

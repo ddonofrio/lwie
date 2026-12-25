@@ -2,7 +2,7 @@
 
 The GPU slows down when it reaches about 101 C, and macOS raises the fan too late to
 prevent it and gives no warning. A `Testbed` holds the fan at its factory maximum, records
-the GPU's clock, power and temperature and the fan, and judges each run by its clock.
+the GPU's clock, power and temperature and the fan, and judges each run by them.
 Read `benchmarks/steady.md`. macOS only, but for the judgement of records.
 
   with steady.Testbed(OUT) as bed:
@@ -27,10 +27,9 @@ import time
 from pathlib import Path
 
 START_C = 65  # The hottest GPU sensor at the start
-LIMIT_C = 101  # Where the M5 Pro slows down
+HOT_C = 99  # The M5 Pro slows down at 101. With the fan at its maximum it stayed under 98
 FAN = 0.97  # Of the factory maximum, with its own ripple of 0.4%
-CLOCK = 0.98  # Of the GPU's highest clock
-SLOW = 0.05  # The largest share of the busy time under that clock
+CLOCK = 0.99  # Of the GPU's highest clock, for the mean of an interval: a run loses at most 1% to its clock
 FULL = 99  # Percent. A sample below it has pauses, in which the clock may fall by itself
 GAP = 3  # Seconds without a sample that leave a hole in the record
 HIGH_POWER = "2"
@@ -99,6 +98,10 @@ def judge(samples, windows=None):
     reasons = []
     inside = [row for row in clocks if overlap(row, windows)]
     hot = [row for row in sensors if any(start <= row["end_ns"] <= end for start, end in windows)]
+    # An interval between two sensor samples takes the first after it
+    for start, end in windows:
+        if not any(start <= row["end_ns"] <= end for row in hot):
+            hot += [row for row in sensors if row["end_ns"] > end][:1]
     for name, rows in (("clock", clocks), ("sensor", sensors)):
         for start, end in windows:
             # A sample counts when it ends inside, or first after, the interval
@@ -108,25 +111,31 @@ def judge(samples, windows=None):
                 break
     if not windows:
         reasons.append("no timed interval")
-    # A sample across an edge of an interval also holds what ran beside it
-    full = [row for row in inside if row["busy"] >= FULL and overlap(row, windows) == row["end_ns"] - row["start_ns"]]
+    # A sample across an edge of an interval also holds what ran beside it. It counts only where a short interval has no other
+    busy = [row for row in inside if row["busy"] >= FULL]
+    full = [row for row in busy if overlap(row, windows) == row["end_ns"] - row["start_ns"]] or busy
     weight = sum(row["end_ns"] - row["start_ns"] for row in full)
-    found = {"busy_s": weight / 1e9, "samples": len(inside)}
+    length = sum(end - start for start, end in windows)
+    # A reply or a short interval has few busy samples or none. The temperature and the fan then speak alone, and `clock_share` says so
+    found = {"busy_s": weight / 1e9, "samples": len(inside), "clock_share": sum(overlap(row, windows) for row in full) / length if length else 0}
     if weight:
-        slow = sum(row["end_ns"] - row["start_ns"] for row in full if row["mhz"] < CLOCK * row["top_mhz"]) / weight
         found |= {
             "mhz": sum(row["mhz"] * (row["end_ns"] - row["start_ns"]) for row in full) / weight,
             "mhz_min": min(row["mhz"] for row in full),
             "mhz_top": full[0]["top_mhz"],
-            "slow_share": slow,
+            "slow_share": sum(row["end_ns"] - row["start_ns"] for row in full if row["mhz"] < CLOCK * row["top_mhz"]) / weight,
             "gpu_w": sum(row.get("gpu_mw", 0) * (row["end_ns"] - row["start_ns"]) for row in full) / weight / 1000,
         }
-        if slow > SLOW:
-            reasons.append(f"the GPU ran under {CLOCK * full[0]['top_mhz']:.0f} MHz for {slow:.0%} of its busy time")
+        if found["mhz"] < CLOCK * found["mhz_top"]:
+            reasons.append(f"the GPU ran at {found['mhz']:.0f} of {found['mhz_top']:.0f} MHz")
     if hot:
         found |= {"gpu_c_max": max(row["gpu_c"] for row in hot), "rpm_min": min(row["rpm"] for row in hot), "system_w_max": max(row["system_w"] for row in hot)}
+        if found["gpu_c_max"] > HOT_C:
+            reasons.append(f"the GPU reached {found['gpu_c_max']:.0f} C")
         if any(row["rpm"] < FAN * row["rpm_max"] for row in hot):
             reasons.append(f"the fan fell to {found['rpm_min']:.0f} rpm")
+    elif windows:
+        reasons.append("no sensor sample at or after the timed interval")
     return {"accepted": not reasons, "reasons": reasons, **found}
 
 
@@ -173,12 +182,14 @@ def machine():
 class Run:
     """The samples of one process, from `Testbed.during`."""
 
-    def __init__(self, path):
-        self.path, self.samples, self.start_ns, self.end_ns = path, [], now(), None
+    def __init__(self, path, errors=()):
+        self.path, self.errors, self.samples, self.start_ns, self.end_ns = path, errors, [], now(), None
 
     def verdict(self, windows=None):
         """Judges the timed intervals, or everything between the start and the end."""
         found = judge(self.samples, windows or [(self.start_ns, self.end_ns or now())])
+        found["reasons"] += [f"the samples could not be read: {error}" for error in self.errors]
+        found["accepted"] = not found["reasons"]
         self.path.with_suffix("").with_suffix(".verdict.json").write_text(json.dumps(found, indent=2) + "\n")
         return found
 
@@ -212,18 +223,21 @@ class Testbed:
         return self
 
     def __exit__(self, *_):
-        for child in self.children:
-            with contextlib.suppress(OSError):
-                child.stdin.close()
-        for child in self.children:
-            try:
-                child.wait(timeout=5)
-            except subprocess.TimeoutExpired:  # powermetrics does not read its input
-                for pid in shell("pgrep", "-P", str(child.pid)).split():
-                    subprocess.run(["sudo", "-n", "kill", "-TERM", pid])
-                child.wait(timeout=20)
-        subprocess.run(["sudo", "-n", self.program, "release"], capture_output=True)
-        self.folder.cleanup()
+        try:
+            for child in self.children:
+                with contextlib.suppress(OSError):
+                    child.stdin.close()
+            for child in self.children:
+                try:
+                    child.wait(timeout=5)
+                except subprocess.TimeoutExpired:  # powermetrics does not read its input
+                    for pid in shell("pgrep", "-P", str(child.pid)).split():
+                        subprocess.run(["sudo", "-n", "kill", "-TERM", pid])
+                    with contextlib.suppress(subprocess.TimeoutExpired):
+                        child.wait(timeout=20)
+        finally:
+            subprocess.run(["sudo", "-n", self.program, "release"], capture_output=True)
+            self.folder.cleanup()
 
     def spawn(self, *command):
         child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace")
@@ -256,6 +270,7 @@ class Testbed:
             wait, never = not_ready(sensor, state)
             if sensor and now() - sensor["end_ns"] > GAP * 1e9:
                 never.append("the sensors stopped")
+            never += [f"the samples could not be read: {error}" for error in self.errors]
             if never or wait and now() - asked > self.settle * 1e9:
                 raise Refused("; ".join(never + wait))
             if not wait:
@@ -272,8 +287,8 @@ class Testbed:
     @contextlib.contextmanager
     def during(self, label):
         """Keeps every sample from here to the end of the block in a file."""
-        run = Run(self.out / f"{label}.samples.jsonl")
-        with run.path.open("w", encoding="utf-8") as file:
+        run = Run(self.out / f"{label}.samples.jsonl", self.errors)
+        with run.path.open("w", encoding="utf-8", buffering=1) as file:
             def sink(sample):
                 run.samples.append(sample)
                 file.write(json.dumps(sample) + "\n")

@@ -34,6 +34,7 @@
     },
     "depth": {
       "behind": "splash",
+      "warm_up": "D:code-32k",
       "processes": [
         "splash", "lwie", "lwie", "splash", "splash", "lwie", "lwie", "splash",
         "splash", "lwie", "lwie", "splash", "splash", "lwie", "lwie", "splash"
