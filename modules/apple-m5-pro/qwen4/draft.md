@@ -68,11 +68,11 @@ The list starts again with each request, so a seed gives the same text whatever 
 | Matrices in 4 bits | 150,700,032 |
 | The two tables that link guesses, in BF16 | 254,279,680 |
 | Norms and convolutions | 422,912 |
-| Window of keys and values, in FP32 | 20,971,520 |
+| Window of keys and values, in BF16 | 10,485,760 |
 | The head's rows of 4,096 listed tokens | 6,881,280 |
 | Rows between kernels, and the list | 13,058,816 |
-| All | 446,314,240 |
+| All | 435,828,480 |
 
 The device held 18,688 bytes more than the plan after a load.
 
-Splash plans 406,208,512 bytes, which is close to the first three rows. The memory plan of a load takes the exact figure. The window in FP16 would take 10,485,760 bytes less. It saves no time and changes some of the last candidates, so it stays in FP32.
+Splash plans 406,208,512 bytes, which is close to the first three rows. The memory plan of a load takes the exact figure. The window in FP32 would take 10,485,760 bytes more and a slower run.
