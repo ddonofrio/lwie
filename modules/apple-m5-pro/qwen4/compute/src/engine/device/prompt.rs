@@ -36,6 +36,9 @@ use std::ops::Range;
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
+/// The test of issue 178.
+pub mod beside;
+
 const ROUNDED: usize = size_of::<u16>();
 const WIDE: usize = ROW * STREAMS as usize;
 const INNER: usize = EXPERT_WIDTH as usize;
