@@ -224,19 +224,19 @@ kernel void lwie_prompt_share(device const Extent *extents_in [[buffer(0)]],
             if (at.y < SET) totals[e] *= factors[at.y];
         }
         threadgroup uint *codes = (threadgroup uint *)scores + simd * (LANES * ADDED / 4);
-        for (uint half = 0; half < TURN / ADDED && turn + half * ADDED < entries; ++half) {
+        for (uint piece = 0; piece < TURN / ADDED && turn + piece * ADDED < entries; ++piece) {
             // Each lane has a dimension, whose codes lie together for the four tokens of a block.
             simdgroup_barrier(mem_flags::mem_threadgroup);
 #pragma unroll
             for (uint i = 0; i < ADDED / POOL; ++i) {
-                const uint entry = turn + half * ADDED + i * POOL, listed = entry < entries ? list[1 + entry / POOL] : 0;
+                const uint entry = turn + piece * ADDED + i * POOL, listed = entry < entries ? list[1 + entry / POOL] : 0;
                 const uint token = (listed >> 4) * POOL, slot = token % EXTENT;
                 device const uchar *stored = region_of(extents_in, pass.block, token) + VALUES + ulong(side) * EXTENT * HEAD;
                 codes[lane * (ADDED / POOL) + i] =
                     *(device const uint *)(stored + ulong(slot / PAGE * HEAD + simd * LANES + lane) * PAGE + slot % PAGE);
             }
             simdgroup_barrier(mem_flags::mem_threadgroup);
-            SetWeights left(&weights[0][half * ADDED], extents<int, ADDED, SET>(), array<int, 2>{1, int(TURN)});
+            SetWeights left(&weights[0][piece * ADDED], extents<int, ADDED, SET>(), array<int, 2>{1, int(TURN)});
             SetValues right((threadgroup int8_t *)codes, extents<int, ADDED, LANES>(), array<int, 2>{1, int(ADDED)});
             add.run(left, right, part);
 #pragma unroll
