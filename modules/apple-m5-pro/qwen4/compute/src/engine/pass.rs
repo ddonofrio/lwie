@@ -1,7 +1,8 @@
 //! The rows of a pass and the text before them, as every piece of the engine
 //! takes them. This part runs on every machine.
 
-use crate::attention::{Rows, ATTENDED};
+use crate::attention::Rows;
+use crate::memory::CONTEXT;
 use crate::ngram::store::Window;
 use std::io;
 
@@ -26,11 +27,11 @@ impl Tree {
         if let Some(row) = (0..parents.len()).find(|&row| parents[row].is_some_and(|parent| parent >= row)) {
             return Err(invalid(format!("Row {row} does not come after the row that it follows")));
         }
-        let attended = Rows::new(committed, parents);
-        if attended.longest() > ATTENDED {
-            let message = format!("This version reads at most {ATTENDED} tokens");
-            return Err(io::Error::new(io::ErrorKind::Unsupported, message));
+        // Each row takes a place after the text, also one that follows no other row.
+        if u64::from(committed) + tokens.len() as u64 > CONTEXT {
+            return Err(unsupported(format!("A text and the rows of a pass have room for {CONTEXT} tokens")));
         }
+        let attended = Rows::new(committed, parents);
         let mut windows: Vec<Window> = Vec::with_capacity(tokens.len());
         for (&token, parent) in tokens.iter().zip(parents) {
             windows.push(parent.map_or(last, |parent| windows[parent]).then(token));
@@ -53,6 +54,11 @@ impl Tree {
     }
 }
 
+pub(super) fn unsupported(message: String) -> io::Error {
+    io::Error::new(io::ErrorKind::Unsupported, message)
+}
+
+#[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
 pub(super) fn invalid(message: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }

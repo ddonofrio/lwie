@@ -130,6 +130,8 @@ The kernel is the closer of the two, and its errors lean to no side. Safe math a
 
 A pass takes this way when one of its rows sees more than 2,051 tokens.
 
+**Not measured yet with the real model:** the fidelity of its predictions past 2,051 tokens, the memory of the whole engine at a full context, and the time of its passes there. The tests that hold these passes to the scalar reference use a small made model. [QWEN4-44](../../../.agents/investigations/qwen4-44.md) holds the open measurements.
+
 | Step of a block | Kernel | Waits for |
 | --- | --- | --- |
 | Store, as above | `lwie_attention_store` | The products |
@@ -137,23 +139,23 @@ A pass takes this way when one of its rows sees more than 2,051 tokens.
 | Choose the best 512 complete blocks, the earlier one first among equals | `lwie_choice_select` | The scores |
 | Attend to them and to the tokens after the last complete block | `lwie_attention` with `CHOSEN` | The store and the choice |
 
-So a block has one more wait than in a short context. The scores need no step before them because each group norms and rotates the queries it uses, and one group pools the keys of the blocks that the pass itself completes. The store computes those keys again for the extents.
+So a block has one more wait than in a short context. The scores need no step before them because each group norms and rotates the queries it uses, and another kernel, `lwie_choice_score_own`, pools and scores the keys of the blocks that the pass itself completes. The store computes those keys again for the extents.
 
-**The scores have the bits of the reference.** Two scores that differ in their last bit can change places, so another order of sums can change the choice. The kernel keeps the 16 partial sums and rounds each product. One lane holds one key in registers and scores it for eight rows.
+**The scores have the bits of the reference.** Two scores that differ in their last bit can change places, so another order of sums can change the choice. The kernel keeps the 16 partial sums and rounds each product. A lane computes one of those sums, so it holds only its eighth of the queries, in registers, and half a SIMD group reads one key. The 16 sums of a score then go through the memory of the group to one lane, which adds them in order. A SIMD group scores for two rows, or for one when the number of rows is odd ([QWEN4-64](../../../.agents/investigations/qwen4-64.md)). At 32,000 tokens the scores of the ten blocks take 0.11 ms at 1 row and 0.59 at 8, against 0.46 and 3.09 when a lane held a whole key and read the queries from the memory of its group.
 
 **The choice counts, it does not sort.** A score is never negative, so its bits order as the scores do. One group of 1,024 threads, or fewer where the GPU refuses them, counts a row's scores in 4,096 bins, goes on inside the bin of the 512th score, and needs at most three turns. The list holds the blocks in the order of the text.
 
 **The attention counts places in the list, not positions.** So a row whose list holds every block gives the bits of the short form in registers, and a row of a tree gives those of its plain step.
 
-**A second form in the matrix units.** Each row has a list of its own, so a group of `lwie_attention_chosen` takes the eight query heads of one row that share a key head, and a part of the list. It copies the keys of 16 blocks into threadgroup memory, scores them, copies their values to the same place and adds them. Queries and weights are in BF16, as in the short form. Nothing depends on the other rows, so a row of a tree has the bits of its plain step when both take as many parts. The number of parts follows the rows and the tokens of a pass, so by default the two can differ within the rounding of BF16, as in the short form. Only `Kernels::always` promises equal bits: it keeps one form for every pass. Two rows that share most of their blocks could read them once, as Splash's do. How many they share is not measured.
+**A second form in the matrix units.** Each row has a list of its own, so a group of `lwie_attention_chosen` takes the eight query heads of one row that share a key head, and a part of the list. It copies the keys of 16 blocks into threadgroup memory, scores them, copies their values to the same place and adds them. Queries and weights are in BF16, as in the short form. Nothing depends on the other rows, so a row of a tree has the bits of its plain step when both take as many parts. The number of parts follows the rows and the tokens of a pass, so by default the two can differ within the rounding of BF16, as in the short form. Past 2,051 tokens a plain step runs in registers and a tree of three rows or more in the matrix units, so there they no longer share bits. Only `Kernels::always` promises equal bits: it keeps one form for every pass. Two rows that share most of their blocks could read them once, as Splash's do. How many they share is not measured.
 
 **Extents by address.** A full context has 32 extents, more than a kernel can bind. The kernels of this way read their addresses from a list. Metal does not see such reads. The store and the scores bind the raw index keys that `lwie_attention_keep` writes, so their command waits for the one before. What stores a prompt's keys has to write them too. A command does not keep those extents alive either, so the cache has to outlive it.
 
-**Room.** The scores take 64 bytes for each block of four tokens, 2.1 MB at 131,072 tokens, and the lists 67 KB. All ten blocks share them. A prompt takes up to 64 rows at a time and four times the room for scores. The memory plan has no line for them yet.
+**Room.** The scores take 64 bytes for each block of four tokens, 2.1 MB at 131,072 tokens, and the lists 67 KB. All ten blocks share them. A prompt takes up to 64 rows at a time and four times the room for scores. [The memory plan](compute/README.md#memory-plan) has a part for them.
 
-**The order of the values.** A page of 32 tokens holds the values of one dimension together. That suits a row that reads every token. A chosen block is four tokens of a page, and its values lie in every eighth part of the page's lines. Values that lie together by fours were timed too. They lose at 1 to 4 rows, by 0.12 ms at one row, and do not pay at more, so the kernels no longer have that order.
+**The order of the values.** A page of 32 tokens holds the values of one dimension together. That suits a row that reads every token. A chosen block is four tokens of a page, and its values lie in every eighth part of the page's lines. Values that lie together by fours have no verdict: their times are withdrawn with those below, because the chosen blocks lay together there. The kernels do not have that order now.
 
-**The short form keeps its own reads.** It reads whole pages of committed values, and the long form reads four tokens at a time. It also takes the addresses of its one extent once. With the address computed at each read, as the long form has to, the attention alone took 2% longer at 1 and 2 rows and 1,000 tokens (0.2118 ms against 0.2078 at one row).
+**The short form keeps its own reads.** It reads whole pages of committed values, and the long form reads four tokens at a time. It also takes the addresses of its one extent once. With the address computed at each read, as the long form has to, the attention alone took 2% longer at 1 and 2 rows and 1,000 tokens (0.2118 ms against 0.2078 at one row). With its own lines it is level with the kernel before the choice: 0.248 ms against 0.249 to 0.250 at one row, store included.
 
 **Which form.** `Form::new` takes the fastest one for the rows of the pass. The order of the forms is the same at 4,000 and at 32,000 tokens, because a row always attends to 512 blocks.
 
@@ -170,7 +172,22 @@ So a block has one more wait than in a short context. The scores need no step be
 
 GPU time of the ten blocks in ms, store, choice and attention in a chain, on Apple M5 Pro with macOS 27.2.1 on 25 December 2026, 4 rounds on synthetic histories. Five rows were not timed and take 4 parts. The choice costs most of it at 32,000 tokens: without the attention it leaves 0.59 ms at 1 row, 1.73 at 4 and 3.35 at 8, store included.
 
+The figures hold the first form of the scores. The one of [QWEN4-64](../../../.agents/investigations/qwen4-64.md) takes 0.34, 1.29 and 2.50 ms off those three rows. The order of the attention's forms does not depend on it.
+
+**These figures come from equal scores.** The timing program left every stored index key at zero, so every row attended to the first 512 blocks, which lie together in memory. With real scores the blocks lie apart, and the selection meets other bins. The program is corrected, and the times have to be taken again. The ones up to 2,051 tokens choose nothing and stand.
+
+### Memory from the experts
+
+Keys and values and the expert store share one amount of memory. [The engine](compute/src/engine/room.rs) counts the extents that all its sessions hold and gives the store what is left.
+
+- **A text that grows.** Before a pass needs a new extent, the store gives back chunks of 32 slots until the extent fits. An extent takes the room of 26 or 27 experts, so some extents need no change. The store has at most 31 slots less than the plan allows.
+- **A text that ends.** Dropping its session gives the extents back. The next pass of another session then grows the store, if a whole chunk or more fits. The new slots are empty until experts miss.
+- **A prompt.** `Engine::make_room` takes the length of the whole prompt, so the store shrinks once and not in every extent.
+- **Several sessions** share the context. A pass that would take them past 131,072 tokens together is refused, and its session stays as it was.
+
 ### A conversation that starts again
+
+The engine gives each conversation a cache of its own, and every pass waits for its commands. So the first rule below holds there without more care.
 
 The rotations of the last 64 positions and the raw keys of the open block of four belong to the end of the sequence.
 

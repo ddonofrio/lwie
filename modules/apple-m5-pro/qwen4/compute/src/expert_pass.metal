@@ -33,7 +33,7 @@ using namespace mpp::tensor_ops;
 //   HOLD         rows method: up to this many rows keep their inputs in registers
 //   LOCAL_TABLE  1 copies the code pairs to threadgroup memory
 //   HIDDEN_BF16  1 stores hidden rows in BF16, which the matrix units need
-//   COHERENT_BF16  0 has the threadgroups of a chained pass share their hidden rows
+//   COHERENT_BF16  0 has threadgroups share hidden rows, and output rows in BF16,
 //                as whole numbers with the same bits. An Apple M1 hangs in a kernel
 //                that reads or writes BF16 in coherent memory (QWEN4-36)
 //   CHAINED      1 builds lwie_expert_pass, both products in one dispatch. Down
@@ -46,6 +46,13 @@ using namespace mpp::tensor_ops;
 //                written, in the order STORED. It needs a memory scope that
 //                Metal's public headers leave out
 //   JOINED       1 lets other threadgroups of the dispatch read the output rows
+//   OUTPUT_BF16  1 stores the output rows in BF16, as Splash does
+//   NARROW       1 decodes with less arithmetic and the same results: 4-bit codes
+//                stay the low bits of FP16 numbers, and Q8_0 scales in FP16
+//   SHARED_TILES 1 takes the shared expert in the order of `arrange_shared`
+//                (src/expert.rs), 32 rows side by side
+//   AHEAD        1: with walk, a lane loads the next 64 codes before it computes
+//   STEP         inputs that a product of the matrix units takes, 16 or 32
 #ifndef LAYOUT
 #define LAYOUT 0
 #endif
@@ -107,6 +114,21 @@ using namespace mpp::tensor_ops;
 #ifndef JOINED
 #define JOINED 0
 #endif
+#ifndef OUTPUT_BF16
+#define OUTPUT_BF16 0
+#endif
+#ifndef NARROW
+#define NARROW 0
+#endif
+#ifndef SHARED_TILES
+#define SHARED_TILES 0
+#endif
+#ifndef AHEAD
+#define AHEAD 0
+#endif
+#ifndef STEP
+#define STEP 16
+#endif
 #ifndef SYSTEM
 #define SYSTEM 0
 #endif
@@ -153,10 +175,24 @@ typedef device coherent(device) HiddenBits *HiddenOut;
 typedef device HiddenBits *HiddenOut;
 #endif
 
-#if JOINED
-typedef device coherent(device) float *OutputRows;
+// The kernel that adds the output rows can read them while others are written.
+#if OUTPUT_BF16 && !COHERENT_BF16
+typedef ushort Output;
+#define TO_OUTPUT(value) as_type<ushort>(bfloat(value))
+#define FROM_OUTPUT(value) float(as_type<bfloat>(value))
+#elif OUTPUT_BF16
+typedef bfloat Output;
+#define TO_OUTPUT(value) bfloat(value)
+#define FROM_OUTPUT(value) float(value)
 #else
-typedef device float *OutputRows;
+typedef float Output;
+#define TO_OUTPUT(value) value
+#define FROM_OUTPUT(value) value
+#endif
+#if JOINED
+typedef device coherent(device) Output *OutputRows;
+#else
+typedef device Output *OutputRows;
 #endif
 
 #if LOCAL_TABLE
@@ -174,6 +210,9 @@ constant constexpr uint FRESH = 8;
 // Whether a matrix has its 4-bit codes in tiles.
 template <uint F>
 constant constexpr bool TILED = (F & 3) == Q4_K && !(F & STORED);
+// Whether a matrix is the shared expert's, in the order of `arrange_shared`.
+template <uint F>
+constant constexpr bool SHARED_TILED = SHARED_TILES && F == Q8_0;
 constant constexpr uint GATE_BYTES = 557056, EXPERT_BYTES = 1703936, SHARED_GATE_BYTES = 1114112;
 
 struct Tile {
@@ -219,7 +258,8 @@ inline T load(Bytes<F> at) {
 }
 
 // The 32 bytes of codes of 64 consecutive inputs of a row, and their header.
-// Q8_0 has no such run: `codes` is then the first of two blocks of 34 bytes.
+// Q8_0 has no such run: `codes` is then the first of two blocks of 34 bytes, or
+// the first of two groups of 32 bytes with SHARED_TILES.
 template <uint F>
 struct Place {
     Bytes<F> codes;
@@ -232,6 +272,10 @@ constant constexpr uint DOWN_TILE = 9216, DOWN_CODES = 8192;
 
 template <uint F>
 inline Place<F> place(Bytes<F> matrix, uint rows, uint inputs, uint row, uint run) {
+    if (SHARED_TILED<F>) {
+        const uint groups = inputs / 32, at = (row / 32 * groups + run * 2) * 32 + row % 32;
+        return {matrix + at * 32, matrix + rows * groups * 32 + at * 2};
+    }
     if ((F & 3) == Q8_0) {
         const Bytes<F> codes = matrix + (row * (inputs / 64) + run) * 68;
         return {codes, codes};
@@ -260,24 +304,39 @@ inline Place<F> place(Bytes<F> matrix, uint rows, uint inputs, uint row, uint ru
 #endif
 }
 
+// What a code of one is worth beside what `codes` returns. NARROW leaves the
+// codes of Q4_K as the low bits of FP16 numbers, each 2^-24 of its value. Those
+// are subnormal, so the device must not take them for zero. An Apple M5 Pro
+// keeps them, and tests/expert_forms.rs fails on a device that does not.
+template <uint F>
+constant constexpr float CODE_UNIT = NARROW && TILED<F> ? 0x1p24f : 1.0f;
+
 // The two groups of 32 inputs of a run: a weight is scale * code - minimum.
 struct Scales {
     float scale[2];
     float minimum[2];
 };
 
+// The bytes of a run's header: of Q8_0 the two scales, each in the low half of a word.
 template <uint F>
-inline Scales scales(Place<F> at, uint run) {
+inline uint4 header_of(Place<F> at) {
+    if ((F & 3) == Q8_0)
+        return uint4(load<F, ushort>(at.header), load<F, ushort>(at.header + (SHARED_TILED<F> ? 64 : 34)), 0, 0);
+    if ((F & 3) == IQ4_XS) return uint4(uint2(load<F, packed_uint2>(at.header)), 0, 0);
+    return uint4(load<F, packed_uint4>(at.header));
+}
+
+template <uint F>
+inline Scales scales(uint4 h, uint run) {
     Scales result;
     if ((F & 3) == Q8_0) {
-        result.scale[0] = float(as_type<half>(load<F, ushort>(at.header)));
-        result.scale[1] = float(as_type<half>(load<F, ushort>(at.header + 34)));
+        result.scale[0] = float(as_type<half>(ushort(h.x)));
+        result.scale[1] = float(as_type<half>(ushort(h.y)));
         result.minimum[0] = result.minimum[1] = 0.0f;
         return result;
     }
     const uint first = (run % 4) * 2;
     if ((F & 3) == IQ4_XS) {
-        const uint2 h = uint2(load<F, packed_uint2>(at.header));
         const float scale = float(as_type<half>(ushort(h.x & 0xFFFFu)));
         for (uint j = 0; j < 2; ++j) {
             const uint group = first + j;
@@ -287,7 +346,6 @@ inline Scales scales(Place<F> at, uint run) {
         }
         return result;
     }
-    const uint4 h = uint4(load<F, packed_uint4>(at.header));
     const float scale = float(as_type<half>(ushort(h.x & 0xFFFFu)));
     const float minimum = float(as_type<half>(ushort(h.x >> 16)));
     for (uint j = 0; j < 2; ++j) {
@@ -300,10 +358,15 @@ inline Scales scales(Place<F> at, uint run) {
             s = ((h.w >> shift) & 15u) | (((h.y >> (shift + 6)) & 3u) << 4);
             m = ((h.w >> (shift + 4)) & 15u) | (((h.z >> (shift + 6)) & 3u) << 4);
         }
-        result.scale[j] = scale * float(s);
+        result.scale[j] = scale * float(s) * CODE_UNIT<F>;
         result.minimum[j] = minimum * float(m);
     }
     return result;
+}
+
+template <uint F>
+inline Scales scales(Place<F> at, uint run) {
+    return scales<F>(header_of<F>(at), run);
 }
 
 inline half4 signed_codes(uint word) { return half4(as_type<char4>(word)); }
@@ -319,8 +382,14 @@ inline void iq4_pairs(uint word, Pairs pairs, thread half4 &low, thread half4 &h
     high = half4(a.y, b.y, c.y, d.y);
 }
 
-// Eight codes of four bytes, the even input in the low half.
+// Eight codes of four bytes, the even input in the low half, in units of CODE_UNIT.
 inline void nibble_pairs(uint word, thread half4 &first, thread half4 &second) {
+#if NARROW
+    const ushort2 halves = as_type<ushort2>(word);
+    first = as_type<half4>((ushort4(halves.x) >> ushort4(0, 4, 8, 12)) & ushort(15));
+    second = as_type<half4>((ushort4(halves.y) >> ushort4(0, 4, 8, 12)) & ushort(15));
+    return;
+#endif
     const half4 even = half4(as_type<uchar4>(word & 0x0F0F0F0Fu)), odd = half4(as_type<uchar4>((word >> 4) & 0x0F0F0F0Fu));
     first = half4(even.x, odd.x, even.y, odd.y);
     second = half4(even.z, odd.z, even.w, odd.w);
@@ -331,27 +400,42 @@ struct Codes {
     half4 v[16];
 };
 
+// The bytes of those codes, for formats that keep them in words.
+struct Words {
+    uint4 v[4];
+};
+
 template <uint F>
-inline Codes codes(Place<F> at, Pairs pairs) {
+inline Words words(Place<F> at) {
+    Words result;
+    result.v[0] = uint4(load<F, packed_uint4>(at.codes));
+    result.v[1] = uint4(load<F, packed_uint4>(at.codes + (TILED<F> ? 512 : 16)));
+    if (SHARED_TILED<F>) {
+        result.v[2] = uint4(load<F, packed_uint4>(at.codes + 1024));
+        result.v[3] = uint4(load<F, packed_uint4>(at.codes + 1040));
+    }
+    return result;
+}
+
+template <uint F>
+inline Codes codes(Words from, Pairs pairs) {
     Codes result;
-    if ((F & 3) == Q8_0) {
+    if (SHARED_TILED<F>) {
 #pragma unroll
-        for (uint w = 0; w < 16; ++w) result.v[w] = signed_codes(q8_word<F>(at.codes + w / 8 * 34 + 2 + w % 8 * 4));
+        for (uint w = 0; w < 16; ++w) result.v[w] = signed_codes(from.v[w / 8 * 2 + w % 4 / 2][w % 4 % 2 * 2 + w / 4 % 2]);
         return result;
     }
-    const uint4 a = uint4(load<F, packed_uint4>(at.codes));
+    const uint4 a = from.v[0], b = from.v[1];
 #if NIBBLES
     if (TILED<F>) {
-        const uint4 second = uint4(load<F, packed_uint4>(at.codes + 512));
 #pragma unroll
         for (uint w = 0; w < 4; ++w) {
             nibble_pairs(a[w], result.v[2 * w], result.v[2 * w + 1]);
-            nibble_pairs(second[w], result.v[8 + 2 * w], result.v[9 + 2 * w]);
+            nibble_pairs(b[w], result.v[8 + 2 * w], result.v[9 + 2 * w]);
         }
         return result;
     }
 #endif
-    const uint4 b = uint4(load<F, packed_uint4>(at.codes + 16));
 #pragma unroll
     for (uint w = 0; w < 4; ++w) {
         if ((F & 3) == IQ4_XS) {
@@ -366,6 +450,49 @@ inline Codes codes(Place<F> at, Pairs pairs) {
     }
     return result;
 }
+
+// Whether the codes have words: the blocks of Q8_0 in the file's order do not.
+template <uint F>
+constant constexpr bool IN_WORDS = (F & 3) != Q8_0 || SHARED_TILED<F>;
+
+template <uint F>
+inline Codes codes(Place<F> at, Pairs pairs) {
+    if (IN_WORDS<F>) return codes<F>(words<F>(at), pairs);
+    Codes result;
+#pragma unroll
+    for (uint w = 0; w < 16; ++w) result.v[w] = signed_codes(q8_word<F>(at.codes + w / 8 * 34 + 2 + w % 8 * 4));
+    return result;
+}
+
+// The codes and scales of a row's runs, one after another. With AHEAD the bytes
+// of the next run are on their way while a lane computes with this one.
+template <uint F>
+struct Runs {
+    Bytes<F> matrix;
+    uint rows, inputs, row, end;
+    Words next;
+    uint4 next_header;
+
+    void fetch(uint run) thread {
+        const Place<F> at = place<F>(matrix, rows, inputs, row, run);
+        next = words<F>(at);
+        next_header = header_of<F>(at);
+    }
+    void begin(uint run) thread {
+        if (AHEAD && IN_WORDS<F>) fetch(run);
+    }
+    void take(uint run, Pairs pairs, thread Codes &run_codes, thread Scales &run_scales) thread {
+        if (AHEAD && IN_WORDS<F>) {
+            run_codes = codes<F>(next, pairs);
+            run_scales = scales<F>(next_header, run);
+            if (run + 1 < end) fetch(run + 1);
+            return;
+        }
+        const Place<F> at = place<F>(matrix, rows, inputs, row, run);
+        run_codes = codes<F>(at, pairs);
+        run_scales = scales<F>(at, run);
+    }
+};
 
 // ---- products in registers ----
 
@@ -502,7 +629,7 @@ inline void down_rows(Bytes<F> down, HiddenRows source, OutputRows output, uint 
             sum += simd_shuffle_xor(sum, ushort(1));
             sum += simd_shuffle_xor(sum, ushort(2));
             sum += simd_shuffle_xor(sum, ushort(4));
-            if (run == 0 && r < source.rows) output[r * WIDTH + n] = sum;
+            if (run == 0 && r < source.rows) output[r * WIDTH + n] = TO_OUTPUT(sum);
         }
     }
 }
@@ -558,10 +685,12 @@ inline void down_walk(Bytes<F> down, HiddenRows source, OutputRows output, uint 
         sum[r] = 0.0f;
         start[r] = source.at(r);
     }
+    Runs<F> runs{down, WIDTH, INNER, n, INNER / 64};
+    runs.begin(0);
     for (uint run = 0; run < INNER / 64; ++run) {
-        const Place<F> d = place<F>(down, WIDTH, INNER, n, run);
-        const Codes down_codes = codes<F>(d, pairs);
-        const Scales down_scales = scales<F>(d, run);
+        Codes down_codes;
+        Scales down_scales;
+        runs.take(run, pairs, down_codes, down_scales);
 #pragma unroll
         for (uint r = 0; r < R; ++r) {
             DownInputs x;
@@ -572,7 +701,7 @@ inline void down_walk(Bytes<F> down, HiddenRows source, OutputRows output, uint 
     }
 #pragma unroll
     for (uint r = 0; r < R; ++r)
-        if (r < source.rows) output[r * WIDTH + n] = sum[r];
+        if (r < source.rows) output[r * WIDTH + n] = TO_OUTPUT(sum[r]);
 }
 
 // ---- products in the matrix units ----
@@ -636,10 +765,13 @@ inline void gate_up_walk_pieces(Bytes<F> gate, Bytes<F> up, GateRows source, Hid
         sum[r] = 0.0f;
         start[r] = source.at(r);
     }
-    for (uint run = piece / 2 * runs, end = run + runs; run < end; ++run) {
-        const Place<F> at = place<F>(matrix, INNER, WIDTH, first + lane, run);
-        const Codes run_codes = codes<F>(at, pairs);
-        const Scales run_scales = scales<F>(at, run);
+    const uint begin = piece / 2 * runs, end = begin + runs;
+    Runs<F> row{matrix, INNER, WIDTH, first + lane, end};
+    row.begin(begin);
+    for (uint run = begin; run < end; ++run) {
+        Codes run_codes;
+        Scales run_scales;
+        row.take(run, pairs, run_codes, run_scales);
 #pragma unroll
         for (uint r = 0; r < R; ++r) {
             GateInputs x;
@@ -657,11 +789,21 @@ inline void gate_up_walk_pieces(Bytes<F> gate, Bytes<F> up, GateRows source, Hid
 #if !HIDDEN_BF16
 #error "The matrix units read 16-bit rows"
 #endif
+#if STEP != 16 && !(ROW_ONCE && SCALE_FIRST && PIECES > 1)
+#error "Products of 32 inputs need ROW_ONCE, SCALE_FIRST and pieces"
+#endif
+#if NARROW && (DOWN_FROM_MEMORY || !SCALE_FIRST)
+#error "NARROW changes the unit of the codes, which these choices take from memory or as integers"
+#endif
+#if SHARED_TILES && DIRECT
+#error "DIRECT reads the shared expert in the order of the file"
+#endif
 
 // Where matmul2d(16, 32, 16) keeps its operands on the M5, for lane (x, y):
 // left element 4 r + i is input x + i of row y + 8 r, right element 4 j + i is
 // input x + i of column y + 8 j, and sum e is row y + 8 (e / 4 % 2) and column
-// x + 16 (e / 8) + e % 4. The device check compares every one of them.
+// x + 16 (e / 8) + e % 4. A product of 32 inputs keeps the operands of the second
+// 16 after those of the first. The device check compares every one of them.
 inline uint2 matrix_place(uint lane) {
     return uint2(((lane >> 3) & 1) * 8 + (lane & 1) * 4, ((lane >> 4) & 1) * 4 + ((lane >> 1) & 3));
 }
@@ -670,7 +812,7 @@ inline uint2 matrix_place(uint lane) {
 template <typename T>
 using Operand = remove_addrspace_t<T>;
 
-constant constexpr auto MATRIX = matmul2d_descriptor(16, 32, 16, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
+constant constexpr auto MATRIX = matmul2d_descriptor(16, 32, STEP, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
 
 #if INT8_CODES
 #if SCALE_FIRST
@@ -689,6 +831,15 @@ struct Steps {
 template <uint F>
 inline Steps steps(Place<F> at, uint x, Pairs pairs) {
     Steps result;
+    if (SHARED_TILED<F>) {
+#pragma unroll
+        for (uint s = 0; s < 4; s += 2) {
+            const uint2 both = uint2(load<F, packed_uint2>(at.codes + s / 2 * 1024 + x * 2));
+            result.v[s] = signed_codes(both.x);
+            result.v[s + 1] = signed_codes(both.y);
+        }
+        return result;
+    }
     if ((F & 3) == Q8_0) {
 #pragma unroll
         for (uint s = 0; s < 4; ++s) result.v[s] = signed_codes(q8_word<F>(at.codes + s / 2 * 34 + 2 + s % 2 * 16 + x));
@@ -699,6 +850,10 @@ inline Steps steps(Place<F> at, uint x, Pairs pairs) {
 #pragma unroll
         for (uint s = 0; s < 4; ++s) {
             const uint two = load<F, ushort>(at.codes + s / 2 * 512 + s % 2 * 8 + x / 2);
+#if NARROW
+            result.v[s] = as_type<half4>((ushort4(two) >> ushort4(0, 4, 8, 12)) & ushort(15));
+            continue;
+#endif
             result.v[s] = half4(half(two & 15u), half((two >> 4) & 15u), half((two >> 8) & 15u), half(two >> 12));
         }
         return result;
@@ -737,6 +892,14 @@ inline void matrix_weights(Bytes<F> matrix, uint rows, uint inputs, uint first, 
         }
 #endif
         const Scales scale = scales<F>(column, run);
+#if NARROW
+        // Eight bits times the eleven of an FP16 scale: exact until the one rounding to FP16.
+        if ((F & 3) == Q8_0) {
+#pragma unroll
+            for (uint s = 0; s < 4; ++s) weights[s][j] = codes.v[s] * half(scale.scale[s / 2]);
+            continue;
+        }
+#endif
 #pragma unroll
         for (uint s = 0; s < 4; ++s)
             weights[s][j] = half4(float4(codes.v[s]) * scale.scale[s / 2] - scale.minimum[s / 2]);
@@ -748,11 +911,11 @@ inline void matrix_weights(Bytes<F> matrix, uint rows, uint inputs, uint first, 
 }
 
 template <typename Right>
-inline void set_right(thread Right &right, thread const half4 (&weights)[4]) {
+inline void set_right(thread Right &right, thread const half4 (&weights)[4], uint t = 0) {
 #pragma unroll
     for (uint j = 0; j < 4; ++j)
 #pragma unroll
-        for (uint i = 0; i < 4; ++i) right[ushort(4 * j + i)] = Weight(weights[j][i]);
+        for (uint i = 0; i < 4; ++i) right[ushort(16 * t + 4 * j + i)] = Weight(weights[j][i]);
 }
 
 template <typename Left, typename Source>
@@ -767,10 +930,18 @@ inline void set_left(thread Left &left, Source source, uint2 at, uint input) {
 
 // As `set_left`, for a row that the caller found and a lower half that is zero.
 template <typename Left, typename Source, typename Row>
-inline void set_left_row(thread Left &left, Source source, Row row, uint input) {
+inline void set_left_row(thread Left &left, Source source, Row row, uint input, uint t = 0) {
     const bfloat4 values = source.load(row + input);
 #pragma unroll
-    for (uint i = 0; i < 4; ++i) left[ushort(i)] = values[i];
+    for (uint i = 0; i < 4; ++i) left[ushort(8 * t + i)] = values[i];
+}
+
+template <typename Left>
+inline void clear_lower_rows(thread Left &left) {
+#pragma unroll
+    for (uint t = 0; t < STEP / 16; ++t)
+#pragma unroll
+        for (uint i = 4; i < 8; ++i) left[ushort(8 * t + i)] = bfloat(0.0f);
 }
 
 // The eight sums of a lane that belong to rows 0 to 7.
@@ -863,20 +1034,22 @@ inline void gate_up_pieces(Bytes<F> gate, Bytes<F> up, GateRows source, HiddenOu
     clear(part);
 #if ROW_ONCE
     const auto row = source.at(at.y) + at.x;
-#pragma unroll
-    for (uint i = 4; i < 8; ++i) left[ushort(i)] = bfloat(0.0f);
+    clear_lower_rows(left);
 #endif
     for (uint run = piece / 2 * runs, end = run + runs; run < end; ++run) {
         half4 weights[4][4];
         matrix_weights<F>(matrix, INNER, WIDTH, first, run, at, pairs, weights);
 #pragma unroll
-        for (uint s = 0; s < 4; ++s) {
+        for (uint s = 0; s < 4; s += STEP / 16) {
+#pragma unroll
+            for (uint t = 0; t < STEP / 16; ++t) {
 #if ROW_ONCE
-            set_left_row(left, source, row, run * 64 + s * 16);
+                set_left_row(left, source, row, run * 64 + (s + t) * 16, t);
 #else
-            set_left(left, source, at, run * 64 + s * 16);
+                set_left(left, source, at, run * 64 + s * 16);
 #endif
-            set_right(right, weights[s]);
+                set_right(right, weights[s + t], t);
+            }
             op.run(left, right, part);
         }
     }
@@ -899,8 +1072,7 @@ inline void down_matrix(Bytes<F> down, HiddenRows source, OutputRows output, uin
     clear(part);
 #if ROW_ONCE
     const auto row = source.at(at.y) + at.x;
-#pragma unroll
-    for (uint i = 4; i < 8; ++i) left[ushort(i)] = bfloat(0.0f);
+    clear_lower_rows(left);
 #endif
     for (uint run = 0; run < INNER / 64; ++run) {
         if ((!SCALE_FIRST || STAGED && TILED<F>) && run % 4 == 0)
@@ -908,13 +1080,16 @@ inline void down_matrix(Bytes<F> down, HiddenRows source, OutputRows output, uin
         half4 weights[4][4];
         matrix_weights<F>(down, WIDTH, INNER, first, run, at, pairs, weights, staged);
 #pragma unroll
-        for (uint s = 0; s < 4; ++s) {
+        for (uint s = 0; s < 4; s += STEP / 16) {
+#pragma unroll
+            for (uint t = 0; t < STEP / 16; ++t) {
 #if ROW_ONCE
-            set_left_row(left, source, row, run * 64 + s * 16);
+                set_left_row(left, source, row, run * 64 + (s + t) * 16, t);
 #else
-            set_left(left, source, at, run * 64 + s * 16);
+                set_left(left, source, at, run * 64 + s * 16);
 #endif
-            set_right(right, weights[s]);
+                set_right(right, weights[s + t], t);
+            }
             op.run(left, right, part);
 #if !SCALE_FIRST
             if (s % 2 == 1) {
@@ -930,7 +1105,7 @@ inline void down_matrix(Bytes<F> down, HiddenRows source, OutputRows output, uin
 #if SCALE_FIRST
         sum[index] = float(part[ushort(matrix_element(index))]);
 #endif
-        if (at.y < source.rows) output[at.y * WIDTH + first + matrix_column(at, index)] = sum[index];
+        if (at.y < source.rows) output[at.y * WIDTH + first + matrix_column(at, index)] = TO_OUTPUT(sum[index]);
     }
 }
 #endif
@@ -1009,7 +1184,7 @@ inline void down_nibbles(device const uchar *down, HiddenRows source, OutputRows
                                                &sums, staged, lane, held);
 #pragma unroll
     for (ushort e = 0; e < MOST_HELD; ++e)
-        if (held.place[e].y < source.rows) output[held.place[e].y * WIDTH + first + held.place[e].x] = held.total[e];
+        if (held.place[e].y < source.rows) output[held.place[e].y * WIDTH + first + held.place[e].x] = TO_OUTPUT(held.total[e]);
 }
 #endif
 
@@ -1049,7 +1224,7 @@ inline void shared_down(device const uchar *down, HiddenRows source, OutputRows 
                                          nullptr, staged, lane, held);
 #pragma unroll
     for (ushort e = 0; e < MOST_HELD; ++e)
-        if (held.place[e].y < source.rows) output[held.place[e].y * WIDTH + first + held.place[e].x] = held.total[e];
+        if (held.place[e].y < source.rows) output[held.place[e].y * WIDTH + first + held.place[e].x] = TO_OUTPUT(held.total[e]);
 }
 #endif
 
@@ -1240,14 +1415,23 @@ kernel void lwie_expert_down(
 #error "A chained pass has no memory for these choices"
 #endif
 
-// What a threadgroup of down keeps. A product of 16 rows also reads the memory
-// after the hidden rows, and its sums are dropped.
+// What the parts of a chained pass keep.
+struct GateUpMemory {
+    Exchange exchange[PIECES > 1 ? SIMDS : 1];
+    half2 pairs[LOCAL_TABLE ? 256 : 1];
+};
+// With CHAINED 1, a product of 16 rows also reads the memory after the hidden rows,
+// and its sums are dropped.
 struct DownMemory {
 #if CHAINED == 1
     Hidden hidden[8 * INNER];
 #endif
     GroupScales staged[STAGES ? SIMDS : 1];
     RowSums sums[SIMDS];
+};
+struct PassMemory {
+    GateUpMemory gate_up;
+    DownMemory down;
 };
 
 constant constexpr uint READY = 1, LEFT = 2, POLLS = 4096;
@@ -1279,23 +1463,20 @@ kernel void lwie_expert_pass(
     device atomic_uint *state = states + index * (1 + DOWN_GROUPS);
     const HiddenOut stored = hidden + tile.first_route * INNER;
     const uint thread_index = simd * 32 + lane;
-    threadgroup DownMemory memory;
     threadgroup uint marks[DOWN_GROUPS];
     uint part = (group - count * GATE_UP_GROUPS) % DOWN_GROUPS, end = part + 1;
-    threadgroup Exchange exchange[PIECES > 1 ? SIMDS : 1];
-#if LOCAL_TABLE
-    threadgroup half2 local_pairs[256];
-#endif
+    threadgroup PassMemory memory;
     if (begins) {
 #if LOCAL_TABLE
-        for (uint i = thread_index; i < 256; i += SIMDS * 32) local_pairs[i] = pairs[i];
+        for (uint i = thread_index; i < 256; i += SIMDS * 32) memory.gate_up.pairs[i] = pairs[i];
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        const Pairs table = local_pairs;
+        const Pairs table = memory.gate_up.pairs;
 #else
         const Pairs table = pairs;
 #endif
         const GateRows source{input, routes + tile.first_route, tile.rows};
-        gate_up_part(store, shared, tile, group % GATE_UP_GROUPS, source, stored, table, simd, lane, memory.staged, exchange);
+        gate_up_part(store, shared, tile, group % GATE_UP_GROUPS, source, stored, table, simd, lane, memory.down.staged,
+                     memory.gate_up.exchange);
         atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);
         threadgroup_barrier(mem_flags::mem_device | mem_flags::mem_threadgroup);
         if (thread_index == 0) marks[0] = atomic_fetch_add_explicit(state, 1u, memory_order_relaxed);
@@ -1323,16 +1504,16 @@ kernel void lwie_expert_pass(
 #if CHAINED == 1
     device coherent(device) const vec<HiddenBits, 4> *from = (device coherent(device) const vec<HiddenBits, 4> *)stored;
     for (uint at = thread_index; at < tile.rows * INNER / 4; at += SIMDS * 32)
-        ((threadgroup bfloat4 *)memory.hidden)[at] = FROM_BITS(from[at]);
-    const HiddenRows source{memory.hidden, tile.rows};
+        ((threadgroup bfloat4 *)memory.down.hidden)[at] = FROM_BITS(from[at]);
+    const HiddenRows source{memory.down.hidden, tile.rows};
 #else
     const HiddenRows source{stored, tile.rows};
 #endif
     for (; part < end; ++part) {
         threadgroup_barrier(mem_flags::mem_threadgroup);
         if (marks[part] != LEFT) continue;
-        down_part(store, shared, tile, part, source, output + tile.first_route * WIDTH, simd, lane, memory.sums[simd],
-                  memory.staged + (STAGES ? simd : 0));
+        down_part(store, shared, tile, part, source, output + tile.first_route * WIDTH, simd, lane,
+                  memory.down.sums[simd], memory.down.staged + (STAGES ? simd : 0));
     }
 }
 #endif
