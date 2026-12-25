@@ -74,7 +74,8 @@ pub struct Form {
     /// The outputs of the experts are BF16 until their sum (`OUTPUT_BF16`).
     /// Passes of 1, 2, 4 and 8 rows stay within the fidelity marks with it.
     pub rounded: bool,
-    /// Less code chooses the experts and writes their lists (`SHORT_ROUTE`).
+    /// Less code chooses the experts and writes their lists, in passes of up to 4 rows
+    /// (`SHORT_ROUTE`). Larger passes gain nothing from it.
     pub short_route: bool,
 }
 
@@ -399,7 +400,7 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize, chaine
         ("AHEAD", form.ahead.into()),
         ("STEP", if form.wide && alike { 32 } else { 16 }),
         ("OUTPUT_BF16", form.rounded.into()),
-        ("SHORT_ROUTE", form.short_route.into()),
+        ("SHORT_ROUTE", (form.short_route && rows <= 4).into()),
         ("ROWS", rows as i64),
         ("SYSTEM", system.into()),
         ("JOINED", options.joined.into()),

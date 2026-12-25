@@ -78,7 +78,29 @@ On 2026-12-25 on the Mac mini, twice: commits `11dffa66` and `0a204833`, 9,348 e
 
 The bits of `small` and of every `lean` form are the usual ones, in 16 of 16 passes at each size.
 
-**Decision.** No kernel changes. The cost is real, and none of these arms gets it back. What is left is less code on the path that runs, as in the short dense kernels of [QWEN4-51](qwen4-51.md). The mixes with 162 dispatches a pass and the recurrent step with 30 are the next candidates, and that work belongs to their own entries.
+### Shorter code for the experts
+
+The branches of the usual kernels unroll their loops and hold both halves of a turn. Three forms run less code for the same work, and all are off in the usual pass.
+
+| Form | What it changes |
+| --- | --- |
+| `short units` | A turn of the loops around the matrix units takes 32 inputs and not 64 |
+| `short lanes` | The same for the products in registers |
+| `short route` | The choice of the experts and the lists after it: loops that are not unrolled, and one exponential for each lane |
+
+On 2026-12-25 at 19:09 UTC on the Mac mini, commit `c0aae0f9`, trees of three texts, peak 18.80 GB. Milliseconds of the device that a form saves against the usual one in the same pass, one value for each text.
+
+| Form | 1 row | 2 rows | 4 rows | 8 rows | 16 rows |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Median of the usual pass, ms | 11.86 · 11.86 · 11.85 | 13.43 · 13.44 · 13.27 | 15.52 · 15.71 · 15.00 | 18.12 · 18.77 · 17.47 | 22.85 · 23.63 · 21.76 |
+| Usual again | 0.02 · 0.02 · 0.00 | 0.02 · 0.02 · 0.01 | -0.06 · 0.07 · -0.06 | -0.03 · 0.07 · -0.02 | -0.01 · -0.07 · 0.05 |
+| `short route` | 0.09 · 0.05 · 0.10 | 0.03 · 0.06 · 0.06 | 0.05 · 0.04 · 0.06 | 0.00 · 0.06 · -0.03 | 0.00 · 0.01 · 0.04 |
+| All three | | | | -0.20 · -0.13 · -0.18 | -0.31 · -0.26 · -0.28 |
+
+- **The shorter products bring nothing.** `short units` loses 0.03 to 0.18 ms at 8 rows and 0.24 to 0.29 at 16, and is level below. `short lanes` is slower in most places, by 0.02 to 0.11. Both are out of the code. Commit `c0aae0f9` has them.
+- **`short route` may gain about 0.06 ms at 1, 2 and 4 rows.** All nine values are positive, against a mean of 0.01 for the usual form again. One run does not prove a difference of this size, so it stays off until a longer run repeats it.
+
+**Decision.** No kernel changes yet. The cost is real, and none of these arms gets it back. What is left is less code on the path that runs, as in the short dense kernels of [QWEN4-51](qwen4-51.md). The mixes with 162 dispatches a pass and the recurrent step with 30 are the next candidates, and that work belongs to their own entries.
 
 ## Evidence
 
@@ -87,13 +109,17 @@ The bits of `small` and of every `lean` form are the usual ones, in 16 of 16 pas
 - [How to run it](../../modules/apple-m5-pro/qwen4/compute/DEVELOPMENT.md#time-the-verify-pass)
 - Raw output on the Mac mini: `~/lwie-handoffs-results/turn-2/kernels.tsv` and `kernels-warm.tsv`
 - The law of the cost: `kernel_change` in [QWEN4-51](qwen4-51.md). A dispatch of 16 threadgroups gains 0.11 µs with four kernels of 64 statements in turn, and 1.61 with four of 256.
+- Raw output of the shorter forms on the Mac mini: `~/lwie-expert-step-results/short`
 - **Missing.** How many instructions of each kernel run, and why `lean` loses at 4 and 8 rows.
 
 ## History
 
 - 2026-12-25 · Opened, with the replays and the first variants written.
 - 2026-12-25 · Measured twice. The cost is confirmed, and no arm gets it back. The arms that lost leave the code.
+- 2026-12-25 · Shorter code for the experts timed. The products lose and are out, and the route needs a second run.
 
 ## Next step
+
+Repeat `short route` at 1, 2 and 4 rows with 300 passes. If the gain is there again, it becomes the usual form for these sizes. If not, it leaves the code.
 
 The cost of each kernel by itself: `verify_pass kernels` now also moves all dispatches of one kernel to the front and leaves the rest in order. That run takes a few minutes on the Mac mini. Shorter code for the mixes and the recurrent step is open.
