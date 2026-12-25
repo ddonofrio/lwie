@@ -1,4 +1,5 @@
 mod between;
+mod cold;
 mod decoding;
 mod mantissa;
 mod paired;
@@ -17,6 +18,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
 use std::io;
 use std::path::Path;
+use std::rc::Rc;
 use std::time::Instant;
 
 use splash::Splash;
@@ -36,6 +38,8 @@ const RISING: [Shape; 3] = [
 ];
 /// Dispatches that write apart before a place is used again.
 const PLACES: usize = 32;
+/// Threadgroups that load the code of the next kernel, two for each core.
+const WARMED: usize = 32;
 
 /// Reads a span and computes nothing else. A group reads 32 KiB.
 const READ: &str = "
@@ -108,6 +112,9 @@ enum Arm {
     Cycle(usize),
     /// The first so many of `Bench::copies` in turn, all compiled from one choice.
     Copies(usize),
+    /// The same, and each runs on a few numbers beside the product before it, so that its
+    /// code is loaded when its turn comes.
+    Warmed(usize),
     /// The choices of the module with these operands, and whether over rows of BF16.
     With(Operands, bool),
     /// Reads the head in the order of its product.
@@ -135,6 +142,7 @@ impl Arm {
             Self::Turns(first, second) => format!("{}-and-{}", Self::Own(first).name(), Self::Own(second).name()),
             Self::Cycle(count) => format!("cycle-{count}"),
             Self::Copies(count) => format!("copies-{count}"),
+            Self::Warmed(count) => format!("warmed-{count}"),
             Self::With(operands, rounded) => {
                 let mut name = String::from("all");
                 for (on, suffix) in [(rounded, "-bf16"), (operands.direct, "-direct"), (operands.short, "-short"), (operands.blocks, "-blocks")] {
@@ -170,6 +178,8 @@ struct Bench<'a> {
     kernels: HashMap<(Choice, Format, usize), Kernel>,
     cycle: Vec<Choice>,
     copies: Vec<Kernel>,
+    /// Code that takes the place of a kernel's own before each product, if set.
+    evict: Option<Rc<Pipeline>>,
     read: Pipeline,
     read_tiles: Pipeline,
     rows: View,
@@ -231,6 +241,10 @@ impl Bench<'_> {
             if chain && index > 0 {
                 command.barrier();
             }
+            if let Some(evict) = &self.evict {
+                command.dispatch(evict, &[&self.output.whole()], &[index as u32 | 1], cold::GROUPS);
+                command.barrier();
+            }
             let place = self.output.view(index % PLACES * ROW_BYTES, ROW_BYTES)?;
             let whole = Shape::of(tensor);
             let output = if self.wide(at) { &self.head } else { &place };
@@ -280,18 +294,27 @@ impl Bench<'_> {
                 Arm::Few => switches::few(whole, rows),
                 Arm::Turns(first, second) => if index % 2 == 0 { first } else { second },
                 Arm::Cycle(count) => self.cycle[index % count],
-                Arm::Copies(count) => self.copies[index % count].choice(),
+                Arm::Copies(count) | Arm::Warmed(count) => self.copies[index % count].choice(),
                 Arm::Own(choice) => choice,
             };
             // The module compiles for classes of rows. The others are compiled for these.
             let class = if matches!(arm, Arm::Own(_) | Arm::Picked) { rows } else { row_class(rows) };
-            let kernel = if let Arm::Copies(count) = arm { &self.copies[index % count] } else { &self.kernels[&(choice, shape.format, class)] };
+            let kernel = if let Arm::Copies(count) | Arm::Warmed(count) = arm { &self.copies[index % count] } else { &self.kernels[&(choice, shape.format, class)] };
             let weights = if choice.tiles { &self.arranged } else { self.file.as_ref().expect("the mode loads both orders") };
             let view = if choice.rounded { &self.rounded } else { &self.rows };
             kernel.encode(
                 &mut command, shape, &weights.view(tensor)?.part(0, shape.bytes())?, Rows { view, stride: shape.inputs },
                 Rows { view: output, stride: shape.outputs }, None, rows,
             );
+            if let (Arm::Warmed(count), true) = (arm, index + 1 < set.len()) {
+                let next = &self.copies[(index + 1) % count];
+                let few = Shape { inputs: 64 * next.choice().parts.max(4), outputs: (WARMED * next.choice().outputs()).min(shape.outputs), ..shape };
+                let place = self.output.view((index + PLACES / 2) % PLACES * ROW_BYTES, ROW_BYTES)?;
+                next.encode(
+                    &mut command, few, &weights.view(tensor)?.part(0, few.bytes())?, Rows { view, stride: few.inputs },
+                    Rows { view: &place, stride: few.outputs }, None, rows,
+                );
+            }
         }
         let times = command.commit().wait()?;
         scrub.wait()?;
@@ -390,10 +413,10 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         [path, mode] => (path, mode.as_str(), None, ""),
         [path, mode, rounds] => (path, mode.as_str(), Some(rounds.parse::<usize>()?), ""),
         [path, mode, rounds, only] => (path, mode.as_str(), Some(rounds.parse::<usize>()?), only.as_str()),
-        _ => return Err("Pass the first file of the model, a mode and optionally the rounds and the start of the names of the matrices. Modes: screen, chain, time, head, head-after, decode, between, mantissa, switches, and paired with the path of Splash's library before the rounds".into()),
+        _ => return Err("Pass the first file of the model, a mode and optionally the rounds and the start of the names of the matrices. Modes: screen, chain, time, head, head-after, decode, between, mantissa, switches, cold, and paired with the path of Splash's library before the rounds".into()),
     };
-    if !matches!(mode, "screen" | "chain" | "time" | "head" | "head-after" | "decode" | "between" | "mantissa" | "switches" | "paired") || rounds == Some(0) {
-        return Err("The modes are screen, chain, time, head, head-after, decode, between, mantissa, switches and paired, with at least one round".into());
+    if !matches!(mode, "screen" | "chain" | "time" | "head" | "head-after" | "decode" | "between" | "mantissa" | "switches" | "cold" | "paired") || rounds == Some(0) {
+        return Err("The modes are screen, chain, time, head, head-after, decode, between, mantissa, switches, cold and paired, with at least one round".into());
     }
     let directory = gguf::open(Path::new(path))?;
     let model = qwen4::bind(&directory)?;
@@ -435,6 +458,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         kernels: HashMap::new(),
         cycle: Vec::new(),
         copies: Vec::new(),
+        evict: None,
         scrubbed: 0,
         all: tensors.iter().map(|tensor| Matrix { tensor, shape: Shape::of(tensor) }).collect(),
         stored: HashMap::new(),
@@ -456,7 +480,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         .filter(|(_, matrix)| !matches!(matrix.shape.format, Format::F32 | Format::BF16) && matrix.tensor.name.starts_with("blk."))
         .map(|(at, _)| at).collect();
     println!("matrices\trows\torder\tarm\tms\tleast\tmost\tagainst_first\tleast\tmost\tgb_per_s");
-    if matches!(mode, "paired" | "decode" | "between" | "mantissa" | "switches") {
+    if matches!(mode, "paired" | "decode" | "between" | "mantissa" | "switches" | "cold") {
         let mut families: Vec<Family> = families.into_iter().map(|(shape, set)| (name(shape), shape, set)).collect();
         // First those whose time grows most with the rows of a pass.
         // Then the most bytes.
@@ -467,6 +491,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
                 "decode" => decoding::run,
                 "between" => between::run,
                 "mantissa" => mantissa::run,
+                "cold" => cold::run,
                 _ => switches::run,
             };
             run(&mut bench, families, projections, rounds.unwrap_or(12))?;

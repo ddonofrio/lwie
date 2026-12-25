@@ -42,7 +42,7 @@ fn cycles(bench: &mut Bench<'_>, name: &str, shape: Shape, set: &[usize], rows: 
     bench.cycle = all.into_iter().filter(|choice| choice.valid(shape) && choice.fits(shape, rows)).collect();
     bench.compile(&bench.cycle.iter().map(|&choice| (shape, choice, rows)).collect::<Vec<_>>())?;
     bench.copies = (0..8).map(|_| Kernel::new(&bench.device, shape, all[0], rows, false)).collect::<Result<_, _>>()?;
-    let mut arms = vec![Arm::Own(all[0]), Arm::Copies(1), Arm::Copies(2), Arm::Copies(4), Arm::Copies(8)];
+    let mut arms = vec![Arm::Own(all[0]), Arm::Copies(1), Arm::Copies(2), Arm::Copies(4), Arm::Copies(8), Arm::Warmed(8)];
     arms.extend(bench.cycle[1..].iter().copied().map(Arm::Own));
     arms.extend([2, 4, 6, 8].into_iter().filter(|&count| count <= bench.cycle.len()).map(Arm::Cycle));
     let times = bench.rounds(set, &arms, rows, true, rounds)?;

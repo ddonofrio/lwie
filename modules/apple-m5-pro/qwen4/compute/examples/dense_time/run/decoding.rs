@@ -15,7 +15,7 @@ const KEPT: usize = 4;
 
 /// Every way to decode, over rows of f32, over rows of BF16 and over rows of BF16
 /// that the units read themselves.
-fn choices(shape: Shape, rows: usize) -> Vec<Choice> {
+pub fn choices(shape: Shape, rows: usize) -> Vec<Choice> {
     let new = Choice::new(shape, rows);
     let mut groups = vec![(4, 4, true), (8, 4, true), (8, 8, false), (8, 8, true)];
     if new.matrix {

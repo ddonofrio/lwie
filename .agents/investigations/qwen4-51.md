@@ -81,13 +81,14 @@ The families in a chain, LWIE over BF16 rows · Splash:
 | Rows | f32 rows | BF16 rows | Difference |
 | ---: | ---: | ---: | ---: |
 | 2 | 14.747 | 14.870 | +0.12 |
+| 3 | 17.387 | 17.111 | -0.28 |
 | 4 | 18.401 | 18.019 | -0.38 |
 | 6 | 20.941 | 20.023 | -0.92 |
 | 8 | 22.203 | 21.017 | -1.19 |
 | 12 | 26.340 | 25.014 | -1.33 |
 | 16 | 28.421 | 26.832 | -1.59 |
 
-- So BF16 rows start at three rows. Nothing timed three rows in a whole pass: the kernels are those of four.
+- So BF16 rows start at three rows. Three rows ran apart from the others, at 87f2a40c in a later turn, in four rounds that all agree.
 - The passes gain less than the products alone promise: 0.38 ms at four rows against 1.03 in the chain above. The cause is unknown.
 - **Fidelity** against Splash, over the texts of the protocol: at 4 rows 95.75% of first choices and 96.22% of the odds, at 8 rows 95.63% and 96.00%. With f32 rows it was 95.65% and 96.00% at 8 rows. The marks are 94.51% and 95.07%.
 - The process peaked at 17.97 GB.
@@ -147,7 +148,19 @@ A chain is slower when a product follows one of another kernel. The projections,
 | 4 | 7.839 | 8.624 | 7.077 | 7.655 |
 | 8 | 8.044 | 8.823 | 7.155 | 7.767 |
 
-Two kernels that do the same work, in turn over the in-projections, cost 0.16 ms more than one of them in the matrix units, 5 µs for each change, and nothing in registers. A kernel for each format lowers the cost of the order and loses more in the products. The mechanism is unknown. The size of the code and the instruction cache are a guess.
+Two kernels that do the same work, in turn over the in-projections, cost 0.16 ms more than one of them in the matrix units, 5 µs for each change, and nothing in registers. A kernel for each format lowers the cost of the order and loses more in the products.
+**Copies of one kernel cost time too.** They have the same code, each in a pipeline of its own, and take turns over one family (87f2a40c, 8 rounds, GPU ms):
+
+| Family, rows | 1 copy | 2 | 4 | 8 |
+| --- | ---: | ---: | ---: | ---: |
+| Q5_K 2,048 to 12,288, 1 | 1.977 | 1.977 | 2.033 | 2.056 |
+| Q5_K 2,048 to 12,288, 4 | 2.668 | 2.672 | 2.839 | 2.859 |
+| Q5_K 2,048 to 12,288, 8 | 2.717 | 2.725 | 2.898 | 2.942 |
+| Q8_0 2,048 to 512, 1 | 0.611 | 0.611 | 0.623 | 0.681 |
+| Q8_0 2,048 to 512, 4 | 0.848 | 0.850 | 0.900 | 0.936 |
+| Q8_0 2,048 to 512, 8 | 0.861 | 0.864 | 0.911 | 0.945 |
+
+So neither other code, nor another size of group, nor the change itself is what costs. Two copies are free, and four are not. That is how a cache of limited size behaves, and the likely one is that of the instructions. Eight copies add 6 µs to a dispatch of the first family at four rows and 0.9 µs to one of the second. A pass runs about ten kernels in each block, so there every kernel finds its code gone. A timing that repeats one kernel cannot see that, and it flatters kernels with much code. `cold` ranks them again, with other code before every product.
 
 ### What is left to Splash
 
@@ -162,7 +175,7 @@ About 0.87 ms at four rows, in a chain. The parts that are known:
 
 The mixes, the recurrent step and the attention can store their rows in BF16, and the expert step needs no change: no dense product reads its row, and its router already rounds a copy for the experts. A form that writes both f32 and BF16 would serve only the five blocks whose mixed row the draft reads, so it is not built.
 
-Each kernel stores the rounded value of what it stores in f32. One and the same product in the matrix units gives the same bits over both, which `dense-bf16` checked on 2,283 products of the real model.
+Each kernel stores the rounded value of what it stores in f32. One and the same product in the matrix units gives the same bits over both, which `dense-bf16` checked on the real model: 2,283 products at fe0fbac, and 1,720 at 87f2a40c, none with other bits.
 
 ## The family that rises most
 
@@ -206,6 +219,5 @@ One idea is not built: another order of the header of Q5_K in the arranged matri
 
 ## Next step
 
-1. The cost of a change of kernel: vary the size of the code of two twins, and time the order of a pass with products of one kernel side by side.
+1. `dense_time cold`: rank the kernels with their code not loaded, and run the winners in the order of a pass. It also tries to load the code of the next kernel beside the product before it (`warmed`).
 2. Q8_0 8,192 to 260 with its inputs split over several threadgroups.
-3. The rows of three in a whole pass.

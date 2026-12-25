@@ -132,6 +132,7 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Reuse the start of a Qwen4 prompt](2026-12-24-qwen4-prefix-reuse.md)
 - [Let the Qwen4 draft guess from a short list of tokens](2026-12-24-qwen4-draft-list.md)
 - [Write faster forms of the Qwen4 draft's attention and products](2026-12-25-qwen4-draft-forms.md)
+- [Run one token of Qwen4 through the whole model](2026-12-24-qwen4-plain-step.md)
 - [Read the rows of Qwen4's dense products in BF16](2026-12-24-qwen4-bf16-rows.md)
 - [Serve Qwen4 through the SDK and HTTP: tokenizer, prompt, delivery, profile and the connection to the engine](2026-12-24-qwen4-serving.md)
 - [Cut what a missing Qwen4 expert costs, with a store that starts with the experts of earlier replies](2026-12-24-qwen4-miss-cost.md)

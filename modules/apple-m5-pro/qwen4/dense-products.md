@@ -140,7 +140,7 @@ GPU milliseconds of the projections, medians of 12 rounds of one run ([QWEN4-51]
 | 8 | chain | 8.83 | **7.76** | 6.91 | 5.85 |
 | 16 | chain | 9.98 | **8.28** | 7.25 | 5.84 |
 
-The engine takes the bold ones. Whole passes over f32 and BF16 rows, trees without a draft, take 14.75 and 14.87 ms at 2 rows, 18.40 and 18.02 at 4, 22.20 and 21.02 at 8, and 28.42 and 26.83 at 16. The fidelity against Splash stays: 95.63% of first choices at 8 rows, and 95.65% before.
+The engine takes the bold ones. Whole passes over f32 and BF16 rows, trees without a draft, take 14.75 and 14.87 ms at 2 rows, 17.39 and 17.11 at 3, 18.40 and 18.02 at 4, 22.20 and 21.02 at 8, and 28.42 and 26.83 at 16. The fidelity against Splash stays: 95.63% of first choices at 8 rows, and 95.65% before.
 
 | Rows | Written by | Read by | In BF16 |
 | --- | --- | --- | --- |
@@ -159,7 +159,7 @@ Writing BF16 costs those kernels at most 0.013 ms a pass.
 - **`Mantissa` and `Subnormal`** put a code into the bits of an FP16 number, so that nothing converts an integer. `Mantissa` serves registers too.
 - **`Late`** multiplies the codes as int8, and applies the scales to sums of 32 inputs. Only the recurrent in-projection gains from it. It takes 2.15 ms at 4 rows in a chain of its own, against 2.72 before and 1.79 for the read.
 
-**A change of kernel costs time in a chain:** at four rows the projections take 0.58 ms more in the order of a pass than sorted by shape. The cause is open.
+**A change of kernel costs time in a chain:** at four rows the projections take 0.58 ms more in the order of a pass than sorted by shape. Even copies of one kernel lose time once more than two take turns, so the likely cause is that a kernel's code has to be loaded again.
 
 ## The mixes
 
