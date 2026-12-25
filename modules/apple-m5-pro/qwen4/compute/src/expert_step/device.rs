@@ -976,6 +976,18 @@ impl ExpertStep {
         unsafe { (step.read(Step::CHOSEN / 4, rows * USED), step.read(Step::WEIGHTS / 4, rows * PLACES)) }
     }
 
+    /// The router's scores of every expert for each row of such a block, which the
+    /// choice of `routes` comes from.
+    ///
+    /// # Safety
+    /// As for `routes`.
+    pub unsafe fn scores(&self, block: usize, rows: usize) -> Vec<f32> {
+        // The score of the shared expert's gate follows those of a row.
+        // SAFETY: the caller's promise.
+        let all: Vec<f32> = unsafe { self.scratch(block).scores.whole().read(0, rows * (EXPERTS + 1)) };
+        all.chunks(EXPERTS + 1).flat_map(|row| &row[..EXPERTS]).copied().collect()
+    }
+
     /// What the last route of a block guessed for each row. `next` says whether
     /// its matrices had the router of the next block. Empty if the options ask
     /// for no guesses.
