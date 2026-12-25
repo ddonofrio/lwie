@@ -28,7 +28,8 @@ fn a_block_takes_its_share_of_an_extent() {
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
     use lwie_qwen4_metal::attention::{
-        Cache, Form, Kernels, Products, Rows, Step, ATTENDED, BLOCKS, INDEX_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH, ROWS,
+        Cache, Form, Kernels, Products, Rows, Step, ATTENDED, BLOCKS, INDEX_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, PAGED,
+        QUERY_WIDTH, ROWS,
     };
     use lwie_qwen4_metal::check::Report;
     use lwie_qwen4_metal::decode::{from_bf16, to_bf16};
@@ -227,6 +228,8 @@ mod device {
             let [keys, values, block_keys] = self.stored(text);
             report.compare("keys", 0.0, &keys, &found.keys);
             report.compare("values", 0.0, &values, &found.values);
+            let paged = values.len().min(PAGED * KEY_WIDTH);
+            report.compare("values in pages", 0.0, &values[..paged], &found.paged_values);
             report.compare("index keys", 0.0, &block_keys, &found.block_keys);
         }
     }

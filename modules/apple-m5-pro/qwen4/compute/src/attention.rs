@@ -24,6 +24,13 @@ pub const ATTENDED: u32 = 2051;
 
 /// Bytes of one attention block in an extent.
 pub const REGION_BYTES: u64 = EXTENT_TOKENS * KEY_VALUE_BYTES / BLOCKS as u64;
+/// The first tokens, whose values lie a second time in pages of 32.
+pub const PAGED: usize = 2080;
+/// Bytes of the values of those tokens in all attention blocks.
+pub const PAGED_BYTES: u64 = BLOCKS as u64 * PAGED as u64 * KV_HEADS * HEAD;
+/// The place of their address, after those of the extents that a sequence can have,
+/// 262,144 tokens.
+pub const PAGED_PLACE: usize = 64;
 
 /// Values of a row in the product of `Attention::q`: each head's query and then its gate.
 pub const QUERY_WIDTH: usize = (2 * HEADS * HEAD) as usize;
@@ -110,8 +117,8 @@ pub mod choice;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
     use super::{
-        kept_words, table, Rows, ATTENDED, BLOCKS, INDEX_WIDTH, KEPT_WORDS, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH, REGION_BYTES, ROWS,
-        TABLE_WORDS,
+        kept_words, table, Rows, ATTENDED, BLOCKS, INDEX_WIDTH, KEPT_WORDS, KEY_WIDTH, OUTPUT_WIDTH, PAGED, PAGED_BYTES,
+        PAGED_PLACE, QUERY_WIDTH, REGION_BYTES, ROWS, TABLE_WORDS,
     };
     use crate::memory::{extent_bytes, EXTENT_TOKENS};
     use crate::metal::{Buffer, Command, Device, Pipeline, View, HARDWARE};
@@ -129,10 +136,8 @@ mod device {
     const RING: usize = 64;
     /// Rotated pairs of a head. Each has a cosine and a sine.
     const PAIRS: usize = 32;
-    /// Extents that a sequence can have: 262,144 tokens.
-    const EXTENTS: usize = 64;
     /// The most tokens that a sequence can hold.
-    pub const MOST_TOKENS: u64 = EXTENTS as u64 * EXTENT_TOKENS;
+    pub const MOST_TOKENS: u64 = PAGED_PLACE as u64 * EXTENT_TOKENS;
     const ROPE_BASE: f64 = 1e7;
     /// One block's raw index keys of a pass in f32, and an index key in BF16 for each row.
     const RAW_BYTES: usize = ROWS * INDEX_WIDTH * FLOAT;
@@ -158,8 +163,10 @@ mod device {
     #[derive(Debug)]
     pub struct Cache {
         extents: Vec<Buffer>,
-        /// The address of each extent.
-        pub(super) addresses: Buffer,
+        /// The address of each extent, and that of `pages` at `PAGED_PLACE`.
+        pub(crate) addresses: Buffer,
+        /// The values of the first `PAGED` tokens for rows that attend to all of them.
+        pages: Buffer,
         /// What the last pass left for `keep`.
         rows: Buffer,
         /// The raw index keys of the last tokens, by position modulo `POOL`.
@@ -171,9 +178,14 @@ mod device {
 
     impl Cache {
         pub fn new(device: &Device) -> io::Result<Self> {
+            let pages = device.buffer(PAGED_BYTES as usize)?;
+            let addresses = device.buffer((PAGED_PLACE + 1) * size_of::<u64>())?;
+            // SAFETY: no command uses a new buffer.
+            unsafe { addresses.whole().write(PAGED_PLACE, &[pages.whole().address()?]) };
             Ok(Self {
                 extents: Vec::new(),
-                addresses: device.buffer(EXTENTS * size_of::<u64>())?,
+                addresses,
+                pages,
                 rows: device.buffer(BLOCKS * ROW_BYTES)?,
                 open: device.buffer(BLOCKS * OPEN_BYTES)?,
                 rotations: device.buffer(RING * 2 * PAIRS * FLOAT)?,
@@ -208,7 +220,7 @@ mod device {
         pub fn reserve(&mut self, device: &Device, tokens: u64) -> io::Result<Vec<View>> {
             while (self.extents.len() as u64) * EXTENT_TOKENS < tokens {
                 let extent = device.buffer(extent_bytes() as usize)?;
-                assert!(self.extents.len() < EXTENTS, "A sequence holds at most {MOST_TOKENS} tokens");
+                assert!(self.extents.len() < PAGED_PLACE, "A sequence holds at most {MOST_TOKENS} tokens");
                 // SAFETY: no command has read the place of a new extent.
                 unsafe { self.addresses.whole().write(self.extents.len(), &[extent.whole().address()?]) };
                 self.extents.push(extent);
@@ -220,6 +232,11 @@ mod device {
         /// cache has ended, and no token past them is committed.
         pub(crate) fn release(&mut self, tokens: u64) {
             self.extents.truncate(tokens.div_ceil(EXTENT_TOKENS) as usize);
+        }
+
+        /// The values of the first tokens in pages, for the kernels that store them.
+        pub(crate) fn pages(&self) -> View {
+            self.pages.whole()
         }
 
         /// The raw index keys of a block's last tokens, by position modulo four.
@@ -244,7 +261,9 @@ mod device {
         pub unsafe fn read(&self, block: usize, tokens: usize) -> io::Result<Read> {
             const PAGE: usize = 32;
             let mut read = Read::default();
-            let (extent, heads) = (EXTENT_TOKENS as usize, KV_HEADS as usize);
+            let (extent, heads, four) = (EXTENT_TOKENS as usize, KV_HEADS as usize, POOL as usize);
+            // SAFETY: the caller keeps writers away.
+            let paged = unsafe { self.pages.whole().read::<i8>(block * heads * PAGED * HEAD as usize, heads * PAGED * HEAD as usize) };
             let codes = heads * extent * HEAD as usize;
             for (index, buffer) in self.extents.iter().enumerate() {
                 let count = tokens.saturating_sub(index * extent).min(extent);
@@ -263,9 +282,13 @@ mod device {
                         let (place, scale) = (head * extent + token, |part: usize| scales[(part * heads + head) * extent + token]);
                         let key = &keys[place * HEAD as usize..][..HEAD as usize];
                         read.keys.extend(key.iter().map(|&code| f32::from(code) * scale(0)));
-                        // The values of a page's tokens lie together for each dimension.
-                        let page = &values[(head * extent + token / PAGE * PAGE) * HEAD as usize..];
-                        read.values.extend((0..HEAD as usize).map(|i| f32::from(page[i * PAGE + token % PAGE]) * scale(1)));
+                        // The values of four tokens lie together for each dimension.
+                        let codes = &values[(head * extent + token / four * four) * HEAD as usize..];
+                        read.values.extend((0..HEAD as usize).map(|i| f32::from(codes[i * four + token % four]) * scale(1)));
+                        if index == 0 && token < PAGED {
+                            let page = &paged[(head * PAGED + token / PAGE * PAGE) * HEAD as usize..];
+                            read.paged_values.extend((0..HEAD as usize).map(|i| f32::from(page[i * PAGE + token % PAGE]) * scale(1)));
+                        }
                     }
                 }
                 read.block_keys.extend(index_keys.iter().map(|&bits| f32::from_bits(u32::from(bits) << 16)));
@@ -302,6 +325,8 @@ mod device {
     pub struct Read {
         pub keys: Vec<f32>,
         pub values: Vec<f32>,
+        /// The values of the first `PAGED` tokens as their pages hold them.
+        pub paged_values: Vec<f32>,
         /// The index key of each complete block of four tokens.
         pub block_keys: Vec<f32>,
     }
@@ -438,7 +463,7 @@ mod device {
                 );
             } else {
                 dispatch(
-                    command, &self.attend, &[&cache.extents[0].whole(), queries, products.queries, output, &partial], &words, later,
+                    command, &self.attend, &[&cache.extents[0].whole(), queries, products.queries, output, &partial, &cache.pages()], &words, later,
                     (count * (HEADS / KV_HEADS) as usize).div_ceil(TILE) * groups,
                 );
             }
@@ -573,7 +598,7 @@ mod device {
             dispatch(command, store, &[
                 products.queries, products.keys, products.values, norms[0], norms[1], norms[2],
                 &cache.rotations.whole(), &index_in, &cache.open.view(block * OPEN_BYTES, OPEN_BYTES)?,
-                queries, &index_out, &extent, &next,
+                queries, &index_out, &extent, &next, &cache.pages(),
             ], &table(block, rows), later, count * (HEADS + 2 * KV_HEADS + 1) as usize);
             Ok(())
         }
@@ -609,7 +634,7 @@ mod device {
                 let views = [&cache.addresses.whole(), queries, products.queries, output, lists];
                 command.dispatch(&self.chosen[heads - 1], &views, &words, groups);
             } else {
-                let views = [&cache.extents[0].whole(), queries, products.queries, output];
+                let views = [&cache.extents[0].whole(), queries, products.queries, output, &cache.pages()];
                 dispatch(command, &self.attend[heads - 1], &views, &words, later, groups);
             }
         }
@@ -623,7 +648,7 @@ mod device {
             let parts = if moves { 1 + KV_HEADS as usize } else { 1 };
             let [extent, next] = cache.around(rows.committed());
             command.dispatch(
-                &self.keep, &[&cache.rows.whole(), &cache.open.whole(), &extent, &next],
+                &self.keep, &[&cache.rows.whole(), &cache.open.whole(), &extent, &next, &cache.pages()],
                 &kept_words(rows, Some(last)), BLOCKS * parts,
             );
         }
@@ -637,7 +662,7 @@ mod device {
             }
             let [extent, next] = cache.around(committed);
             command.dispatch::<u32>(
-                &self.keep, &[&cache.rows.whole(), &cache.open.whole(), &extent, &next, later], &[],
+                &self.keep, &[&cache.rows.whole(), &cache.open.whole(), &extent, &next, &cache.pages(), later], &[],
                 BLOCKS * (1 + KV_HEADS as usize),
             );
         }

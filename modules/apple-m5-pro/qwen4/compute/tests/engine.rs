@@ -62,7 +62,7 @@ mod device {
 
     const WIDTH: usize = 2048;
     /// What the choice of blocks holds before a text is long, from its part of the plan.
-    const CHOICE_LISTS: u64 = 66_560;
+    const CHOICE_LISTS: u64 = 532_480;
 
     fn engine(device: &Device, small: &Small, experts: Options) -> Engine {
         small::engine(device, small, Settings { experts, ..Settings::default() })

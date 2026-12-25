@@ -1,0 +1,10 @@
+# Attend from tiles of rows in a Qwen4 prompt, without stored scores
+
+Date: 2026-12-25
+
+The attention of a prompt wrote six bytes for each head and entry and read them again, in three kernels ([issue #177](https://github.com/ddonofrio/lwie/issues/177)). One kernel now scores, weighs and adds for a tile of rows. A prompt of 32,000 tokens takes 7.6% less time to its first token ([QWEN4-80](../investigations/qwen4-80.md)).
+
+- **The control had to be the old kernels with the new stored order.** With values in runs of 32, part of the gain would have been counted twice.
+- **Joined lists win now.** They lost before because their kernel was slow, not because of their length. Two rows with one list balance the loads against the products that a mask throws away.
+- **A row's bits do not depend on its neighbors**, because only a row whose own weight outgrows FP16 takes a new reference. A joined list still changes the order of a row's sums.
+- **The kernel assumes where a lane's elements of a matrix operand lie**, as the forms of the experts do. The device test compares every row with plain steps, so another layout fails it.
