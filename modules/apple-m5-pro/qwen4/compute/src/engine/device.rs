@@ -425,7 +425,7 @@ impl Engine {
         let trunk = bind(&directory).map_err(io::Error::other)?.trunk;
         let slots = plan.slots(tokens) as usize;
         let files = ExpertFiles::open(&directory, &trunk, Reading::default())?;
-        let mut store = Slots::new(&device, files, slots, Box::new(Recent::new(slots)))?;
+        let mut store = Slots::ordered(&device, files, slots, Box::new(Recent::new(slots)), settings.experts.layout)?;
         store.fill()?;
         let rows = RowStore::open(&directory, &trunk.ngram, plan.parts.ngram_cache, Reads::default())?;
         // SAFETY: the model was loaded for this engine and has run nothing.

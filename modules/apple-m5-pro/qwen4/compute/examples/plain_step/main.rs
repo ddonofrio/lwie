@@ -12,7 +12,8 @@
 //!
 //!     cargo run --release --example plain_step -- MODEL handoffs SEQUENCES [--line 0] [--from 850] [--steps 100] [--rounds 4] [--pause 60] [--squeeze 0]
 //!
-//! `--slots N` holds fewer experts than the plan has room for.
+//! `--slots N` holds fewer experts than the plan has room for, and `--wide` keeps gate
+//! and up of each in `expert::Layout::Wide`.
 //!
 //! MODEL is the first file of the model, and SEQUENCES has a line of token IDs for
 //! each text. With `--unrounded` the outputs of the experts stay f32 and not BF16.
@@ -59,7 +60,7 @@ mod run {
     use lwie_qwen4_metal::model::Model;
     use lwie_qwen4_metal::output::sampler::{draw, Settings as Sampler, Uniforms};
     use lwie_qwen4_metal::qwen4::LAYERS;
-    use lwie_qwen4_metal::{gguf, qwen4};
+    use lwie_qwen4_metal::{expert, gguf, qwen4};
     use std::{error::Error, fs, path::Path, time::Instant};
 
     /// Tokens that the first store leaves room for without `--context`. It shrinks
@@ -98,6 +99,9 @@ mod run {
         let register_stages = option(rest, "--registers")?.map_or(Ok(Vec::new()), Stage::list)?;
         let mut settings = Settings { register_stages, ..Settings::default() };
         settings.experts.form.rounded = !rest.iter().any(|argument| argument == "--unrounded");
+        if rest.iter().any(|argument| argument == "--wide") {
+            settings.experts.layout = expert::Layout::Wide;
+        }
         if mode == "waits" {
             settings.experts.scratches = 2 * LAYERS;
         }

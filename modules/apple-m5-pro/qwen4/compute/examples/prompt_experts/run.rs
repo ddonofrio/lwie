@@ -120,7 +120,7 @@ struct Block {
 impl Block {
     /// With `absent` experts in rooms, spread over the block. As the pass does, a part has
     /// a room of them and the experts of the store with numbers up to its last one.
-    fn new(device: &Device, experts: &[Vec<u8>], absent: usize) -> io::Result<Self> {
+    fn new(device: &Device, experts: &[Vec<u8>], absent: usize, layout: Layout) -> io::Result<Self> {
         let missing: Vec<usize> = (0..EXPERTS).filter(|expert| expert * 167 % EXPERTS < absent).collect();
         let starts = [0, MATRICES[0].bytes(), MATRICES[0].bytes() + MATRICES[1].bytes()];
         let (mut slots, mut rooms) = (Vec::new(), Vec::new());
@@ -128,7 +128,7 @@ impl Block {
             let buffer = device.buffer(CHUNK * BYTES)?;
             for (slot, expert) in experts.iter().enumerate() {
                 // SAFETY: nothing else has the new memory, here and below.
-                unsafe { buffer.whole().write(slot * BYTES, &arrange(Layout::Tiles, expert)?) };
+                unsafe { buffer.whole().write(slot * BYTES, &arrange(layout, expert)?) };
             }
             slots.push(buffer);
         }
@@ -174,7 +174,8 @@ struct Shared {
 }
 
 enum Arm {
-    Form(Box<PromptExperts>),
+    /// A form, and whether it reads the store in `Layout::Wide`.
+    Form(Box<PromptExperts>, bool),
     /// The product with registers, and the threadgroups that do the work of a group.
     Peak(Pipeline, View, usize),
     /// Splash's products of every block. It has no sort, no list of tiles and no sum.
@@ -186,12 +187,18 @@ struct Bench<'a> {
     rows: usize,
     shared: Shared,
     blocks: Vec<Block>,
+    /// The same experts in `Layout::Wide`, if a form reads them.
+    wide: Vec<Block>,
     /// By block and then by chunk.
     chunks: Vec<Vec<Chunk>>,
     splash: Vec<Other>,
 }
 
 impl Bench<'_> {
+    fn blocks(&self, wide: bool) -> &[Block] {
+        if wide { &self.wide } else { &self.blocks }
+    }
+
     fn operands<'b>(&'b self, chunk: &'b Chunk) -> Operands<'b> {
         let Shared { input, weights, firsts, routes, work, hidden, outputs } = &self.shared;
         Operands { rows: self.rows, input, chosen: &chunk.chosen, weights, firsts, routes, work, hidden, outputs, output: &chunk.output }
@@ -215,8 +222,8 @@ impl Bench<'_> {
                     }
                 }
             }
-            Arm::Form(kernels) => {
-                for (block, chunks) in self.blocks.iter().zip(&self.chunks) {
+            Arm::Form(kernels, wide) => {
+                for (block, chunks) in self.blocks(*wide).iter().zip(&self.chunks) {
                     for chunk in chunks {
                         // The pass sorts beside the shared expert, before the experts of the group.
                         kernels.encode_sort(&mut command, &chunk.chosen, &self.shared.firsts, &self.shared.routes, self.rows);
@@ -243,8 +250,8 @@ impl Bench<'_> {
             io::Result::Ok(())
         };
         let Shared { input, hidden, outputs, .. } = &self.shared;
-        let kernels = match arm {
-            Arm::Form(kernels) => kernels,
+        let (kernels, blocks) = match arm {
+            Arm::Form(kernels, wide) => (kernels, self.blocks(*wide)),
             Arm::Peak(..) => return Ok(times),
             Arm::Splash => {
                 for Other { kernels, routes } in &self.splash {
@@ -256,7 +263,7 @@ impl Bench<'_> {
                 return Ok(times);
             }
         };
-        for (block, chunks) in self.blocks.iter().zip(&self.chunks) {
+        for (block, chunks) in blocks.iter().zip(&self.chunks) {
             for chunk in chunks {
                 let operands = self.operands(chunk);
                 run(0, &mut |command| {
@@ -348,7 +355,10 @@ pub fn main() -> Result<(), Box<dyn Error>> {
             Arm::Peak(library.pipeline("peak", 32)?, device.buffer(groups.max(1) * 128)?.whole(), groups.max(1))
         }
         None if *name == "splash" => Arm::Splash,
-        None => Arm::Form(Box::new(PromptExperts::new(&device, name.parse::<ExpertForm>()?, false)?)),
+        None => {
+            let (form, layout) = name.strip_suffix("@wide").map_or((*name, Layout::Tiles), |form| (form, Layout::Wide));
+            Arm::Form(Box::new(PromptExperts::new(&device, form.parse::<ExpertForm>()?, false, layout)?), layout == Layout::Wide)
+        }
     })).collect::<Result<Vec<_>, Box<dyn Error>>>()?;
 
     let directory = gguf::open(Path::new(&arguments.paths[0]))?;
@@ -389,7 +399,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
             Ok(Chunk { chosen: device.buffer_of(chosen)?.whole(), output: made(rows * WIDTH * 4)? })
         }).collect::<io::Result<Vec<_>>>()?)
     }).collect::<Result<Vec<_>, Box<dyn Error>>>()?;
-    let mut bench = Bench { device: &device, rows, shared, blocks: Vec::new(), chunks, splash: Vec::new() };
+    let mut bench = Bench { device: &device, rows, shared, blocks: Vec::new(), wide: Vec::new(), chunks, splash: Vec::new() };
     if names.contains(&"splash") {
         let library = arguments.get("--splash", "");
         bench.splash = experts.iter().zip(&bench.chunks).map(|(experts, chunks)| {
@@ -405,13 +415,17 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     eprintln!("{}: {} blocks, {count} chunks of {rows} rows, {:.1} GMAC a visit, {rounds} rounds", device.name(), blocks.len(), work as f64 / 1e9);
     println!("absent\tform\tms a block and chunk\tfirst visits\tlast visits\tover the first form\tTMAC/s\tdifference\tsort\ttiles\tgate and up\tdown\tsum");
     for &absent in &absent {
-        bench.blocks = experts.iter().map(|experts| Block::new(&device, experts, absent)).collect::<io::Result<_>>()?;
+        let made = |layout| experts.iter().map(|experts| Block::new(&device, experts, absent, layout)).collect::<io::Result<_>>();
+        bench.blocks = made(Layout::Tiles)?;
+        if forms.iter().any(|arm| matches!(arm, Arm::Form(_, true))) {
+            bench.wide = made(Layout::Wide)?;
+        }
         // The unmeasured visit also compares the outputs with those of the first form.
         let (mut control, mut errors) = (None, Vec::new());
         for arm in &forms {
             let time = bench.whole(arm)?;
             let found = match arm {
-                Arm::Form(_) => bench.found(),
+                Arm::Form(..) => bench.found(),
                 Arm::Splash => bench.summed(),
                 Arm::Peak(..) => Vec::new(),
             };

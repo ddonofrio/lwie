@@ -43,7 +43,7 @@ fn the_device_finds_every_expert_in_tiles() {
     // The first two come with the fill, and one load of block 39 misses more than one turn reads.
     let mut keys = vec![0, 39 * 256 + 1];
     keys.extend((0..=STAGED as u32 + 1).map(|index| 39 * 256 + 255 - index * 7));
-    let mut stored = HashMap::new();
+    let (mut stored, mut wide) = (HashMap::new(), HashMap::new());
     // These come after the store grew.
     let more = [241, 248, 255].map(|expert| 38 * 256 + expert);
     for &key in keys.iter().chain(&more) {
@@ -57,13 +57,14 @@ fn the_device_finds_every_expert_in_tiles() {
             start += size;
         }
         stored.insert(key, arrange(Layout::Tiles, &bytes).unwrap());
+        wide.insert(key, arrange(Layout::Wide, &bytes).unwrap());
     }
 
     let device = Device::open().unwrap();
     let copy = device.library(&format!("{SLOTS_SOURCE}{COPY}"), &[]).unwrap().pipeline("copy", 256).unwrap();
-    let experts = ExpertFiles::open(&directory, &bound.trunk, Reading::default()).unwrap();
+    let open = || ExpertFiles::open(&directory, &bound.trunk, Reading::default()).unwrap();
     // Nine whole chunks and one of 12 slots.
-    let mut store = Slots::new(&device, experts, 300, Box::new(Recent::new(300))).unwrap();
+    let mut store = Slots::new(&device, open(), 300, Box::new(Recent::new(300))).unwrap();
     let check = |store: &Slots, keys: &[u32]| {
         let list = device.buffer_of(keys).unwrap();
         let output = device.buffer(keys.len() * SLOT).unwrap();
@@ -137,4 +138,17 @@ fn the_device_finds_every_expert_in_tiles() {
     }
     check(&store, &more);
     check(&store, &used);
+
+    // The other order.
+    drop(store);
+    let mut store = Slots::ordered(&device, open(), 300, Box::new(Recent::new(300)), Layout::Wide).unwrap();
+    store.fill().unwrap();
+    // SAFETY: no command uses the store.
+    unsafe {
+        store.serve(&load, &uses).unwrap();
+        for key in &used {
+            assert!(store.expert(*key).unwrap().read::<u8>(0, SLOT) == wide[key], "wide expert {key}");
+        }
+    }
+    assert!(Slots::ordered(&device, open(), 300, Box::new(Recent::new(300)), Layout::Planes).is_err());
 }

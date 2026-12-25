@@ -136,7 +136,7 @@ inline void held_weights(device const uchar *matrix, uint rows, uint inputs, uin
         const float2 scale = STAGES_SCALES ? staged[0][unit % 8][at.y + 8 * j] : group_scale<F>(header_of<F>(column), unit);
         half4 codes[2];
         if ((F & 3) == IQ4_XS) {
-            iq4_pairs(load<F, uint>(column.codes + unit % 2 * 16 + at.x), pairs, codes[0], codes[1]);
+            iq4_pairs(load<F, uint>(column.codes + unit % 2 * NEXT_GROUP<F> + at.x), pairs, codes[0], codes[1]);
         } else {
 #pragma unroll
             for (uint s = 0; s < 2; ++s) {

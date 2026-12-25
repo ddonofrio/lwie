@@ -6,7 +6,7 @@
 //!
 //! | Option | Meaning | Default |
 //! | --- | --- | --- |
-//! | `--forms copied,pair-4` | Forms by name (`ExpertForm`), and the matrix units alone: `peak-16` and `peak-32` over BF16 rows, `peak8-16` and `peak8-32` over 8 bits, `few-32` in products of 8 rows and not of 16. The first is the control | `copied,pair,peak-16` |
+//! | `--forms copied,pair-4` | Forms by name (`ExpertForm`), and the matrix units alone: `peak-16` and `peak-32` over BF16 rows, `peak8-16` and `peak8-32` over 8 bits, `few-32` in products of 8 rows and not of 16. `@wide` after the name of a form gives it a store in `expert::Layout::Wide`. The first is the control | `copied,pair,peak-16` |
 //! | `--splash` | The path of splash.metallib, for the form `splash`: its two products of the same routes, every expert resident, without sort, list and sum | none |
 //! | `--rows 2048` | Rows of a chunk | 2048 |
 //! | `--chunks 4` | Chunks of a group | 4 |

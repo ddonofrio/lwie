@@ -5,6 +5,7 @@
 //! a later block sees every earlier change.
 
 use super::{Admission, Arrived, Counters, ExpertFiles, Place, Placed, Reading, Replacement, Residency, ABSENT, CHUNK, PAGE, STAGE_BYTES};
+use crate::expert::Layout;
 use crate::memory::{EXPERT_BYTES, FEWEST_SLOTS};
 use crate::metal::{Buffer, Command, Device, Pipeline, Running, View};
 use crate::routing::store::{Load, Use};
@@ -30,7 +31,7 @@ const CONVERT_THREADS: usize = 128;
 const GATE_GROUPS: usize = 16;
 const DOWN_GROUPS: usize = 64;
 
-/// Turns experts from the order of the file into `tiles` with the kernels of
+/// Turns experts from the order of the file into that of the store with the kernels of
 /// the expert pass. They address a store and a source by expert number. Here
 /// both are views of one expert, whose number is zero.
 struct Convert {
@@ -40,8 +41,11 @@ struct Convert {
 }
 
 impl Convert {
-    fn new(device: &Device) -> io::Result<Self> {
-        let library = device.library(CONVERT_SOURCE, &[])?;
+    fn new(device: &Device, layout: Layout) -> io::Result<Self> {
+        if !matches!(layout, Layout::Tiles | Layout::Wide) {
+            return Err(invalid(format!("An expert store has no order {}", layout.name())));
+        }
+        let library = device.library(CONVERT_SOURCE, &[("LAYOUT", layout.code())])?;
         Ok(Self {
             gate_up: library.pipeline("lwie_expert_convert_gate_up", CONVERT_THREADS)?,
             down: library.pipeline("lwie_expert_convert_down", CONVERT_THREADS)?,
@@ -87,8 +91,9 @@ pub struct Filled {
     pub convert: Duration,
 }
 
-/// The routed experts in device memory, in the `tiles` layout.
+/// The routed experts in device memory, in the order `layout`.
 pub struct Slots {
+    layout: Layout,
     residency: Residency,
     chunks: Vec<Buffer>,
     /// The device address of each chunk that the largest store has, zero for one
@@ -107,6 +112,12 @@ pub struct Slots {
 impl Slots {
     /// An empty store of `slots` slots. `policy` holds nothing and has as many.
     pub fn new(device: &Device, files: ExpertFiles, slots: usize, policy: Box<dyn Replacement>) -> io::Result<Self> {
+        Self::ordered(device, files, slots, policy, Layout::STORE)
+    }
+
+    /// As `new`, with the experts in `Layout::Tiles` or `Layout::Wide`. The kernels that
+    /// read them must know the same order.
+    pub fn ordered(device: &Device, files: ExpertFiles, slots: usize, policy: Box<dyn Replacement>, layout: Layout) -> io::Result<Self> {
         if !(FEWEST_SLOTS as usize..=KEYS).contains(&slots) {
             return Err(invalid(format!("An expert store takes {FEWEST_SLOTS} to {KEYS} slots, not {slots}")));
         }
@@ -117,11 +128,12 @@ impl Slots {
             *address = chunk.whole().address()?;
         }
         Ok(Self {
+            layout,
             residency: Residency::new(slots, policy),
             addresses: device.buffer_of(&addresses)?,
             table: device.buffer_of(&vec![ABSENT; KEYS])?,
             staging: device.buffer(STAGED * STAGE_BYTES)?,
-            convert: Convert::new(device)?,
+            convert: Convert::new(device, layout)?,
             unpublished: Cell::new(0),
             files: Arc::new(files),
             chunks, device: device.clone(),
@@ -138,6 +150,10 @@ impl Slots {
     /// buffer stays the same when the store changes its size.
     pub fn chunks(&self) -> View {
         self.addresses.whole()
+    }
+
+    pub fn layout(&self) -> Layout {
+        self.layout
     }
 
     pub fn slots(&self) -> usize {

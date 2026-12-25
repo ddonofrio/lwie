@@ -5,6 +5,7 @@ use super::{probe, Mechanism, SOURCE};
 use crate::decode::IQ4_VALUES;
 use crate::dense::Weights;
 use crate::dense_product::{row_class, MOST_ROWS};
+use crate::expert::Layout;
 use crate::expert_store::{Placed, Slots, SLOTS_SOURCE, STAGED, STAGE_BYTES};
 use crate::metal::{Buffer, Command, Device, Event, Library, Pipeline, Running, Times, View, HARDWARE};
 use crate::qwen4::{Experts, EXPERT_WIDTH, STREAMS, WIDTH};
@@ -111,6 +112,8 @@ pub struct Options {
     /// the store. For measurements without misses only.
     pub one_buffer: Option<View>,
     pub form: Form,
+    /// The order of the experts in the store.
+    pub layout: Layout,
 }
 
 /// How the threadgroups share the rows of a pass around its products. No choice
@@ -169,7 +172,7 @@ impl Default for Options {
         Self {
             mechanism: None, joined: true, registers: false, scratches: 1, loses_at: None, guesses: Guesses::Off, conversion: Conversion::First,
             chaining: Chaining::Resident, sharing: Sharing::default(), one_buffer: None,
-            form: Form::default(),
+            form: Form::default(), layout: Layout::STORE,
         }
     }
 }
@@ -381,6 +384,7 @@ pub struct ExpertStep {
     route_groups: [usize; CLASSES.len()],
     one_buffer: Option<View>,
     form: Form,
+    layout: Layout,
 }
 
 /// `chained` gives the library of the chained kernels, which serve one and two
@@ -410,7 +414,7 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize, chaine
         ("ONE_BUFFER", options.one_buffer.is_some().into()),
         // `tiles-walk-split4` of ../../expert-pass.md, and its form for one row, or
         // `tiles-walk-chained-once-split2`.
-        ("LAYOUT", 4),
+        ("LAYOUT", options.layout.code()),
         ("METHOD", 1),
         ("LOCAL_TABLE", 1),
         ("PIECES", if alike { 2 } else { 4 }),
@@ -528,6 +532,7 @@ impl ExpertStep {
             route_groups: CLASSES.map(|class| options.sharing.route_groups(options.compiled(class))),
             one_buffer: options.one_buffer.clone(),
             form: options.form,
+            layout: options.layout,
             scratches: (0..options.scratches.max(1)).map(|_| Scratch::new(device)).collect::<io::Result<_>>()?,
             pairs: device.buffer_of(&pairs())?,
             records: device.buffer(BLOCKS * RECORD_STRIDE)?,
@@ -610,6 +615,7 @@ impl ExpertStep {
     }
 
     fn encode_products(&self, command: &mut Command, store: &Slots, at: At<'_>, tiles: Tiles) {
+        assert_eq!(self.layout, store.layout(), "The kernels and the store have another order of the experts");
         let scratch = self.scratch(at.scratch);
         let passes = &self.kernels.passes[at.rows.min(3) - 1];
         let constants = at.constants(tiles);

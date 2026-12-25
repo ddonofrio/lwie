@@ -91,13 +91,14 @@ struct Chunk {
     placed: Vec<(usize, [usize; 3])>,
     chunks: View,
     room: View,
+    layout: Layout,
     _store: Buffer,
 }
 
 const SHARED: f32 = 0.5;
 
 impl Chunk {
-    fn new(device: &Device, experts: &[Expert], numbers: &[usize], rows: &[f32], chosen: &[u16], weights: &[f32]) -> Self {
+    fn new(device: &Device, experts: &[Expert], numbers: &[usize], rows: &[f32], chosen: &[u16], weights: &[f32], layout: Layout) -> Self {
         let store = device.buffer(CHUNK * EXPERT_BYTES as usize).unwrap();
         let room = device.buffer(ROOM * STAGE_BYTES).unwrap().whole();
         let (mut slots, mut placed) = ([None; EXPERTS], Vec::new());
@@ -106,7 +107,7 @@ impl Chunk {
             unsafe {
                 if index % 2 == 0 {
                     let slot = CHUNK - 1 - index;
-                    store.whole().write(slot * EXPERT_BYTES as usize, &arrange(Layout::Tiles, &expert.file).unwrap());
+                    store.whole().write(slot * EXPERT_BYTES as usize, &arrange(layout, &expert.file).unwrap());
                     slots[number] = Some(slot as u32);
                 } else {
                     // The matrices lie a few pages apart, as reads of whole pages leave them.
@@ -129,14 +130,14 @@ impl Chunk {
             weights: device.buffer_of(weights).unwrap().whole(),
             output: device.buffer(ROWS * WIDTH * 4).unwrap().whole(),
             chunks: device.buffer_of(&addresses).unwrap().whole(),
-            slots, placed, room, _store: store,
+            slots, placed, room, layout, _store: store,
         }
     }
 
     /// The output of each route, and the sum of each row. `apart` runs the room in a
     /// part of its own.
     fn run(&self, device: &Device, form: ExpertForm, apart: bool) -> (Vec<f32>, Vec<f32>) {
-        let kernels = PromptExperts::new(device, form, false).unwrap();
+        let kernels = PromptExperts::new(device, form, false, self.layout).unwrap();
         let made = |bytes| device.buffer(bytes).unwrap().whole();
         let [firsts, routes, work] = [made((EXPERTS + 1) * 4), made(ROWS * USED * 2), made(PromptExperts::work_bytes(form, ROWS))];
         let [hidden, outputs] = [made(ROWS * USED * INNER * 2), made(ROWS * USED * WIDTH * form.output_bytes())];
@@ -203,7 +204,7 @@ fn every_form_gives_the_scalar_products() {
     }
     let chosen: Vec<u16> = own.iter().map(|&index| names[index] as u16).collect();
     let weights: Vec<f32> = (0..ROWS).flat_map(|row| (0..USED).map(move |k| 0.05 + (row + k) as f32 * 1e-3).chain([SHARED])).collect();
-    let chunk = Chunk::new(&device, &experts, &names, &rows, &chosen, &weights);
+    let [chunk, wide] = [Layout::Tiles, Layout::Wide].map(|layout| Chunk::new(&device, &experts, &names, &rows, &chosen, &weights, layout));
 
     let expected: Vec<f32> = own.iter().enumerate()
         .flat_map(|(route, &index)| experts[index].run(&rows[route / USED * WIDTH..][..WIDTH])).collect();
@@ -235,12 +236,18 @@ fn every_form_gives_the_scalar_products() {
         ("pair, scales of gate and up once", ExpertForm { in_scales_once: true, ..pair }),
         ("both, scales of gate and up once", ExpertForm { cut: Cut::Both, in_scales_once: true, ..pair }),
         ("both", ExpertForm { cut: Cut::Both, ..pair }),
+        ("best", ExpertForm::BEST),
         ("both, four sets, steps of 32, rounded", ExpertForm { cut: Cut::Both, sets: 4, step: 32, rounded: true, ..pair }),
     ];
     for (name, form) in forms {
         for apart in [false, true] {
             let (outputs, sums) = chunk.run(&device, form, apart);
             let name = format!("{name}{}", if apart { ", apart" } else { "" });
+            if [ExpertForm::PAIR, ExpertForm::BEST].contains(&form) {
+                let other = wide.run(&device, form, apart);
+                report.equal_bits(format!("{name}, outputs of a wide store"), &outputs, &other.0);
+                report.equal_bits(format!("{name}, sums of a wide store"), &sums, &other.1);
+            }
             if form.step == 32 {
                 // The matrix units add 32 products at once, in an order of their own.
                 report.compare_rounded(format!("{name}, outputs"), if form.rounded { ROUNDED_LIMIT } else { OUTPUT_LIMIT }, &expected, &outputs);
