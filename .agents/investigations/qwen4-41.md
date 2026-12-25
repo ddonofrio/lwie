@@ -74,7 +74,7 @@ Its own rounding is no cause: in FP64 it gives the same candidates as in FP32 on
 
 So the kernels stay as they are. Exact weights would need a second product for each step of the head.
 
-**The maintainer changed the check on 2026-12-25.** A draft now has to keep the same tokens a pass as `dflash.py`, within 0.1%, in place of the same 16 candidates at every start. The target tests every guess, so a candidate decides nothing about the text. Both drafts pass: the largest difference is +0.06%, of RadixArk's chain at temperature 0. Two more conditions tell a wrong kernel from a rounding one, and the exact window is held to them: at least 99.9% of the odds shared on average, and a named cause for every row with another candidate.
+**The maintainer changed the check on 2026-12-25.** A draft now has to keep the same tokens a pass as `dflash.py`, within 0.1%, in place of the same 16 candidates at every start. The target tests every guess, so a candidate decides nothing about the text. With the exact window both drafts pass: the largest difference is +0.06%, of RadixArk's chain at temperature 0. [QWEN4-72](qwen4-72.md#results) has the figures of the default window. Two more conditions tell a wrong kernel from a rounding one, and the exact window is held to them: at least 99.9% of the odds shared on average, and a named cause for every row with another candidate.
 
 
 **A run takes 1.975 ms**, after two choices of the kernels that the first form lacked. Medians of 101 runs in turns, in two programs:

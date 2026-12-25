@@ -98,6 +98,20 @@ Each dispatch alone, ms, before and after:
 - The run is still 0.11 ms longer than its dispatches alone, which is what 58 steps wait.
 - One device test first failed: after other drafts in the same process, the device counted 5.3 MB more for a load than its buffers take. Alone it passed. With a load before the count it passes in every order. What the device keeps is not known.
 
+**The final form keeps every token, with both drafts.** Recorded at `e93447ff` with eight parts, on 4,060 starts of each draft, cut at 0.9. The figures are the tokens a pass of the chain:
+
+| Draft and rule | `dflash.py` | The default | Change, with the paired 95% interval |
+| --- | ---: | ---: | ---: |
+| incoai, sampled | 2.6273 | 2.6297 | +0.091% (−0.003% to +0.272%) |
+| incoai, temperature 0 | 2.3548 | 2.3561 | +0.058% (0 to +0.176%) |
+| RadixArk, sampled | 2.5753 | 2.5753 | +0.002% (−0.008% to +0.011%) |
+| RadixArk, temperature 0 | 2.3470 | 2.3497 | +0.116% (0 to +0.293%) |
+
+- No chain is below the scalar form's. RadixArk's at temperature 0 is 0.016 points past the 0.1% of [the check](qwen4-41.md#results), on the side of more tokens, and its interval reaches zero. The engine's draft is incoai's, which is inside on both rules.
+- Without the cut the changes are +0.001% for incoai's draft and +0.004% for RadixArk's.
+- Rows with the candidates of `dflash.py`: 97.37% and 97.22%. Odds shared, mean: 99.83% and 99.84%.
+- Eight parts against four, with incoai's draft: 99.49% of the rows have the same candidates, and the chains are 2.6297 against 2.6298 sampled, and 2.3561 for both at temperature 0.
+
 ## Before the device
 
 In the emulation, on a random draft of one layer, against the default: 112 candidates over seven rows, and the largest difference of a common candidate's score. Random weights make the attention flat, so they say little about the real draft.
@@ -115,6 +129,7 @@ The difference of BF16 at 2,090 rows comes with the seven oldest tokens that the
 - 2026-12-25 · Opened before any run on a device.
 - 2026-12-25 · Added one tile for each threadgroup, still before any run. The convolution weights have 8 groups for 16 cores, and the target's stream mixes had gained from more and smaller groups.
 - 2026-12-25 · Confirmed on the Mac mini. BF16 in the matrix units, eight SIMD groups, one tile and eight parts are the default.
+- 2026-12-25 · Added the record of the final form with both drafts.
 
 ## Next step
 
