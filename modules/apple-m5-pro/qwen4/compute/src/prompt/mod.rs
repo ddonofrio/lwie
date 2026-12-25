@@ -14,6 +14,8 @@ mod form;
 mod forms;
 mod plan;
 pub mod product;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub mod recurrent;
 pub mod state;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub mod attention;
@@ -94,6 +96,13 @@ impl Options {
     /// for each chunk.
     pub fn grouped(&self) -> bool {
         self.forms.has(Forms::GROUPED) && self.width * self.group <= MOST_WIDTH
+    }
+
+    /// A text can stop for a copy at each multiple of these tokens. What goes on from the
+    /// copy then has the bits of a text that did not stop.
+    pub fn copy_step(&self) -> usize {
+        let blocks = self.forms.has(Forms::STATE_BLOCKS) || self.forms.has(Forms::STATE_ROUNDED);
+        if blocks { state::FRESH } else { crate::prefix::BLOCK }
     }
 
     /// Why the options cannot run, if they cannot.

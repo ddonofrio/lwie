@@ -72,7 +72,7 @@ impl Conversation {
         };
         let positions: Vec<_> = self.copies.iter().map(|copy| copy.position).collect();
         let held = Held { text: &self.text, whole: self.whole, copies: &positions, window: guesser.held() };
-        let request = prefix::Request { prompt: tokens, stable, exact, window: WINDOW, limit: self.limit };
+        let request = prefix::Request { prompt: tokens, stable, exact, window: WINDOW, step: options.copy_step(), limit: self.limit };
         let plan = prefix::plan(&held, &request);
         let count = tokens.len() as u64;
         match plan.start {

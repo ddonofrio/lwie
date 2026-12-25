@@ -14,7 +14,7 @@ Keys and values have a place for each position, so those of a shared start are s
 | The raw inputs of the last three tokens of each, which the taps read | 2,949,120 |
 | The value rows and factors of the last nine tokens of the n-gram stage | 74,016 |
 
-[The prompt pass](prompt-pass.md) writes a copy inside its chunk: the scan of the recurrent state stops at the position, copies the state, and goes on. The chunks stay as they are, so a copy changes no bit of the prompt. The form `state_blocks` of [the prompt pass](prompt-pass.md), which is off, solves 16 rows at once and stops at no copy, so the engine refuses copies with it. `Engine::resume` waits for the commands that run, brings the state back, and lets the session forget the tokens after the copy.
+[The prompt pass](prompt-pass.md) writes a copy inside its chunk: the recurrent step stops at the position, copies the state and the raw rows, and goes on from them as another chunk would. The other stages keep their chunks, and a copy changes no bit of the prompt. `Engine::resume` waits for the commands that run, brings the state back, and lets the session forget the tokens after the copy.
 
 ## Where a prompt starts
 
@@ -24,7 +24,7 @@ Keys and values have a place for each position, so those of a shared start are s
 
 The last token of a prompt is always read, because its row gives the first token of the reply.
 
-Copies go to the end of the prompt, the end of the last user query and the end of the system instructions. The second serves the next turn when the reasoning is dropped, and the third another conversation with the same instructions. A position moves back to a multiple of four, because four tokens share an index key in [the attention](attention.md). Two copies are at least 256 tokens apart, and so is the first one from the start: a short prompt makes none. That distance is a choice without a measurement.
+Copies go to the end of the prompt, the end of the last user query and the end of the system instructions. The second serves the next turn when the reasoning is dropped, and the third another conversation with the same instructions. A position moves back to a multiple of four, because four tokens share an index key in [the attention](attention.md). With `state_blocks` or `state_rounded` of [the prompt pass](prompt-pass.md), which are off, it is a multiple of 64: these forms take 16 rows of the state at once, and set its scales anew every 64 rows. `Options::copy_step` tells which. Up to 63 tokens are then read again. Two copies are at least 256 tokens apart, and so is the first one from the start: a short prompt makes none. That distance is a choice without a measurement.
 
 `prefix_snapshots` sets the number of copies, 0 to 8. With more than three, those of earlier prompts stay while the text still holds them. Zero reuses nothing.
 
@@ -32,7 +32,7 @@ Copies go to the end of the prompt, the end of the last user query and the end o
 
 A reply with a seed repeats on a fresh engine, so its prompt has to leave the same bits. A verify pass rounds differently from the prompt pass, and the text of a reply was read by verify passes. A request with a seed therefore starts only from copies that prompt passes alone led to. It also needs the draft's window as its own prompt would leave it: if a longer text has written over rows that the prompt would read, an earlier copy serves, or none.
 
-The prompt pass gives a row the same bits wherever the chunk around it starts. [The test](compute/tests/prefix.rs) compares keys, values, index keys, the recurrent state and the scores of two steps with a whole prompt, bit for bit, for parts of 0 to 138 rows after a copy and for last chunks of one and two rows. [Another](compute/tests/draft_run.rs) shows that the guesses of the draft do not depend on the groups in which its rows arrive.
+The prompt pass gives a row the same bits wherever the chunk around it starts. [The test](compute/tests/prefix.rs) compares keys, values, index keys, the recurrent state and the scores of two steps with a whole prompt, bit for bit, for parts of 0 to 138 rows after a copy, for last chunks of one and two rows, and for both forms in blocks. [Another](compute/tests/draft_run.rs) shows that the guesses of the draft do not depend on the groups in which its rows arrive.
 
 ## Memory
 
