@@ -19,6 +19,8 @@
 //             the sum of each stream, and the second kernel scales them. So every
 //             group of the second computes the low-rank rows, and the first of
 //             them writes the weights
+//   SPLITS  with LATE, over how many groups the first kernel spreads the streams of
+//           an output: 1, 2 or 4. The second kernel sums the streams anyway
 #ifndef NORMED
 #define NORMED 0
 #endif
@@ -28,6 +30,9 @@
 #ifndef LATE
 #define LATE 0
 #endif
+#ifndef SPLITS
+#define SPLITS 1
+#endif
 #if FORMAT != 2 && FORMAT != 4
 #error "The mixes of the trunk are Q8_0 and Q6_K"
 #endif
@@ -36,6 +41,9 @@
 #endif
 #if LATE + NORMED + GIVEN > 1
 #error "The scales come from one place"
+#endif
+#if SPLITS > 1 && !LATE
+#error "Without LATE a group sums all the streams"
 #endif
 
 constant constexpr uint WIDTH = 2048, RANK = 256, INJECT = RANK + STREAMS;
@@ -184,14 +192,16 @@ kernel void lwie_mix_norm(device float *streams [[buffer(0)]],
 #endif
 
 #ifdef MIX_DOWN
-#if PARTS % 4 != 0
+#if PARTS * SPLITS % 4 != 0
 #error "A part takes the inputs of one stream"
 #endif
+// The streams of a group, and the parts of each of them.
+constant constexpr uint OWN_STREAMS = STREAMS / SPLITS, OWN = PARTS / OWN_STREAMS;
 
-// The runs of a part, all of one stream.
-inline Span stream_runs(uint part) {
-    constexpr uint RUNS = WIDTH / RUN, OWN = PARTS / STREAMS;
-    const uint first = part / OWN * RUNS, own = part % OWN;
+// The runs of a part, all of one stream. `from` is the first stream of the group.
+inline Span stream_runs(uint part, uint from) {
+    constexpr uint RUNS = WIDTH / RUN;
+    const uint first = (from + part / OWN) * RUNS, own = part % OWN;
 #if SPREAD
     return {first + own, first + RUNS, OWN};
 #else
@@ -227,8 +237,10 @@ kernel void lwie_mix_down(device const uchar *matrix [[buffer(0)]],
                           uint lane [[thread_index_in_simdgroup]]) {
     threadgroup Partial partial[PARTS];
     const uint thread_index = simd * 32 + lane;
+    // The first output and the first stream of a group with products.
+    const uint start = group / SPLITS * OUTPUTS, from = group % SPLITS * OWN_STREAMS;
 #if LATE
-    const uint products = (shape.outputs + OUTPUTS - 1) / OUTPUTS;
+    const uint products = (shape.outputs + OUTPUTS - 1) / OUTPUTS * SPLITS;
     if (group >= products) {
         const uint stream = group - products;
         const float sum = simd_sum(squares_of(streams + stream * WIDTH, thread_index));
@@ -257,7 +269,7 @@ kernel void lwie_mix_down(device const uchar *matrix [[buffer(0)]],
     const uint part = simd * 32 / OUTPUTS, first = simd * 32 % OUTPUTS;
     const uint2 at = matrix_place(lane);
     float sums[HELD];
-    multiply<!NORMED>(matrix, (device const float4 *)streams, norm, shape, shape.input_stride, group * OUTPUTS + first, stream_runs(part), at, sums);
+    multiply<!NORMED>(matrix, (device const float4 *)streams, norm, shape, shape.input_stride, start + first, stream_runs(part, from), at, sums);
 #pragma unroll
     for (uint e = 0; e < HELD; ++e) {
         const uint2 to = sum_place(at, e);
@@ -266,8 +278,8 @@ kernel void lwie_mix_down(device const uchar *matrix [[buffer(0)]],
 #else
     const uint column = thread_index % OUTPUTS, part = thread_index / OUTPUTS;
     // Past the last output, a lane repeats it and stores nothing.
-    const uint stored = min(group * OUTPUTS + column, shape.outputs - 1);
-    const Span runs = stream_runs(part);
+    const uint stored = min(start + column, shape.outputs - 1);
+    const Span runs = stream_runs(part, from);
     float total[ROWS];
 #pragma unroll
     for (uint r = 0; r < ROWS; ++r) total[r] = 0.0f;
@@ -305,18 +317,18 @@ kernel void lwie_mix_down(device const uchar *matrix [[buffer(0)]],
 
     threadgroup_barrier(mem_flags::mem_threadgroup);
     for (uint i = thread_index; i < shape.rows * OUTPUTS; i += THREADS) {
-        const uint row = i / OUTPUTS, output = group * OUTPUTS + i % OUTPUTS;
+        const uint row = i / OUTPUTS, output = start + i % OUTPUTS;
         if (output >= shape.outputs) continue;
 #if !LATE
         float sum = 0.0f;
 #endif
 #pragma unroll
-        for (uint stream = 0; stream < STREAMS; ++stream) {
+        for (uint stream = 0; stream < OWN_STREAMS; ++stream) {
             float own = 0.0f;
 #pragma unroll
-            for (uint p = 0; p < PARTS / STREAMS; ++p) own += partial[stream * (PARTS / STREAMS) + p][row][i % OUTPUTS];
+            for (uint p = 0; p < OWN; ++p) own += partial[stream * OWN + p][row][i % OUTPUTS];
 #if LATE
-            low[(row * STREAMS + stream) * shape.outputs + output] = own;
+            low[(row * STREAMS + from + stream) * shape.outputs + output] = own;
 #elif NORMED
             sum += own;
 #elif GIVEN
