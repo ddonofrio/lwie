@@ -48,7 +48,7 @@ A read that fails leaves its expert absent, and the next load that uses it reads
 A new process does not know which experts a reply will ask for, and a store that is filled alike for every block reads many of them. `Settings::uses` names a small file, 41 KB, that holds for each expert the chance that a reply uses it within 256 tokens, summed over the earlier replies. `Engine::load` fills the store by it. `Engine::end_reply` adds the reply that has just ended and replaces the file in one step.
 
 - An expert ranks by that chance and not by its number of uses, because only the first use reads it.
-- Replies shorter than 256 tokens weigh less. Beyond a weight of 64 replies the earlier ones count half.
+- Replies shorter than 256 tokens weigh less. Beyond a weight of 16 replies the earlier ones count half, so the file follows a person who turns to another kind of text.
 - Without the file, or with a damaged one or one of another model, the store starts as before, and the next reply replaces the file. `Engine::uses_at_start` tells how many experts the file named, and why a file was refused. `model_mark` tells the models apart.
 - A thread of its own writes the file, so no reply waits for it, and dropping the engine finishes the last write. A failed write is no failure of a reply. A later `end_reply` returns its error once, and nothing is written any more.
 - Two processes can share a file. The last to write wins, and the replies that only the other had counted are lost from it.

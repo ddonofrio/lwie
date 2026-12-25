@@ -41,7 +41,24 @@ The thread of [issue #49](https://github.com/ddonofrio/lwie/issues/49) counts th
 | As a reply of another kind left it | 610 | 390 |
 | As a reply of the same kind left it | 238 | 177 |
 
-The fill by uses reads fewer in all eight replies, so it is built: `SavedUses` ranks an expert by the sum over the replies of 1 − exp(−uses per token × 256). Two rules of the file were not counted: a reply of fewer than 256 tokens weighs by its length, and past a weight of 64 the earlier replies count half. A refill between requests helps after another kind of text and loses in four of eight replies after the same kind, so it waits.
+The fill by uses reads fewer in all eight replies, so it is built: `SavedUses` ranks an expert by the sum over the replies of 1 − exp(−uses per token × 256). A reply of fewer than 256 tokens weighs by its length, and past some weight the earlier replies count half. A second count, below, scored both rules. A refill between requests helps after another kind of text and loses in four of eight replies after the same kind, so it waits.
+
+### How fast the file forgets
+
+The same thread scored files that had seen 200 to 263 replies of the other kind of text, and then some of the scored kind. Mean of eight replies with 16 random histories each, first 256 tokens, without the prompt's experts. "Mixed" is a history of both kinds, "steady" one of the scored kind alone.
+
+| Earlier replies count half past | 1 new reply | 2 | 4 | 8 | 16 | 32 | Mixed | Steady |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 345 | 298 | 249 | 212 | 179 | 162 | 246 | 142 |
+| **16** | 410 | 333 | 274 | 235 | 202 | 172 | 233 | 138 |
+| 32 | 484 | 403 | 320 | 265 | 227 | 199 | 229 | 136 |
+| 64, as built first | 547 | 483 | 400 | 319 | 258 | 226 | 225 | 134 |
+| never | 588 | 581 | 562 | 514 | 433 | 348 | 222 | 135 |
+
+- **The rule fixed before the count picks 64**, because 16 reads 3% to 5% more than the best with a mixed or steady habit, and the rule allowed 2%.
+- **The file uses 16 all the same, a choice made after seeing the count.** It costs 4 to 14 reads at a start without a change of habit, and saves 54 to 150 at each start after one, in all eight replies.
+- Each kind has only two to four source texts, which favors a short memory. So 8 is not used, and 32 would be the careful choice.
+- For short replies, the weight by length, a weight of 1 and pooled uses differ by at most 5 reads on average. The weight by length stays.
 
 ## Evidence
 
@@ -78,6 +95,7 @@ Run on 25 December 2026 at `a3247e1a`, on the Mac mini, without a change of the 
 
 - 2026-12-24 · Opened with the arms, before any run.
 - 2026-12-25 · Every step but the fourth ran. The file of uses pays, the reader threads do not.
+- 2026-12-25 · The count of the file's two rules. Earlier replies count half past a weight of 16 instead of 64.
 
 ## Next step
 
