@@ -1,6 +1,6 @@
 {
   "tokens": 1024,
-  "free_disk_gib": 16,
+  "free_disk_gib": 15,
   "splash_slots": 6614,
   "memory_ceiling_bytes": 20030000000,
   "uses_texts": {
