@@ -107,6 +107,7 @@ Mac mini, 2026-12-24, one run of each program at 1987956 with the mixes of pull 
 - Code: [the kernels](../../modules/apple-m5-pro/qwen4/compute/src/expert_step.metal), [the options](../../modules/apple-m5-pro/qwen4/compute/src/expert_step/device.rs), [the timing program](../../modules/apple-m5-pro/qwen4/compute/examples/expert_step_time/run.rs), by default against `Sharing::NONE` and against each form alone, and with the next mix
 - [The device test](../../modules/apple-m5-pro/qwen4/compute/tests/expert_step.rs) compares the bits of the default with those of `Sharing::NONE`. The final code passes it on the Mac mini (30 s), and the check of the real model on 29 rows, with a largest root mean square of 2.9e-3.
 - The kernels ran as C++ on a CPU, one block at 1 to 16 rows, with and without misses, threadgroups in three orders at 8 rows and in one at the others. The streams have the bits of the present form in every case that ran both. That run says nothing about time.
+- The device test notices a wrong shared expert: in the emulation it fails with the weight of that expert 1% too large, and passes with 0.1%, which is inside its bound for rounded rows.
 
 ## History
 
