@@ -8,7 +8,10 @@ FIRST = [SPLASH, USUAL, USUAL, JOINED, JOINED, SPLASH, JOINED, USUAL, SPLASH]
 AGAIN = [SPLASH, *FIRST[-2::-1]]  # The same way back, so that a slow drift of the machine cancels
 
 
-def main(source, target):
+ALONE = [USUAL, JOINED, JOINED, USUAL]  # Behind a discarded LWIE, for a Splash that comes up short of slots
+
+
+def main(source, target, *alone):
     for order in (FIRST, AGAIN):
         pairs = list(itertools.pairwise([SPLASH, *order]))
         assert len(set(pairs)) == len(pairs) == 9, pairs
@@ -25,6 +28,9 @@ def main(source, target):
         "long": stage(FIRST, [*four, "D:code-32k", "D:code-100k", *four, *four]),
         "four": stage(AGAIN, four * 3),
     }
+    if alone:
+        plan["stages"]["discarded"]["processes"] = [USUAL]
+        plan["stages"]["long"]["processes"] = plan["stages"]["four"]["processes"] = ALONE * 2
     json.dump(plan, open(target, "w"), indent=2)
 
 

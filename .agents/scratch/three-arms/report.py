@@ -21,6 +21,8 @@ def fit(rows):
     """Least squares over processes: one time for each arm, and one addition for a start right after Splash."""
     x = np.array([[*(row["arm"] == name for name in ARMS), row["after"] == "splash"] for row in rows], float)
     y = np.array([row["s"] for row in rows])
+    present = x.any(axis=0)
+    x = x[:, present]
     free = len(y) - np.linalg.matrix_rank(x)
     if np.linalg.matrix_rank(x) < x.shape[1] or free < 1:
         return None
@@ -29,6 +31,9 @@ def fit(rows):
 
     def of(weights):
         weights = np.array(weights, float)
+        if weights[~present].any():
+            return None  # It needs an arm that did not run
+        weights = weights[present]
         reach = T[min(free, len(T)) - 1] * (weights @ cover @ weights) ** 0.5
         return weights @ found, weights @ found - reach, weights @ found + reach
     return of
@@ -70,6 +75,8 @@ def main(folder):
             continue
         for title, weights, base in (("LWIE less Splash", (-1, 1, 0, 0), (1, 0, 0, 0)), ("state_joined less Splash", (-1, 0, 1, 0), (1, 0, 0, 0)),
                                      ("state_joined less LWIE", (0, -1, 1, 0), (0, 1, 0, 0)), ("A start right after Splash", (0, 0, 0, 1), (1, 0, 0, 0))):
+            if of(weights) is None:
+                continue
             value, low, high = of(weights)
             print(f"| {name} | {title} | {value:+.3f} ({low:+.3f} to {high:+.3f}) | {value / of(base)[0]:+.1%} |")
     print("\nProcess by process, first token in s:")

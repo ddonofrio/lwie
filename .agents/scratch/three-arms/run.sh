@@ -31,10 +31,21 @@ cp "$work/target/release/lwied" "$out/lwied"
 rm -rf "$work/target"  # This script built it. Splash gives up slots when little disk is free
 df -g / | tail -1
 python3 -B "$here/plan.py" "$tools/benchmarks/results/qwen4-m5-pro/long-prompts.json" "$out/three-arms.json"
+python3 -B "$here/plan.py" "$tools/benchmarks/results/qwen4-m5-pro/long-prompts.json" "$out/alone.json" alone
 sysctl vm.swapusage
-time python3 -B "$here/arms.py" "$out/joined.dylib" "${LIMIT:-1080}" run "$out/run" --plan "$out/three-arms.json" --prompts "$HOME/lwie-versus-trial/prompts.json" --splash "$splash" \
-    --lwied "$out/lwied" --module "$out/usual.dylib" \
-    --model "$splash/models/gguf/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf" \
-    --set prefix_snapshots=0 --set "draft=$repo/.build/qwen4-drafts-evidence/incoai"
+session() {  # FOLDER PLAN
+    python3 -B "$here/arms.py" "$out/joined.dylib" "${LIMIT:-1080}" run "$out/$1" --plan "$out/$2" --prompts "$HOME/lwie-versus-trial/prompts.json" --splash "$splash" \
+        --lwied "$out/lwied" --module "$out/usual.dylib" \
+        --model "$splash/models/gguf/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf" \
+        --set prefix_snapshots=0 --set "draft=$repo/.build/qwen4-drafts-evidence/incoai"
+}
+folder=run
+if ! session run three-arms.json; then
+    grep -h '"failed"' "$out/run/processes.jsonl" | tail -1 | cut -c1-600
+    # Only a Splash without its usual slots is an expected end. LWIE then runs against itself.
+    grep -h '"failed"' "$out/run/processes.jsonl" | tail -1 | grep -q 'slots and not 6614' || exit 1
+    folder=alone
+    session alone alone.json
+fi
 sysctl vm.swapusage
-python3 -B "$here/report.py" "$out/run" | tee "$out/table.md"
+python3 -B "$here/report.py" "$out/$folder" | tee "$out/table.md"
