@@ -342,6 +342,7 @@ impl Readers {
     }
 
     /// Lets `count` threads take part, the calling one included, and starts those that lack.
+    /// A thread that takes no part sleeps in its channel until a batch needs it or this drops.
     fn set(&mut self, count: usize) -> io::Result<()> {
         self.used = count - 1;
         for index in self.helpers.len() + 1..count {

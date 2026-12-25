@@ -63,6 +63,11 @@ Mac mini, M5 Pro, 2026-12-25, 20:35 to 20:44 in Madrid, at 5b200225. One process
 - The other two forms win at every length. From two chunks on, the lead adds to them.
 - `rows_first`, 96 readers and a lead of 3 became the default. A lead of 4 is 17 to 22 ms ahead of 3 with 48 readers. It was not timed with 96.
 
+**Costs**
+
+- With the lead, each half asks for its experts in blocks 1 to 3, so some are read twice: 1,372 against 1,279 reads at 4,000 tokens, 1,612 against 1,500 at 8,000, 6,748 against 6,620 at 32,000. They go through the rooms of the pass and take no more of the store.
+- The 48 further threads start with the first prompt of 512 tokens or more and then stay. Without a batch they sleep, and a decode step uses 48 threads as before. The footprint of a process that also ran 192 readers was 19.05 GB.
+
 **Limits**
 
 - Of the 201 ms at 4,000 tokens, 47 are gone. A group of rows takes 36 to 55 µs inside a pass, against about 11 in [QWEN4-37](qwen4-37.md), beside expert reads too. The cause is not known.
