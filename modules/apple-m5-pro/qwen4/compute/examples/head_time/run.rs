@@ -57,9 +57,9 @@ enum Arm {
     Read,
 }
 
-const ARMS: [Arm; 13] = [
+const ARMS: [Arm; 15] = [
     Arm::Nothing, Arm::Head, Arm::Again, Arm::Scores, Arm::Registers, Arm::Matrix, Arm::Blocks, Arm::Tokens,
-    Arm::Select(KEEP, 4), Arm::Select(KEEP, 2), Arm::Select(KEEP, 8), Arm::Select(MOST_KEPT, 4), Arm::Read,
+    Arm::Select(KEEP, 4), Arm::Select(KEEP, 2), Arm::Select(KEEP, 8), Arm::Select(64, 4), Arm::Select(65, 4), Arm::Select(MOST_KEPT, 4), Arm::Read,
 ];
 
 impl Arm {
@@ -302,7 +302,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     let slow = on_the_host(|| {
         black_box(all.odds(&best_of(black_box(&scores), None, scores.len())).expect("the scores are finite"));
     });
-    println!("# sampler {sampler:.2} us for {MOST_ROWS} rows, slow path {slow:.0} us for one");
+    println!("# sampler {sampler:.2} us for {MOST_ROWS} rows, whole vocabulary on the CPU {slow:.0} us for one");
     println!("# footprint {}", footprint()?);
     Ok(())
 }
