@@ -508,16 +508,3 @@ fn rows_that_choose_their_blocks_are_those_of_the_reference() {
         astray("keys of the blocks", &stored.block_keys, &kept.block_keys, &marks);
     }
 }
-
-#[test]
-fn a_part_of_a_prompt_keeps_the_sizes_of_the_whole() {
-    let options = Options { few: Few::BEST, ..OPTIONS };
-    let few = Few::BEST.tokens;
-    for (whole, part) in [(few, 1), (few, few), (few + 1, 1), (few + 1, few)] {
-        let kept = options.part_of(whole).at(part);
-        let expected = options.at(whole);
-        assert_eq!((kept.room, kept.mixes), (expected.room, expected.mixes), "{part} of {whole} tokens");
-        // The kernels of both sizes stay the same, so nothing compiles again.
-        assert_eq!((kept.few.room, kept.few.parts), (options.few.room, options.few.parts));
-    }
-}

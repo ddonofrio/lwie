@@ -113,12 +113,6 @@ impl Options {
         if tokens > most { self } else { Self { room, mixes: product::Staged { parts, ..self.mixes }, ..self } }
     }
 
-    /// Gives a pass over a part of a prompt the sizes of the whole one, so that its rows
-    /// have the same bits.
-    pub fn part_of(self, tokens: usize) -> Self {
-        Self { few: Few { tokens: if tokens > self.few.tokens { 0 } else { usize::MAX }, ..self.few }, ..self }
-    }
-
     /// The form of the routed experts: `experts`, or in place of the first one the newer
     /// one of `Forms::EXPERTS`.
     pub fn expert_form(&self) -> ExpertForm {
