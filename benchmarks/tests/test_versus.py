@@ -215,6 +215,13 @@ class Acceptance(unittest.TestCase):
         self.assertIn("| `code` | Tokens/s | 103.5 | 103.5 | +0.0 (+0.0 to +0.0), +0.0% | no difference shown |", text)
         self.assertIn("| `code-4k` | Tokens/s | 100.0 | 103.0 | -3.0 (-3.0 to -3.0), -2.9% | **the default is worse** |", text)
         self.assertIn("`code-4k` 6 of 6", text)
+        self.assertNotIn("the sizes of the passes say", text)
+        rows[-1] |= {"reply_sha256": "other", "pass_rows": [3, 2]}
+        rows[0] |= {"left_out": "cached prompt tokens"}
+        rows[11] |= {"pass_rows": [3, 4]}
+        text = versus_report.write(judge(rows), "T")
+        self.assertIn("- `code-4k`, shipped-6: pass 2 is the first of another size, 2 rows by default and 4 as compared.", text)
+        self.assertIn("1 of 24 visits found cached prompt tokens. **None should, and they are left out.**", text)
         self.assertIs(found["goals"]["Memory"][0], False)  # What ships has to stay under the ceiling too
 
     def test_memory_needs_every_length_and_level_swap(self):
@@ -439,6 +446,7 @@ class Runs(unittest.TestCase):
         found = versus_report.reduce(rows, processes, plan, None, BETS)
         self.assertEqual(found["main"]["G", "code"]["tok_s"]["lwie"]["visits"], 4)
         self.assertEqual(found["shipped"]["same"], {"code": (2, 2), "code-32k": (2, 2)})
+        self.assertIn("0 of 12 visits found cached prompt tokens, as they should.", versus_report.write(found, "T"))
         self.assertEqual(stub_engines.run(self.out.parent / "other/run", plan, PROMPTS, {"splash": 4000, "lwie": 1000}, chosen=()), 2)  # Both loads would be the same
 
     def test_a_file_in_the_main_figure_stops_the_run(self):

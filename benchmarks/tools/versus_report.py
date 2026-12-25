@@ -86,6 +86,7 @@ def facts(visit):
         "tokens": count,
         "seed": visit.get("result", {}).get("seed"),
         "slots": (visit.get("result", {}).get("experts") or {}).get("slots"),
+        "pass_rows": [len(one["parents"]) for one in visit.get("result", {}).get("passes") or []],
         "reply_sha256": hashlib.sha256((visit["reasoning"] + visit["text"]).encode()).hexdigest(),
         "experts_read": (visit.get("result", {}).get("experts") or {}).get("read"),
         "eighth_s": eighth(visit),
@@ -390,7 +391,8 @@ def reduce(rows, processes, plan, fidelity, bets, extended=()):
     return {"rows": rows, "counted": counted, "processes": processes, "main": main, "depth": depth, "goals": goals,
             "result": joined([mark for mark, _ in goals.values()]), "fidelity": fidelity, "bets": bets, "plan": plan, "wanted": wanted, "extended": list(extended),
             "start": starts([row for row in counted if length_of(row) == "start"], processes),
-            "shipped": shipped([row for row in counted if length_of(row) == "shipped"])}
+            "shipped": shipped([row for row in counted if length_of(row) == "shipped"]),
+            "shipped_cached": [row["left_out"].count("cached prompt tokens") for row in rows if length_of(row) == "shipped"]}
 
 
 # Stages outside the comparison of the engines: `start` has fresh processes and one arm with
@@ -466,17 +468,30 @@ SHIPPED = {  # The field, its heading, its digits, and whether more (1) or less 
 
 
 def shipped(rows):
-    """Both loads of LWIE on each prompt: `{prompt: {field: {arm: {place: value}}}}`, and how many neighbors made the same reply."""
-    found, same = {}, {}
+    """Both loads of LWIE on each prompt: `{prompt: {field: {arm: {place: value}}}}`, how many neighbors made the same reply, and where the passes of the others part."""
+    found, same, parted = {}, {}, []
     for prompt in ("code", *LONG.values()):
         own = {arm: [row for row in rows if row["prompt"] == prompt and arm_of(row["process"]) == arm] for arm in ("lwie-default", "lwie")}
         if not all(own.values()):
             continue
         found[prompt] = {field: {arm: {place(process): statistics.median(values) for process, values in by_process(side, field).items()} for arm, side in own.items()} for field in SHIPPED}
-        texts = [{(place(row["process"])): row["reply_sha256"] for row in side} for side in own.values()]
-        both = texts[0].keys() & texts[1].keys()
-        same[prompt] = (sum(texts[0][name] == texts[1][name] for name in both), len(both))
-    return {"prompts": found, "same": same}
+        # The k-th visit of a process to a prompt has the k-th of its neighbor beside it. `code` has several.
+        sides = [{}, {}]
+        for side, visits in zip(sides, own.values(), strict=True):
+            for row in visits:
+                side.setdefault(place(row["process"]), []).append(row)
+        pairs = [(name, *pair) for name in sides[0] if name in sides[1] for pair in zip(sides[0][name], sides[1][name])]
+        same[prompt] = (sum(one["reply_sha256"] == other["reply_sha256"] for _, one, other in pairs), len(pairs))
+        parted += [f"`{prompt}`, {name}: {parting(one['pass_rows'], other['pass_rows'])}" for name, one, other in pairs if one["reply_sha256"] != other["reply_sha256"]]
+    return {"prompts": found, "same": same, "parted": parted}
+
+
+def parting(ours, theirs):
+    """The first pass whose number of rows differs. A token can change with the size of its pass."""
+    for index, (one, other) in enumerate(zip(ours, theirs), 1):
+        if one != other:
+            return f"pass {index} is the first of another size, {one} rows by default and {other} as compared"
+    return "the passes have the same sizes as far as both go" if ours and theirs else "the passes are not reported"
 
 
 # Text
@@ -605,8 +620,11 @@ def shipped_part(found):
     text += ["Medians over the processes, and the mean difference between neighbors with its 95% interval by Student's t:", "",
              *table(["Prompt", "Figure", "Default settings", "As compared", "Default less as compared", "What it shows"], body), ""]
     same = [f"`{prompt}` {equal} of {count}" for prompt, (equal, count) in found["shipped"]["same"].items()]
-    return [*text, f"Neighbors with the same reply: {', '.join(same)}. Where the replies differ, the difference in time also holds that of the texts. "
-            "`code` is under 256 tokens and makes no copy, so a difference there is noise."]
+    cached = found["shipped_cached"]
+    text += [f"{sum(cached)} of {len(cached)} visits found cached prompt tokens" + (", as they should." if not any(cached) else ". **None should, and they are left out.**"), ""]
+    parted = ["", "Where the replies differ, the sizes of the passes say:", "", *(f"- {line}." for line in found["shipped"]["parted"])] if found["shipped"]["parted"] else []
+    return [*text, f"Pairs of visits with the same reply: {', '.join(same)}. Where the replies differ, the difference in time also holds that of the texts. "
+            "`code` is under 256 tokens and makes no copy, so a difference there is noise.", *parted]
 
 
 def paired_note(found):
