@@ -74,7 +74,7 @@ fn a_long_text_chooses_its_blocks_and_takes_memory_from_the_experts() {
     }
     // In the matrix units a short attention has more dispatches than one over a choice,
     // so the count holds for one form of both.
-    a_choice_adds_three_dispatches_and_one_wait(&mut exact, &text);
+    a_choice_adds_four_dispatches_and_one_wait(&mut exact, &text);
     drop(exact);
 
     let mut engine = engine(&device, &small, Settings::default());
@@ -142,7 +142,7 @@ fn a_tree_gives_what_its_path_gives(engine: &mut Engine, text: &[u32], before: u
     assert!(report.passed(), "{report}");
 }
 
-fn a_choice_adds_three_dispatches_and_one_wait(engine: &mut Engine, text: &[u32]) {
+fn a_choice_adds_four_dispatches_and_one_wait(engine: &mut Engine, text: &[u32]) {
     engine.form = Form::default();
     let mut session = engine.session().unwrap();
     read(engine, &mut session, &text[..2050]);
@@ -152,7 +152,9 @@ fn a_choice_adds_three_dispatches_and_one_wait(engine: &mut Engine, text: &[u32]
         times.iter().fold((0, 0), |sums, one| (sums.0 + one.dispatches, sums.1 + one.barriers))
     });
     if engine.experts().mechanism() == Mechanism::Spin {
-        assert_eq!((long.0 - short.0, long.1 - short.1), (3, 1));
+        // The product of the index queries, the scores of the stored blocks and of the
+        // one that this step completes, and the selection.
+        assert_eq!((long.0 - short.0, long.1 - short.1), (4, 1));
     }
 }
 
