@@ -12,6 +12,7 @@ This module is in development and the SDK cannot generate text with it yet. It l
 - [Expert routing](routing.md) · How widely the experts are used, and what a store with fewer slots than experts reads
 - [The expert store](expert-store.md) · How the engine holds the experts in memory and reads a missing one
 - [The dense products](dense-products.md) · The matrices of a pass, the kernels that multiply them and the mixes of the streams
+- [Dispatches and the GPU's cores](grids.md) · The threadgroups of every dispatch, and those that end on few cores
 - [The n-gram embedding](ngram.md) · Its rows on the SSD, their cache and the kernels
 - [The output head](head.md) · How Splash selects the best tokens, the head and the sampler of the engine, and the bounds under study
 - [Splash decode profile](splash-profile.md) · Where the reference engine spends a cycle on this Mac, and what is left to gain
