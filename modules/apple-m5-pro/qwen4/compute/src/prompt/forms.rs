@@ -5,6 +5,16 @@
 
 use std::ops::{BitOr, Sub};
 
+/// The lists of blocks that tiles of rows read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Lists {
+    /// Neighboring rows with one list: 1, 2 or 4.
+    pub rows: usize,
+    /// With four rows, each half has products of its own, without the pages of blocks
+    /// that only the other half chose.
+    pub split: bool,
+}
+
 /// A set of forms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Forms(u32);
@@ -27,39 +37,34 @@ impl Forms {
             | Self::ATTENTION_TILES.0 | Self::PAIR_LISTS.0,
     );
     /// A mix takes three dispatches: the small step after each product runs in its
-    /// kernel (`mixes.metal`). The next three forms need this one.
+    /// kernel, `staged.metal` with `MIX`.
     pub const MIXES: Self = Self(1 << 23);
     /// A block stores its streams once, at the second mix. The first one only reads
-    /// them with the output of the block before.
+    /// them with the output of the block before. It needs `MIXES`.
     pub const MIX_ONCE: Self = Self(1 << 24);
-    /// A chunk goes through a mix in slices, with the norm of one beside the products
-    /// of those before.
-    pub const MIX_SLICES: Self = Self(1 << 25);
-    /// The gates of the second mix, whose rows the router reads, multiply the normed
-    /// rows in BF16 as those of the first do, and not the streams in FP32.
-    pub const MIX_NORMED: Self = Self(1 << 26);
-    /// A SIMD group norms a whole stream of a row, so the threads of a group do not
-    /// wait for each other. Issue 173 has it for the other small kernels.
-    pub const MIX_ALONE: Self = Self(1 << 27);
     /// Every form with the name that `plain_step prompt --arms` takes. A name says
     /// what the form changes.
     pub const NAMES: &'static [(&'static str, Self)] = &[
         ("experts", Self::EXPERTS), ("grouped", Self::GROUPED),
-        ("sort", Self::SORT), ("router", Self::ROUTER),
+        ("sort", Self::SORT), ("router", Self::ROUTER), ("router_two", Self::ROUTER_TWO), ("router_four", Self::ROUTER_FOUR),
         ("state_sums", Self::STATE_SUMS), ("state_pairs", Self::STATE_PAIRS), ("state_blocks", Self::STATE_BLOCKS),
         ("state_rounded", Self::STATE_ROUNDED),
         ("near_blocks", Self::NEAR_BLOCKS), ("pair_lists", Self::PAIR_LISTS), ("four_lists", Self::FOUR_LISTS),
-        ("attention_tiles", Self::ATTENTION_TILES),
-        ("mixes", Self::MIXES), ("mixonce", Self::MIX_ONCE), ("mixslices", Self::MIX_SLICES), ("mixnormed", Self::MIX_NORMED),
-        ("mixalone", Self::MIX_ALONE),
+        ("attention_tiles", Self::ATTENTION_TILES), ("split_lists", Self::SPLIT_LISTS),
+        ("mixes", Self::MIXES), ("mixonce", Self::MIX_ONCE),
     ];
 
     /// Scores the blocks of tokens in the matrix units first, where rows choose among them.
     pub const NEAR_BLOCKS: Self = Self(1 << 10);
-    /// Two neighboring rows attend over one joined list of blocks.
+    /// Two neighboring rows attend over one joined list of blocks. This form and the next
+    /// two need `ATTENTION_TILES`.
     pub const PAIR_LISTS: Self = Self(1 << 11);
     /// Four of them do. It goes before `PAIR_LISTS`.
     pub const FOUR_LISTS: Self = Self(1 << 12);
+
+    /// The same for four rows, whose two halves have products of their own and leave out
+    /// what only the other half chose. It goes before the other two.
+    pub const SPLIT_LISTS: Self = Self(1 << 8);
 
     /// Walks the recurrent state with a thread for each of the 16 sums of a row, so that
     /// it reads fewer keys. The bits are the same.
@@ -77,6 +82,11 @@ impl Forms {
     pub const SORT: Self = Self(1 << 18);
     /// Scores 64 rows by 32 experts at a time in the matrix units.
     pub const ROUTER: Self = Self(1 << 19);
+    /// The weights of the router wait in the operands of the matrix units for two sets of
+    /// 16 rows. It needs `ROUTER`.
+    pub const ROUTER_TWO: Self = Self(1 << 20);
+    /// For four sets. It goes before `ROUTER_TWO`.
+    pub const ROUTER_FOUR: Self = Self(1 << 21);
 
     /// Whether every form of `other` is in this set.
     pub const fn has(self, other: Self) -> bool {
@@ -88,11 +98,25 @@ impl Forms {
         Self::NAMES.iter().find(|(known, _)| *known == name).map(|&(_, form)| form)
     }
 
-    /// Rows that attend over one joined list of blocks, or 0 if each reads its own list.
-    pub fn together(self) -> usize {
-        if self.has(Self::FOUR_LISTS) {
-            4
+    /// The lists of the tiles of rows, if the attention takes tiles.
+    pub fn lists(self) -> Option<Lists> {
+        let (rows, split) = if self.has(Self::SPLIT_LISTS) {
+            (4, true)
+        } else if self.has(Self::FOUR_LISTS) {
+            (4, false)
         } else if self.has(Self::PAIR_LISTS) {
+            (2, false)
+        } else {
+            (1, false)
+        };
+        self.has(Self::ATTENTION_TILES).then_some(Lists { rows, split })
+    }
+
+    /// Sets of 16 rows for which the weights of the router wait in the operands, or 0.
+    pub fn router_sets(self) -> usize {
+        if self.has(Self::ROUTER_FOUR) {
+            4
+        } else if self.has(Self::ROUTER_TWO) {
             2
         } else {
             0

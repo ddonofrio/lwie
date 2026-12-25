@@ -67,15 +67,40 @@ First token against the default at that commit, two visits but for the lists. [T
 | `grouped` | 170 | 32,000 | -2.8%, one visit | on |
 | `staged-48-2-subnormal` | [169](https://github.com/ddonofrio/lwie/issues/169) | 4,000 | -3.4% | on |
 | `mixes` and `mixonce` | [175](https://github.com/ddonofrio/lwie/issues/175) | 4,000 | -4.1% | on |
-| the same with the product down staged | 175 | 4,000 | -4.6% | off, level at 32,000 |
-| `mixslices`, 256 rows | 175 | 4,000 | +17.1% | off |
-| `mixnormed`, `mixalone` | 175 | 4,000 | +0.5%, 0.0% | off |
+| the same with the product down staged, before it gathered its outputs | 175 | 4,000 | -4.6% | level at 32,000 |
+| `mixslices`, 256 rows | 175 | 4,000 | +17.1% | out of the code |
+| `mixnormed`, `mixalone` | 175 | 4,000 | +0.5%, 0.0% | out of the code |
 | `near_blocks` | [171](https://github.com/ddonofrio/lwie/issues/171) | 32,000 | -3.4%, one visit | on |
 | `pair_lists` | 171 | 32,000 | +10.3%, one visit | off |
 | `four_lists` | 171 | 32,000 | +18.3%, one visit | off |
 | `state_sums` | [172](https://github.com/ddonofrio/lwie/issues/172) | 4,000 | -1.7% | on |
 | `state_pairs` | 172 | 4,000 | -0.1% | off |
 | `state_blocks` | 172 | 4,000 | -4.7% | off until the maintainer decides, because it changes a numerical condition |
+
+### The mixes over staged weights
+
+Later, for [issue #175](https://github.com/ddonofrio/lwie/issues/175), at `5d11f61b`, which has the [faster dense products](../qwen4-prompt-products/README.md) already. Both products of a mix take the kernel of those products, and the small step after each runs inside it. Mean first token in milliseconds, all arms in one process:
+
+| Tokens | Visits | Products in registers | Product down staged | **Both staged** | Change |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 4,000 | 8 | 1,691.9 | 1,660.9 | **1,638.5** | -3.2% |
+| 32,000 | 2 | 14,084 | 13,838 | **13,660** | -3.0% |
+
+- Both staged was the fastest in every visit. Two equal arms differed by 2.7 ms at 4,000 tokens and by 59 at 32,000.
+- **The mixes now take 243 ms of a prompt of 4,000 tokens**, against 292 in the same run and 381 at first: 88 for the norm, 73 for the product down and 81 for the product up.
+- The fidelity gate passes with 95.34% of first choices and 96.12% of odds. The chosen tokens agree.
+- Peak footprint 19.04 GB. Swap stayed at 1,007 MB.
+- [mixes.tsv](mixes.tsv) has the first round, with the arms that lost: 64 rows at a time, other sizes in registers, and the norm in turns with the products.
+### Attention in tiles
+
+[Issue #177](https://github.com/ddonofrio/lwie/issues/177), at `311643fb`, first token in milliseconds, two mirrored visits in one process. All arms store the values in runs of four tokens, which main does not. The times in the order of main are not measured yet. [QWEN4-80](../../../.agents/investigations/qwen4-80.md) explains the forms.
+
+| Tokens | Before | `attention_tiles` | with lists of two rows | of four rows |
+| ---: | ---: | ---: | ---: | ---: |
+| 4,000 | 1,887 | 1,810 | | 1,781 |
+| 32,000 | 15,583 | 14,663 | **14,393** | |
+
+The attention without its products falls from 165 to 60 ms at 4,000 tokens and from 1,984 to 825 at 32,000. Lists of two rows are the default. The fidelity gate has not run with them. [Every visit](attention-tiles.tsv) and [every stage](attention-tiles-stages.tsv).
 
 ## The first run
 

@@ -220,7 +220,7 @@ mod tests {
     /// the recurrence in f64 from the same keys, queries, values and gates.
     #[test]
     fn every_form_of_the_state_is_as_near_to_f64_as_row_by_row() {
-        const CHUNKS: [usize; 5] = [130, 64, 16, 1, 5];
+        const CHUNKS: &[usize] = &[130, 64, 16, 1, 5];
         let device = Device::open().unwrap();
         if device.name() != HARDWARE {
             println!("{} has no matrix units, so no prompt pass", device.name());
@@ -244,13 +244,13 @@ mod tests {
         };
         let view = |bytes: usize| device.buffer(bytes).unwrap().whole();
 
-        let run = |form: StateForm| {
+        let run_in = |form: StateForm, chunks: &[usize]| {
             let kernels = PromptState::new(&device, form).unwrap();
             let usual = PromptState::new(&device, StateForm::Rows).unwrap();
             let (state, tape) = (view(Recurrent::STATE_BYTES), view(32 * 2 * VALUES * FLOAT));
             let (mut first, mut lines, mut outputs) = (0, Vec::new(), Vec::new());
             let mut read = [const { Vec::<f32>::new() }; 4];
-            for count in CHUNKS {
+            for &count in chunks {
                 let padded = count.next_multiple_of(64);
                 let [pairs, own_pairs] = [(); 2].map(|()| view(2 * padded * KEYS * FLOAT));
                 // Memory may hold anything, so a block that is short has to say so.
@@ -297,6 +297,7 @@ mod tests {
             let state = unsafe { state.read::<f32>(0, HEADS * HEAD * HEAD) };
             (state, lines, outputs, read)
         };
+        let run = |form| run_in(form, CHUNKS);
 
         let pick = |all: &[f32], width: usize, from: usize, count: usize| -> Vec<f32> {
             all.chunks(width).flat_map(|row| &row[from..from + count]).copied().collect()
@@ -333,6 +334,11 @@ mod tests {
             assert!(bits(&found.0) == bits(&expected.0), "{form:?} leaves another state");
             assert!(bits(&found.1) == bits(&expected.1), "{form:?} reads other rows");
             assert!(found.2 == expected.2, "{form:?} gives other output rows");
+        }
+        // A chunk may end at any multiple of 64 rows, where a prompt goes on from a copy.
+        for form in [StateForm::Blocks, StateForm::Rounded] {
+            let (whole, parts) = (run_in(form, &[216]), run_in(form, &[128, 64, 24]));
+            assert!(bits(&whole.0) == bits(&parts.0) && bits(&whole.1) == bits(&parts.1) && whole.2 == parts.2, "{form:?} depends on the chunks");
         }
         let near = |a: &[u16], b: &[u16]| a.iter().zip(b).filter(|(a, b)| a != b).count();
         println!("{} of {} output values have other bits", near(&forms[0].1.2, &forms[1].1.2), rows * VALUES);

@@ -47,7 +47,7 @@ The plan is a pure function of the ceiling, the reserve for an image model, the 
 | Host process, pipelines, command memory, tokenizer, and experts and rows on their way from the SSD | 100,000,000 | [QWEN4-30](../../../../.agents/investigations/qwen4-30.md) measured 86 MB with the engine's store and its staging memory. The tokenizer adds 11 MB. The pipelines of the other stages are not measured yet |
 | Room of the image model, left empty | 901,939,200 | [The decision](https://github.com/ddonofrio/lwie/issues/78) |
 
-Under the ceiling of 20,030,000,000 bytes this leaves room for 9,369 expert slots at an empty context and 8,520 at 131,072 tokens. Stores with the same bytes held on the Mac mini for ten minutes with swap level. The store has to be filled by the device: when the processor wrote it, the system compressed what the device had not used yet, and swap grew. The store never has fewer than 256 slots, the experts of one block, because a prompt goes through all of them.
+Under the ceiling of 20,030,000,000 bytes this leaves room for 9,375 expert slots at an empty context and 8,526 at 131,072 tokens. Stores with the same bytes held on the Mac mini for ten minutes with swap level. The store has to be filled by the device: when the processor wrote it, the system compressed what the device had not used yet, and swap grew. The store never has fewer than 256 slots, the experts of one block, because a prompt goes through all of them.
 
 ## Two files
 

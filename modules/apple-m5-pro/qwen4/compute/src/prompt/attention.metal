@@ -16,9 +16,13 @@ using namespace mpp::tensor_ops;
 //            from its start. The codes of 32 entries then gather in the memory of
 //            the group, a quarter of a kilobyte for each entry in eight turns
 
+//   RUN      tokens whose codes of a dimension lie together in the stored values
 
 #ifndef CHOSEN
 #define CHOSEN 0
+#endif
+#ifndef RUN
+#define RUN 32
 #endif
 
 constant constexpr uint HEADS = 16, KV_HEADS = 2, SHARED = HEADS / KV_HEADS, HEAD = 256, LANES = 32;
@@ -32,10 +36,6 @@ constant constexpr ushort HELD = 16;
 constant constexpr uint GROUP_SIMDS = 8;
 // The blocks that a row attends to at most, and the places of its list.
 constant constexpr uint BUDGET = 512, LIST = 520;
-
-// The first tokens have their values a second time, in pages of 32 tokens. Their
-// address follows those of the extents that a sequence can have.
-constant constexpr uint PAGED = 2080, PAGED_PLACE = 64;
 
 // The device address of an extent of keys and values.
 struct Extent {
@@ -225,13 +225,13 @@ kernel void lwie_prompt_attend(device const Extent *extents_in [[buffer(0)]],
             const uint entry = page * PAGE + i * POOL, token = entry < entries ? FOUR(entry) : 0, slot = token % EXTENT;
             device const uchar *stored = region(extents_in, pass, token) + VALUES + ulong(side) * EXTENT * HEAD;
             gathered[simd][lane * (PAGE / POOL) + i] =
-                *(device const uint *)(stored + ulong(slot / POOL * HEAD + first + lane) * POOL);
+                *(device const uint *)(stored + ulong(slot / RUN * HEAD + first + lane) * RUN + slot % RUN);
         }
         simdgroup_barrier(mem_flags::mem_threadgroup);
         threadgroup int8_t *codes = (threadgroup int8_t *)gathered[simd];
 #else
-        device const uchar *stored = extents_in[PAGED_PLACE].bytes + ulong(pass.block * KV_HEADS + side) * PAGED * HEAD;
-        device int8_t *codes = (device int8_t *)const_cast<device uchar *>(stored + ulong(page * PAGE * HEAD) + first * PAGE);
+        device const uchar *stored = region(extents_in, pass, page * PAGE) + VALUES + ulong(side) * EXTENT * HEAD;
+        device int8_t *codes = (device int8_t *)const_cast<device uchar *>(stored + ulong(page * PAGE % EXTENT * HEAD) + first * PAGE);
 #endif
         Rows left(weights + ((row * HEADS + side * SHARED) * pass.pages + page) * PAGE, extents<int, LANES, SHARED>(),
                   array<int, 2>{1, int(pass.pages * PAGE)});

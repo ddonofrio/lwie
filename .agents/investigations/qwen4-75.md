@@ -22,11 +22,11 @@
 
 **How Splash does it** (`4250b866`). It pools the index keys and writes a mask of each row's blocks (`runtime/model/Qwen4ExpTarget.cpp:429-500`). Four rows share a list, each entry a block with a bit for each row (`runtime/metal/abi/PagedAttention.h:71-100`). A threadgroup scores 128 tokens at a time, weighs them against the largest score so far, and adds the values (`runtime/metal/kernels/common/sparse_chunk_tile.h`). LWIE takes the shared list and the running reference from it. LWIE's own parts are the near scores with a bound, and the choice in the same kernel.
 
-**Another cost of the values.** Values lie by dimension in pages of 32 tokens. A chosen block has four of those 32, so its values are an eighth of each cache line that they touch (arithmetic). Joined lists share those lines among rows. Values stored in fours avoid the waste. The dense attention reads whole pages, but only of the first 2,051 tokens, so a second copy of those serves it.
+**Another cost of the values.** Values lie by dimension in pages of 32 tokens. A chosen block has four of those 32, so its values are an eighth of each cache line that they touch (arithmetic). Joined lists share those lines among rows. Values stored in fours would avoid the waste, but the dense attention of shorter histories reads whole pages. Issue #92 times that order.
 
 ## Evidence
 
-- Code: [choice_units.metal](../../modules/apple-m5-pro/qwen4/compute/src/attention/choice_units.metal), [shared.metal](../../modules/apple-m5-pro/qwen4/compute/src/prompt/shared.metal), [attention.rs](../../modules/apple-m5-pro/qwen4/compute/src/prompt/attention.rs), and the switches `near_blocks`, `pair_lists` and `four_lists`
+- Code: [choice_units.metal](../../modules/apple-m5-pro/qwen4/compute/src/attention/choice_units.metal), [shared.metal](../../modules/apple-m5-pro/qwen4/compute/src/prompt/shared.metal), [attention.rs](../../modules/apple-m5-pro/qwen4/compute/src/prompt/attention.rs), and the switches `near_blocks`, `pair_lists` and `four_lists`. The kernel over joined lists left the code: [QWEN4-80](qwen4-80.md) has a faster one
 - In the emulation of the device, the near form lists the blocks of the scalar scores for histories of 2,064 to 33,001 tokens, with groups of equal scores across the last place. 220 of 8,192 blocks a row need an exact score with made keys
 - There, rows over joined lists of one, two and four rows have the lists of the exact choice, and differ from plain steps by an rms of 1.7e-3, as the present kernels do
 - On the small model past 2,051 tokens, the new forms leave as many rows over the limit as the present ones, 1 of 15
@@ -47,35 +47,18 @@
   | 4,000 | 126 | 9 | 2 | 6 | 50 | 24 | 100 |
   | 32,000 | 1,038 | 76 | 82 | 210 | 550 | 248 | 1,405 |
 
-- A chunk of 2,048 rows in the ten attention blocks, alone, at `ab137b27`, with made inputs. GPU time in ms, the median of two visits, which differ by 1.2 ms at most in the arms without joined lists. The arm in fours read the codes of other places, because the store still wrote pages
-
-  | Arm | 4,098 tokens | 32,000 | 129,000 |
-  | --- | ---: | ---: | ---: |
-  | Exact scores, a list for each row | 167.0 | 345.3 | 834.3 |
-  | Near scores | 155.9 | 262.0 | 436.8 |
-  | Near scores, values in fours | 156.2 | **187.4** | **318.9** |
-  | Near scores, joined lists of 1 row | 440.0 | 547.9 | 698.5 |
-  | Near scores, joined lists of 2 rows | 253.3 | 397.7 | 586.9 |
-  | Near scores, joined lists of 4 rows | 286.2 | 516.8 | 770.2 |
-  | The choice alone, exact | 15.9 | 117.9 | 533.3 |
-  | The choice alone, near | 6.7 | 33.7 | 139.9 |
-  | The near scores in it | 1.3 | 9.2 | 44.8 |
-
-- **Missing.** The whole prompt with the values stored in fours, and `near_blocks` against the exact scores at 99,000 tokens and more
+- **Missing.** Each step of a chunk alone, `near_blocks` against the present form at 99,000 tokens and more, and values stored in fours
 
 ## Conclusion so far
 
 - `near_blocks` is in `Forms::BEST`: 3.4% less time to the first token at 32,000 tokens.
-- `pair_lists` and `four_lists` lose there by 10% and 18%, although a list of four rows has 910 blocks and not 2,048. The prediction of a gain below 1,500 blocks was wrong. A joined list for one row takes 2.1 times as long as the kernels apart at 32,000 tokens, so the kernel itself is slow, and not only its lists. Both stay as switches, off.
-- Values stored in fours take 75 ms off a chunk at 32,000 tokens and 118 ms at 129,000. The store writes them so, with a copy in pages for the first 2,080 tokens.
-- The rest of the near choice, 95 of 140 ms at 129,000 tokens, is `lwie_choice_settle`. It is the next part to shorten.
+- `pair_lists` and `four_lists` lose there by 10% and 18%, although a list of four rows has 910 blocks and not 2,048. The prediction of a gain below 1,500 blocks was wrong. Both stay as switches, off. [QWEN4-80](qwen4-80.md) found the kernel itself slow: joined lists of two rows win with another one.
 
 ## History
 
 - 2026-12-25 · Opened before the first run, with the kernels proved in the emulation.
 - 2026-12-25 · First times on the Mac mini. `near_blocks` becomes the default, and the joined lists lose.
-- 2026-12-25 · Each step alone. The values move to an order in fours.
 
 ## Next step
 
-Time whole prompts of 4,000 and 32,000 tokens, and plain steps and trees at 1,000 to 128,000 tokens, with the values stored in fours against the commit before.
+Time each step of a chunk alone with `prompt_attention_time` at 4,098 to 129,000 tokens. It also reads the values as if they lay in fours, which tells whether that order is worth a second copy or a change of the store.
