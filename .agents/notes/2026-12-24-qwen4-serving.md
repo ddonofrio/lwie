@@ -10,9 +10,10 @@
 - **The profile stays out of the SDK's list** until the module has generated on the device, so that a development build keeps refusing the file instead of replacing a working model.
 - **A request without a seed draws a random one**, as Splash does, and reports it. [Issue #93](https://github.com/ddonofrio/lwie/issues/93) decides this, because visits that share a seed are not independent samples. The SDK accepts a profile without a seed. The profiles that set one keep it.
 - **Only a seed that the application sends makes a reply repeat.** The loop of issue #90 needs a fixed choice of rows for that, and expects the free choice to be faster. The SDK says in each request whether someone chose the seed.
-- **The context is 2,051 tokens for now**, the most that the attention reads before issue #92. The module reports that figure, so a client gets the usual context error in place of a failure in the middle of a reply.
-- **The store takes the slots of that context** and gives none back while one grows. When issue #92 raises the limit, the store has to give slots back, or it starts with those of the full context, 677 fewer.
-- **A top_k above 20 reads all the scores.** The engine selects 20 tokens because the launch asks for 20. The odds of a larger request stay exact and its rows take longer.
+- **The context is 2,051 tokens for now**, the most that the attention reads without choosing blocks. The engine can choose them since issue #92, and [issue #94](https://github.com/ddonofrio/lwie/issues/94) connects longer conversations here together with the prompt pass. The module reports that figure, so a client gets the usual context error in place of a failure in the middle of a reply.
+- **The store takes the slots of that context** and gives none back while one grows. With longer conversations it has to give slots back, or it starts with those of the full context.
+- **The device selects as many tokens as top_k asks**, up to the 128 that the SDK accepts, so a request with the launch's 20 does not pay for more.
+- **The file of expert uses is on by default.** It gave 6% to 12% more speed at the start of a process in [issue #131](https://github.com/ddonofrio/lwie/issues/131). It lies in the private directory of the service, because it tells roughly what the replies were about, and a machine without that directory keeps none.
 - **Calls are found by their control token**, so a message that only spells `<tool_call>` is no call.
 
 ## Validation and open work
