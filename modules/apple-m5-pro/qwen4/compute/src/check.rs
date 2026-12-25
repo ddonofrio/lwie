@@ -113,6 +113,17 @@ impl Report {
         self.0.push(Row { name: name.into(), values: expected.len(), limit, most: Some(10.0 * limit), share: None, difference, same_bits: None });
     }
 
+    /// As `compare_rounded`, for the rows of `width` values of many tokens. A few tokens
+    /// carry the rounding much further than the others, so ten times the limit holds for
+    /// the root mean square of each token's row, and not for its single values. A row
+    /// from a wrong place is off by more than its own size.
+    pub fn compare_tokens(&mut self, name: impl Into<String>, limit: f64, width: usize, expected: &[f32], found: &[f32]) {
+        let rows = expected.chunks(width).zip(found.chunks(width));
+        let furthest = rows.map(|(expected, found)| difference(expected, found).mean).fold(0.0, f64::max);
+        let difference = Difference { largest: furthest, ..difference(expected, found) };
+        self.0.push(Row { name: name.into(), values: expected.len(), limit, most: Some(10.0 * limit), share: None, difference, same_bits: None });
+    }
+
     /// As `compare_rounded`, but each error has a bound of its own, `bounds`, in
     /// place of one for all. What rounding does to a sum grows with the sizes of its
     /// terms, so a large value or one whose terms cancel has a larger error.
