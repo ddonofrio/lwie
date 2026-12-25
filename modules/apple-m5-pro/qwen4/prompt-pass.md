@@ -30,11 +30,11 @@ The router reads its rows in FP32, and the matrix units take no such numbers. So
 
 ## Attention
 
-**Fidelity past 2,051 tokens is not measured with the real model yet.** A row attends to the whole history up to 2,051 tokens. Past that, [the choice of blocks](attention.md) gives each row a list of 512 blocks of four tokens, for up to 64 rows at a time.
+A row attends to the whole history up to 2,051 tokens. Past that, [the choice of blocks](attention.md) gives each row a list of 512 blocks of four tokens, for up to 64 rows at a time.
 
 One kernel, [`attention_tile.metal`](compute/src/prompt/attention_tile.metal), then runs for each tile of neighboring rows and each key head. In a turn its eight SIMD groups score a page of 32 tokens each, turn the scores into weights in their registers, and leave the weights in threadgroup memory. Then each adds the values of all eight pages to its 32 dimensions of the output. So no score is stored. A weight is relative to the row's largest score in the first turn, and the rare turn with a much larger one runs again after the sums shrink.
 
-A tile over the whole history has four rows, and the matrix units read the stored codes as they are. Past 2,051 tokens a tile has two rows. Their lists are joined first (`shared.metal`), a mask keeps each row to its own blocks, and the lanes load the codes into the operands of the matrix units.
+A tile over the whole history has four rows, and the matrix units read the stored codes as they are. Past 2,051 tokens a tile has two rows. The first of them has an even position, wherever the chunk starts, so the bits of a prompt do not depend on its cuts. Their lists are joined first (`shared.metal`), a mask keeps each row to its own blocks, and the lanes load the codes into the operands of the matrix units.
 
 ## The three threads
 
