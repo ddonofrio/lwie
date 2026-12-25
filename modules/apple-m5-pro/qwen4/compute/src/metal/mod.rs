@@ -380,6 +380,17 @@ impl Device {
         self.compile(source, macros, true)
     }
 
+    /// `library` for kernels that have to round the same formula alike. In fast math
+    /// the chip of `HARDWARE` does so for the kernels that use this, as the tests of
+    /// their bits show, but an Apple M1 does not, so other chips get safe math.
+    pub fn library_alike(&self, source: &str, macros: &[(&str, i64)]) -> io::Result<Library> {
+        if self.name() == HARDWARE {
+            self.library(source, macros)
+        } else {
+            self.safe_library(&format!("#pragma METAL fp contract(off)\n{source}"), macros)
+        }
+    }
+
     /// A library that Metal's command line tools compiled.
     pub fn compiled_library(&self, path: &str) -> io::Result<Library> {
         let mut error = Message::new();

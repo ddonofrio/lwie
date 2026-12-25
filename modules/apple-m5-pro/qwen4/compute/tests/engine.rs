@@ -233,7 +233,10 @@ mod device {
             (0..8).map(|row| engine.hidden_after(row)).collect::<Vec<_>>()
         });
         engine.replace_mixes(usual);
-        assert!(joined == apart && whole == apart, "a plain row changes a pass of eight rows");
+        for (name, rows) in [("mixers", &joined), ("all", &whole)] {
+            let largest = apart.iter().flatten().zip(rows.iter().flatten()).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            assert!(*rows == apart, "plain rows of {name} change a pass of eight rows by up to {largest:e}");
+        }
         assert!(agrees(&none));
         assert!(mixers.rows == none.rows && all.rows == none.rows, "a plain row changes the result");
     }
