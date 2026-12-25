@@ -10,12 +10,15 @@ use std::collections::HashMap;
 use std::error::Error;
 use std::fmt::Write;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 const ROWS: [usize; 5] = [1, 2, 4, 8, 16];
 /// Rounds of a screen.
 const SCREEN: usize = 2;
 /// Arms of the screen over each kind of rows that new rounds time again.
 const KEPT: usize = 4;
+/// Once the screens have taken this long, the families left keep the module's choices.
+const SCREENS: Duration = Duration::from_secs(540);
 /// Groups of the other code, four for each core.
 pub const GROUPS: usize = 64;
 /// Its statements. Each has a constant of its own, so none can share its code.
@@ -40,7 +43,7 @@ fn candidates(shape: Shape, rows: usize) -> Vec<Choice> {
     if rows <= 2 {
         all.extend(choices(shape).into_iter().filter(|choice| choice.tiles && !choice.matrix && !choice.rounded));
     } else {
-        all.extend(decoding::choices(shape, rows).into_iter().filter(|choice| !matches!(choice.decode, Decode::Alone | Decode::Skipped)));
+        all.extend(decoding::choices(shape, rows).into_iter().filter(|choice| choice.decode.late() || matches!(choice.decode, Decode::Centred | Decode::Half)));
     }
     let mut seen = Vec::new();
     all.retain(|choice| choice.valid(shape) && choice.fits(shape, rows) && !seen.contains(choice) && { seen.push(*choice); true });
@@ -49,12 +52,17 @@ fn candidates(shape: Shape, rows: usize) -> Vec<Choice> {
 
 pub fn run(bench: &mut Bench<'_>, families: Vec<Family>, projections: Vec<usize>, rounds: usize) -> Result<(), Box<dyn Error>> {
     let other = Rc::new(bench.device.library(&other_code(), &[])?.pipeline("other_code", 32)?);
+    let start = Instant::now();
     // The fastest over rows of f32, and over rows of BF16.
     let mut picked = [HashMap::new(), HashMap::new()];
     for (name, shape, set) in &families {
         for rows in ROWS {
             let modules = [Choice::new(*shape, rows), Choice::over_bf16(*shape, rows)];
-            if matches!(shape.format, Format::F32 | Format::BF16) {
+            let late = start.elapsed() > SCREENS;
+            if late || matches!(shape.format, Format::F32 | Format::BF16) {
+                if late {
+                    println!("# {name}, {rows} rows: no time left, the module's choices stay");
+                }
                 picked.iter_mut().zip(modules).for_each(|(winners, choice)| { winners.insert((*shape, rows, true), choice); });
                 continue;
             }
@@ -85,6 +93,9 @@ pub fn run(bench: &mut Bench<'_>, families: Vec<Family>, projections: Vec<usize>
 
             // The other way to have cold code: eight copies in turn. It checks the first one.
             bench.evict = None;
+            if !matches!(rows, 1 | 4) {
+                continue;
+            }
             for (winners, module) in picked.iter().zip(modules) {
                 for choice in [module, winners[&(*shape, rows, true)]] {
                     bench.copies = (0..8).map(|_| Kernel::new(&bench.device, *shape, choice, rows, false)).collect::<Result<_, _>>()?;
