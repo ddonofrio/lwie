@@ -13,7 +13,9 @@ const CHOSEN: [(&str, i64); 11] = [
     ("LAYOUT", 4), ("METHOD", 1), ("MATRIX_FROM", 3), ("LOCAL_TABLE", 1), ("SHARED", 1), ("CHAINED", 2), ("PIECES", 2),
     ("SIMDS", 2), ("STAGED", 1), ("ROW_ONCE", 1), ("JOINED", 0),
 ];
-const SAME_BITS: [&[(&str, i64)]; 5] = [
+const SAME_BITS: [&[(&str, i64)]; 7] = [
+    &[("NARROW", 1), ("SHARED_TILES", 1), ("AHEAD", 1), ("SHARED_LATE", 1)],
+    &[("NARROW", 1), ("SHARED_TILES", 1), ("AHEAD", 1), ("SHARED_LATE", 2)],
     &[("NARROW", 1)],
     &[("SHARED_TILES", 1)],
     &[("AHEAD", 1)],
