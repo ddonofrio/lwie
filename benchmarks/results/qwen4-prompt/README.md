@@ -15,7 +15,7 @@ First token in seconds, through the server of each engine, with the same client.
 | 100,000 | 45.515 (44.223 to 46.527) | 42.919 (41.843 to 44.331) | **+2.596 (+0.132 to +4.752)** |
 
 - **No difference shown is not the same as equal.** LWIE's medians are 10% and 9% behind at 4,000 and 32,000 tokens. Four pairs cannot tell that from the spread of the processes.
-- **LWIE ran at two levels.** Its first and third processes took 13.99 s for the prompt of 32,000 tokens, and the other two 13.24. The same two were the slower ones at 100,000. Splash's third process was slower as well, 14.34 s against 12.34 to 12.49. The causes are not known.
+- **LWIE ran at two levels.** Its first and third processes took 13.99 s for the prompt of 32,000 tokens, and the other two 13.24. The same two were the slower ones at 100,000. Splash's third process was slower as well, 14.34 s against 12.34 to 12.49. All three started right after a process of Splash, and no other process of this run is known to have. But in an earlier run, stopped after one pair, LWIE came after Splash and took 13.28 s. So the order is a lead and not a cause. LWIE's prompt pass takes no decision from a clock when it starts, by reading its code.
 - LWIE's peak footprint was 19.24 GB, under the ceiling of 20.03, and Splash's 19.06. Swap did not grow.
 
 Short prompts, in milliseconds, 16 visits each: four texts, two rounds, two processes, in the order S L L S.
