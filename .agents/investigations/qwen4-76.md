@@ -84,6 +84,15 @@
 - **Falsifier.** The whole prompt gains less than 30 ms over `state_blocks`, or the gate fails
 - In the emulation, over chunks of 130, 64, 16, 1 and 5 rows, its state is 34,814 units from f64 and its rows 50,146, as BF16 leaves them. After 2,048 rows its outputs are 3.7e-3 from ours, and Splash's 5.5e-3
 - Whole prompt pass on the small model in the emulation: the rows differ by 2.8e-2 from those of the present kernels, against 9.8e-3 with `state_blocks`. The limit of 2e-2 did not foresee BF16 in this stage. The reference on the processor, with the same roundings and nothing else changed, moves by 2.2e-2: the products alone give 9.5e-3, the keys and queries 1.6e-2, the values 9.1e-3 and what the rows read 1.9e-2. So the rounding explains it, and the limit of this form is 4e-2. The largest value moves by 0.37 in the kernels and 0.35 in the reference
+- Block by block, the reference starts from the rows that the kernels read, so no rounding goes from one block into the next. Over 154 tokens in chunks of 64 rows a recurrent block gives 1.6e-3 to 1.7e-3 with the usual forms and with `state_blocks`, and 3.2e-3 to 3.8e-3 with `state_rounded`. The attention gives 3.0e-3 to 3.1e-3 with all three. The limit is 6e-3 (`each_mixer_alone_agrees`)
+- **The error stops growing.** Distance from f64 on the processor with every rounding of the form, for the state and for the rows of the last chunk, over made rows with near keys and decays from 0.99999 to 1, the slowest of four sets. In thousandths of the value:
+
+| Rows | 256 | 512 | 1,024 | 2,048 | 4,096 | 8,192 | 16,384 | 32,768 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| State | 1.86 | 2.08 | 2.24 | 2.37 | 2.37 | 2.33 | 2.39 | 2.31 |
+| Rows | 3.00 | 3.09 | 3.18 | 3.30 | 3.32 | 3.32 | 3.33 | 3.33 |
+
+  Each new row rounds afresh, and the gates replace old content even where the decay is slow. The other three sets stay under 2.4 and 3.3 at every length. These are made rows, so the gate after long prompts still decides
 - If the gate fails, what the rows read goes back to FP32 first, because it adds the most error for 17 MB of a chunk of a block
 
 ## History
