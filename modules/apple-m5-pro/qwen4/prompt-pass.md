@@ -26,7 +26,7 @@ The last block only stores its keys and values, because nothing reads its rows. 
 
 The router reads its rows in FP32, and the matrix units take no such numbers. So `router.metal` splits each weight and each row value into two FP16 values that add up to it within 2^-24, and multiplies three of the four pairs. The sums are in FP32, and the experts are those of sums in f64. The sort runs on 32 threadgroups with eight experts each. [Both together](../../../.agents/investigations/qwen4-77.md) save 5% of the time to the first token at 4,000 tokens.
 
-`router_two`, on by default, writes the weights of the router into the operands of the matrix units once for two sets of 16 rows. That takes 47 ms off a prompt of 4,000 tokens. With four sets it gains less. `router_staged` puts the weights into threadgroup memory for 48 rows, and is off until a prompt is timed with it.
+`router_two`, on by default, writes the weights of the router into the operands of the matrix units once for two sets of 16 rows. That takes 49 ms off a prompt of 4,000 tokens. `router_staged` puts them into threadgroup memory for 48 rows. It is off: it wins 5 to 10 ms for prompts of 65 to 257 tokens and loses from 1,025 on, so it needs a choice by the rows of a chunk.
 
 ## Attention
 

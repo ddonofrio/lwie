@@ -86,8 +86,8 @@ Milliseconds of eight matrices, and 1e12 products a second in brackets. The best
 
 - **The products keep every bit.** The rows and scores of the gate are equal byte for byte with the default, `staged-48-2-subnormal` and `sets-4`.
 - **The choice by matrix and one form for all are level** in whole prompts of both lengths.
-- **The router gains from the same idea.** `router_two` takes a prompt of 4,000 tokens from 1,703 to 1,646 ms and passes the gate. `router_four` gains less. [The report](../../benchmarks/results/qwen4-prompt-products/README.md#router) has the figures.
+- **The router gains from the same idea.** [QWEN4-77](qwen4-77.md) has it.
 
 ## Next step
 
-Issue 175 takes this kernel for both products of a mix. The router still needs 54 ms where its products need about 21 at the peak.
+None here. Issue 175 took this kernel for both products of a mix.

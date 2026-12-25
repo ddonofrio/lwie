@@ -135,3 +135,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Bring the dense products of a Qwen4 prompt to the rate of the matrix units](2026-12-25-qwen4-prompt-products.md)
 - [Join the steps of a mix with its products in a Qwen4 prompt](2026-12-25-qwen4-prompt-mixes.md)
 - [Read Qwen4 prompts with faster kernels](2026-12-25-qwen4-prompt-forms.md)
+- [Keep the weights of a prompt's router in the matrix units](2026-12-25-qwen4-prompt-router-operands.md)

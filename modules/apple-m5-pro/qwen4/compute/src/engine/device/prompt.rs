@@ -441,8 +441,6 @@ impl Reader {
 enum RouterForm {
     /// In their operands, for that many sets of 16 rows. With 0 each set writes its own.
     Held(usize),
-    /// The same for two sets, with 32 experts in a threadgroup and not all.
-    Split,
     /// In threadgroup memory.
     Staged,
 }
@@ -451,8 +449,6 @@ impl RouterForm {
     fn of(forms: Forms) -> Self {
         if forms.has(Forms::ROUTER_STAGED) {
             Self::Staged
-        } else if forms.has(Forms::ROUTER_TWO) && forms.has(Forms::ROUTER_SPLIT) {
-            Self::Split
         } else if forms.has(Forms::ROUTER_TWO) {
             Self::Held(2)
         } else {
@@ -461,14 +457,8 @@ impl RouterForm {
     }
 
     fn library(self, device: &Device) -> io::Result<Library> {
-        let held = match self {
-            Self::Held(sets) => sets,
-            Self::Split => 2,
-            Self::Staged => 0,
-        };
-        device.library(prompt::ROUTER_SOURCE, &[
-            ("HELD_SETS", held as i64), ("STAGED", (self == Self::Staged).into()), ("SPLIT", (self == Self::Split).into()),
-        ])
+        let held = if let Self::Held(sets) = self { sets } else { 0 };
+        device.library(prompt::ROUTER_SOURCE, &[("HELD_SETS", held as i64), ("STAGED", (self == Self::Staged).into())])
     }
 }
 
@@ -486,7 +476,7 @@ impl RouteTiles {
         let staged = form == RouterForm::Staged;
         Ok(Self {
             form,
-            scores: library.pipeline("lwie_prompt_route_tiles", if matches!(form, RouterForm::Held(_)) { 256 } else { 32 })?,
+            scores: library.pipeline("lwie_prompt_route_tiles", if staged { 32 } else { 256 })?,
             halves: staged.then(|| library.pipeline("lwie_prompt_halves", 256)).transpose()?,
         })
     }
@@ -504,7 +494,6 @@ impl RouteTiles {
                 command.barrier();
                 command.dispatch(&self.scores, &[views[0], &large, &small, views[2]], &constants, rows.div_ceil(48) * EXPERTS as usize / 32);
             }
-            (RouterForm::Split, _) => command.dispatch(&self.scores, views, &constants, rows.div_ceil(32) * EXPERTS as usize / 32),
             (RouterForm::Held(sets), _) => command.dispatch(&self.scores, views, &constants, rows.div_ceil(if sets == 0 { 64 } else { 16 * sets })),
             (RouterForm::Staged, None) => unreachable!("The staged router has both kernels"),
         }
@@ -1906,7 +1895,7 @@ mod tests {
         for layout in [4, 0] {
             PromptExperts::library(&device, prompt::ExpertForm::BEST, layout).unwrap();
         }
-        for form in (0..=4).map(RouterForm::Held).chain([RouterForm::Split, RouterForm::Staged]) {
+        for form in (0..=4).map(RouterForm::Held).chain([RouterForm::Staged]) {
             form.library(&device).unwrap();
         }
         recurrent_library(&device).unwrap();
@@ -2157,7 +2146,7 @@ mod tests {
         let first = device.library(prompt::ROWS_SOURCE, &[]).unwrap().pipeline("lwie_prompt_route", 256).unwrap();
         let mut errors = Vec::new();
         let room = device.buffer(ROWS.next_multiple_of(64) * ROW * FLOAT).unwrap().whole();
-        for form in [None, Some(RouterForm::Held(0)), Some(RouterForm::Held(1)), Some(RouterForm::Held(2)), Some(RouterForm::Held(4)), Some(RouterForm::Split), Some(RouterForm::Staged)] {
+        for form in [None, Some(RouterForm::Held(0)), Some(RouterForm::Held(1)), Some(RouterForm::Held(2)), Some(RouterForm::Held(4)), Some(RouterForm::Staged)] {
             let scores = device.buffer(ROWS.next_multiple_of(64) * SCORES * FLOAT).unwrap().whole();
             let mut command = device.command().unwrap();
             if let Some(form) = form {

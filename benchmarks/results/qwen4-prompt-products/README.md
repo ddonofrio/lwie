@@ -76,13 +76,21 @@ What each change takes off the products of nine blocks, BF16 matrices included:
 
 ## Router
 
-The same idea as in "held", for the scores of the experts: `router_two` writes the weights into the operands once for two sets of 16 rows. First token in milliseconds at `dba6e365`, medians. It became the default after this run.
+The same idea as in "held", for the scores of the experts. `router_two` writes the weights into the operands once for two sets of 16 rows, and is the default. `router_staged` keeps them in threadgroup memory for 48 rows of a buffer. First token in milliseconds at `d35da97d`, with the staged mixes, medians. The differences are medians of the pairs of a visit.
 
-| Tokens | Visits | Default then | Weights written once for two sets | For four sets |
+| Tokens | Visits | Weights written for each set | `router_two` | `router_staged` |
 | ---: | ---: | ---: | ---: | ---: |
-| 4,000 | 4 | 1,703 | **1,646** | 1,680 |
-| 32,000 | 2 | 14,385 | 14,251 | |
+| 65 | 3 | 246 (+22) | 227 | **223** (-5) |
+| 129 | 3 | 303 (+17) | 284 | **275** (-10) |
+| 257 | 3 | 359 (+22) | 338 | **333** (-5) |
+| 513 | 3 | 312 (-1) | 313 | 315 (0) |
+| 1,025 | 3 | 441 (+15) | **424** | 437 (+12) |
+| 4,000 | 4 | 1,656 (+49) | **1,622** | 1,652 (+53) |
+| 32,000 | 2 | 14,050 (+169) | **13,881** | 14,281 (+400) |
 
-- **It was faster in all four visits at 4,000 tokens**, by 47 ms in the median of the pairs. The two visits at 32,000 disagree (139 ms slower, 408 faster), so the gain there is not shown.
-- The stage of the router falls from 98 to 54 ms, and to 87 with four sets (one visit).
-- **Fidelity passes** with 95.46% of first choices and 96.28% of odds. Its error against f64 sums is that of the form before, 9.3e-9 of the sum of sizes on average.
+- **`router_two` gains in every visit** at every length but 513 tokens, where it is level. Two equal arms differ by up to 2 ms. The first visit at 32,000 became faster from run to run, so the size of that gain is uncertain.
+- **The stage of the router takes 55 ms at 4,000 tokens**, before 98. `router_staged` takes 86.
+- **Fidelity passes** with 95.46% of first choices and 96.28% of odds. None of 4,992 rows has other experts than sums in f64, with any of the three. The unit test gives all of them a mean error of 9.3e-9 of the sum of sizes and a largest one of 1.9e-7.
+- **Without the form, one first token differs**, at 129 tokens. Rounding decides between two close choices there.
+- **Threadgroups of 32 experts, not 256, gained nothing**, so that form left the code. Commit `3894a133` has it.
+- Peak footprint 19.0 GB, swap flat.

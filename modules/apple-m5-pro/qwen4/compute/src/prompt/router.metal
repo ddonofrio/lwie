@@ -22,12 +22,8 @@ constant constexpr uint RUN = 64;
 #ifndef HELD_SETS
 #define HELD_SETS 0
 #endif
-// SPLIT 1: a threadgroup of the held form has one SIMD group and 32 experts, not all 256.
 #ifndef STAGED
 #define STAGED 0
-#endif
-#ifndef SPLIT
-#define SPLIT 0
 #endif
 
 template <typename T>
@@ -244,7 +240,7 @@ kernel void lwie_prompt_route_tiles(device const float4 *router [[buffer(0)]],
 // The products of the small parts have a sum of their own over all inputs, because no
 // large product joins it. Only the large ones begin a new sum with each run.
 //
-// A SIMD group multiplies HELD_SETS sets of rows by 32 experts.
+// Eight SIMD groups multiply HELD_SETS sets of rows by 32 experts each.
 kernel void lwie_prompt_route_tiles(device const float4 *router [[buffer(0)]],
                                     device const float4 *rows [[buffer(1)]],
                                     device float *scores [[buffer(2)]],
@@ -252,8 +248,7 @@ kernel void lwie_prompt_route_tiles(device const float4 *router [[buffer(0)]],
                                     uint group [[threadgroup_position_in_grid]],
                                     uint simd [[simdgroup_index_in_threadgroup]],
                                     uint lane [[thread_index_in_simdgroup]]) {
-    const uint tiles = (pass.count + HELD_SETS * SET - 1) / (HELD_SETS * SET);
-    const uint first_row = group % tiles * HELD_SETS * SET, first = (SPLIT ? group / tiles : simd) * 32;
+    const uint first_row = group * HELD_SETS * SET, first = simd * 32;
     const uint2 at = matrix_place(lane);
     // Tensors of the matrix units are no elements of an array, so each has a name.
     matmul2d<MATMUL, execution_simdgroup> op;
