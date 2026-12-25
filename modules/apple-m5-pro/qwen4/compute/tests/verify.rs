@@ -62,6 +62,7 @@ mod device {
     use lwie_qwen4_metal::check::difference;
     use lwie_qwen4_metal::engine::{Engine, Form, Session, Settings};
     use lwie_qwen4_metal::expert_step::{Mechanism, Options};
+    use lwie_qwen4_metal::qwen4::Mixer;
     use lwie_qwen4_metal::recurrent::ROWS;
     use lwie_qwen4_metal::metal::Device;
     use lwie_qwen4_metal::output::best_of;
@@ -71,9 +72,6 @@ mod device {
     /// The products of several rows round their rows to BF16 too. Noise of that size on
     /// every product of the reference gives errors of 1.2e-2 to 1.9e-2 in the head's rows.
     const LIMIT: f64 = 3e-2;
-    /// The most tokens of a text that may have a swap of two experts with almost the
-    /// same score. Kernels that round move the scores.
-    const SWAPS: usize = 3;
 
     struct Bench {
         device: Device,
@@ -88,6 +86,7 @@ mod device {
         scores: Vec<f32>,
         /// For each block. Empty if the blocks share a scratch.
         experts: Vec<Vec<u32>>,
+        routed: Vec<Vec<f32>>,
     }
 
     impl Row {
@@ -105,11 +104,15 @@ mod device {
         hidden: Vec<f32>,
         scores: Vec<f32>,
         experts: Vec<Vec<u32>>,
+        routed: Vec<Vec<f32>>,
     }
 
     impl Rows {
         fn new() -> Self {
-            Self { captures: vec![Vec::new(); CAPTURES.len()], hidden: Vec::new(), scores: Vec::new(), experts: vec![Vec::new(); BLOCKS] }
+            Self {
+                captures: vec![Vec::new(); CAPTURES.len()], hidden: Vec::new(), scores: Vec::new(),
+                experts: vec![Vec::new(); BLOCKS], routed: vec![Vec::new(); BLOCKS],
+            }
         }
 
         fn push(&mut self, row: &Row) {
@@ -117,11 +120,12 @@ mod device {
             self.hidden.extend(&row.hidden);
             self.scores.extend(&row.scores);
             self.experts.iter_mut().zip(&row.experts).for_each(|(all, one)| all.extend(one));
+            self.routed.iter_mut().zip(&row.routed).for_each(|(all, one)| all.extend(one));
         }
 
         fn agree(&self, expected: &Expected<'_>) -> bool {
-            let Self { captures, hidden, scores, experts } = self;
-            expected.agrees(Found { experts, captures, hidden, scores }, SWAPS)
+            let Self { captures, hidden, scores, experts, routed } = self;
+            expected.agrees(Found { experts, routed, captures, hidden, scores })
         }
     }
 
@@ -139,10 +143,16 @@ mod device {
         fn row(&self, session: &Session, row: usize, place: usize) -> Row {
             let width = CAPTURES.len() * WIDTH;
             let experts = self.engine.experts();
+            let blocks = if experts.scratches() >= BLOCKS { BLOCKS } else { 0 };
             Row {
-                experts: (0..if experts.scratches() >= BLOCKS { BLOCKS } else { 0 }).map(|block| {
+                experts: (0..blocks).map(|block| {
                     // SAFETY: the pass has ended, and each block has a scratch of its own.
                     let all = unsafe { experts.routes(block, row + 1) }.0;
+                    all[all.len() / (row + 1) * row..].to_vec()
+                }).collect(),
+                routed: (0..blocks).map(|block| {
+                    // SAFETY: as above.
+                    let all = unsafe { experts.scores(block, row + 1) };
                     all[all.len() / (row + 1) * row..].to_vec()
                 }).collect(),
                 // SAFETY: the pass has ended.
@@ -217,7 +227,9 @@ mod device {
             expected.limit = LIMIT;
             expected
         };
-        chains(&mut bench, &expected(&text), &text);
+        let whole = expected(&text);
+        chains(&mut bench, &whole, &text);
+        a_block_without_a_part_is_noticed(&bench.device, &small, &whole, &text);
         let texts: Vec<Vec<u32>> = (0..TOKENS.len()).map(|row| {
             TEXT.into_iter().chain(path(row).into_iter().map(|row| TOKENS[row])).chain(TEXT).collect()
         }).collect();
@@ -257,16 +269,42 @@ mod device {
         (0..rows).map(|row| row.checked_sub(1)).collect()
     }
 
+    fn read_in_chains(bench: &mut Bench, text: &[u32], rows: usize) -> Rows {
+        let mut session = bench.engine.session().unwrap();
+        let mut read = Rows::new();
+        for tokens in text.chunks(rows) {
+            bench.verify(&mut session, tokens, &chain(tokens.len())).iter().for_each(|row| read.push(row));
+            bench.keep(&mut session, &(0..tokens.len()).collect::<Vec<_>>());
+        }
+        read
+    }
+
     fn chains(bench: &mut Bench, expected: &Expected<'_>, text: &[u32]) {
         for rows in 1..=16 {
-            let mut session = bench.engine.session().unwrap();
-            let mut read = Rows::new();
-            for tokens in text.chunks(rows) {
-                bench.verify(&mut session, tokens, &chain(tokens.len())).iter().for_each(|row| read.push(row));
-                bench.keep(&mut session, &(0..tokens.len()).collect::<Vec<_>>());
-            }
             println!("Chains of {rows}");
-            assert!(read.agree(expected));
+            assert!(read_in_chains(bench, text, rows).agree(expected));
+        }
+    }
+
+    /// The limit has to tell rounding from a stage that adds nothing in a single block.
+    fn a_block_without_a_part_is_noticed(device: &Device, small: &Small, expected: &Expected<'_>, text: &[u32]) {
+        let trunk = small.trunk();
+        for (block, layer) in trunk.layers.iter().enumerate() {
+            let mixer = match &layer.mixer {
+                Mixer::Recurrent(own) => own.output,
+                Mixer::Attention(own) => own.output,
+            };
+            for (part, tensor) in [
+                ("mixer", mixer), ("router", layer.experts.router), ("shared expert", layer.experts.shared_down),
+                ("mix before the mixer", layer.mixer_mix.up), ("mix before the experts", layer.expert_mix.up),
+            ] {
+                let before = small.erase(tensor);
+                let engine = engine(device, small, apart(Options::default()));
+                small.restore(tensor, &before);
+                let mut bench = Bench { device: device.clone(), engine };
+                println!("Block {block} without its {part}");
+                assert!(!read_in_chains(&mut bench, text, 8).agree(expected), "block {block} without its {part}");
+            }
         }
     }
 

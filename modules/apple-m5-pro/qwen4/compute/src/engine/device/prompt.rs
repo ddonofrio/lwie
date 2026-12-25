@@ -1514,7 +1514,7 @@ impl Pass<'_> {
             let hidden = scratch.exact.part(first * ROW * FLOAT, count * ROW * FLOAT)?;
             let mut command = self.device.command()?;
             let input = Rows { view: &hidden, stride: ROW };
-            self.own.head.encode_scores(&mut command, &self.own.products, &self.own.head_matrix, input, count);
+            self.own.head.encode_scores(&mut command, &self.own.head_product, &self.own.head_matrix, input, count);
             command.commit().wait()?;
             for row in 0..count {
                 // SAFETY: the commands have ended.
