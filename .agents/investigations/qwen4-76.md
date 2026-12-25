@@ -152,6 +152,8 @@
 
 At `2c7115c4` the 13 library tests of the prompt and the 8 of `tests/prompt.rs` pass on the Mac mini, `the_ends_of_the_chunks_change_no_bit` among them.
 
+**No limits of its own.** Since #188 the test of the forms runs the reference with the experts that each form took. In the emulation, 64045ec4 merged, `state_rounded` is then 1.4e-2 off, where `best` is 1.2e-2 and the usual limit is 2e-2. Its token in the middle is 1.2e-2 off and its worst 3.4e-2. So swaps of nearly tied experts made most of the earlier 2.5e-2 and 0.10, and the form is held to the same limit as the others.
+
 ## History
 
 - 2026-12-25 · Opened before the first run, with the kernels proved in the emulation.
@@ -161,6 +163,7 @@ At `2c7115c4` the 13 library tests of the prompt and the 8 of `tests/prompt.rs` 
 - 2026-12-25 · `state_rounded` won on the Mac mini and passed the usual gate. It is off until it passes after long prompts and copies of the state work with it.
 - 2026-12-25 · Timed the arms of the scan. None that keeps the bits wins, and the cause of the gap to Splash stays open.
 - 2026-12-25 · `state_rounded` passed after prompts of 8,000 and 32,000 tokens. Asked the maintainer whether it becomes the default.
+- 2026-12-25 · Took out the limits that `state_rounded` had of its own.
 
 ## Next step
 
