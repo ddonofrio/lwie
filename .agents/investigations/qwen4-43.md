@@ -23,6 +23,8 @@
 
 Past 2,051 tokens a row chooses among the blocks of its history as in [issue #92](https://github.com/ddonofrio/lwie/issues/92), so its times are comparable with Splash's. Operands in FP16 are left for the case that BF16 fails the fidelity gate.
 
+The scores of that choice grow with the history, and every row of a prompt pays them. Summed over a prompt, by arithmetic and not by a run of one, the first form of the scores (0.38 ms a row for the ten blocks at 32,000 tokens) takes about 6 s at 32,000 tokens and 60 s at 100,000, which is more than Splash's whole first token there. The form of [QWEN4-64](qwen4-64.md) takes 0.059 ms a row for 64 rows, measured alone, so about 1 s and 9 s.
+
 ## Evidence
 
 - Code: [the prompt pass](../../modules/apple-m5-pro/qwen4/compute/src/prompt/mod.rs) and [how it works](../../modules/apple-m5-pro/qwen4/prompt-pass.md)
@@ -31,7 +33,8 @@ Past 2,051 tokens a row chooses among the blocks of its history as in [issue #92
 ## History
 
 - 2026-12-24 · Opened before the first run.
+- 2026-12-25 · The pass agrees with the scalar reference and with plain steps on a small made model, in an emulation of the device on Linux. The faster scores of QWEN4-64 are in.
 
 ## Next step
 
-Check the pass against the scalar reference, and then time the arms, on the Mac mini.
+Run the device tests and the fidelity gate on the Mac mini, and then time the arms there.

@@ -36,7 +36,7 @@ The prompt pass gives a row the same bits wherever the chunk around it starts. [
 
 ## Memory
 
-A copy counts in [the memory plan](compute/README.md#memory-plan). The expert store makes room for it as it does for keys and values, 39 slots a copy at a full context. A copy is allocated when a prompt first needs it and serves later prompts. It goes when a prompt has no place for it. If the full context would leave the store too few slots beside a copy, the prompt goes without.
+A copy counts in [the memory plan](compute/README.md#memory-plan). The expert store makes room for it as it does for keys and values, 39 slots a copy. A copy is allocated when a prompt first needs it and serves later prompts. It goes when a prompt has no place for it. If the full context would leave the store too few slots beside a copy, the prompt goes without.
 
 A session keeps the memory of its text between requests. A prompt that starts anew or goes back returns the extents past its own length.
 

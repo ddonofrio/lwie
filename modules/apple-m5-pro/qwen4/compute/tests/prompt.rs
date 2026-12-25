@@ -245,10 +245,12 @@ fn the_experts_of_the_last_rows_stay_without_another_read() {
     }
     let text = text();
     let small = Small::new(&text);
-    // The second prompt finds a full store, so experts have to leave.
+    // The second prompt finds the experts of the first one in the store. This model uses
+    // fewer experts than the store has slots, so none has to leave.
+    let other: Vec<u32> = text[..PROMPT - 20].iter().rev().map(|token| (token * 5 + 3) % VOCABULARY).collect();
     let run = |options: Options| {
         let mut own = engine(&device, &small, Settings::default());
-        [&text[..PROMPT], &text[7..PROMPT - 20]].map(|prompt| {
+        [&text[..PROMPT], &other[..]].map(|prompt| {
             let mut session = own.session().unwrap();
             let read = own.prompt(&mut session, prompt, &options).unwrap();
             let before = own.counters().read;
@@ -257,14 +259,16 @@ fn the_experts_of_the_last_rows_stay_without_another_read() {
         })
     };
     let without = run(OPTIONS);
-    // The last 60 rows use more experts than the store has slots.
+    // The last 60 rows reach into the chunk before the last one.
     for (prime, ahead_from) in [(12, 100), (12, 1000), (60, 100)] {
         let with = run(Options { prime, ahead_from, ..OPTIONS });
+        assert!(with[0].1.primed > 0);
         for ((left, _, reads), (own, read, own_reads)) in without.iter().zip(&with) {
             println!("{prime} rows, ahead from {ahead_from}: {} experts stay, {} of them read apart, then {own_reads} reads against {reads}",
                 read.primed, read.primed_apart);
             assert!(own.hidden == left.hidden && own.captures == left.captures && own.state == left.state);
-            assert!(prime > 12 || read.primed > 2 * read.primed_apart && own_reads < reads);
+            // The second prompt can find all of them in the store, and then none has to come.
+            assert!(prime > 12 || read.primed >= 2 * read.primed_apart && own_reads < reads);
         }
     }
 }

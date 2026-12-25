@@ -1,22 +1,28 @@
 # Passes of 1 to 16 rows of Qwen4-35B-A3B in LWIE
 
-Measured on 24 December 2026 for [issue #88](https://github.com/ddonofrio/lwie/issues/88), on the Mac mini with M5 Pro and 24 GiB. [The verify pass](../../../modules/apple-m5-pro/qwen4/verify-pass.md) reads a tree of guesses at once. [QWEN4-40](../../../.agents/investigations/qwen4-40.md) holds the investigation. The numbers come from commit `b8d6bac`, except for the parts. Passes of 2, 4 and 16 rows and trees still need their fidelity run.
+Measured on 24 December 2026 for [issue #88](https://github.com/ddonofrio/lwie/issues/88), on the Mac mini with M5 Pro and 24 GiB. [The verify pass](../../../modules/apple-m5-pro/qwen4/verify-pass.md) reads a tree of guesses at once. [QWEN4-40](../../../.agents/investigations/qwen4-40.md) holds the investigation. The numbers come from commit `b8d6bac`, except where a section names another.
 
 ## Predictions
 
-The four texts of [the fidelity protocol](../../qwen4-fidelity.md), 4,096 scored positions, half code and half prose. Both runs pass.
+The four texts of [the fidelity protocol](../../qwen4-fidelity.md), 4,096 scored positions, half code and half prose. In a tree each pass has eight rows: three tokens of the text and five refused ones beside them. **Every size passes, and so do trees.**
 
-| Rows of a pass | Compared with | Same top token | Overlap of the odds | Code, same top / overlap | Prose, same top / overlap |
-| ---: | --- | ---: | ---: | ---: | ---: |
-| 8, a chain | Splash, `run-4` | 95.65% | 96.00% | 97.51% / 97.99% | 93.80% / 94.01% |
-| 1 | Splash, `run-4` | 95.78% | 96.21% | 97.75% / 98.00% | 93.80% / 94.42% |
-| 8, a chain | The passes of one row | 96.48% | 96.55% | 98.14% / 98.37% | 94.82% / 94.73% |
-| 8, the head in registers | The passes of 8 rows | 99.98% | 99.96% | 99.95% / 99.97% | 100% / 99.95% |
-| *The mark, 98% of Splash's agreement with itself* | | 94.51% | 95.07% | | |
+| Rows of a pass | Splash, `run-4`: same top token / overlap of the odds | Code | Prose | The scalar reference |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 95.78% / 96.21% | 97.75% / 98.00% | 93.80% / 94.42% | 96.80% / 96.85% |
+| 2 | 95.65% / 96.21% | 97.75% / 97.99% | 93.55% / 94.42% | 96.46% / 96.71% |
+| 4 | 95.92% / 96.21% | 97.71% / 98.02% | 94.14% / 94.40% | 96.80% / 96.59% |
+| 8 | 95.65% / 96.00% | 97.51% / 97.99% | 93.80% / 94.01% | 96.36% / 96.47% |
+| 16 | 95.58% / 96.06% | 97.31% / 97.99% | 93.85% / 94.14% | 96.29% / 96.49% |
+| 8, a tree | 95.61% / 96.14% | 97.75% / 97.98% | 93.46% / 94.29% | 96.95% / 96.69% |
+| *The mark, 98% of Splash's agreement with itself* | 94.51% / 95.07% | | | |
 
-- **A token can change with the size of its pass.** The first choice differs in 3.5% of the positions between 8 rows and one, about as much as between either and Splash.
+The passes of 1 and 8 rows ran at `b8d6bac` and the others at `7a614541`. The scalar reference is LWIE's own, in f32 with the same int8 keys and values.
+
+- **A token can change with the size of its pass.** Against passes of one row, the first choice differs in 3.3% of the positions at 2 rows, 3.6% at 4, 3.5% at 8, 3.4% at 16 and 2.9% in trees. That is about as much as between any of them and the scalar reference.
+- **No size is clearly further from the model.** Against the scalar reference the sizes lie within 0.7 points of first choices and 0.4 of the odds. One standard error of such a count is about 0.3 points, so the lower values at 8 and 16 rows may be chance.
+- **Two rows already differ as much as sixteen**, so the difference does not grow with the rows. What starts it is still open.
 - **The head is not the cause.** In registers it changes one first choice of 4,096.
-- **Prose alone is below the mark**, as with [the plain step](../qwen4-plain-step/README.md#predictions).
+- **Prose alone is below the mark at every size**, as with [the plain step](../qwen4-plain-step/README.md#predictions).
 
 ## Time by rows
 
@@ -37,9 +43,10 @@ Milliseconds from the call to the result, medians of 64 passes, on a code text a
 - **Copies take 1.8 to 3.0 ms less than Splash's** at the five sizes that it recorded.
 - **A tree of 8 rows misses the goal of the investigation**, 21.3 ms. That is Splash's 8-row cycle without host steps, less its draft.
 - **The line of the trees is 14.39 + 1.01 ms for each row**, but no line fits well: the times are up to 2.5 ms from it. The third row costs about 2.5 ms and the ninth 2.4, and rows 5 to 8 cost 0.6 to 1.3 each. So the loop takes the time of each size and not a line.
-- **The commit of the kept rows is not in these times.** It runs in a command of its own after the pass.
+- **The commit of the kept rows adds 0.19 to 0.21 ms** at every size, in a command of its own after the pass. Splash's cycle has that work inside. The loop can put it into the command of the draft, which saves that command.
+- **A second run at `7a614541`**, which has the final attention and mixes, takes 0.1 to 0.4 ms less: trees 12.7, 14.9, 17.4, 18.9, 22.3 and 28.6 ms at 1, 2, 3, 4, 8 and 16 rows. The third and the ninth row still cost most.
 
-[rows.tsv](rows.tsv) has every size.
+[rows.tsv](rows.tsv) has every size, and [commit.tsv](commit.tsv) the second run with the commit.
 
 ## Where the time goes
 
