@@ -213,6 +213,15 @@ impl Choice {
         unsafe { self.lists.whole().read(row * LIST, blocks.min(BUDGET) + 1) }
     }
 
+    /// The scores of a row for its first `blocks` blocks.
+    ///
+    /// # Safety
+    /// No command that writes the scores runs during the call.
+    pub unsafe fn scored(&self, row: usize, blocks: usize) -> Vec<f32> {
+        // SAFETY: the caller keeps writers away.
+        unsafe { self.scores().whole().read(row * self.stride, blocks) }
+    }
+
     fn scores(&self) -> &Buffer {
         self.scores.as_ref().expect("`prepare` makes room for the scores")
     }
