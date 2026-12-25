@@ -63,31 +63,33 @@ fn arms() -> Vec<(String, Options)> {
         .chain(forms.into_iter().flat_map(|products| {
             [("", false), ("stages-", true)].map(|(stages, apart)| (stages.to_owned() + &products.name(), Options { products, apart, ..best }))
         }))
-        .chain(mixes().into_iter().flat_map(|(name, mixes)| {
-            let forms = best.forms | Forms::MIXES | Forms::MIX_ONCE | Forms::MIX_SLICES | Forms::MIX_ALONE;
+        .chain(mixes().into_iter().flat_map(|(name, more, mixes)| {
+            let forms = best.forms | Forms::MIXES | Forms::MIX_ONCE | more;
             [("", false), ("stages-", true)].map(|(stages, apart)| (stages.to_owned() + name, Options { mixes, apart, forms, ..best }))
         }))
         .collect()
 }
 
-/// The mixes with all their forms but `mixnormed`, each arm with one choice of another size.
-fn mixes() -> Vec<(&'static str, Mixes)> {
-    let all = Mixes::DEFAULT;
-    let (down, up) = (|sets, simds| Mixes { down: Tile { sets, simds }, ..all }, |sets, simds| Mixes { up: Tile { sets, simds }, ..all });
+/// `+mixes+mixonce` with other forms or sizes.
+fn mixes() -> Vec<(&'static str, Forms, Mixes)> {
+    let (usual, none) = (Mixes::DEFAULT, Forms::NONE);
+    let up = |sets, simds| Mixes { up: Tile { sets, simds }, ..usual };
+    let staged = |own: Staged| Mixes { staged: Some(own), ..usual };
+    let first = Staged { step: 64, decode: Decode::Subnormal, ..Staged::new(48) };
     vec![
-        ("mixes-all", all),
-        ("mixes-copied", Mixes { hold: false, ..all }),
-        ("mixes-slice-128", Mixes { slice: 128, ..all }),
-        ("mixes-slice-512", Mixes { slice: 512, ..all }),
-        ("mixes-down-2", down(2, 1)),
-        ("mixes-down-3", down(3, 1)),
-        ("mixes-down-wide", down(4, 3)),
-        ("mixes-staged", Mixes { staged: Some(Staged::new(48)), ..all }),
-        ("mixes-staged-step-64", Mixes { staged: Some(Staged { step: 64, ..Staged::new(48) }), ..all }),
-        ("mixes-staged-subnormal", Mixes { staged: Some(Staged { step: 64, decode: Decode::Subnormal, ..Staged::new(48) }), ..all }),
-        ("mixes-up-1", up(1, 1)),
-        ("mixes-up-4", up(4, 1)),
-        ("mixes-up-wide", up(2, 4)),
+        ("mixes-usual", none, usual),
+        ("mixes-alone", Forms::MIX_ALONE, usual),
+        ("mixes-normed", Forms::MIX_NORMED, usual),
+        ("mixes-registers", none, Mixes { staged: None, ..usual }),
+        ("mixes-down-1", none, staged(Staged { simds: 1, ..first })),
+        ("mixes-down-64", none, staged(Staged { height: 64, simds: 1, ..first })),
+        ("mixes-down-shared", none, staged(Staged { share: true, ..first })),
+        ("mixes-slice-512", Forms::MIX_SLICES, Mixes { slice: 512, ..usual }),
+        ("mixes-slice-1024", Forms::MIX_SLICES, usual),
+        ("mixes-copied", none, Mixes { hold: false, ..usual }),
+        ("mixes-up-1", none, up(1, 1)),
+        ("mixes-up-4", none, up(4, 1)),
+        ("mixes-up-wide", none, up(2, 4)),
     ]
 }
 

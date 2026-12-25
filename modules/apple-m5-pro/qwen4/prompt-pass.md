@@ -101,6 +101,6 @@ The usual mix adds the output of the block before to the streams, norms them, mu
 | `mixonce` | A block stores its streams once, at the second mix, and the norms add the outputs that wait. Needs `mixes` | Those of `mixes` |
 | `mixslices` | A chunk goes through a mix in slices, with the norm of one beside the products of the slices before. Needs `mixes` | Those of `mixes` |
 | `mixnormed` | The second mix gates the normed rows in BF16, as the first does, and not the streams in f32. Needs `mixes` | Rounds once more |
-| `mixalone` | A SIMD group norms a whole stream of a row, without a barrier | Within the limit of the pass |
+| `mixalone` | A SIMD group norms a whole stream of a row, without a barrier | The same, because it adds in the same order |
 
-`Options::mixes` holds the tiles of the two products, the rows of a slice, and whether the matrix units keep their sums. `Mixes::staged` takes [`staged.metal`](compute/src/prompt/staged.metal) for the product down, with the same small step after it. The arms whose names begin with `mixes-` have every form but `mixnormed` and change one of those choices each.
+`Options::mixes` holds the sizes of the two products and of a slice. The product down takes [`staged.metal`](compute/src/prompt/staged.metal), whose weights wait in threadgroup memory, with the small step of the mix after it. `Mixes::staged` without a value takes the registers of `mixes.metal` for it. The arms whose names begin with `mixes-` have `mixes` and `mixonce`, and change one more form or size each.
