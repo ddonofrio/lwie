@@ -20,7 +20,7 @@ On 25 December 2026 the loop ran on the Mac mini, in a tree that joins every ope
 
 ## Later decisions
 
-- **The first times and rate of a request come from that tree** (`Costs::MEASURED`). Its passes are shorter than those of the first run, which would make the loop check too few rows at the start.
+- **The first times and rate of a request come from that tree** (`Costs::MEASURED`), as whole cycles with the experts that they missed. They are shorter than those of the first run, which would make the loop check too few rows at the start.
 - **The device test compares the kept rows with the scalar reference, given the engine's experts.** It compared scores with plain steps, within a fixed gap. Rounding can swap two experts that are nearly tied, and the scores after them then move by more.
 
 ## Open work

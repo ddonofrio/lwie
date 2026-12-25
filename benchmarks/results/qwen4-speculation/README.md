@@ -51,6 +51,8 @@ The median time of a cycle by its rows, over 17,659 cycles, with the experts tha
 | ms | 13.67 | 15.12 | 16.22 | 17.04 | 18.00 | 18.68 | 19.45 | 20.64 | 28.50 |
 | Cycles | 523 | 1,502 | 2,135 | 3,003 | 1,343 | 1,495 | 3,862 | 3,730 | 23 |
 
+The branch of this report starts from these times. The measured tree started from the times of passes alone, and by a replay the difference is 0.6% when sampling (0.4% to 0.7%, modeled).
+
 ### Memory
 
 | | Splash | LWIE |
