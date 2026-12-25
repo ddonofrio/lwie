@@ -9,6 +9,8 @@
 //   HELD_INPUTS  inputs that wait in the operands, 32 or 64
 //   SETS     sets of 16 rows in a tile, 1 to 4
 //   DIRECT   1 the matrix units read the rows from the buffer, 0 the lanes load them
+//   SCALES_ONCE  1 a lane decodes the scales of one output for the four lanes that use
+//            them, 0 each lane decodes those of its four outputs. Only over arranged codes
 //   WALK, RESULT  as in staged.metal
 //   DECODE   0, 8 or 9, as in dense_product.metal
 //
@@ -34,6 +36,18 @@ typedef bfloat Result;
 
 constant constexpr uint SET = 16, TILE = SETS * SET, COLUMNS = SIMDS * 32;
 constant constexpr uint HELD_STEPS = HELD_INPUTS / STEP;
+constant constexpr bool STAGES_SCALES = SCALES_ONCE && TILES && !FLOATS;
+constant constexpr uint HALVES = FORMAT == 4 ? 2 : 1;  // scales of 32 inputs
+
+// The scales and minimums of 256 inputs of 32 outputs.
+typedef float2 StagedScales[8 * HALVES][32];
+
+#if TILES && !FLOATS
+inline void stage_scales(Place at, threadgroup StagedScales &to, uint lane) {
+#pragma unroll
+    for (uint i = 0; i < 8 * HALVES; ++i) to[i][lane] = scale_of(at, i / HALVES, i % HALVES);
+}
+#endif
 
 // Which outputs and which rows a threadgroup takes.
 inline uint2 walk(uint group, constant Shape &shape) {
@@ -46,7 +60,7 @@ inline uint2 walk(uint group, constant Shape &shape) {
 
 // Inputs `unit` * HELD_INPUTS and on for one output, four of each step from `x` on.
 inline void held_weights(device const uchar *matrix, constant Shape &shape, uint output, uint unit, uint x,
-                         thread half4 (&values)[HELD_STEPS][4], uint column) {
+                         thread half4 (&values)[HELD_STEPS][4], uint column, threadgroup const StagedScales *staged, uint lane) {
     const Place from = place(matrix, shape, output, unit / (RUN / HELD_INPUTS));
 #pragma unroll
     for (uint s = 0; s < HELD_STEPS; ++s) {
@@ -54,13 +68,16 @@ inline void held_weights(device const uchar *matrix, constant Shape &shape, uint
         const uint w = group % 2 * 8 + s % 2 * 4 + x / 4;
 #if FLOATS
         values[s][column] = half4(weight(from, w));
-#elif FORMAT == 2
+#elif !TILES
         // The product of the two is exact before it rounds once, as in FP32.
-        const float scale = TILES ? scale_of(from, group % 8, 0).x : half_at(from.codes + group % 2 * 34);
-        values[s][column] = code(from, w) * half(scale);
+        values[s][column] = code(from, w) * half(half_at(from.codes + group % 2 * 34));
 #else
-        const float2 scale = scale_of(from, group % 8, s % 2);
+        const float2 scale = STAGES_SCALES ? staged[0][group % 8 * HALVES + s % 2 * (HALVES - 1)][lane] : scale_of(from, group % 8, s % 2);
+#if FORMAT == 2
+        values[s][column] = code(from, w) * half(scale.x);
+#else
         values[s][column] = weights_of(from, w, scale.x, scale.y);
+#endif
 #endif
     }
 }
@@ -72,6 +89,7 @@ kernel void lwie_prompt_product(device const uchar *matrix [[buffer(0)]],
                                 uint group [[threadgroup_position_in_grid]],
                                 uint simd [[simdgroup_index_in_threadgroup]],
                                 uint lane [[thread_index_in_simdgroup]]) {
+    threadgroup StagedScales staged[STAGES_SCALES ? SIMDS : 1];
     const uint2 place_of = walk(group, shape), at = matrix_place(lane);
     const uint first = place_of.x * COLUMNS + simd * 32, first_row = place_of.y * TILE;
     // Outputs that do not exist need no product, and no SIMD group waits for another.
@@ -112,10 +130,18 @@ kernel void lwie_prompt_product(device const uchar *matrix [[buffer(0)]],
         for (uint e = 0; e < HELD; ++e) sums[ushort(e)] = 0.0f;
     });
     for (uint unit = 0; unit < shape.inputs / HELD_INPUTS; ++unit) {
+#if TILES && !FLOATS
+        if (STAGES_SCALES && unit % (256 / HELD_INPUTS) == 0) {
+            // The lanes have read the scales before these.
+            simdgroup_barrier(mem_flags::mem_threadgroup);
+            stage_scales(place(matrix, shape, min(first + lane, shape.outputs - 1), unit / (RUN / HELD_INPUTS)), staged[STAGES_SCALES ? simd : 0], lane);
+            simdgroup_barrier(mem_flags::mem_threadgroup);
+        }
+#endif
         half4 values[HELD_STEPS][4];
 #pragma unroll
         for (uint j = 0; j < 4; ++j)
-            held_weights(matrix, shape, min(first + at.y + 8 * j, shape.outputs - 1), unit, at.x, values, j);
+            held_weights(matrix, shape, min(first + at.y + 8 * j, shape.outputs - 1), unit, at.x, values, j, staged + (STAGES_SCALES ? simd : 0), at.y + 8 * j);
         each_step([&](uint s, thread auto &right) __attribute__((always_inline)) {
 #pragma unroll
             for (uint j = 0; j < 4; ++j)

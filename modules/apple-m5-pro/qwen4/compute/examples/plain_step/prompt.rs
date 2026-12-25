@@ -59,7 +59,7 @@ fn arms() -> Vec<(String, Options)> {
         Staged { batch: 32, gather: true, ..quick },
     ].map(Form::Staged);
     let held = Held { decode: Decode::Subnormal, ..Held::new(2) };
-    let forms = forms.into_iter().chain([held, Held { sets: 3, ..held }, Held { inputs: 64, ..held }, Held { sets: 3, inputs: 64, ..held }].map(Form::Held));
+    let forms = forms.into_iter().chain([held, Held { once: true, ..held }, Held { sets: 3, ..held }, Held { inputs: 64, ..held }, Held { sets: 3, inputs: 64, ..held }].map(Form::Held));
     named.map(|(name, options)| (name.to_owned(), options)).into_iter()
         .chain(forms.flat_map(|products| {
             [("", false), ("stages-", true)].map(|(stages, apart)| (stages.to_owned() + &products.name(), Options { products, apart, ..best }))

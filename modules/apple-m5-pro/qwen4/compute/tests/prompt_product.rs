@@ -37,12 +37,14 @@ const OTHER: [Staged; 6] = [
 
 const HOLD: Held = Held::new(2);
 /// Forms with the bits of `Sets`.
-const HELD: [Held; 7] = [
+const HELD: [Held; 9] = [
     HOLD,
     Held { sets: 1, simds: 2, ..HOLD },
     Held { sets: 3, inputs: 64, ..HOLD },
     Held { sets: 4, simds: 4, walk: 0, ..HOLD },
     Held { direct: true, ..HOLD },
+    Held { once: true, ..HOLD },
+    Held { sets: 3, simds: 2, inputs: 64, once: true, ..HOLD },
     Held { sets: 3, inputs: 64, direct: true, walk: 1, ..HOLD },
     Held { sets: 4, simds: 2, inputs: 64, ..HOLD },
 ];

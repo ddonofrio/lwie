@@ -28,6 +28,8 @@ pub struct Held {
     pub simds: usize,
     /// Inputs whose weights wait in the operands, 32 or 64.
     pub inputs: usize,
+    /// Whether a lane decodes the scales of an output for the four that use them.
+    pub once: bool,
     /// Whether the matrix units read the rows from the buffer.
     pub direct: bool,
     /// Threadgroups of rows side by side for the same outputs. 0 is all of them.
@@ -38,7 +40,7 @@ pub struct Held {
 
 impl Held {
     pub const fn new(sets: usize) -> Self {
-        Self { sets, simds: 1, inputs: 32, direct: false, walk: 2, decode: Decode::Centred }
+        Self { sets, simds: 1, inputs: 32, once: false, direct: false, walk: 2, decode: Decode::Centred }
     }
 }
 
@@ -143,7 +145,7 @@ impl Form {
                 let choice = Choice { decode: if codes { own.decode } else { Decode::Centred }, direct: own.direct, ..choice };
                 let mut macros = choice.macros(format, MOST_ROWS, false).to_vec();
                 macros.extend([
-                    ("SETS", own.sets as i64), ("HELD_INPUTS", own.inputs as i64), ("WALK", own.walk as i64), ("RESULT", result),
+                    ("SETS", own.sets as i64), ("HELD_INPUTS", own.inputs as i64), ("SCALES_ONCE", own.once.into()), ("WALK", own.walk as i64), ("RESULT", result),
                 ]);
                 (format!("{}\n{}", dense_product::SOURCE, super::HELD_SOURCE), macros)
             }
@@ -170,6 +172,7 @@ impl Form {
             Self::Held(own) => {
                 let mut name = format!("held-{}-{}", own.sets, own.simds);
                 name += if own.inputs == 64 { "-inputs-64" } else { "" };
+                name += if own.once { "-once" } else { "" };
                 name += if own.direct { "-direct" } else { "" };
                 name += &if own.walk == 2 { String::new() } else { format!("-walk-{}", own.walk) };
                 name + own.decode.suffix()
