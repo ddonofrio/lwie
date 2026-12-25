@@ -152,49 +152,56 @@ fn a_choice_adds_three_dispatches_and_one_wait(engine: &mut Engine, text: &[u32]
     }
 }
 
-/// The least share of the rows that use the reference's experts in every block. The
-/// engine rounds rows to BF16, and where two experts are as good as equal it can use
-/// the other one. That row then differs by far more than the rounding.
-const ALIKE: f64 = 0.8;
-
 /// For rows of the head: a rounded row goes through four blocks and the final mix.
 const LIMIT: f64 = 3e-2;
 /// The least share of the blocks that the reference leaves out which the engine leaves
 /// out too. Rounded rows can swap blocks with close scores.
 const SAME: f64 = 0.9;
+/// For the scores of two swapped experts. Their distance moves by about the error of
+/// the row, and the largest of 12,000 choices is more than four times the usual one.
+const CLOSE: f64 = 2.0 * LIMIT;
 
-/// Sorts the experts of each token.
-fn in_order(mut experts: Vec<u32>) -> Vec<u32> {
-    experts.chunks_mut(USED).for_each(<[u32]>::sort_unstable);
-    experts
+/// How far the scores of two experts are apart that the engine swapped, or zero.
+/// `order` has every expert from the best to the worst.
+fn swapped(order: &[u32], scores: &[f32], used: &[u32]) -> f64 {
+    let lost = order.iter().position(|expert| !used.contains(expert)).unwrap();
+    let won = order.iter().rposition(|expert| used.contains(expert)).unwrap();
+    f64::from(scores[lost] - scores[won]).max(0.0)
 }
 
 /// What the reference gives for each token of a text.
 struct Expected {
     hidden: Vec<f32>,
-    /// For each block the experts of the tokens, each token's in order.
-    experts: Vec<Vec<u32>>,
     /// The positions that the attention block reads.
     selected: Vec<Vec<usize>>,
+    /// The largest distance of two swapped experts.
+    apart: f64,
 }
 
-fn reference(small: &Small, text: &[u32]) -> Expected {
+/// Runs the reference with the experts of the engine. A swap of two experts with close
+/// scores changes the rows of the later tokens too, by far more than the rounding.
+fn reference(small: &Small, text: &[u32], used: &[Vec<u32>]) -> Expected {
     let reference = small.reference();
-    let mut expected = Expected { hidden: Vec::new(), experts: Vec::new(), selected: Vec::new() };
-    reference.walk(text, KeyValues::Int8Bf16, |stage| {
+    let (mut selected, mut apart) = (Vec::new(), 0.0_f64);
+    let see = |stage: Stage<'_>| {
         match stage {
             Stage::MixerMix { block, mixed, .. } => {
                 if let Some(attention) = reference.attention(block, &mixed.output, KeyValues::Int8Bf16)? {
-                    expected.selected = attention.selected;
+                    selected = attention.selected;
                 }
             }
-            Stage::Experts { experts, .. } => expected.experts.push(in_order(experts.chosen.clone())),
-            Stage::OutputMix { hidden, .. } => expected.hidden = hidden.to_vec(),
+            Stage::ExpertMix { block, mixed, .. } => {
+                for (row, used) in mixed.output.chunks(WIDTH).zip(used[block].chunks(USED)) {
+                    let (order, scores) = reference.best_experts(block, row, SLOTS)?;
+                    apart = apart.max(swapped(&order, &scores, used));
+                }
+            }
             _ => {}
         }
         Ok(())
-    }).unwrap();
-    expected
+    };
+    let run = reference.run_through(text, KeyValues::Int8Bf16, &[], used, see).unwrap();
+    Expected { hidden: run.hidden, selected, apart }
 }
 
 /// The scalar reference takes some minutes in a release build and far longer without.
@@ -203,49 +210,45 @@ fn reference(small: &Small, text: &[u32]) -> Expected {
 fn a_long_text_gives_the_choices_and_the_rows_of_the_reference() {
     let text = text(3000);
     let small = Small::new(&text);
-    let expected = reference(&small, &text);
     // The routes of every block stay readable after a pass.
     let experts = Options { scratches: BLOCKS, ..Options::default() };
     let mut engine = engine(&Device::open().unwrap(), &small, Settings { experts, ..Settings::default() });
     let mut session = engine.session().unwrap();
-    let (mut found, mut alike) = (Vec::new(), vec![true; text.len()]);
-    // Blocks that the reference leaves out, those of them that the engine leaves out,
-    // and as many as a choice of the latest blocks would.
-    let (mut left, mut same, mut latest) = (0, 0, 0);
+    let (mut found, mut used, mut choices) = (Vec::new(), vec![Vec::new(); BLOCKS], Vec::new());
     for tokens in text.chunks(ROWS) {
-        let first = session.tokens() as usize;
         engine.verify(&mut session, tokens, &chain(tokens.len())).unwrap();
-        for (block, expected) in expected.experts.iter().enumerate() {
+        for (block, used) in used.iter_mut().enumerate() {
             // SAFETY: the pass has ended.
-            let used = in_order(unsafe { engine.experts().routes(block, tokens.len()) }.0);
-            for (row, used) in used.chunks(USED).enumerate() {
-                alike[first + row] &= used == &expected[(first + row) * USED..][..USED];
-            }
+            used.extend(unsafe { engine.experts().routes(block, tokens.len()) }.0);
         }
         for row in 0..tokens.len() {
             found.extend(engine.hidden_after(row));
-            let Some(chosen) = engine.chosen(&session, row) else { continue };
-            let complete = (first + row + 1) / 4;
-            assert_eq!(chosen.len(), complete.min(512));
-            let selected = &expected.selected[first + row];
-            for block in (0..complete).filter(|block| selected.binary_search(&(4 * block)).is_err()) {
-                left += 1;
-                same += usize::from(chosen.binary_search(&(block as u16)).is_err());
-                latest += usize::from(block < complete - 512);
-            }
+            choices.push(engine.chosen(&session, row));
         }
         keep(&engine, &mut session, &(0..tokens.len()).collect::<Vec<_>>());
     }
+
+    let expected = reference(&small, &text, &used);
+    // Blocks that the reference leaves out, those of them that the engine leaves out,
+    // and as many as a choice of the latest blocks would.
+    let (mut left, mut same, mut latest) = (0, 0, 0);
+    for (row, (chosen, selected)) in choices.iter().zip(&expected.selected).enumerate() {
+        let Some(chosen) = chosen else { continue };
+        let complete = (row + 1) / 4;
+        assert_eq!(chosen.len(), complete.min(512));
+        for block in (0..complete).filter(|block| selected.binary_search(&(4 * block)).is_err()) {
+            left += 1;
+            same += usize::from(chosen.binary_search(&(block as u16)).is_err());
+            latest += usize::from(block < complete - 512);
+        }
+    }
     let share = |count: usize| count as f64 / left as f64;
     println!("The reference leaves out {left} blocks, the engine {:.4} of them, the latest 512 {:.4}", share(same), share(latest));
-    assert!(left > 0 && share(same) > SAME && share(latest) < SAME);
-
-    let rows: Vec<_> = (0..text.len()).filter(|&row| alike[row]).collect();
-    println!("{} of {} rows use the experts of the reference", rows.len(), text.len());
-    assert!(rows.len() as f64 > ALIKE * text.len() as f64);
-    let of = |all: &[f32]| rows.iter().flat_map(|row| &all[row * WIDTH..][..WIDTH]).copied().collect::<Vec<_>>();
+    println!("The scores of swapped experts are up to {:.1e} apart", expected.apart);
     let mut report = Report::default();
-    report.compare_rounded("rows of the head", LIMIT, &of(&expected.hidden), &of(&found));
+    report.compare_rounded("rows of the head", LIMIT, &expected.hidden, &found);
     println!("{report}");
+    assert!(left > 0 && share(same) > SAME && share(latest) < SAME);
+    assert!(expected.apart <= CLOSE);
     assert!(report.passed(), "{report}");
 }
