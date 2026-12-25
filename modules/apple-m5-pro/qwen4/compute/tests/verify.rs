@@ -59,7 +59,7 @@ mod device {
     use super::small::{engine, Small, BLOCKS, CAPTURES, VOCABULARY};
     use super::{PARENTS, TOKENS};
     use lwie_qwen4_metal::check::difference;
-    use lwie_qwen4_metal::engine::{Engine, Form, Session, Settings};
+    use lwie_qwen4_metal::engine::{Engine, Form, Rounded, Session, Settings};
     use lwie_qwen4_metal::expert_step::{Mechanism, Options};
     use lwie_qwen4_metal::qwen4::Mixer;
     use lwie_qwen4_metal::recurrent::ROWS;
@@ -227,7 +227,7 @@ mod device {
             expected
         };
         let whole = expected(&text);
-        chains(&mut bench, &whole, &text);
+        chains(&mut bench, &whole, &text, &(1..=16).collect::<Vec<_>>());
         a_block_without_a_part_is_noticed(&bench.device, &small, &whole, &text);
         let texts: Vec<Vec<u32>> = (0..TOKENS.len()).map(|row| {
             TEXT.into_iter().chain(path(row).into_iter().map(|row| TOKENS[row])).chain(TEXT).collect()
@@ -250,6 +250,15 @@ mod device {
         wrong_calls_are_refused(&mut bench);
         a_lost_pass_leaves_no_trace(&mut bench, &small);
         blocks_can_share_a_scratch(&mut bench, &small);
+
+        bench.engine = engine(&bench.device, &small, apart(Options::default()));
+        // Rows of BF16 from the first size on, and rows of f32 in every size.
+        for (rounded, sizes) in [(Rounded::from(1), &[1, 2][..]), (Rounded::NEVER, &[1, 2, 3, 4, 8, 16])] {
+            println!("{rounded:?}");
+            bench.engine.form.rounded = rounded;
+            chains(&mut bench, &whole, &text, sizes);
+        }
+        bench.engine.form = Form::default();
 
         // Without the matrix units, the rows beside a path do not change a bit of it.
         bench.engine = engine(&bench.device, &small, Settings { registers: true, ..apart(Options::default()) });
@@ -278,8 +287,8 @@ mod device {
         read
     }
 
-    fn chains(bench: &mut Bench, expected: &Expected<'_>, text: &[u32]) {
-        for rows in 1..=16 {
+    fn chains(bench: &mut Bench, expected: &Expected<'_>, text: &[u32], sizes: &[usize]) {
+        for &rows in sizes {
             println!("Chains of {rows}");
             assert!(read_in_chains(bench, text, rows).agree(expected));
         }
@@ -409,6 +418,20 @@ mod device {
         bench.engine.form = Form::default();
     }
 
+    /// An engine that loses a pass at `block`. While the GPU is busy with other commands,
+    /// the probe of a new engine can wait too long and choose the host's step, which loses
+    /// no pass. Then this tries again.
+    fn losing(device: &Device, small: &Small, block: usize) -> Engine {
+        for _ in 0..5 {
+            let engine = engine(device, small, apart(Options { loses_at: Some(block), ..Options::default() }));
+            if engine.experts().mechanism() == Mechanism::Spin {
+                return engine;
+            }
+            println!("The GPU was busy: {:?}", engine.experts().reason());
+        }
+        panic!("five engines in a row do not wait in their kernels");
+    }
+
     /// A pass whose expert comes too late runs twice. The first run can already have
     /// written the state with the kept rows that waited, and wrong rows everywhere else.
     fn a_lost_pass_leaves_no_trace(bench: &mut Bench, small: &Small) {
@@ -421,7 +444,7 @@ mod device {
         for block in 0..BLOCKS {
             for patience in [0, ROWS] {
                 // The store of a new engine is empty, so its passes miss experts.
-                let mut losing = engine(&bench.device, small, apart(Options { loses_at: Some(block), ..Options::default() }));
+                let mut losing = losing(&bench.device, small, block);
                 bench.engine.form.patience = patience;
                 losing.form.patience = patience;
                 let name = format!("block {block}, patience {patience}");
