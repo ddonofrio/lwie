@@ -7,7 +7,7 @@ Measured on 25 December 2026 for [issue #92](https://github.com/ddonofrio/lwie/i
 - **The attention of #182 does no harm there.** Whether `state_rounded` costs up to 0.8 points in replies stays open.
 - **A pass of one row takes 13.8 ms at 97,000 tokens**, against 12.5 to 13.0 at the start. The process stays at 18.8 GB.
 
-The measured tree is commit `5dceb40c` of [PR #150](https://github.com/ddonofrio/lwie/pull/150): main at `98f3030d` with the forms of a prompt from #181 (`router_two`), #182 (`attention_tiles` and `pair_lists`) and issue #172 (`state_rounded`, off). It is not main, and the arms below need those changes.
+The measured tree is commit `5dceb40c` of [PR #150](https://github.com/ddonofrio/lwie/pull/150): main at `98f3030d` with the forms of a prompt from #181 (`router_two`), #182 (`attention_tiles` and `pair_lists`) and issue #172 (`state_rounded`, off). It is not main, and the arms below need those changes. The forms of #182 came to main later with one difference: their pairs of rows begin at even positions, whatever the cuts of the prompt. That form was not measured here.
 
 ## The first run
 
