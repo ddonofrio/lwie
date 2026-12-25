@@ -104,6 +104,31 @@ pub struct Slots {
     device: Device,
 }
 
+/// Memory for a larger store.
+pub struct Growth {
+    device: Device,
+    old: usize,
+    slots: usize,
+    lengths: Vec<usize>,
+    /// With their device addresses.
+    chunks: Vec<(u64, Buffer)>,
+}
+
+impl Growth {
+    /// The slots that the store has with it.
+    pub fn slots(&self) -> usize {
+        self.slots
+    }
+
+    pub fn allocate(mut self) -> io::Result<Self> {
+        for &length in &self.lengths {
+            let chunk = self.device.buffer(length)?;
+            self.chunks.push((chunk.whole().address()?, chunk));
+        }
+        Ok(self)
+    }
+}
+
 impl Slots {
     /// An empty store of `slots` slots. `policy` holds nothing and has as many.
     pub fn new(device: &Device, files: ExpertFiles, slots: usize, policy: Box<dyn Replacement>) -> io::Result<Self> {
@@ -396,28 +421,47 @@ impl Slots {
     /// Every command that names the store has ended, and none is being encoded.
     /// No view that `expert` gave is used again.
     pub unsafe fn grow(&mut self, slots: usize) -> io::Result<usize> {
+        let growth = self.growth(slots)?.allocate()?;
+        // SAFETY: the caller's promise.
+        unsafe { self.attach(growth) }
+    }
+
+    /// What the store lacks to have `slots` slots. Another thread can allocate it while
+    /// commands use the store.
+    pub fn growth(&self, slots: usize) -> io::Result<Growth> {
         let old = self.slots();
         if !(old..=KEYS).contains(&slots) {
             return Err(invalid(format!("An expert store of {old} slots cannot grow to {slots}")));
         }
-        if slots == old {
+        // A slot's number gives its chunk, so the last chunk fills up first.
+        let lengths = if slots == old { Vec::new() } else {
+            (old / CHUNK * CHUNK..slots).step_by(CHUNK).map(|first| CHUNK.min(slots - first) * SLOT).collect()
+        };
+        Ok(Growth { device: self.device.clone(), old, slots, lengths, chunks: Vec::new() })
+    }
+
+    /// Takes the memory of a growth, and returns the bytes added. The store has to have
+    /// the size that it had when `growth` planned it.
+    ///
+    /// # Safety
+    /// As for `grow`.
+    pub unsafe fn attach(&mut self, growth: Growth) -> io::Result<usize> {
+        let Growth { old, slots, lengths, chunks, .. } = growth;
+        if (old, lengths.len()) != (self.slots(), chunks.len()) {
+            return Err(invalid(format!("The growth of an expert store of {old} slots does not fit one of {}", self.slots())));
+        }
+        if chunks.is_empty() {
             return Ok(0);
         }
         self.settled()?;
-        // A slot's number gives its chunk, so the last chunk fills up first.
         let whole = old / CHUNK;
-        let mut added = Vec::new();
-        for first in (whole * CHUNK..slots).step_by(CHUNK) {
-            let chunk = self.device.buffer(CHUNK.min(slots - first) * SLOT)?;
-            added.push((chunk.whole().address()?, chunk));
-        }
         if let Some(last) = self.chunks.get(whole) {
-            let (from, to) = (last.whole(), added[0].1.view(0, last.length())?);
+            let (from, to) = (last.whole(), chunks[0].1.view(0, last.length())?);
             // SAFETY: the buffers differ, and nothing else uses the store.
             unsafe { to.bytes_mut().copy_from_slice(from.bytes_mut()) };
         }
         self.chunks.truncate(whole);
-        for (address, chunk) in added {
+        for (address, chunk) in chunks {
             // SAFETY: as above.
             unsafe { self.addresses.whole().write(self.chunks.len(), &[address]) };
             self.chunks.push(chunk);

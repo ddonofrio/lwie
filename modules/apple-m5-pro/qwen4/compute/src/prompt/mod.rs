@@ -73,6 +73,9 @@ pub struct Options {
     pub row_readers: usize,
     /// Takes the working memory from the expert store, and gives it back.
     pub borrow: bool,
+    /// Another thread gives it back while the first pass after the prompt runs. That pass
+    /// has fewer slots.
+    pub grow_later: bool,
     /// Tokens at the end of the prompt whose captured rows `Prompt::window` has.
     pub window: usize,
     /// Tokens at the end of the prompt whose experts enter the store. They replace
@@ -94,7 +97,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Self { width: 2048, group: 4, products: product::Selection::ByMatrix, experts: ExpertForm::COPIED, rooms: 3, ahead_from: 512, lead: 3, rows_first: true, rows_early: true, row_readers: 96, borrow: true, window: 2048, prime: 0, hand_over: true, apart: false, forms: Forms::BEST, checks: false, mixes: product::Staged::BEST }
+        Self { width: 2048, group: 4, products: product::Selection::ByMatrix, experts: ExpertForm::COPIED, rooms: 3, ahead_from: 512, lead: 3, rows_first: true, rows_early: true, row_readers: 96, borrow: true, grow_later: false, window: 2048, prime: 0, hand_over: true, apart: false, forms: Forms::BEST, checks: false, mixes: product::Staged::BEST }
     }
 }
 

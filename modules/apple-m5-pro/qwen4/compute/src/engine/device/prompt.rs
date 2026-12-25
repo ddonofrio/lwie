@@ -827,6 +827,7 @@ impl Engine {
         }
         let end = session.tokens as usize + tokens.len();
         self.prepare_prompt(options)?;
+        self.grown()?;
         self.make_room(session, end as u64)?;
         self.settle(session)?;
 
@@ -857,8 +858,12 @@ impl Engine {
             (Ok(_), Some(_)) if options.borrow => window.div_ceil(CHUNK * EXPERT_BYTES as usize) * CHUNK,
             _ => 0,
         };
-        // SAFETY: `read_groups` waits for its commands, also after an error.
-        let grown = unsafe { self.store.grow(slots.saturating_sub(lent).max(self.store.slots())) };
+        let slots = slots.saturating_sub(lent).max(self.store.slots());
+        let grown = match options.grow_later {
+            true => self.grow_later(slots),
+            // SAFETY: `read_groups` waits for its commands, also after an error.
+            false => unsafe { self.store.grow(slots) }.map(drop),
+        };
         let (mut read, tail) = read?;
         grown?;
         self.prime(session.tokens as usize, &tail, &mut read)?;

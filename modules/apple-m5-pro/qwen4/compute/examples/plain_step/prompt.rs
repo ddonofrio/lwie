@@ -34,6 +34,7 @@ fn arms() -> Vec<(String, Options)> {
         // Nothing hides the wait for the n-gram rows.
         ("rows-late", Options { lead: 0, rows_first: false, rows_early: false, row_readers: 0, ..best }),
         ("rows-203", Options { rows_early: false, ..best }),
+        ("grow-later", Options { grow_later: true, ..best }),
         ("lead-0", Options { lead: 0, ..best }),
         ("lead-4", Options { lead: 4, ..best }),
         ("lead-6", Options { lead: 6, ..best }),
@@ -165,6 +166,7 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
                 };
                 let best = engine.step(&mut session, text[length - 1])?.best;
                 let first = start.elapsed().as_secs_f64();
+                let next = engine.step(&mut session, best[0].id)?.total;
                 // The first round leaves the store as every later one finds it.
                 if visit == 0 {
                     continue;
@@ -182,7 +184,7 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
                 if options.checks {
                     println!("# {} of {} rows have other experts than sums in f64", read.strays, read.checked);
                 }
-                println!("# before {:.1} ms, after {:.1} ms", ms(read.before), ms(read.after));
+                println!("# before {:.1} ms, after {:.1} ms, the step after the first token {:.1} ms", ms(read.before), ms(read.after), ms(next));
                 for (stage, time, commands) in &read.stages {
                     println!("# {stage}\t{:.1} ms\t{commands} commands", ms(*time));
                 }

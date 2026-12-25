@@ -125,7 +125,13 @@ fn the_device_finds_every_expert_in_tiles() {
         // one and another follows it.
         let change = store.begin(&second, &second_uses);
         store.read_staged(&change.reads).unwrap();
-        assert_eq!(store.grow(300).unwrap(), 39 * SLOT);
+        // Another thread can bring the memory. It fits only the store that it was planned for.
+        let late = store.growth(280).unwrap();
+        let growth = store.growth(300).unwrap();
+        let growth = std::thread::spawn(move || growth.allocate()).join().unwrap().unwrap();
+        assert_eq!((store.slots(), growth.slots()), (261, 300));
+        assert_eq!(store.attach(growth).unwrap(), 39 * SLOT);
+        assert!(store.attach(late.allocate().unwrap()).is_err());
         let mut command = device.command().unwrap();
         store.encode_staged(&mut command, &change.reads).unwrap();
         command.commit().wait().unwrap();
