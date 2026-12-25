@@ -96,9 +96,9 @@ At `ec9f0903`, six processes, three for each of the two prompts, each with 12 vi
 | Energy that the system counts for the process | +7.0 ± 1.9% | +7.8 ± 1.9% |
 | Energy of the machine | +6.9 ± 5.0% | +0.5 ± 0.6% |
 
-- **They stay off by default.** The rule fixed before the run allowed at most +1% for the energy of the machine, and neither column shows that.
+- **They stay on by default, with this known cost.** The machine shows no clear change. The rule fixed before the run asked for proof of at most +1% and did not get it; [QWEN4-57](../../../.agents/investigations/qwen4-57.md#the-energy-of-the-small-reads) says why it was set aside.
 - The sensor gives a new value only once a second. It had not followed yet in the first reply of each process, which read 32 to 36 W against about 65 later. So the second column was added after seeing the data, and the machine's energy is the less exact figure of the two.
-- A reply takes about 108 J from the whole machine and about 5 J by the counter of the process. The 7% are therefore about 0.4 J.
+- A reply takes about 108 J from the whole machine and about 5 J by the counter of the process. The 7% to 8% are therefore about 0.4 J.
 - The figures of the machine use the mean power after 0.7 s and the time after the prompt, computed from the rounded values in [awake-energy.tsv](awake-energy.tsv).
 - The second reply of each pair repeats the text of the first and finds all its experts in the store, so in each pair only one arm reads. The alternating order evens this out.
 - Memory reached 19.25 GB with 9,335 slots, and swap did not change.

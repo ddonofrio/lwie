@@ -87,7 +87,7 @@ Run on 25 December 2026 at `a3247e1a`, on the Mac mini, without a change of the 
 
 - **The file of uses is on for normal use.** The engine takes a path, and the service gives one by default. A comparison with Splash has its main figure without the file.
 - **Threads that watch and the higher class of service are out**, with their code. `a3247e1a` keeps it.
-- **Small reads keep the SSD awake while passes run.** The pause is what costs, so one page is read every 100 µs. The prediction, fixed before the run, was at least 0.03 ms from a read of 544 KiB after 3 ms. It took 0.063 ms away (0.280 to 0.217). A pass of 4 rows that reads became 0.28 ± 0.05 ms shorter, a pass that reads nothing did not change, and two replies with equal text took 1.4% and 1.5% less time. Every 200 µs gains less. The engine's own form, held for each pass and 20 ms after it, took 0.7% and 1.7% off the first reply of a process and 0.7% and 0.4% off later replies, which hardly miss, but it is **off by default** (`engine::Settings::awake`), because of its energy, below.
+- **Small reads keep the SSD awake while passes run.** The pause is what costs, so one page is read every 100 µs. The prediction, fixed before the run, was at least 0.03 ms from a read of 544 KiB after 3 ms. It took 0.063 ms away (0.280 to 0.217). A pass of 4 rows that reads became 0.28 ± 0.05 ms shorter, a pass that reads nothing did not change, and two replies with equal text took 1.4% and 1.5% less time. Every 200 µs gains less. The engine's own form, held for each pass and 20 ms after it, took 0.7% and 1.7% off the first reply of a process and 0.7% and 0.4% off later replies, which hardly miss, so it stays on by default (`engine::Settings::awake`). What it costs in energy is below.
 
 **Before the plan.** The thread of issue #84 read the store's own counters in its passes with 8,866 slots and pieces of 512 KiB, on commits `fff53e1` and `14b8d30`. A read took 0.498 and 0.506 ms in the two visits at 1 row, with 1.28 reads and 1.22 waits in a pass, and 0.533 and 0.525 ms at 4 rows, with 5.12 and 4.50. On an idle Mac the same setting reads one expert in 0.425 ms and two in 0.702. So a read inside a pass takes about 0.07 ms longer than back to back. The pause before it and the work of the device beside it can both be the cause, and the plan tells them apart: `reads --pause` has the pause without the device.
 
@@ -98,7 +98,7 @@ Run on 25 December 2026 at `a3247e1a`, on the Mac mini, without a change of the 
 - 2026-12-25 · The count of the file's two rules. Earlier replies count half past a weight of 16 instead of 64.
 - 2026-12-25 · Second turn, at `ece8b436`. The small reads pay and are on.
 - 2026-12-25 · Third turn, at `4611dff5`. The engine's own form of the small reads gains 0.4% to 1.7% and loses nowhere.
-- 2026-12-25 · Fourth turn, at `ec9f0903`. The energy fails the rule, so the small reads are off by default.
+- 2026-12-25 · Fourth turn, at `ec9f0903`. The small reads save 0.9 ± 0.3% again. The process uses 7.8% more energy, the machine shows no clear change, and they stay on.
 
 ## The energy of the small reads
 
@@ -110,10 +110,12 @@ Fixed before the run: two prompts, three processes each, 12 visits, 256 tokens, 
 - Its lower end is above 0: they are off by default.
 - Anything else is unresolved: they are off by default until more pairs settle it.
 
-**Result.** The rule turns them off. Over all 72 pairs the machine takes 6.9 ± 5.0% more energy, so the lower end is above 0. That figure is too high, for a reason the plan missed: the sensor gives a new value only once a second, so the first reply of each process, which never has the small reads, is read far too low. The other 66 pairs give +0.5 ± 0.6%, whose upper end of 1.06% also misses the limit. The counter of the process agrees: +7.8 ± 1.9%, in five of six processes about +9%. The time falls by 0.7 ± 0.2%. [The table](../../benchmarks/results/qwen4-miss-cost/README.md#what-the-small-reads-cost-in-energy) has both.
+**Result.** The rule would turn them off, and the default stays on all the same. The machine takes +0.5 ± 0.6% over 66 pairs. The upper end, 1.06%, misses the limit, and the interval holds zero. The other six pairs, the first of each process, are misread, because the sensor gives a new value only once a second and had not followed yet. With them the figure is +6.9 ± 5.0%. The counter of the process gives +7.8 ± 1.9%, in five of six processes about +9%. The time falls by 0.9 ± 0.3% over all pairs. [The table](../../benchmarks/results/qwen4-miss-cost/README.md#what-the-small-reads-cost-in-energy) has each figure.
+
+**The rule was set aside after the run was seen**, by the review of the pull request and the coordinator. The +1% was this journal's own limit. Rule 1 of [AGENTS.md](../../AGENTS.md) asks for the fastest verified configuration, and no document makes energy a condition of a default.
 
 Two limits of the run. The second reply of a pair repeats the text of the first and so reads no expert, which the alternating order evens out over the pairs. In the first process the counter gave less energy with the small reads up to visit 8 and more from visit 9 on. The cause is not known, and it may be the same as in the session that gave 8% to 9% less.
 
 ## Next step
 
-Hold the small reads only while passes are missing experts. A pass that reads nothing gains nothing from them (second turn), so a store that misses in runs could keep most of the gain for less energy. It waits for a sign that misses still cost a reply more than 1% once the pieces of the engine are joined.
+Win the energy back with small reads that run only when a read is near, for example from a pass that misses an expert until some passes in a row miss none. First count from the records how much of a reply that covers. The gain of the engine's form is also larger than its few missing experts explain in later replies: 26 to 56 reads at 0.06 ms are 0.1% of a reply, and the time fell by 0.7%. The rows of the n-gram table, which every pass reads from the SSD, may explain the rest. That is not tested.
