@@ -128,7 +128,9 @@ The kernel is the closer of the two, and its errors lean to no side. Safe math a
 
 [QWEN4-44](../../../.agents/investigations/qwen4-44.md) · [Issue #92](https://github.com/ddonofrio/lwie/issues/92)
 
-A pass takes this way when one of its rows sees more than 2,051 tokens. **Fidelity, memory and times past 2,051 tokens are not measured with the real model yet.** The tests compare long texts with the scalar reference on a small made model, and [QWEN4-44](../../../.agents/investigations/qwen4-44.md) holds the open measurements.
+A pass takes this way when one of its rows sees more than 2,051 tokens.
+
+**Not measured yet with the real model:** the fidelity of its predictions past 2,051 tokens, the memory of the whole engine at a full context, and the time of its passes there. The tests that hold these passes to the scalar reference use a small made model. [QWEN4-44](../../../.agents/investigations/qwen4-44.md) holds the open measurements.
 
 | Step of a block | Kernel | Waits for |
 | --- | --- | --- |
