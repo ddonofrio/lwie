@@ -80,6 +80,15 @@ impl List {
         self.offer(prompt.iter().copied());
     }
 
+    /// Takes a text whose first tokens the list has already, as many as `followed`.
+    /// Without any, or when the text was cut back, the list starts again.
+    pub fn go_on(&mut self, text: &[u32], followed: Option<usize>) {
+        match followed.and_then(|followed| text.get(followed..)) {
+            Some(new) => self.follow(new),
+            None => self.start(text),
+        }
+    }
+
     /// The next tokens of the text. Call it before `offer` with the target's
     /// choices in the same places, or no token would ever count as missed.
     pub fn follow(&mut self, tokens: &[u32]) {
