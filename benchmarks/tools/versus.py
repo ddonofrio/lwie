@@ -30,10 +30,15 @@ GIB = 1 << 30
 OVERRIDES = ("VISION", "CONTEXT", "DRAFT", "SPLASH_PORT")  # What serve.sh reads. The launch sets none
 CHECK_TOKENS = 256
 STARTUP = 900  # Seconds. A first load reads the whole model
+LOADS = 3  # Tries of a process of LWIE whose load chose the slower step
 
 
 class Refused(Exception):
     """A condition of the comparison does not hold, so nothing is measured."""
+
+
+class SlowLoad(Refused):
+    """This load of LWIE chose its slower step, which another load need not do."""
 
 
 # Engines
@@ -164,6 +169,9 @@ class Lwie(Engine):
         device = (status.get("model") or {}).get("device") or {}
         if not (guesses := device.get("speculation") or {}).get("enabled"):
             raise Refused(f"LWIE runs without its draft model: {guesses.get('reason', 'it reports none')}. Name the folder with --set draft=FOLDER")
+        # The engine tries once, while it loads, whether its kernels can wait for the host. A GPU that is busy then leaves it slower until it ends.
+        if (step := experts_in(status).get("mechanism")) != "spin":
+            raise (SlowLoad if step else Refused)(f"LWIE reports the expert step {step} and not spin: {experts_in(status).get('mechanism_reason') or 'it gives no reason'}")
         found = uses_in(status)
         # As it ships LWIE chooses a file itself. It has to lie in the folder of this process, where no earlier reply wrote.
         private = self.shipped and found and self.home.resolve() in Path(found).resolve().parents
@@ -364,7 +372,14 @@ def run(args):
                 continue
             engine = engine_of(arm)
             first = engine not in checked and not chosen.get("fresh")
-            drive(arm, name, stage, chosen, plan, prompts, args, first)
+            for left in reversed(range(LOADS)):
+                try:
+                    drive(arm, name, stage, chosen, plan, prompts, args, first)
+                    break
+                except SlowLoad as error:  # Before any visit, and kept in processes.jsonl
+                    if not left:
+                        raise
+                    print(f"{error}. Loading it again", flush=True)
             done.add(name)
             if first:
                 checked.add(engine)

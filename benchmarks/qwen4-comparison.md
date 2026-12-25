@@ -61,6 +61,8 @@ The run stops with a reason if one of these does not hold.
 
 A visit that finds cached prompt tokens later is kept and not counted. `lwied` ignores `cache_salt`, so an LWIE that reuses prefixes has to be loaded with `--set prefix_snapshots=0` ([issue #94](https://github.com/ddonofrio/lwie/issues/94)). By default LWIE keeps up to three copies of its state for a prompt of 256 tokens or more. They take 198 MB, the place of 117 experts, so the long prompts of `depth` have more experts in memory here than by default. The short prompts, which decide the speed goal, are under 256 tokens and make no copy. The stage `shipped` measures the difference.
 
+**LWIE has to run its fast expert step.** While it loads, the engine tries once whether its kernels can wait for the host. If the GPU is busy at that moment, it keeps a slower step until it ends. The runner reads `experts.mechanism` in the status, stops such a load before its first visit and loads again, at most three times in all. The report lists these loads.
+
 **LWIE's visits ask for `lwie_details`**, because the report needs the seed, the cycles and the passes, and Splash gives its counters without being asked. Whether that costs speed has to be checked once on the Mac, before the series. With LWIE loaded as in the series, this alternates visits with and without it, and `summary` prints both:
 
 ```sh

@@ -560,6 +560,23 @@ class Runs(unittest.TestCase):
         self.assertEqual(stub_engines.run(self.out, SMALL, PROMPTS, {"splash": 4000, "lwie": 1000}, STUB_NO_DRAFT="1"), 2)
         self.assertIn("without its draft model: no folder dflash2", self.rows("processes.jsonl")[-1]["reason"])
 
+    def test_a_load_with_the_slower_step_is_loaded_again(self):
+        slow = Path(self.out.parent) / "slow"
+        slow.write_text("2")
+        self.assertEqual(stub_engines.run(self.out, SMALL, PROMPTS, {"splash": 4000, "lwie": 1000}, STUB_SLOW=str(slow)), 0)
+        failed = [row for row in self.rows("processes.jsonl") if row["event"] == "failed"]
+        self.assertEqual([row["process"] for row in failed], ["main-lwie-1", "main-lwie-1~2"])
+        self.assertIn("host_step and not spin: the kernel saw no write", failed[0]["reason"])
+        self.assertFalse({row["process"] for row in self.rows("visits.jsonl")} & {row["process"] for row in failed})
+
+    def test_a_step_that_stays_slow_or_unnamed_stops_the_run(self):
+        slow = Path(self.out.parent) / "slow"
+        slow.write_text("9")
+        self.assertEqual(stub_engines.run(self.out, SMALL, PROMPTS, {"splash": 4000, "lwie": 1000}, STUB_SLOW=str(slow)), 2)
+        self.assertEqual(sum(row["event"] == "failed" for row in self.rows("processes.jsonl")), 3)
+        self.assertEqual(stub_engines.run(self.out, SMALL, PROMPTS, {"splash": 4000, "lwie": 1000}, STUB_OLD="1"), 2)
+        self.assertEqual(sum(row["event"] == "failed" for row in self.rows("processes.jsonl")), 4)
+
     def test_a_smaller_store_of_splash_stops_the_run(self):
         self.assertEqual(stub_engines.run(self.out, SMALL, PROMPTS, {"splash": 4000, "lwie": 1000}, STUB_SLOTS="5637"), 2)
         self.assertIn("5637", self.rows("processes.jsonl")[-1]["reason"])

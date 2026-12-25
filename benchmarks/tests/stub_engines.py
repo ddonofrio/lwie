@@ -37,6 +37,7 @@ def port():
 class Handler(BaseHTTPRequestHandler):
     splash = False
     batches = 0
+    slow = None  # Whether this load found a busy GPU, once it is known
     ready = threading.Event()
 
     def log_message(self, *_):
@@ -105,8 +106,20 @@ def control(path):
                     if os.environ.get("STUB_REFUSES") and uses:
                         print(f"expert_uses: {uses} does not hold the uses of this model's experts", file=sys.stderr, flush=True)
                     Handler.ready.set()
-                result = {"model": {"device": {"experts": {"slots": 8265, "uses": uses, "remembered": remembered}, "settings": chosen, "speculation": {"enabled": "STUB_NO_DRAFT" not in os.environ, "reason": "no folder dflash2"}}}} if op == "status" else {"profile": "stub"}
+                result = {"model": {"device": {"experts": {"slots": 8265, "uses": uses, "remembered": remembered, **step()}, "settings": chosen, "speculation": {"enabled": "STUB_NO_DRAFT" not in os.environ, "reason": "no folder dflash2"}}}} if op == "status" else {"profile": "stub"}
                 file.write(json.dumps({"result": result}).encode() + b"\n")
+
+
+def step():
+    """The expert step of this load. The first `STUB_SLOW` loads, counted in a file, find a busy GPU."""
+    if "STUB_OLD" in os.environ:
+        return {}
+    slow = Path(os.environ["STUB_SLOW"]) if "STUB_SLOW" in os.environ else None
+    if slow and Handler.slow is None:
+        left = int(slow.read_text())
+        slow.write_text(str(max(left - 1, 0)))
+        Handler.slow = left > 0
+    return {"mechanism": "host_step", "mechanism_reason": "the kernel saw no write"} if Handler.slow else {"mechanism": "spin", "mechanism_reason": None}
 
 
 def serve():
