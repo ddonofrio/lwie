@@ -12,8 +12,8 @@ The second runs of [QWEN4-32](../investigations/qwen4-32.md) decide how the mixe
 
 ## Validation
 
-The times come from the Mac mini, with the norm dispatch still in the timing program. The kernel moved into the module without a change of its arithmetic. There it passes its tests and `mixes-before` on the real model on the Mac mini. So do the split streams in the sizes of 4 and 8 rows. Those of one, two and 16 rows have only passed in the emulator.
+The times come from the Mac mini, with the norm dispatch still in the timing program. The kernel moved into the module without a change of its arithmetic. There it passes its tests and `mixes-before` on the real model on the Mac mini. So do the split streams, in every size of the default (d8b23a2).
 
 ## Open work
 
-The check `mixes` with the sizes of one, two and 16 rows, and the times of the whole pass.
+The times of the whole pass, and a paired run of `each` and `once` at one row.

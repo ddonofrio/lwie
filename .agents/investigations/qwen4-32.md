@@ -167,7 +167,7 @@ A last run at b463cb6, with these forms as the module's choice and more sizes, t
 | 8 | 2.287, 2.280 | The module's | The same | |
 | 16 | 2.660, 2.658 | 2.516, 2.515 | The same size, 2 groups | -0.15, -0.14 |
 
-- At one row `each` took 1.84 to 1.86 ms in every session, so `once` now leads there too, by 0.06 to 0.08. *From separate programs, not paired.* `Norm::Once` is the default at every number of rows.
+- At one row `each` took 1.84 to 1.86 ms in every session, so `once` now leads there too, by 0.06 to 0.08. *From separate programs, not paired.* `Norm::Once` is the default at every number of rows. Its device tests and the check `mixes` pass on the Mac mini at d8b23a2.
 
 ### Causes of the first failed checks
 
@@ -191,4 +191,4 @@ A last run at b463cb6, with these forms as the module's choice and more sizes, t
 
 ## Next step
 
-Run the check `mixes` on the Mac mini with the last sizes, at one, two and 16 rows. Then time `Before` in the whole pass, with last products that write a plain row, and make it the default at the numbers of rows where it wins. The thread of [issue #130](https://github.com/ddonofrio/lwie/issues/130) timed the mix that follows the expert step in each block. Once that step adds each row by itself, no norm is clearly ahead of `Once` up to 8 rows there, not even at one. So the gain has to show in the whole pass, half of whose mixes follow a mixer instead.
+Pair `each` with `once` at one row in one program. Time `Before` in the whole pass, with last products that write a plain row, and make it the default at the numbers of rows where it wins. The thread of [issue #130](https://github.com/ddonofrio/lwie/issues/130) timed the mix that follows the expert step in each block. Once that step adds each row by itself, no norm is clearly ahead of `Once` up to 8 rows there, not even at one. So the gain has to show in the whole pass, half of whose mixes follow a mixer instead.
