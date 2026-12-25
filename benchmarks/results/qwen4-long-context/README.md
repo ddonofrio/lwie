@@ -109,6 +109,7 @@ Whole passes from the call to the result, medians, over one text of code. The fi
 | 97,000 | 13.6 and 14.0 | 30.6 and 29.3 | 13 to 17 | 8,704 | 18.76 GB |
 
 - **At 32,000 tokens 8 rows cost 3 ms more** than at 1,000, with as many missing experts.
+- #186 came into main after these runs. It takes 2% off passes of 8 rows past 32,000 tokens ([QWEN4-75](../../../.agents/investigations/qwen4-75.md)).
 - **At 97,000 tokens more experts are missing**, because the store has 640 slots fewer and the text went on to other parts. The two causes were not told apart.
 - **A change of the store takes 4.4 to 5.1 ms**, once each 4,096 tokens at most. A new text gave all slots back in 18 ms.
 - **The highest footprint of all runs was 18.97 GB**, under the limit of 20.03. Swap did not grow while LWIE ran. It grew by 218 MB while Splash's `teacher-logits` read the texts.
