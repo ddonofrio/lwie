@@ -1,121 +1,99 @@
-# QWEN4-65 · Can the draft's run lose the time that it spends beyond its reads, outside the head?
+# QWEN4-65 · What does a pass pay for changing from one kernel to the next?
 
-**Status.** Confirmed · **Stage.** Prototype · **Scope.** DFlash2 for Qwen4-35B-A3B on Apple M5 Pro, eight rows, one sequence · **Opened.** 2026-12-25
+**Status.** Confirmed · **Stage.** Prototype · **Scope.** Whole passes of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, 1, 4 and 8 rows · **Opened.** 2026-12-25
 
 ## Reason
 
-[Issue #149](https://github.com/ddonofrio/lwie/issues/149). A run takes 1.975 ms in every cycle ([QWEN4-41](qwen4-41.md)), of which the head takes about 0.70. Prose keeps few tokens a cycle, so it pays most for a fixed cost.
+[Issue #160](https://github.com/ddonofrio/lwie/issues/160). In [QWEN4-51](qwen4-51.md) eight copies of one dense kernel that take turns cost up to 6 µs a dispatch, and the order of a pass costs the projections 0.58 ms at four rows. A pass of one row has 522 dispatches of many kernels, and most kernels return only in the next block.
 
 ## Explanation
 
 | Field | Record |
 | --- | --- |
-| Observation | In the first form of the kernels, the parts outside the head took 1.48 to 1.57 ms alone. Their 175 MB need 0.57 ms at 307 GB/s. The attention took 0.36 to 0.46 for 0.07 of reads, the convolution weights 0.17 for 0.02, and down 0.23 for 0.12 |
-| Mechanism | The attention multiplies in the general registers and reads FP32. The small products divide their reads among few SIMD groups, and each group waits for one read after the other. The products multiply 16 rows for 8. Competing explanation: a short dispatch costs a fixed time that no form of its kernel changes |
-| Prediction | The attention with its join takes less than 0.20 ms. Eight SIMD groups save 0.05 ms or more over the products, and so does one number for each value |
-| Limit of the gain | About 0.7 ms a run, if every part reached the stated bandwidth |
-| Control | The default of QWEN4-41, twice in the same program, and that entry's program at `e9f51be2`, because the sums of every form now lie closer together |
-| Inputs | The texts, captures and draft of QWEN4-41 |
-| Invariants | Eight SIMD groups give the guesses of the default. Every form gives the same bits twice, however the rows of the window arrive |
-| Falsifier | No form shortens its own dispatches by 0.03 ms, or all together shorten the run by less than 0.15 |
-| Measurement | `examples/draft time`: the median of 101 runs of each arm in turns, and each dispatch alone for each arm. `record` for each form that wins time, then `drafts.py score` for the tokens a pass |
-| Arms | The window in int8 with 2, 4 and 8 parts, and in BF16 with 4. Eight SIMD groups. One tile for each threadgroup, with four and eight SIMD groups. Two SIMD groups for gate and up. One number for each value. Int8 with eight groups and one tile, with and without the second numbers |
-| Decision | A form becomes the default if the time a token is lower, from the run's time and the tokens a pass |
+| Observation | The expert products take 2.75 to 2.80 ms in the step and 2.33 alone at one row, with 0.4 unexplained ([QWEN4-36](qwen4-36.md)). The mixes and the recurrent step also take longer in the pass than alone |
+| Mechanism | The code of a kernel leaves a cache of limited size, likely that of the instructions, before the kernel runs again. Loading it takes time at each change |
+| Competing explanation | The weights or the rows that a dispatch reads are farther away in a pass than in a chain of one kernel. Or a kernel takes longer beside its neighbours in the same group of dispatches |
+| Prediction | An estimate, no finding: the pass by kernel takes 1 to 2 ms less at four rows, and 0.5 to 1.5 less at one |
+| Control | The replay of the finished pass in its own order, twice |
+| Inputs | Trees after 800 tokens of a code text, 64 passes for each size, every expert in the store |
+| Invariants | The same dispatches and barriers in every order, and the same dispatches side by side. The variants of the kernels give the bits of the usual ones |
+| Falsifier | Under 0.3 ms between the two orders at one row and at four. Then the work ends here |
+| Measurement | `verify_pass kernels`: device time of each replay less that of `as run` in the same pass, the arms in rotated and mirrored order, mean with its standard error |
+| Decision | A kernel changes only where the whole pass gains |
 
-## Evidence
+## Arms
 
-- [The forms](../../modules/apple-m5-pro/qwen4/draft.md#how-the-kernels-save-time), [the kernels](../../modules/apple-m5-pro/qwen4/compute/src/draft/kernels.metal) and [the program](../../modules/apple-m5-pro/qwen4/compute/examples/draft/run.rs)
-- [The device tests](../../modules/apple-m5-pro/qwen4/compute/tests/draft_run.rs), which pass in the emulation of the GPU on Linux
-- Raw logs and records: `~/lwie-draft-results/149` on the Mac mini.
-- **Missing.** The run inside a cycle of the engine.
+| Arm | What it tells |
+| --- | --- |
+| `as run`, `again` | The control and the noise |
+| `by kernel` | All groups with the same kernels one after another. The difference is the pool |
+| `in blocks` | The blocks in their order, and `by kernel` inside each. It tells whether the number of changes counts or how far apart the uses of a kernel are |
+| `apart`, `apart, by kernel` | A barrier after every dispatch, so that nothing runs side by side. The same comparison without the effect of the neighbours |
+| `no empty` | The pass without its dispatches of no threadgroup, two in each block when no expert is missing. Only a replay knows them before, so this is a ceiling |
+| `warm 1`, `warm 20`, `warm 40` | That many threadgroups of the next kernel already run beside the dispatch before it. It tells whether its code can come early. The expert step takes no part, because its kernels count their threadgroups |
+| `small`, `small, by kernel` | Every library compiled with `MTLLibraryOptimizationLevelSize`. By kernel, the cost of slower code shows without the changes |
+| `lean` | The expert passes without the forms in registers that no tile takes, because the matrix units have those tiles |
+| `lean, one down` | Also with one copy of the product of down in a chained kernel, where the usual one has two |
+| `lean, one row` | Also without the forms for more than one row, so for passes of one row only |
+
+The expert step was the only place with code of forms that are off. The mixes and the dense products leave theirs out when they compile.
 
 ## Results
 
-On the Mac mini (M5 Pro, 24 GB) on 2026-12-25, alone on the machine, with swap at 1,214 to 1,230 MB throughout. Medians of 101 runs in turns, four joined rows and the reduced head. Each program ran twice.
+On 2026-12-25 on the Mac mini, twice: commits `11dffa66` and `0a204833`, 9,348 experts, 64 passes for each size, none with a missing expert. Splash and `lwied` were stopped. Milliseconds of the device that an arm saves against `as run` in the same pass: the mean of the first run, then of the second. The standard error is 0.02 to 0.03. A minus is a loss.
 
-| Form | GPU ms | Rows with the candidates of the first line, of 1,407 |
-| --- | ---: | ---: |
-| The default of QWEN4-41 | 1.969, 1.977 | |
-| The program of QWEN4-41 itself (`70744d2f`) | 1.981 | |
-| Window in int8, 2 parts | 1.615, 1.627 | 1,276 |
-| Window in int8, 4 parts | 1.574, 1.584 | 1,278 |
-| Window in int8, 8 parts | 1.570, 1.575 | 1,271 |
-| **Window in BF16, 4 parts** | 1.575, 1.584 | 1,379 |
-| Eight SIMD groups | 1.941, 1.951 | 1,407 |
-| One tile for each threadgroup | 1.964, 1.972 | 1,407 |
-| Both | 1.933, 1.940 | 1,407 |
-| One number for each value | 1.930, 1.937 | 1,263 |
-| Two SIMD groups for gate and up | 1.971, 1.983 | 1,407 |
+| Arm | 1 row | 4 rows | 8 rows |
+| --- | ---: | ---: | ---: |
+| Median of `as run`, ms | 11.92 · 11.94 | 16.26 · 16.32 | 19.36 · 19.31 |
+| `again` | 0.02 · -0.01 | -0.02 · 0.00 | 0.01 · 0.02 |
+| **`by kernel`** | **0.93 · 0.92** | **1.12 · 1.06** | **1.12 · 1.10** |
+| `in blocks` | 0.14 · 0.12 | 0.01 · 0.01 | 0.05 · 0.04 |
+| `apart` | -0.18 · -0.21 | -0.24 · -0.26 | -0.20 · -0.24 |
+| `apart, by kernel` | 0.77 · 0.75 | 0.95 · 0.93 | 0.92 · 0.91 |
+| `no empty` | 0.02 · 0.04 | -0.01 · -0.03 | 0.08 · 0.01 |
+| `small` | 0.01 · 0.00 | 0.01 · -0.06 | -0.02 · -0.02 |
+| `small, by kernel` | 0.90 · 0.93 | 1.12 · 1.15 | 1.12 · 1.13 |
+| `lean` | 0.05 · 0.03 | -0.05 · -0.08 | -0.12 · -0.08 |
+| `lean, one down` | -0.01 · 0.01 | -0.12 · -0.12 | -0.14 · -0.15 |
+| `lean, one row` | 0.07 · 0.05 | | |
+| `lean, one row, one down` | 0.03 · 0.04 | | |
+| `warm 1` | -0.63 | -1.04 | -0.94 |
+| `warm 20` | -0.34 | -1.12 | -0.73 |
+| `warm 40` | -0.53 | -1.74 | -1.43 |
 
-The winners together, at `0951a54e`:
+| Dispatches of a pass | 1 row | 4 rows | 8 rows |
+| --- | ---: | ---: | ---: |
+| All, and those with no threadgroup | 521, 80 | 531, 80 | 531, 80 |
+| Changes of kernel `as run` | 509 | 519 | 519 |
+| Changes `in blocks` | 429 | 508 | 508 |
+| Changes `by kernel` | 187 | 190 | 190 |
 
-| Form | GPU ms |
-| --- | ---: |
-| **BF16 in 4 parts, eight SIMD groups, one tile** | **1.528, 1.531** |
-| The same again | 1.534, 1.527 |
-| With 8 parts: the default now | 1.521, 1.525 |
-| With 2 parts | 1.567, 1.572 |
-| With int8 | 1.538, 1.537 |
-| With one number for each value | 1.490, 1.489 |
-| With the exact window in FP32 | 1.929, 1.933 |
-| With four SIMD groups | 1.564, 1.562 |
-| With two tiles | 1.545, 1.543 |
-| With eight SIMD groups for the head | 1.583, 1.582 |
-| With steps of 64 inputs | 1.632, 1.625 |
+- **A pass pays 0.9 ms at one row and 1.1 ms at 4 and 8 for its order**, 6% to 8% of its time. The falsifier is not met. The prediction was right at one row, and at the low end at four.
+- **That is about 3 µs for each change that the sorted order avoids.** It fits [the law](qwen4-51.md), 1.5 to 2.2 µs a dispatch for kernels of 256 statements. The neighbours are not the cause: with a barrier after every dispatch the sorted order gains as much, 0.95 to 1.19 ms over `apart`.
+- **No order that a real pass could take gets it back.** Inside a block hardly any dispatches can stand together.
+- **An empty dispatch costs nothing that shows.**
+- **The compiler option does not make these kernels smaller.** Their files are equal or larger with it, so `small` tests nothing about size.
+- **Code that never runs seems to cost nothing.** `lean, one row` cuts the file of the chained expert kernel from 336 to 107 KB and gains 0.05 to 0.07 ms at one row. `lean` loses at 4 and 8 rows, for no known cause.
+- **A kernel that starts early makes the pass slower.** Its threadgroups also do work of their own, so the arm does not separate that work from the load of the code.
 
-Each dispatch alone, ms, before and after:
+The bits of `small` and of every `lean` form are the usual ones, in 16 of 16 passes at each size.
 
-| Part | Before | After |
-| --- | ---: | ---: |
-| Attention, with its join and the turn of the queries | 0.398 | 0.087 |
-| Convolution weights | 0.085 | 0.062 |
-| Queries, keys, values | 0.071 | 0.059 |
-| Context keys and values | 0.044 | 0.032 |
-| Gate and up | 0.191 | 0.193 |
-| Down | 0.111 | 0.110 |
-| Attention output | 0.051 | 0.052 |
-| Head | 0.698 | 0.698 |
-| All | 1.766 | 1.413 |
+**Decision.** No kernel changes. The cost is real, and none of these arms gets it back. What is left is less code on the path that runs, as in the short dense kernels of [QWEN4-51](qwen4-51.md). The mixes with 162 dispatches a pass and the recurrent step with 30 are the next candidates, and that work belongs to their own entries.
 
-**The prediction held for the attention, and not for the rest.** The attention asked for less than 0.20 ms and takes 0.087. More SIMD groups with one tile save 0.035 ms and not 0.05, and one number for each value 0.04. All together shorten the run by 0.45 ms, 23%.
+## Evidence
 
-**The tokens a pass do not change beyond the noise.** `drafts.py` on 4,060 starts of four texts, with the draft's odds cut at 0.9:
-
-| Record | Rows with the candidates of `dflash.py` | Odds shared, mean | Sampled: chain, 16-row tree | Temperature 0: chain, 8-row tree |
-| --- | ---: | ---: | ---: | ---: |
-| `dflash.py` | | | 2.6273, 2.9242 | 2.3548, 2.5612 |
-| The default of QWEN4-41 | 99.51% | 99.97% | 2.6274, 2.9244 | 2.3548, 2.5612 |
-| Window in BF16 | 97.44% | 99.84% | 2.6297, 2.9248 | 2.3561, 2.5631 |
-| Window in int8 | 91.06% | 99.48% | 2.6292, 2.9276 | 2.3561, 2.5595 |
-| One number for each value | 90.47% | 99.43% | 2.6302, 2.9256 | 2.3534, 2.5663 |
-| The winners together | | | 2.6298, 2.9248 | 2.3561, 2.5631 |
-| The winners and one number | | | 2.6267, 2.9246 | 2.3534, 2.5660 |
-
-- BF16 and int8 take the same time, and BF16 stays closer to the scalar form. So BF16 is the default.
-- One number for each value takes 0.04 ms off, about 0.2% of a cycle. Its paired change in tokens a pass is −0.12% for the chain (95%: −0.32% to +0.02% sampled, −0.29% to 0 at temperature 0). A gain is not shown, so it stays off.
-- Eight SIMD groups add the parts of a sum in another order. All 1,407 rows kept their candidates with the exact window, and 13 changed one with the window in BF16.
-- Eight parts won against four in both runs of each window, by 0.004 to 0.009 ms.
-- The run is still 0.11 ms longer than its dispatches alone, which is what 58 steps wait.
-- One device test first failed: after other drafts in the same process, the device counted 5.3 MB more for a load than its buffers take. Alone it passed. With a load before the count it passes in every order. What the device keeps is not known.
-
-## Before the device
-
-In the emulation, on a random draft of one layer, against the default: 112 candidates over seven rows, and the largest difference of a common candidate's score. Random weights make the attention flat, so they say little about the real draft.
-
-| Form | 150 rows in the window | 2,090 rows |
-| --- | ---: | ---: |
-| BF16 in the matrix units | 112, 0.05 | 108, 0.25 |
-| Int8 in the matrix units | 108, 0.22 | 110, 0.27 |
-| One number for each value | 109, 0.18 | |
-
-The difference of BF16 at 2,090 rows comes with the seven oldest tokens that the form leaves out.
+- Code: [the orders](../../modules/apple-m5-pro/qwen4/compute/src/order.rs), `Engine::replay` and `Command::hold` of [the device layer](../../modules/apple-m5-pro/qwen4/compute/src/metal/mod.rs), and [the program](../../modules/apple-m5-pro/qwen4/compute/examples/verify_pass/kernels.rs)
+- The arms that lost are out of the code: `no empty`, `small`, `lean` and `warm`. Commit `0a204833` has them.
+- [How to run it](../../modules/apple-m5-pro/qwen4/compute/DEVELOPMENT.md#time-the-verify-pass)
+- Raw output on the Mac mini: `~/lwie-handoffs-results/turn-2/kernels.tsv` and `kernels-warm.tsv`
+- The law of the cost: `kernel_change` in [QWEN4-51](qwen4-51.md). A dispatch of 16 threadgroups gains 0.11 µs with four kernels of 64 statements in turn, and 1.61 with four of 256.
+- **Missing.** How many instructions of each kernel run, and why `lean` loses at 4 and 8 rows.
 
 ## History
 
-- 2026-12-25 · Opened before any run on a device.
-- 2026-12-25 · Added one tile for each threadgroup, still before any run. The convolution weights have 8 groups for 16 cores, and the target's stream mixes had gained from more and smaller groups.
-- 2026-12-25 · Confirmed on the Mac mini. BF16 in the matrix units, eight SIMD groups, one tile and eight parts are the default.
+- 2026-12-25 · Opened, with the replays and the first variants written.
+- 2026-12-25 · Measured twice. The cost is confirmed, and no arm gets it back. The arms that lost leave the code.
 
 ## Next step
 
-Measure the draft inside a cycle of the joined engine. Of the 1.53 ms, the head takes 0.70, which the list of [issue #141](https://github.com/ddonofrio/lwie/issues/141) shortens. Gate and up with down take 0.30, close to the 0.35 of their bytes at 307 GB/s, so nothing large is left outside the head.
+The cost of each kernel by itself: `verify_pass kernels` now also moves all dispatches of one kernel to the front and leaves the rest in order. That run takes a few minutes on the Mac mini. Shorter code for the mixes and the recurrent step is open.

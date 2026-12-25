@@ -2,7 +2,7 @@
 
 [Back to the module](README.md) · Investigation [QWEN4-41](../../../.agents/investigations/qwen4-41.md) · [What each draft costs](prediction-block.md) · [How to check it](compute/DEVELOPMENT.md#check-the-draft)
 
-The draft guesses seven tokens in one run, and the target then checks them in one pass. The [scalar form](../../../benchmarks/dflash.py) defines the result. [The run](compute/src/draft/run.rs) and [its kernels](compute/src/draft/kernels.metal) compute it on the device. On the Mac mini a run takes **1.53 ms** ([QWEN4-65](../../../.agents/investigations/qwen4-65.md)) and shares **99.8%** of the odds with the scalar form. It guesses as many tokens a pass.
+The draft guesses seven tokens in one run, and the target then checks them in one pass. The [scalar form](../../../benchmarks/dflash.py) defines the result. [The run](compute/src/draft/run.rs) and [its kernels](compute/src/draft/kernels.metal) compute it on the device. On the Mac mini a run takes **1.53 ms** ([QWEN4-70](../../../.agents/investigations/qwen4-70.md)) and shares **99.8%** of the odds with the scalar form. It guesses as many tokens a pass.
 
 The supported drafts are `incoai/Qwen4-35B-A3B-DFlash2`, the choice of [issue #89](https://github.com/ddonofrio/lwie/issues/89), and RadixArk's, which has the same layout. The reader refuses a configuration with other formulas or sizes and names the key.
 
@@ -15,7 +15,7 @@ A run takes the last token of the text, the target's rows of the tokens before i
 3. The target's head scores the last seven rows. While the last 64 tokens lie in the first 95,744 rows or in the 320 special ones, it reads only those. Then come 148,288 rows, and then all. Splash has the same rule ([`DFlashDraft.hpp:316-329`](https://github.com/incoai/splash/blob/4250b8664936b2cfb21d556bea517c9dfe1961a8/runtime/model/DFlashDraft.hpp#L316-L329)).
 4. The best 16 tokens of each row are its candidates. The table of rank 256 scores each one after each candidate of the level before, and gives their odds at the temperature of the request. The cut keeps the best candidates up to that share, and 1 keeps all.
 
-The candidates are those of the scalar form in 97.4% of the rows, and the first one in 99.8%. The window in BF16 without its seven oldest tokens changes most of the others. This [costs no tokens a pass](../../../.agents/investigations/qwen4-65.md#results) on the recorded texts. The exact window (`Window::Fp32`) stays in the code as the control. It has the same candidates in 99.5% of the rows. The rest differ because the matrix units round the head's weights to FP16.
+The candidates are those of the scalar form in 97.4% of the rows, and the first one in 99.8%. The window in BF16 without its seven oldest tokens changes most of the others. This [costs no tokens a pass](../../../.agents/investigations/qwen4-70.md#results) on the recorded texts. The exact window (`Window::Fp32`) stays in the code as the control. It has the same candidates in 99.5% of the rows. The rest differ because the matrix units round the head's weights to FP16.
 
 The check that decides is the record of [the example](compute/examples/draft/main.rs) on the real draft, level by level against the scalar form. The device tests use one layer with random weights. One of them compares a run past the end of the window with the scalar form, and the others compare the kernels with each other.
 
