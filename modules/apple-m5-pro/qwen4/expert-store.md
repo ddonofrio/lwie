@@ -49,7 +49,7 @@ A new process does not know which experts a reply will ask for, and a store that
 
 - An expert ranks by that chance and not by its number of uses, because only the first use reads it.
 - Replies shorter than 256 tokens weigh less. Beyond a weight of 64 replies the earlier ones count half.
-- Without the file, or with a damaged one or one of another model, the store starts as before, and the next reply replaces the file. `model_mark` tells the models apart.
+- Without the file, or with a damaged one or one of another model, the store starts as before, and the next reply replaces the file. `Engine::uses_at_start` tells how many experts the file named, and why a file was refused. `model_mark` tells the models apart.
 - A thread of its own writes the file, so no reply waits for it, and dropping the engine finishes the last write. A failed write is no failure of a reply. A later `end_reply` returns its error once, and nothing is written any more.
 - Two processes can share a file. The last to write wins, and the replies that only the other had counted are lost from it.
 - What the store holds changes the time of a cycle, and the time chooses the rows of the next one. So with the file or without it the same start of the random numbers can give another text, unless the request is [`repeatable`](speculation.md), as one whose client chose a seed is.

@@ -140,10 +140,20 @@ impl SavedUses {
     }
 }
 
+/// What an engine found when it opened its file of uses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsesAtStart {
+    /// The experts that the file named, none without a usable one.
+    pub experts: usize,
+    /// Why a file that exists was not used, such as one of another model.
+    pub refused: Option<String>,
+}
+
 /// Keeps the file of a running engine. A thread of its own writes it, so a reply
 /// never waits for the SSD.
 pub struct UsesFile {
     uses: SavedUses,
+    start: UsesAtStart,
     shared: Arc<Shared>,
     writer: Option<JoinHandle<()>>,
 }
@@ -166,17 +176,27 @@ struct State {
 
 impl UsesFile {
     /// Starts with the uses of the file, or with none if it cannot be read or is
-    /// of another model.
+    /// of another model. [`start`](Self::start) tells which.
     pub fn open(path: PathBuf, model: u64) -> io::Result<Self> {
-        let uses = SavedUses::read(&path, model).unwrap_or_else(|_| SavedUses::new(model));
+        let (uses, refused) = match SavedUses::read(&path, model) {
+            Ok(uses) => (uses, None),
+            // The first process has no file.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (SavedUses::new(model), None),
+            Err(error) => (SavedUses::new(model), Some(error.to_string())),
+        };
+        let start = UsesAtStart { experts: uses.best().len(), refused };
         let shared = Arc::new(Shared::default());
         let own = shared.clone();
         let writer = std::thread::Builder::new().name("lwie-expert-uses".into()).spawn(move || own.write(&path))?;
-        Ok(Self { uses, shared, writer: Some(writer) })
+        Ok(Self { uses, start, shared, writer: Some(writer) })
     }
 
     pub fn uses(&self) -> &SavedUses {
         &self.uses
+    }
+
+    pub fn start(&self) -> &UsesAtStart {
+        &self.start
     }
 
     /// Adds a reply and returns before the file has it. The error is that of an
