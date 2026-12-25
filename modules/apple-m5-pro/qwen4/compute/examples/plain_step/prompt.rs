@@ -364,7 +364,7 @@ pub fn trace(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> R
             first = Some((rows, step));
             continue;
         };
-        let away = |expected: &[f32], found: &[f32], at: usize| f64::from(difference(&expected[at..][..row], &found[at..][..row]).mean);
+        let away = |expected: &[f32], found: &[f32], at: usize| difference(&expected[at..][..row], &found[at..][..row]).mean;
         for block in 0..blocks {
             // The places turn with the position.
             let at = |back: usize| away(expected, &rows, (tokens - 1 - back) % ROWS * width + block * row);
