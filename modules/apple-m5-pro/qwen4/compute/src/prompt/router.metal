@@ -92,6 +92,8 @@ kernel void lwie_prompt_route_tiles(device const float4 *router [[buffer(0)]],
     // For each of two batches the large and the small parts, and at the end the scores.
     threadgroup half4 stage[2][2][32 * BATCH / 4];
     // The last tile takes rows of the one before it, to end where the memory does.
+    // It may multiply rows past the last one, which hold old values. No score takes from
+    // them, because rows do not mix in a product, and they are not stored.
     const uint tiles = (pass.count + HEIGHT - 1) / HEIGHT, whole = (pass.count + 63) / 64 * 64;
     const uint first_row = group % tiles * HEIGHT, from = min(first_row, whole - HEIGHT), first = group / tiles * 32;
     device const float4 *own = router + (first + lane) * (WIDTH / 4);
