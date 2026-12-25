@@ -335,6 +335,7 @@ def read(out, adopted=()):
             "process": name, "engine": start["engine"], "stage": start["stage"], "finished": bool(end),
             "failure": events.get("failed", {}).get("reason"), "identity": start["identity"], "checked": (end or {}).get("checked"),
             "free_disk_bytes": start["before"]["free_disk_bytes"], "load_s": (end or {}).get("load_s"), "slots": slots(end),
+            "after": start.get("after"), "rested_s": start.get("rested_s"),
             "swap_growth_bytes": max(seen) - base if seen and base is not None else None,
         }
     # An added process also makes the visits that come before those it was added for.
@@ -431,6 +432,9 @@ STARTS = {  # The field, its heading, its digits, and whether more (1) or less (
     "first_reads": ("Experts read during the first reply", 0, -1),
     "four_reads": ("Experts read during the first four replies", 0, -1),
 }
+
+
+ARM_NAMES = {**ARMS, "splash-all": "Splash with `--verify-rows all`", "lwie-default": "LWIE by default"}
 
 
 def arm_of(process):
@@ -786,8 +790,9 @@ def conditions(found):
             continue
         grown, checked = row["swap_growth_bytes"], row["checked"]
         body.append([row["process"], NAMES[row["engine"]], f"{row['free_disk_bytes'] / (1 << 30):.1f}", row["slots"] or "–", number(row["load_s"], 1),
+                     f"{ARM_NAMES.get(row['after'], row['after'])}, {row['rested_s']:.0f} s" if row.get("after") else "–",
                      "–" if grown is None else f"{grown / (1 << 20):+.1f}", "passed" if checked == [] else "–", "complete" if row["finished"] else f"left out: {row['failure'] or 'interrupted'}"])
-    return table(["Process", "Engine", "Free disk, GiB", "Expert slots", "Load, s", "Swap over the state before, MiB", "Independent replies", "State"], body)
+    return table(["Process", "Engine", "Free disk, GiB", "Expert slots", "Load, s", "Starts after", "Swap over the state before, MiB", "Independent replies", "State"], body)
 
 
 def irregular(found):

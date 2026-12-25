@@ -1,9 +1,11 @@
 import copy
 import hashlib
 import io
+import itertools
 import json
 import tempfile
 import unittest
+from collections import Counter
 from pathlib import Path
 from unittest import mock
 
@@ -368,6 +370,15 @@ class Checks(unittest.TestCase):
         self.assertEqual(shipped["cells"], [cell for prompt in versus_report.LONG.values() for cell in ("S:code", f"S:{prompt}")])
         for block in PLAN["extension"]["blocks"]:
             self.assertTrue(all(len(set(block[place:place + 2])) == 2 for place in range(0, len(block), 2)))
+        for name, stage in PLAN["stages"].items():  # A start after another engine is slower, so each arm starts after each other one as often
+            order = [stage["behind"], *stage["processes"]]
+            behind = Counter(itertools.pairwise(order))
+            arms = set(order)
+            self.assertLessEqual(max(behind[pair] for pair in itertools.product(arms, repeat=2)) - min(behind[pair] for pair in itertools.product(arms, repeat=2)), 1, name)
+            if len(arms) == 2:  # Both processes of a pair start after the same arm
+                self.assertTrue(all(order[place] == order[place + 1] for place in range(0, len(order) - 1, 2)), name)
+        self.assertEqual({(block[0], block[-1]) for block in PLAN["extension"]["blocks"]}, {("splash", "splash")})
+        self.assertGreater(PLAN["rest_seconds"], 0)
         places = [sum(place for place, engine in enumerate(PLAN["stages"]["main"]["processes"]) if engine == own) for own in ("splash", "lwie")]
         self.assertEqual(*places)
 
@@ -378,11 +389,12 @@ class Trial(unittest.TestCase):
         self.assertEqual(set(trial["stages"]), set(PLAN["stages"]))
         arms = lambda plan: {arm for stage in plan["stages"].values() for arm in stage["processes"]}  # noqa: E731
         self.assertEqual(arms(trial), arms(PLAN))
-        self.assertEqual({key: trial[key] for key in trial if key != "stages"}, {key: PLAN[key] for key in trial if key != "stages"})
+        own = {"stages", "rest_seconds"}
+        self.assertEqual({key: trial[key] for key in trial if key not in own}, {key: PLAN[key] for key in trial if key not in own})
         with tempfile.TemporaryDirectory() as name:
             prompts = {cell.split(":")[1]: "x" for stage in trial["stages"].values() for cell in stage["cells"]}
             out = Path(name) / "run"
-            self.assertEqual(stub_engines.run(out, trial | {"tokens": 16, "free_disk_gib": 0}, prompts, {"splash": 4000, "lwie": 1000}), 0)
+            self.assertEqual(stub_engines.run(out, trial | {"tokens": 16, "free_disk_gib": 0, "rest_seconds": 0}, prompts, {"splash": 4000, "lwie": 1000}), 0)
             rows, own = versus_report.read(out)
             text = versus_report.write(versus_report.reduce(rows, own, trial, None, BETS), "T")  # One process of an arm decides nothing, and stops no table
             self.assertIn("**The acceptance is not decided.**", text)
@@ -394,7 +406,7 @@ class Trial(unittest.TestCase):
         with tempfile.TemporaryDirectory() as name:
             out = Path(name) / "run"
             prompts = {cell.split(":")[1]: "x" for cell in chosen["cells"]}
-            self.assertEqual(stub_engines.run(out, plan | {"tokens": 16, "free_disk_gib": 0}, prompts, {"splash": 4000, "lwie": 1000}), 0)
+            self.assertEqual(stub_engines.run(out, plan | {"tokens": 16, "free_disk_gib": 0, "rest_seconds": 0}, prompts, {"splash": 4000, "lwie": 1000}), 0)
             found = versus_report.reduce(*versus_report.read(out), plan, None, BETS)
             for prompt in ("code-4k", "code-32k", "code-100k"):
                 cell = found["depth"]["D", prompt]["ttft_s"]
@@ -600,6 +612,25 @@ class Runs(unittest.TestCase):
         self.assertEqual(sum(row["event"] == "failed" for row in self.rows("processes.jsonl")), 3)
         self.assertEqual(stub_engines.run(self.out, SMALL, PROMPTS, {"splash": 4000, "lwie": 1000}, STUB_OLD="1"), 2)
         self.assertEqual(sum(row["event"] == "failed" for row in self.rows("processes.jsonl")), 4)
+
+    def test_a_discarded_process_gives_the_first_one_its_predecessor(self):
+        plan = SMALL | {"rest_seconds": 0.2, "stages": {name: {"behind": "splash", **stage} for name, stage in SMALL["stages"].items()}}
+        rates = {"splash": 4000, "lwie": 1000}
+        self.assertEqual(stub_engines.run(self.out, plan, PROMPTS, rates, STUB_SEED="fixed"), 2)  # The first LWIE stops it
+        self.assertEqual(stub_engines.run(self.out, plan, PROMPTS, rates), 0)
+        starts = [row for row in self.rows("processes.jsonl") if row["event"] == "start"]
+        self.assertEqual([row["process"] for row in starts], [
+            "main-discarded-splash-1", "main-splash-1", "main-lwie-1",
+            "main-discarded-splash-1~2", "main-lwie-1~2", "main-lwie-2", "main-splash-2",  # The second call begins behind the same engine
+            "depth-splash-1", "depth-lwie-1",
+        ])
+        self.assertEqual([row["after"] for row in starts], [None, "splash", "splash", None, "splash", "lwie", "lwie", "splash", "splash"])
+        self.assertTrue(all(row["rested_s"] >= 0.2 for row in starts if row["after"]))
+        rows, own = versus_report.read(self.out)
+        self.assertEqual({row["round"] for row in rows if "discarded" in row["process"]} - {"check"}, {"discarded"})
+        found = versus_report.reduce(rows, own, plan, None, BETS)
+        self.assertEqual([found["main"]["L", "code"]["tok_s"][engine]["processes"] for engine in versus_report.NAMES], [2, 2])
+        self.assertIn("| Splash, 0 s |", versus_report.write(found, "T"))
 
     def test_a_smaller_store_of_splash_stops_the_run(self):
         self.assertEqual(stub_engines.run(self.out, SMALL, PROMPTS, {"splash": 4000, "lwie": 1000}, STUB_SLOTS="5637"), 2)

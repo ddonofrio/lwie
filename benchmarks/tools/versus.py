@@ -299,14 +299,37 @@ def engine_of(arm):
     return arm.partition("-")[0]
 
 
-def drive(arm, name, stage, chosen, plan, prompts, args, first):
-    """One process of an engine: its checks, its start, its visits and its end."""
+class Turns:
+    """What a process finds when it starts, which decides its speed.
+
+    An engine that starts right after another one runs on a slower GPU clock, and after Splash
+    on a slower one than after LWIE. So every process waits as long after the one before it,
+    and the plan gives the engines the same places behind each other.
+    """
+
+    def __init__(self, rest):
+        self.rest, self.last, self.ended = rest, None, None
+
+    def wait(self):
+        """Returns the arm that ran before and the seconds since it ended."""
+        if self.ended is None:
+            return {"after": None, "rested_s": None}
+        time.sleep(max(0, self.ended + self.rest - time.monotonic()))
+        return {"after": self.last, "rested_s": time.monotonic() - self.ended}
+
+    def end(self, arm):
+        self.last, self.ended = arm, time.monotonic()
+
+
+def drive(arm, name, stage, chosen, plan, prompts, args, first, discarded=False):
+    """One process of an engine: its checks, its start, its visits and its end. Nothing of a `discarded` one counts."""
     engine = engine_of(arm)
     out, processes = args.out / "visits.jsonl", args.out / "processes.jsonl"
+    turn = args.turns.wait()
     before = clear(plan, args.out, args.bases)
     tries = sum(row["process"].split("~")[0] == name for row in lines(processes) if row["event"] == "start")
     process = f"{name}~{tries + 1}" if tries else name
-    row = {"process": process, "engine": engine, "stage": stage, "before": before}
+    row = {"process": process, "engine": engine, "stage": stage, "before": before, **turn}
 
     def note(event, **more):
         with processes.open("a", encoding="utf-8") as file:
@@ -330,8 +353,10 @@ def drive(arm, name, stage, chosen, plan, prompts, args, first):
                 if found:
                     raise Refused(f"Two visits of one prompt are not independent in {engine}: {'; '.join(found)}")
             fresh = chosen.get("fresh", False)  # The first reply of the process counts, and each process begins with the next prompt
-            turn = int(name.rpartition("-")[2]) - 1 if fresh else 0
-            visits = splash.order(cells, chosen["rounds"], turn, chosen["rotate"], warm_up=not fresh)
+            place = int(name.rpartition("-")[2]) - 1 if fresh else 0
+            visits = splash.order(cells, chosen["rounds"], place, chosen["rotate"], warm_up=not fresh)
+            if discarded:
+                visits = [("discarded", *cell) for cell in cells]
             splash.measure(file, visits, prompts, process, pids, plan["tokens"], **common)
         after = versus_report.swap_bytes(splash.shell("sysctl -n vm.swapusage"))
         note("end", load_s=load, started=state, ended=server.report(), swap_after_bytes=after, checked=found)
@@ -340,6 +365,7 @@ def drive(arm, name, stage, chosen, plan, prompts, args, first):
         raise
     finally:
         server.stop()
+        args.turns.end(arm)
 
 
 def run(args):
@@ -361,6 +387,7 @@ def run(args):
         raise Refused("The second figure of LWIE needs --uses FILE. Make it with `versus uses`, or name the other stages with --stages")
     args.engines = {"splash": Splash(args, plan), "splash-all": Splash(args, plan, rows="all"), "lwie": Lwie(args, plan), "lwie-uses": Lwie(args, plan, args.uses), "lwie-default": Lwie(args, plan, shipped=True)}
     args.bases = [args.engines[engine].base for engine in ("splash", "lwie")]
+    args.turns = Turns(plan.get("rest_seconds", 0))
     copy = args.out / "plan.json"
     if copy.exists() and json.loads(copy.read_text()) != plan:
         raise Refused(f"{copy} holds another plan. Start a new folder")
@@ -368,24 +395,31 @@ def run(args):
     ends = [row for row in lines(args.out / "processes.jsonl") if row["event"] == "end"]
     done, checked = {row["process"].split("~")[0] for row in ends}, {row["engine"] for row in ends if row["checked"] is not None}
 
+    def load(name, stage, arm, chosen, discarded=False):
+        engine = engine_of(arm)
+        first = engine not in checked and not chosen.get("fresh")
+        for left in reversed(range(LOADS)):
+            try:
+                drive(arm, name, stage, chosen, plan, prompts, args, first, discarded)
+                break
+            except SlowLoad as error:  # Before any visit, and kept in processes.jsonl
+                if not left:
+                    raise
+                print(f"{error}. Loading it again", flush=True)
+        if first:
+            checked.add(engine)
+
     def make(processes, chosen):
+        behind = chosen.get("behind")  # The arm that runs before the first process of the stage
         for name, stage, arm in processes:
             if name in done:
                 print(name, "is done", flush=True)
-                continue
-            engine = engine_of(arm)
-            first = engine not in checked and not chosen.get("fresh")
-            for left in reversed(range(LOADS)):
-                try:
-                    drive(arm, name, stage, chosen, plan, prompts, args, first)
-                    break
-                except SlowLoad as error:  # Before any visit, and kept in processes.jsonl
-                    if not left:
-                        raise
-                    print(f"{error}. Loading it again", flush=True)
-            done.add(name)
-            if first:
-                checked.add(engine)
+            else:
+                if behind and args.turns.last != behind:
+                    load(f"{stage}-discarded-{behind}-1", stage, behind, chosen, discarded=True)
+                load(name, stage, arm, chosen)
+                done.add(name)
+            behind = behind and arm
 
     for stage in stages:
         make(schedule(plan["stages"][stage]["processes"], stage), plan["stages"][stage])

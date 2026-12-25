@@ -13,45 +13,49 @@
     "smallest_lead_tok_s": {"code": 4, "code-new": 6, "prose": 4, "prose-new": 4},
     "half_width_tok_s": {"code": 2.5, "code-new": 3.5, "prose": 2.5, "prose-new": 2.5},
     "blocks": [
-      ["splash", "lwie", "lwie", "splash", "lwie", "splash", "splash", "lwie"],
-      ["lwie", "splash", "splash", "lwie", "splash", "lwie", "lwie", "splash"],
-      ["splash", "lwie", "lwie", "splash", "lwie", "splash", "splash", "lwie"],
-      ["lwie", "splash", "splash", "lwie", "splash", "lwie", "lwie", "splash"]
+      ["splash", "lwie", "lwie", "splash", "splash", "lwie", "lwie", "splash"],
+      ["splash", "lwie", "lwie", "splash", "splash", "lwie", "lwie", "splash"],
+      ["splash", "lwie", "lwie", "splash", "splash", "lwie", "lwie", "splash"],
+      ["splash", "lwie", "lwie", "splash", "splash", "lwie", "lwie", "splash"]
     ]
   },
+  "rest_seconds": 60,
   "stages": {
     "main": {
+      "behind": "splash",
       "processes": [
-        "splash", "lwie", "lwie", "splash", "lwie", "splash", "splash", "lwie",
-        "lwie", "splash", "splash", "lwie", "splash", "lwie", "lwie", "splash"
+        "splash", "lwie", "lwie", "splash", "splash", "lwie", "lwie", "splash",
+        "splash", "lwie", "lwie", "splash", "splash", "lwie", "lwie", "splash"
       ],
       "cells": ["L:code", "G:code", "L:prose", "G:prose", "L:code-new", "G:code-new", "L:prose-new", "G:prose-new"],
       "rounds": 8,
       "rotate": true
     },
     "depth": {
+      "behind": "splash",
       "processes": [
-        "splash", "lwie", "lwie", "splash", "lwie", "splash", "splash", "lwie",
-        "lwie", "splash", "splash", "lwie", "splash", "lwie", "lwie", "splash"
+        "splash", "lwie", "lwie", "splash", "splash", "lwie", "lwie", "splash",
+        "splash", "lwie", "lwie", "splash", "splash", "lwie", "lwie", "splash"
       ],
       "cells": ["G:code", "D:code-4k", "D:code-32k", "D:code-100k", "D:code-129k"],
       "rounds": 1,
       "rotate": false
     },
     "start": {
+      "behind": "splash",
       "processes": [
         "splash", "lwie", "lwie-uses",
-        "splash", "lwie-uses", "lwie",
-        "lwie", "splash", "lwie-uses",
-        "lwie", "lwie-uses", "splash",
         "lwie-uses", "splash", "lwie",
-        "lwie-uses", "lwie", "splash",
-        "lwie-uses", "lwie", "splash",
+        "lwie", "splash", "lwie-uses",
         "lwie-uses", "splash", "lwie",
         "lwie", "lwie-uses", "splash",
-        "lwie", "splash", "lwie-uses",
+        "splash", "lwie", "lwie-uses",
+        "lwie-uses", "lwie", "splash",
         "splash", "lwie-uses", "lwie",
-        "splash", "lwie", "lwie-uses"
+        "lwie", "splash", "lwie-uses",
+        "lwie-uses", "lwie", "splash",
+        "splash", "lwie-uses", "lwie",
+        "lwie", "lwie-uses", "splash"
       ],
       "cells": ["L:code", "L:prose", "L:code-new", "L:prose-new"],
       "rounds": 1,
@@ -59,14 +63,15 @@
       "fresh": true
     },
     "repeat": {
+      "behind": "splash",
       "processes": [
         "splash", "lwie", "splash-all",
-        "splash-all", "lwie", "splash",
-        "lwie", "splash-all", "splash",
         "splash", "splash-all", "lwie",
-        "lwie", "splash", "splash-all",
-        "splash-all", "splash", "lwie",
+        "splash", "splash-all", "lwie",
+        "lwie", "splash-all", "splash",
         "splash", "lwie", "splash-all",
+        "splash-all", "splash", "lwie",
+        "lwie", "splash", "splash-all",
         "splash-all", "lwie", "splash"
       ],
       "cells": ["E:edit", "EG:edit", "E:edit-long", "EG:edit-long", "E:edit-prose", "EG:edit-prose"],
@@ -74,9 +79,11 @@
       "rotate": true
     },
     "shipped": {
+      "behind": "lwie",
       "processes": [
-        "lwie", "lwie-default", "lwie-default", "lwie", "lwie", "lwie-default",
-        "lwie-default", "lwie", "lwie", "lwie-default", "lwie-default", "lwie"
+        "lwie", "lwie-default", "lwie-default", "lwie",
+        "lwie", "lwie-default", "lwie-default", "lwie",
+        "lwie", "lwie-default", "lwie-default", "lwie"
       ],
       "cells": ["S:code", "S:code-4k", "S:code", "S:code-32k", "S:code", "S:code-100k", "S:code", "S:code-129k"],
       "rounds": 1,

@@ -21,8 +21,10 @@
       "first_4000_sha256": "94952b950a60d793b42bb8a684b4b04c4e6c991c0d41aba28f70edd5ad593167"
     }
   },
+  "rest_seconds": 60,
   "stages": {
     "depth": {
+      "behind": "splash",
       "processes": ["splash", "lwie", "lwie", "splash", "splash", "lwie", "lwie", "splash"],
       "cells": ["G:code", "D:code-4k", "D:code-32k", "D:code-100k"],
       "rounds": 1,
