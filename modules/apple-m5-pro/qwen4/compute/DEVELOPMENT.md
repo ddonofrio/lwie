@@ -299,7 +299,7 @@ cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf 
 cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf mixes sequences.txt > mixes.tsv
 cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf between sequences.txt > between.tsv
 cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf experts sequences.txt > experts.tsv
-cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf grids sequences.txt > grids.tsv
+cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf short-mixes sequences.txt > short-mixes.tsv
 cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf short sequences.txt > short.tsv
 cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf kernels sequences.txt > kernels.tsv
 ```
@@ -312,7 +312,7 @@ cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf 
 
 `experts` runs each pass once with every form of [the expert products](../expert-pass.md#what-may-close-the-gap), and with [the early route](../tails.md#the-early-route), in a rotating order. Only passes with every expert in memory count. Each line has the medians of a form, and of what it saves against the first one: by device time with its quarters and both halves of the run, and by total time.
 
-`grids` does the same with [other sizes and orders of the threadgroups](../grids.md#candidates) and with mixes in short code. `usual` and `again` are the same form. [`core_groups`](examples/core_groups.rs) needs no model. It times 1 to 256 threadgroups of equal work. The time jumps where the cores hold no more of them.
+`short-mixes` does the same with [the mixes](../dense-products.md#the-mixes). Its first arm, `long`, has the kernels before the short code, twice. `usual` has the engine's, and `up 8` and `up 16` change the split of the second half at 3 to 8 rows. [`core_groups`](examples/core_groups.rs) needs no model. It times 1 to 256 threadgroups of equal work. The time jumps where the cores hold no more of them.
 
 `short` does it with [the recurrent step in short code](../recurrent-step.md#short-code), with 8 and 16 SIMD groups, and with the usual code in 16 (`wide`).
 

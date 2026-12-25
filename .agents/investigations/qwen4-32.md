@@ -188,7 +188,9 @@ A last run at b463cb6, with these forms as the module's choice and more sizes, t
 - 2026-12-24 · Added the arms with a mix in one dispatch, before any run. In the emulator they agree with the halves in 6 mixes in a row, also when the groups run from last to first, so that groups leave their parts to others. That emulation found a read of a mark after its next write, now behind a barrier.
 - 2026-12-24 · Second runs. One dispatch lost everywhere and left the code. The norm of `splash` moved into the module, off by default until the whole pass confirms its gain. `place` explained half of the 0.6 ms by the way of timing.
 - 2026-12-25 · Third runs. The first half spreads its streams over two or four groups at every number of rows, and `once` is the default at one row too.
+- 2026-12-25 · Paired `each` with `once` at one row in one program, over the 80 mixes at `d8b23a2f`: `each` 1.858 and 1.854 ms, `once` 1.783. So `once` is 0.07 ms faster there too, as the separate runs had said.
+- 2026-12-25 · In whole passes `Before` saved -0.10, -0.31, -0.26 and -0.14 ms at 1, 4, 8 and 16 rows, at `11dffa66`. With mixers and experts that write plain rows it saved -0.05, -0.19, -0.11 and 0.16. The [mixes in short code](qwen4-71.md) save more at every size, 0.77 to 0.93 ms at 16 rows.
 
 ## Next step
 
-Pair `each` with `once` at one row in one program. Time `Before` in the whole pass, with last products that write a plain row, and make it the default at the numbers of rows where it wins. The thread of [issue #130](https://github.com/ddonofrio/lwie/issues/130) timed the mix that follows the expert step in each block. Once that step adds each row by itself, no norm is clearly ahead of `Once` up to 8 rows there, not even at one. So the gain has to show in the whole pass, half of whose mixes follow a mixer instead.
+Time `Before` with plain rows at 16 rows against the mixes in short code.

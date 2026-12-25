@@ -273,9 +273,8 @@ mod device {
         let parts = vec![vec![0, 1, 2], (3..8).collect(), (8..14).collect()];
         let trees = vec![vec![0, 0, 1, 1, 2, 3, 4, 2, 3, 4], vec![5, 6, 7, 8, 9, 10, 6, 7, 8, 9, 10, 11, 12, 13]];
         let kinds = [("steps", steps), ("chain", chain), ("parts", parts), ("trees", trees)];
-        // The second also starts the products in the other order and adds in more threadgroups.
-        let sizes = [(Sizes::Powers, false), (Sizes::Between, true)].map(|(sizes, other)| ((sizes, other), Kernels::with_sizes(&device, sizes).unwrap()));
-        for (((sizes, other), kernels), (name, passes)) in sizes.iter().flat_map(|kernels| kinds.iter().map(move |kind| (kernels, kind))) {
+        let sizes = [Sizes::Powers, Sizes::Between].map(|sizes| (sizes, Kernels::with_sizes(&device, sizes).unwrap()));
+        for ((sizes, kernels), (name, passes)) in sizes.iter().flat_map(|kernels| kinds.iter().map(move |kind| (kernels, kind))) {
             let mut state = State::new(&device, 20).unwrap();
             let all = windows(&TEXT);
             for rows in passes {
@@ -295,11 +294,11 @@ mod device {
                 let mut command = device.command().unwrap();
                 kernels.decode(&mut command, &state, count);
                 command.barrier();
-                kernels.products(&mut command, &tensors, &state, count, *other);
+                kernels.products(&mut command, &tensors, &state, count);
                 command.barrier();
                 kernels.gate(&mut command, &tensors, &state, &streams, count);
                 command.barrier();
-                kernels.add(&mut command, &tensors, &state, &streams, count, *other);
+                kernels.add(&mut command, &tensors, &state, &streams, count);
                 command.commit().wait().unwrap();
                 // SAFETY: the only command that uses the streams has ended.
                 let found: Vec<f32> = unsafe { streams.read(0, count * WIDE) };

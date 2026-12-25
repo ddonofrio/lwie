@@ -181,9 +181,20 @@ The second waits for the first, so put a barrier between them. All mixes of a pa
 
 A caller that always uses `encode_add` and passes `None` stays right with every norm.
 
-**The bits of a mixed row depend on the rows of its pass.** The forms of the norm multiply in another order, and from four rows on the matrix units round the rows. On the Mac mini the last row of the chain differs between `Each`, `Once` and `Before` at one row already, by 6 to 7 parts in 10 million of its size. So the same token can differ in its last bits between passes of different sizes. The first half also splits its streams in another way at 16 rows than below, which changes the order of its sums. `StreamMixes::alike` has one kernel in registers for every pass, with one norm and one split, so there a row keeps its bits at any number of rows.
+**The bits of a mixed row depend on the rows of its pass.** The forms of the norm multiply in another order, and the matrix units round the rows. On the Mac mini the last row of the chain differs between `Each`, `Once` and `Before` at one row already, by 6 to 7 parts in 10 million of its size. So the same token can differ in its last bits between passes of different sizes. The first half also splits its streams in another way at 16 rows than below, which changes the order of its sums. `StreamMixes::alike` has one kernel in registers for every pass, with one norm and one split, so there a row keeps its bits at any number of rows.
 
-`Norm::DEFAULT` is `Once`. Its first half spreads the four streams of its outputs over groups of their own (`Half::splits`), because the second half sums the streams anyway. With one group for all four streams, its 260 outputs make only 9 groups in the matrix units, for 16 cores. The 80 mixes of the blocks took these milliseconds in runs of 12 rounds:
+**Both halves run in short code in the matrix units**, at every number of rows (`Half::slim`). A SIMD group takes 32 inputs at a time, and the parts take turns. In the second half each threadgroup stores its low-rank rows in BF16, and the units read them there. Whole passes with every expert in memory took this much less device time than with the longer kernels, which used registers at 1 and 2 rows. One code text and two of prose, 51 to 64 passes each, at `c0759c0d`, in milliseconds:
+
+| Second half | 1 row | 2 rows | 4 rows | 8 rows | 16 rows |
+| --- | --- | --- | --- | --- | --- |
+| 8 SIMD groups, 2 parts | **0.17, 0.15, 0.19** | **0.44, 0.44, 0.53** | 0.57, 0.58, 0.53 | **0.64, 0.69, 0.73** | **0.77, 0.93, 0.79** |
+| 16 SIMD groups, 4 parts | 0.15, 0.11, 0.17 | 0.45, 0.46, 0.51 | **0.59, 0.68, 0.64** | 0.70, 0.68, 0.76 | |
+| 4 SIMD groups, 1 part | 0.12, 0.12, 0.14 | 0.40, 0.43, 0.45 | 0.45, 0.43, 0.37 | 0.57, 0.59, 0.69 | 0.64, 0.74, 0.66 |
+| The usual kernels again | 0.01, -0.06, 0.02 | -0.02, -0.01, 0.03 | -0.01, 0.06, 0.01 | 0.02, -0.05, 0.04 | -0.05, -0.01, -0.01 |
+
+The engine takes the bold ones. The first half has 8 SIMD groups with 8 parts in all of them. With 4 or 16 it lost 0.07 to 0.59 ms of that gain. At 16 rows the sums of 16 SIMD groups leave a threadgroup no memory for its low-rank rows. `Decode::Subnormal` was level with `Mantissa`.
+
+`Norm::DEFAULT` is `Once`. Its first half spreads the four streams of its outputs over groups of their own (`Half::splits`), because the second half sums the streams anyway. With one group for all four streams, its 260 outputs make only 9 groups in the matrix units, for 16 cores. The 80 mixes of the blocks took these milliseconds in runs of 12 rounds, with the longer kernels:
 
 | First half | 1 row | 2 rows | 4 rows | 8 rows | 16 rows |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -199,7 +210,7 @@ Before that change, the norms compared so in the dense part of the 40 blocks, me
 | `Given`: a dispatch before leaves the scales | 7.27, 7.32 | 8.32, 8.34 | 9.56, 9.58 | 9.91, 9.85 | 10.71, 10.64 |
 | `Before`: it leaves normed streams, as in Splash | **7.17, 7.19** | 8.26, 8.26 | 9.69, 9.58 | **9.86, 9.83** | **10.72, 10.68** |
 
-`Before` led there at one row and at 16, but behind the expert step it was level. It becomes the choice where a run of the whole pass shows a gain over the faster `Once`.
+`Before` led there at one row and at 16, but behind the expert step it was level. In whole passes it lost to `Once` at 1, 4 and 8 rows, by up to 0.31 ms. With plain rows it won 0.16 ms at 16, less than the short code saves there.
 
 A mix in one dispatch, whose groups wait by polling, lost to these at every number of rows.
 
