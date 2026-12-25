@@ -6,7 +6,7 @@ The maintainer withdrew figure 9 after the instrument review established the ava
 
 The [conversation replay](../../benchmarks/results/omnicoder-m5-pro-v2/data/results/conversation-replay.json) reproduced a target token difference after 770 identical IDs. LWIE selected the same 1,024 IDs with the draft head active and inactive. The report separated this diagnostic from the measured code and prose acceptance results.
 
-The [report](../../benchmarks/results/omnicoder-m5-pro-v2/report.md), [method](../../benchmarks/results/omnicoder-m5-pro-v2/method.md) and [reproduction commands](../../benchmarks/results/omnicoder-m5-pro-v2/reproduce.md) link the two release packages to their manifests, raw visits and verified outputs. The [parallel driver](../../benchmarks/results/omnicoder-m5-pro-v2/parallel/series.py) uses a native reset visit after the first visit and regenerates each reference at its study’s per-lane capacity.
+The [report](../../benchmarks/results/omnicoder-m5-pro-v2/README.md), [method](../../benchmarks/results/omnicoder-m5-pro-v2/method.md) and [reproduction commands](../../benchmarks/results/omnicoder-m5-pro-v2/reproduce.md) link the two release packages to their manifests, raw visits and verified outputs. The [parallel driver](../../benchmarks/results/omnicoder-m5-pro-v2/parallel/series.py) uses a native reset visit after the first visit and regenerates each reference at its study’s per-lane capacity.
 
 The [score probe](../../benchmarks/results/omnicoder-m5-pro-v2/diagnostic/README.md) preserved both original outputs. After the same prefix, the two target engines ranked tokens 49813 and 29262 in opposite order by small, repeatable margins. The layer responsible for this difference remained an open question.
 
