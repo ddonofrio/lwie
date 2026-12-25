@@ -118,3 +118,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Build the Qwen4 expert store, with the replacement policies of the offline replay and a fast search for the switching one](2026-12-24-qwen4-expert-store.md)
 - [Build the Qwen4 expert step](2026-12-24-qwen4-expert-step.md)
 - [Weigh the shared expert in the device test of the Qwen4 expert step](2026-12-24-qwen4-expert-step-test.md)
+- [Share the rows of a pass among the threadgroups of the Qwen4 expert step](2026-12-25-qwen4-rows-shared.md)
