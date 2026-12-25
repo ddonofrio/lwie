@@ -94,7 +94,10 @@ mod device {
         ) -> io::Result<Self> {
             // The engine then starts without the file, which only costs reads.
             if let Some(path) = &uses {
-                let model = model_mark(&directory, &qwen4::bind(&directory)?.trunk)?;
+                let model = model_mark(
+                    &directory,
+                    &qwen4::bind(&directory).map_err(io::Error::other)?.trunk,
+                )?;
                 if let Err(error) = SavedUses::read(path, model) {
                     if error.kind() != io::ErrorKind::NotFound {
                         eprintln!("expert_uses: {error}");
