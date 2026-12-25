@@ -308,9 +308,13 @@ def drive(arm, name, stage, chosen, plan, prompts, args, first):
 
 def run(args):
     plan = json.loads(args.plan.read_text())
-    prompts = json.loads(args.prompts.read_text(encoding="utf-8"))
+    prompts = {}
+    for path in args.prompts:
+        prompts |= json.loads(path.read_text(encoding="utf-8"))
     args.out.mkdir(parents=True, exist_ok=True)
     stages = args.stages or list(plan["stages"])
+    if missing := {cell.split(":")[1] for stage in stages for cell in plan["stages"][stage]["cells"]} - prompts.keys():
+        raise Refused(f"--prompts has no {', '.join(sorted(missing))}")
     if "expert_uses" in settings(args.set):
         raise Refused("Give the file of expert uses with --uses, which keeps it out of the main figure")
     if any("lwie-default" in plan["stages"][stage]["processes"] for stage in stages) and settings(args.set).get("prefix_snapshots") != 0:
@@ -506,7 +510,7 @@ def main(argv=None):
     one = commands.add_parser("run")
     one.add_argument("out", type=Path)
     one.add_argument("--plan", type=Path, required=True)
-    one.add_argument("--prompts", type=Path, required=True)
+    one.add_argument("--prompts", type=Path, nargs="+", required=True, help="files of prompts by name")
     one.add_argument("--stages", nargs="+", help="all of the plan by default")
     one.add_argument("--splash", type=Path, required=True, help="folder of serve.sh")
     one.add_argument("--lwied", type=Path, required=True)

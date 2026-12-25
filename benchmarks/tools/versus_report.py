@@ -70,8 +70,16 @@ def early_misses(visit, tokens=128):
     return missing if seen >= tokens else None
 
 
+def copied(visit):
+    """Copied tokens that the reply kept, if LWIE reports them. Splash does not."""
+    found = visit.get("result", {}).get("speculation", {}).get("copied")
+    return sum(found) if isinstance(found, list) else found
+
+
 def reasons(visit):
     """Whether the reply has reasoning. lwied streams it before </think>, and Splash in a field of its own."""
+    if visit["series"].startswith("E") and "</think>" not in visit["text"]:  # Asked for without reasoning, so lwied's text is the reply
+        return bool(visit["reasoning"].strip())
     return bool((visit["text"].partition("</think>")[0] if visit["engine"] == "lwie" else visit["reasoning"]).strip())
 
 
@@ -92,6 +100,7 @@ def facts(visit):
         "eighth_s": eighth(visit),
         "early_misses": early_misses(visit),
         "cycles": passes,
+        "copied": copied(visit),
         "tokens_per_cycle": (count - 1) / passes if passes and count else None,
         "ms_per_cycle": 1e3 * (count - 1) / rate / passes if passes and rate else None,
         "peak_swap_bytes": max((swap for swap in swaps if swap is not None), default=None),
@@ -391,13 +400,15 @@ def reduce(rows, processes, plan, fidelity, bets, extended=()):
     return {"rows": rows, "counted": counted, "processes": processes, "main": main, "depth": depth, "goals": goals,
             "result": joined([mark for mark, _ in goals.values()]), "fidelity": fidelity, "bets": bets, "plan": plan, "wanted": wanted, "extended": list(extended),
             "start": starts([row for row in counted if length_of(row) == "start"], processes),
+            "repeat": repeats(counted),
             "shipped": shipped([row for row in counted if length_of(row) == "shipped"]),
             "shipped_cached": [row["left_out"].count("cached prompt tokens") for row in rows if length_of(row) == "shipped"]}
 
 
 # Stages outside the comparison of the engines: `start` has fresh processes and one arm with
-# the file of expert uses, and `shipped` compares two loads of LWIE.
-APART = ("start", "shipped")
+# the file of expert uses, `repeat` has requests that ask for their own text again, and
+# `shipped` compares two loads of LWIE.
+APART = ("start", "repeat", "shipped")
 
 
 def length_of(row):
@@ -453,6 +464,24 @@ def paired(ours, theirs):
         return None
     center, error, t = spread([[gap] for gap in gaps])
     return {"value": center, "low": center - t * error**0.5, "high": center + t * error**0.5, "count": len(gaps)}
+
+
+# Replies that repeat the request
+
+
+EDITS = ("edit", "edit-long", "edit-prose")
+
+
+def repeats(rows):
+    """Both engines on the requests to write a text again with a change, by (series, prompt)."""
+    own = [row for row in rows if length_of(row) == "repeat"]
+    cells = {}
+    for key in ((series, prompt) for series in ("E", "EG") for prompt in EDITS):
+        if cell := [row for row in own if (row["series"], row["prompt"]) == key]:
+            cells[key] = {metric: compare(cell, metric) for metric in METRICS}
+    kept = [row["copied"] for row in own if row["copied"] is not None]
+    return {"cells": cells, "lengths": {key: [statistics.median(row["tokens"] for row in own if (row["series"], row["prompt"]) == key and row["engine"] == engine) if cell["tok_s"][engine]["visits"] else None for engine in NAMES] for key, cell in cells.items()},
+            "copied": statistics.median(kept) if kept else None, "reasoned": sum(row["reasoning"] for row in own)}
 
 
 # LWIE as it ships
@@ -594,6 +623,26 @@ def start_part(found):
     return text
 
 
+def repeat_part(found):
+    """Requests whose reply is mostly their own text, where both engines can copy their guesses."""
+    own = found["repeat"]
+    text = ["Three requests give a text and ask for it again with a small change: a file of code (`edit`), a longer one (`edit-long`) and prose (`edit-prose`). Reasoning is off. "
+            "E has the sampling of the launch and EG temperature 0. An engine can guess the next tokens from the text of the request here, at almost no cost. "
+            "Splash does so in every such request of its launch, and has no setting that does more. "
+            "**These figures stand apart.** They hold for replies that repeat their request and for no others. They are in no other table, and the acceptance does not use them.", ""]
+    if not own["cells"]:
+        return [*text, "Not measured."]
+    cells = list(own["cells"].items())
+    for metric in ("tok_s", "tokens_per_cycle", "ms_per_cycle", "request_s"):
+        text += [f"**{METRICS[metric][0]}**", "", *comparison(cells, metric), ""]
+    lengths = [f"{series} `{prompt}` {number(ours, 0)} and {number(theirs, 0)}" for (series, prompt), (ours, theirs) in own["lengths"].items()]
+    text += [f"Median tokens of a reply, LWIE and Splash: {', '.join(lengths)}. A reply ends where the text does, so a request's time depends on its length too."]
+    text += ["", "LWIE did not report copied tokens, so this may be LWIE without copied guesses." if own["copied"] is None else f"LWIE kept {number(own['copied'], 0)} copied tokens in the median reply."]
+    if own["reasoned"]:
+        text += ["", f"**{own['reasoned']} replies have reasoning although the request turned it off.**"]
+    return text
+
+
 def shipped_part(found):
     """What LWIE's default settings cost beside the settings of the comparison."""
     text = ["The comparison loads LWIE with prefix reuse off, so that every prompt is read whole. What ships also keeps a file of expert uses, which every process here starts without, and up to three copies of its state for a prompt of 256 tokens or more. They serve the next turn of a conversation, and hold memory that the expert store has here. "
@@ -730,7 +779,7 @@ def irregular(found):
                 if row[field] == (field == "short"):
                     where[f"{row['series']} `{row['prompt']}`"] = where.get(f"{row['series']} `{row['prompt']}`", 0) + 1
             text.append(f"- {name}: {sum(where.values())} of {len(own)} replies {words}" + (f" ({', '.join(f'{cell} {count}' for cell, count in sorted(where.items()))})." if where else ".") + (" They count like the others." if where else ""))
-    for stage, words in (("start", "New processes, all arms"), ("shipped", "Both loads of LWIE with a fixed seed")):
+    for stage, words in (("start", "New processes, all arms"), ("repeat", "Replies that repeat the request, without reasoning as asked"), ("shipped", "Both loads of LWIE with a fixed seed")):
         own = [row for row in found["counted"] if length_of(row) == stage]
         if own:
             text.append(f"- {words}, counted apart: {sum(row['short'] for row in own)} of {len(own)} replies ended before the limit and {sum(not row['reasoning'] for row in own)} have no reasoning.")
@@ -787,6 +836,7 @@ def write(found, title, warning=None):
     text += ["A long prompt slower than Splash's does not fail the version. The `code` row is the short prompt in the same processes. LWIE runs without prefix reuse. By default its copies of a long prompt's state take the place of up to 117 experts, so these rows can be a little faster than a user sees." + (" [LWIE as it ships](#lwie-as-it-ships) measures that." if "shipped" in found["plan"]["stages"] else ""), "", "## Memory", "", *memory_table(found), "",
              f"The ceiling is {found['plan']['memory_ceiling_bytes'] / 1e9:.2f} GB and holds for the highest visit.{fresh_note(found)}", "", "## Fidelity", "", *fidelity_part(found["fidelity"]), "",
              *(["## LWIE with the file of expert uses", "", *start_part(found), ""] if "start" in found["plan"]["stages"] else []),
+             *(["## Replies that repeat the request", "", *repeat_part(found), ""] if "repeat" in found["plan"]["stages"] else []),
              *(["## LWIE as it ships", "", *shipped_part(found), ""] if "shipped" in found["plan"]["stages"] else []),
              "## The bets of the design", "", *bets_table(found["bets"]), "", "## Conditions", ""]
     text += conditions(found) if any(not row.get("adopted") for row in found["processes"]) else ["Not recorded."]
@@ -795,7 +845,7 @@ def write(found, title, warning=None):
     return "\n".join(text)
 
 
-COLUMNS = ("engine", "stage", "process", "round", "series", "prompt", "seed", "tokens", "tok_s", "ttft_s", "request_s", "cycles", "experts_read", "slots", "peak_footprint_bytes", "peak_swap_bytes", "finish", "left_out")
+COLUMNS = ("engine", "stage", "process", "round", "series", "prompt", "seed", "tokens", "tok_s", "ttft_s", "request_s", "cycles", "experts_read", "slots", "copied", "peak_footprint_bytes", "peak_swap_bytes", "finish", "left_out")
 
 
 def tabulated(rows):

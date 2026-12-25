@@ -211,8 +211,10 @@ def visit(model, pids, series, name, prompt, limit, sampling=True, splash=True, 
         "stream_options": {"include_usage": True},
         "cache_salt": uuid.uuid4().hex,
     }
-    if series != "L":
+    if series not in ("L", "E"):
         body["temperature"] = 0
+    if series.startswith("E"):  # A text to write again with a change, and nothing before it
+        body["chat_template_kwargs"] = {"enable_thinking": False}
     if series == "S":
         body["seed"] = 1  # LWIE then repeats a reply, whatever its store holds
     if not splash and details:

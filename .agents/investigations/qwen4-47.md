@@ -35,6 +35,8 @@ Expected precision, from the baseline: 64 visits show a difference of 2 to 3 tok
 
 - 2026-12-25 · Added the stage `shipped` after the peer review: LWIE with its default settings against LWIE as compared, on the four long prompts. The comparison turns prefix reuse off, so without it the report would only say in words what the default costs.
 
+- 2026-12-25 · Added the stage `repeat`: three requests to write a text again with a change, in both engines. The coordinating session asked for it, because copied guesses (issue #122) are modeled to pay there and hardly elsewhere. It stands apart from the main figure and decides nothing.
+
 ## Next step
 
 Run the protocol on the Mac once issues #91, #92 and #93 have generated there.

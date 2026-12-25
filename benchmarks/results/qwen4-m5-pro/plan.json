@@ -58,6 +58,15 @@
       "rotate": true,
       "fresh": true
     },
+    "repeat": {
+      "processes": [
+        "splash", "lwie", "lwie", "splash", "lwie", "splash", "splash", "lwie",
+        "lwie", "splash", "splash", "lwie", "splash", "lwie", "lwie", "splash"
+      ],
+      "cells": ["E:edit", "EG:edit", "E:edit-long", "EG:edit-long", "E:edit-prose", "EG:edit-prose"],
+      "rounds": 2,
+      "rotate": true
+    },
     "shipped": {
       "processes": [
         "lwie", "lwie-default", "lwie-default", "lwie", "lwie", "lwie-default",

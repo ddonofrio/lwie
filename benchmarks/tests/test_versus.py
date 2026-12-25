@@ -1,5 +1,6 @@
 import copy
 import hashlib
+import io
 import json
 import tempfile
 import unittest
@@ -160,6 +161,14 @@ class Records(unittest.TestCase):
 
 
 @mock.patch.object(versus_report, "DRAWS", 1000)
+class Edits(unittest.TestCase):
+    def test_a_reply_without_reasoning_has_none(self):
+        """lwied sends no </think> then, and its whole text is the reply."""
+        self.assertFalse(versus_report.reasons(visit("lwie", "p", "E", text="def f(): pass")))
+        self.assertTrue(versus_report.reasons(visit("lwie", "p", "E", text="Let me think</think>def f(): pass")))
+        self.assertTrue(versus_report.reasons(visit("splash", "p", "EG")))
+
+
 class Acceptance(unittest.TestCase):
     def test_a_faster_engine_passes(self):
         found = judge(session({"splash": 100, "lwie": 110}) + deep({"splash": 100, "lwie": 90}), record=fidelity())
@@ -339,6 +348,11 @@ class Checks(unittest.TestCase):
         for stage in (PLAN["stages"][name] for name in ("main", "depth")):  # Processes with one number are neighbors
             order = stage["processes"]
             self.assertTrue(all(len(set(order[place:place + 2])) == 2 for place in range(0, len(order), 2)))
+        edits = json.loads((FOLDER / "edits.json").read_text())
+        repeat = PLAN["stages"]["repeat"]
+        self.assertEqual(repeat["processes"], PLAN["stages"]["main"]["processes"])
+        self.assertEqual({cell.split(":")[1] for cell in repeat["cells"]}, set(edits))
+        self.assertEqual(set(edits), set(versus_report.EDITS))
         shipped = PLAN["stages"]["shipped"]
         self.assertTrue(all(set(shipped["processes"][place:place + 2]) == {"lwie", "lwie-default"} for place in range(0, 12, 2)))
         # The long prompts begin alike. A short one between them keeps the default from reusing one for the next.
@@ -431,6 +445,27 @@ class Runs(unittest.TestCase):
         self.assertIn("**LWIE has two figures.**", text)
         self.assertIn("| Figure | With the file less without |", text)
 
+    def test_requests_that_repeat_their_text_stay_apart(self):
+        stage = {"processes": ["splash", "lwie", "lwie", "splash"], "cells": ["E:edit", "EG:edit"], "rounds": 2, "rotate": True}
+        plan = SMALL | {"stages": {"main": SMALL["stages"]["main"], "repeat": stage}}
+        rates = {"splash": 4000, "lwie": 1000}
+        self.assertEqual(stub_engines.run(self.out, plan, PROMPTS, rates), 2)  # Before any engine starts
+        self.assertEqual(self.rows("processes.jsonl"), [])
+        self.assertEqual(stub_engines.run(self.out, plan, PROMPTS | {"edit": "d"}, rates), 0)
+        for row in self.rows("visits.jsonl"):
+            body = json.loads(row["request_body"])
+            self.assertEqual("chat_template_kwargs" in body, row["stage"] == "repeat")
+            self.assertEqual(body.get("temperature"), 0 if row["series"] in ("G", "EG") else None)
+        rows, processes = versus_report.read(self.out)
+        found = versus_report.reduce(rows, processes, plan, None, BETS)
+        self.assertEqual({key[1] for key in found["main"]}, {"code"})
+        self.assertEqual(found["repeat"]["cells"]["EG", "edit"]["tok_s"]["lwie"]["visits"], 4)
+        text = versus_report.write(found, "T")
+        self.assertIn("LWIE kept 4 copied tokens in the median reply.", text)
+        before, _, after = text.partition("## Replies that repeat the request")
+        self.assertNotIn("`edit`", before)
+        self.assertIn("| E `edit` |", after)
+
     def test_the_default_load_has_no_setting_and_stays_out_of_the_comparison(self):
         stage = {"processes": ["lwie", "lwie-default", "lwie-default", "lwie"], "cells": ["S:code", "S:code-32k"], "rounds": 1, "rotate": False}
         plan = self.STARTS | {"stages": {"main": SMALL["stages"]["main"], "shipped": stage}}
@@ -463,7 +498,9 @@ class Runs(unittest.TestCase):
             self.assertIn("/its/own", versus.lines(out / "run/processes.jsonl")[-1]["reason"])
 
     def test_the_second_figure_needs_its_file(self):
-        self.assertEqual(stub_engines.run(self.out, self.STARTS, PROMPTS, {"splash": 4000, "lwie": 1000}, uses=False), 2)
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as errors, mock.patch("sys.stdout", new_callable=io.StringIO) as shown:
+            self.assertEqual(stub_engines.run(self.out, self.STARTS, PROMPTS | {"prose": "c"}, {"splash": 4000, "lwie": 1000}, uses=False), 2)
+        self.assertIn("needs --uses FILE", errors.getvalue() + shown.getvalue())
         self.assertEqual(self.rows("processes.jsonl"), [])
 
     def test_a_file_that_the_engine_cannot_use_stops_the_run(self):

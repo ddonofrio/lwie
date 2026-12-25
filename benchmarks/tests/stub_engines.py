@@ -78,7 +78,7 @@ class Handler(BaseHTTPRequestHandler):
             last |= {"timings": {"cache_n": 0}, "metrics": {"cache": {"deduplicated_tokens": 0}}}
         elif body.get("lwie_details"):
             seed = 5 if os.environ.get("STUB_SEED") == "fixed" else random.getrandbits(53)
-            last["lwie_result"] = {"seed": seed, "speculation": {"cycles": cycles}, "passes": [PASS] * cycles, "experts": {"read": count, "slots": 8265}}
+            last["lwie_result"] = {"seed": seed, "speculation": {"cycles": cycles, "copied": [3, 1]}, "passes": [PASS] * cycles, "experts": {"read": count, "slots": 8265}}
         send(last)
         send({"choices": [], "usage": {"completion_tokens": count, "prompt_tokens_details": {"cached_tokens": 0}}})
         self.wfile.write(b"data: [DONE]\n\n")
