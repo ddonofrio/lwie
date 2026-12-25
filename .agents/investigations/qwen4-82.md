@@ -92,7 +92,26 @@ The rule in the code, `Few::BEST`: a prompt of up to 511 tokens takes both, and 
 
 In this run both forms chose another first token than the control at 129 tokens, in every visit and with either store. At the other four lengths the tokens were the same. The shared product rounds otherwise, which can turn a choice between near equals. The fidelity gate below measures how often.
 
-The fidelity gate by the prompt route, with both forms at every length (`few-all`), agrees at `dc438edb` with Splash on 95.39% of first choices and 96.16% of the odds. The marks are 94.51% and 95.07%, so it passes. It ran before the attention of QWEN4-84, which has a gate of its own. The peak footprint is 18.77 GB and swap stayed flat.
+The fidelity gate by the prompt route, with both forms at every length (`few-all`), agrees at `dc438edb` with Splash on 95.39% of first choices and 96.16% of the odds. The marks are 94.51% and 95.07%, so it passes. It ran before the attention of QWEN4-84. The peak footprint is 18.77 GB and swap stayed flat.
+
+A gate with the attention of QWEN4-84 and both forms at every length, at `218229de`: 95.92% and 96.21%, passes, peak footprint 18.79 GB.
+
+At 129 tokens the two tokens of the changed choice score as follows. The rooms change no figure, so the shared product alone moves them. `first` runs the mixes without it, and it chooses 864 too. The last row of the pass is no farther from that of the plain steps with the change than without: 2.68e6 against 2.93e6 of 2^-24 at 128 tokens, 1.39e6 against 1.51e6 at 448.
+
+| Route or form | 34237 | 864 | 18082 |
+| --- | ---: | ---: | ---: |
+| Plain steps | 10.913 | 10.486 | 10.321 |
+| Control | 11.014 | 10.660 | 10.403 |
+| Both forms, `parts-2` | 10.099 | 10.822 | 10.254 |
+| `first`, the forms before issues 169 to 175 | 10.847 | 10.914 | 10.157 |
+
+Rounding starts the difference and near-equal experts widen it. The router's rows and scores of the control and both forms at `218229de`, 128 tokens, with the scores as sums in f64:
+
+- Before any expert differs the rows are 5e-7 apart in block 0 and 1.0e-3 in block 1 (medians, relative).
+- The first swap is at row 54 of block 1: expert 237 at -4.5229 against 152 at -4.5233, where the scores of the row have a standard deviation of 0.51. The swaps of blocks 4 to 9 have gaps of 0.0003 to 0.003.
+- By block 15, 47 of the 128 rows have swapped at least once, and the mixers carry that to later rows. The last row is 3.9e-2 apart when it first swaps, in block 16: -4.6257 against -4.6259.
+- The control twice gives identical rows and experts. `first` against the control, neither with the shared product, runs the same course from a first swap in block 0.
+- From block 36 to 37 the last row of the control parts from the two others, from about 0.1 to more than 0.4. The cause of that step is not known.
 
 **Reading by routes from 512 tokens depends on the store.** With both forms it takes 280.5 ms at 513 tokens from the warm store, against 310.8 for the control that reads ahead, and 408.8 against 315.9 from the cold one. At 1,025 tokens it loses in both. So `ahead_from` stays at 512 until the pass can tell the two stores apart.
 
@@ -113,3 +132,4 @@ LWIE was faster on every text and in both pairs of processes. Its times at 64 an
 - 2026-12-25 · Both forms timed together from a cold and a warm store. They win up to 385 tokens, so the limit went from 256 to 384. The fidelity gate passes. Splash timed beside LWIE through the servers.
 - 2026-12-25 · 449 tokens timed, and the limit went from 384 to 511, where the pass begins to read ahead.
 - 2026-12-25 · 481 and 511 tokens timed: both gain, so the limit stays at 511. At 129 tokens the first token differs from the control's.
+- 2026-12-25 · The gate passes with the attention of QWEN4-84 too. The changed token at 129 tokens comes from rounding that swaps near-equal experts.
