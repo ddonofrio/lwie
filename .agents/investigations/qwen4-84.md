@@ -72,7 +72,20 @@ LWIE takes the tile, the FP16 weights and the rare new reference from it. The va
 - `split_lists` loses to `pair_lists` against its prediction of 0.14 s less: its stage over lists takes 990 ms at 32,000 tokens against 937, and the rest of the prompt is the same. Its cause is not measured
 - The fidelity gate by the prompt route passes at `6186c3a5` with the default forms: 95.43% of first choices against a mark of 94.51%, and 96.07% of the odds against 95.07%. Its texts are shorter than 2,051 tokens, so it never runs the lists
 - At 4,000 tokens `pair_lists` changes the first token, and **it is no near tie**: token 791 leads 248044 by 1.36, where the forms of main give 248044 by 5.01 and `split_lists` by 5.44. At 32,000 tokens all give the same one
-- The kernels are not the cause as far as the tests see. With 3,935 tokens before a chunk, where rows leave out half of the blocks, every form of tiles differs from plain steps by an rms of 2.6e-3 (emulation), and the kernels of main by 2.3e-3. The last row of the prompt with `pair_lists` is as far from that of main's forms (0.355) as plain steps are (0.375). That fits a position where any rounding moves the experts, but only the fidelity of many positions past 2,051 tokens can tell
+- The kernels are not the cause as far as the tests see. With 3,935 tokens before a chunk, where rows leave out half of the blocks, every form of tiles differs from plain steps by an rms of 2.6e-3 (emulation), and the kernels of main by 2.3e-3. The last row of the prompt with `pair_lists` is as far from that of main's forms (0.355) as plain steps are (0.375). That fits a position where any rounding moves the experts
+- At that position **Splash, plain steps and main's forms all give 248044**, by 5.3 to 6.7, 5.7 and 4.2 to 5.0. So `pair_lists` is the odd one out there. Over the 513 positions around it (prefixes of 3,489 to 4,001 tokens of `long.txt`, `d795a841`) it is no farther from Splash or from plain steps than main is ([every pair](../../benchmarks/results/qwen4-prompt/attention-position.tsv), [program](../../benchmarks/results/qwen4-prompt/position.py)):
+
+  | Rows of 513 positions | main's forms | `attention_tiles` with `pair_lists` | with lists of one row | with `split_lists` | plain steps |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | Same first choice as Splash | 86.5% | 87.1% | 85.0% | 85.4% | 85.8% |
+  | Mean KL from Splash | 0.486 | 0.386 | 0.452 | 0.420 | 0.488 |
+  | First choices that differ from Splash's by over 1 on both sides | 33 | 25 | 33 | 30 | 30 |
+  | Same first choice as plain steps | 85.6% | 86.4% | 86.4% | 85.8% | |
+  | First choices that differ from those of plain steps by over 1 | 33 | 30 | 37 | 32 | |
+
+- The text is a sensitive one: Splash and our plain steps differ clearly at 30 of the 513 positions. The position is too: with `split_lists`, seven more tokens after it only change the last joined list, and move the lead of 248044 from 0.56 to 5.56
+- The block where the rows first leave main's is not known. The states of the recurrent blocks do not show it, because plain steps leave their last rows on the tape. `plain_step trace` compares the rows after each block, and has not run
+- Texts of 8,000 and 32,000 tokens, measured in [pull request 150](https://github.com/ddonofrio/lwie/pull/150) with these forms on: replies pass the mark at both. The prompt's own rows pass at 8,000 and miss it at 32,000, 93.75% against 94.03%, where a run without these forms passes. The difference is inside the noise of four texts, and a run with four times the texts follows
 
 ## Conclusion so far
 
@@ -88,4 +101,4 @@ LWIE takes the tile, the FP16 weights and the rare new reference from it. The va
 
 ## Next step
 
-The fidelity of texts of 8,000 and 32,000 tokens with these forms and with those of main. If it holds, `split_lists` leaves the code.
+The longer run at 32,000 tokens with these forms and with those of main, and the trace of the one position. If they hold, `split_lists` leaves the code.

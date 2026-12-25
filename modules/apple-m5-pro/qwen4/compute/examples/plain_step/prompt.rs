@@ -333,3 +333,47 @@ pub fn compare(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) ->
     }
     Ok(())
 }
+
+/// Finds the block where the rows of an arm leave those of the first one. `main` has the
+/// engine capture the row after every block but the last. A line has a block, the mean
+/// distance of the last 512 rows of the prompt and the largest one, the distances of the
+/// last four, and that of the row of a plain step that then reads the next token.
+pub fn trace(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
+    const ROWS: usize = 512;
+    let tokens = number(arguments, "--tokens", 3999)?;
+    if tokens < ROWS {
+        return Err(format!("A trace needs {ROWS} tokens").into());
+    }
+    let text = texts.iter().max_by_key(|text| text.len()).and_then(|text| text.get(..=tokens)).ok_or("Pass a longer text")?;
+    let (blocks, row) = (LAYERS - 1, WIDTH as usize);
+    let width = blocks * row;
+    let mut first: Option<(Vec<f32>, Vec<f32>)> = None;
+    println!("arm\tafter block\tmean distance of {ROWS} rows\tlargest\tthe last four rows\tthe step after them");
+    for name in list(arguments, "--arms", "best-attention_tiles-pair_lists,best")? {
+        let mut session = engine.session()?;
+        let window = engine.prompt(&mut session, &text[..tokens], &Options { window: ROWS, ..arm(&name)? })?.window
+            .ok_or("The engine captures no rows")?;
+        // SAFETY: the prompt has ended.
+        let rows: Vec<f32> = unsafe { window.read(0, ROWS * width) };
+        drop(window);
+        let best = engine.step(&mut session, text[tokens])?.best;
+        // SAFETY: the step has ended.
+        let step: Vec<f32> = unsafe { session.captures().read(Session::place(tokens as u32) * width, width) };
+        println!("# {name}\t{}", best[..3].iter().map(|token| format!("{} {:.3}", token.id, token.score)).collect::<Vec<_>>().join(", "));
+        let Some((expected, expected_step)) = &first else {
+            first = Some((rows, step));
+            continue;
+        };
+        let away = |expected: &[f32], found: &[f32], at: usize| f64::from(difference(&expected[at..][..row], &found[at..][..row]).mean);
+        for block in 0..blocks {
+            // The places turn with the position.
+            let at = |back: usize| away(expected, &rows, (tokens - 1 - back) % ROWS * width + block * row);
+            let all: Vec<f64> = (0..ROWS).map(at).collect();
+            println!(
+                "{name}\t{block}\t{:.2e}\t{:.2e}\t{}\t{:.2e}", all.iter().sum::<f64>() / ROWS as f64, all.iter().fold(0.0_f64, |most, &one| most.max(one)),
+                all[..4].iter().rev().map(|one| format!("{one:.2e}")).collect::<Vec<_>>().join(" "), away(expected_step, &step, block * row),
+            );
+        }
+    }
+    Ok(())
+}
