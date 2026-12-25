@@ -4,6 +4,8 @@
 //
 //   SCORERS   SIMD groups that score one run of blocks, 4 or 8
 //   HELD      rows whose queries a lane of `lwie_choice_score` holds, 1 or 2
+//   CROSSED   1 passes the partial sums from lane to lane through the memory of the
+//             group, 0 through registers. choice.rs takes 1 on the M5 Pro alone
 //   COUNTERS  SIMD groups that choose the blocks of a row, 8, 16 or 32
 
 #ifndef SCORERS
@@ -11,6 +13,9 @@
 #endif
 #ifndef HELD
 #define HELD 2
+#endif
+#ifndef CROSSED
+#define CROSSED 1
 #endif
 #ifndef COUNTERS
 #define COUNTERS 32
@@ -91,10 +96,27 @@ void index_query(threadgroup float4 (&query)[INDEX_HEAD / 4], constant Choice &c
     }
 }
 
+// Swaps lanes and places in each half of a SIMD group: lane `l` gets the values
+// that the lanes of its half hold at place `l`.
+void swap_lanes(thread float (&values)[SUMS], uint lane) {
+#pragma unroll
+    for (uint step = SUMS / 2; step > 0; step /= 2) {
+        const bool high = (lane & step) != 0;
+#pragma unroll
+        for (uint i = 0; i < SUMS; ++i) {
+            if ((i & step) == 0) {
+                const float got = simd_shuffle_xor(high ? values[i] : values[i | step], ushort(step));
+                values[i] = high ? got : values[i];
+                values[i | step] = high ? values[i | step] : got;
+            }
+        }
+    }
+}
+
 // Scores the stored blocks for the rows from `start` on, `rows` of them. A lane
 // computes one of the 16 partial sums, so it holds only its eighth of each query,
-// in registers. Half a SIMD group reads one key. The 16 sums of a score then go
-// through the memory of the group to one lane, which adds them from the first.
+// in registers. Half a SIMD group reads one key. The 16 sums of a score then go to
+// one lane, which adds them from the first.
 kernel void lwie_choice_score(device const float *index_queries [[buffer(0)]],
                               device const float *query_norm [[buffer(1)]],
                               device const float *rotations [[buffer(2)]],
@@ -107,7 +129,9 @@ kernel void lwie_choice_score(device const float *index_queries [[buffer(0)]],
                               uint lane [[thread_index_in_simdgroup]]) {
     constexpr uint STEPS = INDEX_HEAD / SUMS, PAIRS_READ = TURN / 2;
     threadgroup float4 queries[TOGETHER][INDEX_HEADS][INDEX_HEAD / 4];
+#if CROSSED
     threadgroup float4 crossed[SCORERS][SUMS][LANES / 4];
+#endif
     if (choice.stored == 0) {
         // Never so. The read keeps the binding, for which the command waits for the one before.
         scores[0] = waited[0];
@@ -142,6 +166,9 @@ kernel void lwie_choice_score(device const float *index_queries [[buffer(0)]],
         // The runs and the extents both start at whole turns.
         device const uchar *region = extents[block / BLOCKS].bytes + choice.block * REGION;
         device const ushort *keys = (device const ushort *)(region + INDEX) + block % BLOCKS * INDEX_HEAD + second * INDEX_HEAD + own;
+#if !CROSSED
+        float parts[SUMS];
+#endif
 #pragma unroll
         for (uint two = 0; two < PAIRS_READ; ++two) {
             float key[STEPS];
@@ -158,12 +185,18 @@ kernel void lwie_choice_score(device const float *index_queries [[buffer(0)]],
                     for (uint i = 1; i < STEPS; ++i) {
                         sum += key[i] * query[held][head][i];
                     }
-                    ((threadgroup float *)crossed[simd][(two * HELD + held) * INDEX_HEADS + head])[lane] = sum;
+                    const uint place = (two * HELD + held) * INDEX_HEADS + head;
+#if CROSSED
+                    ((threadgroup float *)crossed[simd][place])[lane] = sum;
+#else
+                    parts[place] = sum;
+#endif
                 }
             }
         }
-        simdgroup_barrier(mem_flags::mem_threadgroup);
         float sum = 0;
+#if CROSSED
+        simdgroup_barrier(mem_flags::mem_threadgroup);
 #pragma unroll
         for (uint i = 0; i < SUMS / 4; ++i) {
             const float4 next = crossed[simd][own][second * (SUMS / 4) + i];
@@ -173,6 +206,13 @@ kernel void lwie_choice_score(device const float *index_queries [[buffer(0)]],
             sum += next.w;
         }
         simdgroup_barrier(mem_flags::mem_threadgroup);
+#else
+        swap_lanes(parts, lane);
+#pragma unroll
+        for (uint i = 0; i < SUMS; ++i) {
+            sum += parts[i];
+        }
+#endif
         // The heads of a score lie in four lanes. The first one adds them in order.
         const float positive = max(sum, 0.0f);
         float score = positive;
