@@ -80,6 +80,15 @@ impl List {
         self.offer(prompt.iter().copied());
     }
 
+    /// Takes a text whose first tokens the list has already, as many as `followed`.
+    /// Without any, or when the text was cut back, the list starts again.
+    pub fn go_on(&mut self, text: &[u32], followed: Option<usize>) {
+        match followed.and_then(|followed| text.get(followed..)) {
+            Some(new) => self.follow(new),
+            None => self.start(text),
+        }
+    }
+
     /// The next tokens of the text. Call it before `offer` with the target's
     /// choices in the same places, or no token would ever count as missed.
     pub fn follow(&mut self, tokens: &[u32]) {
@@ -145,11 +154,6 @@ impl List {
         let range = self.range();
         let rows = if RANGES.contains(&range) { (self.used + ROOM).min(LISTED) } else { 0 };
         Span { range, tiles: rows.div_ceil(TILE).next_multiple_of(STEP) }
-    }
-
-    /// Whether a run encoded for `span` still guesses as one encoded now.
-    pub fn fits(&self, span: Span) -> bool {
-        span.range == self.range() && (span.range == Vocabulary::Whole || self.used <= span.tiles * TILE)
     }
 
     /// The token of each row.

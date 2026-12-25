@@ -247,12 +247,33 @@ fn a_span_has_room_for_one_more_cycle() {
     let span = list.span();
     assert_eq!(span, Span { range: Vocabulary::Listed, tiles: 16 });
     list.offer(40_000..40_328);
-    assert!(list.fits(span));
+    assert!(listed(&list).len() <= span.tiles * 32);
     list.offer(50_000..50_300);
-    assert!(!list.fits(span) && list.fits(list.span()));
+    assert!(listed(&list).len() > span.tiles * 32 && listed(&list).len() <= list.span().tiles * 32);
     list.offer(50_000..56_000);
     assert_eq!(list.span().tiles * 32, LISTED);
-    assert!(list.fits(list.span()));
+}
+
+#[test]
+fn a_text_that_was_cut_back_starts_the_list_again() {
+    let mut list = List::default();
+    list.go_on(&[50_000, 60_000], None);
+    list.go_on(&[50_000, 60_000, 70_000], Some(2));
+    list.offer([80_000]);
+    assert!([50_000, 60_000, 70_000, 80_000].iter().all(|&token| list.contains(token)));
+    // The same text again changes nothing.
+    list.go_on(&[50_000, 60_000, 70_000], Some(3));
+    assert!(list.contains(80_000));
+    list.go_on(&[50_000, 90_000], Some(3));
+    let mut anew = List::default();
+    anew.go_on(&[50_000, 90_000], None);
+    assert_eq!((list.ids(), list.span()), (anew.ids(), anew.span()));
+    assert!(!list.contains(60_000) && !list.contains(80_000));
+    // No token at all is a start too, and what is offered after it stays.
+    list.go_on(&[], None);
+    list.offer([80_000]);
+    list.go_on(&[], Some(0));
+    assert_eq!(listed(&list).len(), 1);
 }
 
 #[test]

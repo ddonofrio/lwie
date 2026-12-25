@@ -70,7 +70,7 @@ Commit 01605af7 with one import added, on 2026-12-25. `draft time`, median of 10
 | Tokens a cycle | 2.531 | 2.593 | 2.664 | 2.737 |
 | ms a token | 8.137 | 8.225 | 8.004 | 7.909 |
 
-The rate does not decide. The mean difference of the 24 sampled pairs is −0.09 ms a token with a standard error of 0.10, and that of the 8 pairs at temperature 0 is +0.09 with 0.16. Also at temperature 0 the replies of a pair differ, because another tree rounds in another way.
+**The gain in replies is modeled and not measured.** The rate does not decide. The mean difference of the 24 sampled pairs is −0.09 ms a token with a standard error of 0.10, and that of the 8 pairs at temperature 0 is +0.09 with 0.16. Also at temperature 0 the replies of a pair differ, because another tree rounds in another way.
 
 ## Scores again, with the measured times
 
@@ -93,13 +93,34 @@ At 32,768 the 95% intervals are +1.0% to +2.0% when sampling and 0.0% to +1.9% a
 - Code: [the list](../../modules/apple-m5-pro/qwen4/compute/src/draft/list.rs), [the run](../../modules/apple-m5-pro/qwen4/compute/src/draft/run.rs) and [the loop's side](../../modules/apple-m5-pro/qwen4/compute/src/speculation/device.rs)
 - Tests: [the list](../../modules/apple-m5-pro/qwen4/compute/tests/draft.rs) and [its scores against those of the whole head](../../modules/apple-m5-pro/qwen4/compute/tests/draft_run.rs)
 - Raw output on the Mac mini: `~/lwie-token-selection-results`
-- **Missing.** A run with 32,768 IDs on a device, and the program that scored the lists, which is not in the repository.
+- The program that writes the lists as arms of the replay: [draft_lists.py](../../benchmarks/draft_lists.py). It gives byte for byte the guesses behind the last table, and its times.
+- **Missing.** A run with 32,768 IDs on a device. The replay itself and its records are not in the repository. They are in the project's files, folder `issue-121`: `replay.bundle` at commit 097336ad and `replay-records.tgz` (SHA-256 `b24b4656…ccc41`).
+
+### Score the lists again
+
+Unpack the records into `RECORDS`, build the example `replay` at that commit, and save this table of costs as `costs.json`. It has the cycles of the comparison above, less the draft's run:
+
+```json
+{"pass": {"1": 12.89, "2": 14.92, "3": 17.31, "4": 18.7, "5": 19.95, "6": 20.85, "7": 21.65, "8": 22.65, "9": 25.35, "10": 26.05, "11": 26.75, "12": 27.35, "13": 27.95, "14": 28.45, "15": 28.95, "16": 29.35}, "draft": 2.35, "rest": 0.3}
+```
+
+```sh
+python benchmarks/draft_lists.py RECORDS/sampled SAMPLED
+python benchmarks/draft_lists.py RECORDS/greedy GREEDY --best block
+replay SAMPLED costs.json SAMPLED/arms.json 256 > sampled.jsonl
+replay GREEDY costs.json GREEDY/arms.json 64 > greedy.jsonl
+python benchmarks/replay_report.py sampled.jsonl
+python benchmarks/replay_report.py greedy.jsonl
+```
+
+`replay_report.py` comes with the replay. With 64 replays of the sampled texts, the speeds come out up to 0.2 points apart. Another set of ranges or misses needs `--lowest` and `--misses`.
 
 ## History
 
 - 2026-12-24 · Opened with the count and the scores. The kernels ran only in the emulation of the GPU on Linux, where listed tokens got the bits of the whole head. The test failed, as it should, for each of six errors put into the code.
 - 2026-12-25 · Timed on the Mac mini. The draft run is 0.54 ms shorter, more than the 0.3 ms of the prediction and the 0.44 ms of the limit, so the head reads below the stated rate. The tokens of a cycle fall by 1.7% with the first list and not by less than 1%. A first range of 32,768 IDs keeps that part of the prediction.
+- 2026-12-25 · After the review: a text shorter than the one that the list followed starts the list again, where it stopped the process before. The loop never gives one today. `List::fits` had no caller here and is gone. The cycle without handoffs of issue #123 brings it back together with its caller, which asks whether a run encoded early still fits.
 
 ## Next step
 
-Score temperature 0 on the replies that issue #121 records with the target's best 20, and turn the list on there if the interval stays above zero. Time the range of 32,768 IDs with `draft time` in the next turn on the Mac mini.
+Score temperature 0 on the replies that issue #121 records with the target's best 20, and turn the list on there if the interval stays above zero. Time the range of 32,768 IDs with `draft time` in the next turn on the Mac mini, and count there the tokens that a cycle loses. About 100 pairs of replies would tell a gain of 1.5% from none.

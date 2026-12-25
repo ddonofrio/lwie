@@ -46,7 +46,9 @@ impl Guesser for Nothing {
 #[derive(Debug)]
 pub struct DFlash<'a> {
     draft: &'a mut Draft,
-    /// Tokens of the text that the list has, or none without a list.
+    /// Whether the runs guess from the list.
+    listed: bool,
+    /// Tokens of the text that the list has, once it has started on this request.
     followed: Option<usize>,
 }
 
@@ -58,12 +60,12 @@ impl<'a> DFlash<'a> {
 
     /// Guesses from the most frequent tokens and those that the request suggests.
     pub fn with_list(draft: &'a mut Draft) -> Self {
-        Self { draft, followed: Some(0) }
+        Self { draft, listed: true, followed: None }
     }
 
     /// Guesses from the ranges of Splash.
     pub fn with_ranges(draft: &'a mut Draft) -> Self {
-        Self { draft, followed: None }
+        Self { draft, listed: false, followed: None }
     }
 
     fn prepare(&mut self, token: u32, known: usize, rows: &[usize]) -> io::Result<()> {
@@ -77,14 +79,12 @@ impl<'a> DFlash<'a> {
 
 impl Guesser for DFlash<'_> {
     fn follow(&mut self, text: &[u32], best: &[Vec<Candidate>]) {
-        let Some(followed) = &mut self.followed else { return };
-        let list = self.draft.list();
-        if *followed == 0 {
-            list.start(text);
-        } else {
-            list.follow(&text[*followed..]);
+        if !self.listed {
+            return;
         }
-        *followed = text.len();
+        let list = self.draft.list();
+        list.go_on(text, self.followed);
+        self.followed = Some(text.len());
         list.offer(best.iter().flatten().map(|candidate| candidate.id));
     }
 
@@ -93,7 +93,7 @@ impl Guesser for DFlash<'_> {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "the draft needs a known token"));
         };
         self.prepare(token, before.len(), rows)?;
-        let span = if self.followed.is_some() { self.draft.list().span() } else { Vocabulary::of(text).into() };
+        let span = if self.listed { self.draft.list().span() } else { Vocabulary::of(text).into() };
         if span.tiles > 0 {
             // SAFETY: as in `prepare`.
             unsafe { self.draft.prepare_list() };
