@@ -19,17 +19,23 @@ type Arm = (&'static str, ExpertStep, bool);
 /// Every form runs the same passes, one after the other, with every expert in memory.
 pub fn run(engine: &mut Engine, text: &Text, arguments: &[String]) -> Result<(), Box<dyn Error>> {
     let (plain, usual) = (Form::PLAIN, Form::default());
-    let forms = [
-        ("plain", plain, false),
-        ("again", plain, false),
-        ("narrow", Form { narrow: true, ..plain }, false),
-        ("narrow-wide", Form { ahead: false, rounded: false, ..usual }, false),
-        ("unrounded", Form { rounded: false, ..usual }, false),
-        ("usual", usual, false),
-        ("shared tiles", Form { tiled_shared: true, ..usual }, false),
-        // Does something at 3 and 4 rows only.
-        ("early route", usual, true),
-    ];
+    // Until this is decided: the shared expert in tiles, and when its lanes load early.
+    let forms = if arguments.iter().any(|argument| argument == "--tiles") {
+        let tiles = |shared_late| Form { tiled_shared: true, shared_late, ..usual };
+        vec![("usual", usual, true), ("again", usual, true), ("tiles", tiles(0), true), ("tiles, late at one", tiles(1), true), ("tiles, late", tiles(2), true)]
+    } else {
+        vec![
+            ("plain", plain, false),
+            ("again", plain, false),
+            ("narrow", Form { narrow: true, ..plain }, false),
+            ("narrow-wide", Form { ahead: false, rounded: false, ..usual }, false),
+            ("unrounded", Form { rounded: false, ..usual }, false),
+            ("usual", usual, false),
+            ("shared tiles", Form { tiled_shared: true, ..usual }, false),
+            // Does something at 3 and 4 rows only.
+            ("early route", usual, true),
+        ]
+    };
     let mut arms = forms.into_iter()
         .map(|(name, form, early)| Ok((name, ExpertStep::new(engine.device(), &Options { form, ..Options::default() })?, early)))
         .collect::<Result<Vec<Arm>, std::io::Error>>()?;
