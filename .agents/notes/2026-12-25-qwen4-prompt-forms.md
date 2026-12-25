@@ -1,6 +1,6 @@
 # Read Qwen4 prompts with faster kernels
 
-Date: 2026-12-25
+Date: 2026-12-25 · [Pull request 179](https://github.com/ddonofrio/lwie/pull/179)
 
 A prompt of 32,000 tokens took 22.9 s, against 12.56 in Splash. Six tickets wrote faster kernels for its stages, each with a switch, and one branch timed them together. It now takes 15.8 s ([report](../../benchmarks/results/qwen4-prompt/README.md)).
 
