@@ -99,29 +99,33 @@ fn median(times: &mut [f64]) -> f64 {
     if times.len() % 2 == 1 { times[middle] } else { (times[middle - 1] + times[middle]) / 2.0 }
 }
 
-/// Reads spans once, twice in a row, and each followed by another span.
+/// Reads spans once, twice in a row, each followed by another span, and again after that one.
 fn cache(bench: &Bench, rounds: usize) -> io::Result<()> {
-    println!("KiB\tspans\tonce ms\tagain ms\tother ms\tagain GB/s\tother GB/s");
+    println!("KiB\tspans\tonce ms\tagain ms\tother ms\tlater ms\tagain GB/s\tother GB/s\tlater GB/s");
     let half = bench.weights.length() / 2;
     for span in SPANS.map(|span| span * KIB) {
         let spans = (COMMAND / span).min(MOST_SPANS);
         let stride = half / spans / READ_BYTES * READ_BYTES;
-        let arm = |second: Option<usize>| move |command: &mut Command| {
+        let arm = |more: &'static [usize]| move |command: &mut Command| {
             for index in 0..spans {
                 bench.read(command, &bench.weights.view(index * stride, span)?);
                 command.barrier();
-                if let Some(from) = second {
-                    bench.read(command, &bench.weights.view(from + index * stride, span)?);
+                for from in more {
+                    bench.read(command, &bench.weights.view(from * half + index * stride, span)?);
                     command.barrier();
                 }
             }
             Ok(())
         };
-        let arms: [Arm<'_>; 3] = [("once".into(), Box::new(arm(None))), ("again".into(), Box::new(arm(Some(0)))), ("other".into(), Box::new(arm(Some(half))))];
-        let times = bench.rounds(&arms, rounds)?;
-        let rate = |both: f64| (spans * span) as f64 / 1e6 / (both - times[0][0]);
+        let arms: [Arm<'_>; 4] = [
+            ("once".into(), Box::new(arm(&[]))), ("again".into(), Box::new(arm(&[0]))),
+            ("other".into(), Box::new(arm(&[1]))), ("later".into(), Box::new(arm(&[1, 0]))),
+        ];
+        let times: Vec<_> = bench.rounds(&arms, rounds)?.into_iter().map(|[middle, ..]| middle).collect();
+        let rate = |time: f64| (spans * span) as f64 / 1e6 / time;
         println!(
-            "{}\t{spans}\t{:.4}\t{:.4}\t{:.4}\t{:.0}\t{:.0}", span / KIB, times[0][0], times[1][0], times[2][0], rate(times[1][0]), rate(times[2][0]),
+            "{}\t{spans}\t{:.4}\t{:.4}\t{:.4}\t{:.4}\t{:.0}\t{:.0}\t{:.0}", span / KIB, times[0], times[1], times[2], times[3],
+            rate(times[1] - times[0]), rate(times[2] - times[0]), rate(times[3] - times[2]),
         );
     }
     Ok(())

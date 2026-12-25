@@ -137,7 +137,7 @@ The column of the code's bytes is the size of a file with that code (`Library::c
 cargo run --release --locked --example kernel_sets -- MODEL-00001-of-00002.gguf
 ```
 
-[A third program](examples/weights_ahead/run.rs) reads spans of 256 KiB to 64 MiB twice in a row and beside other spans, which shows whether a cache holds them. Then it times products of one row behind a small kernel, with a part of their weights read beside that kernel, or as much of other weights. It needs no model.
+[A third program](examples/weights_ahead/run.rs) reads spans of 256 KiB to 64 MiB twice in a row (`again`), followed by another span (`other`), and again after that one (`later`), which shows whether a cache holds them and for how long. Then it times products of one row behind a small kernel, with a part of their weights read beside that kernel, or as much of other weights. It needs no model.
 
 ```sh
 cargo run --release --locked --example weights_ahead > weights-ahead.tsv
