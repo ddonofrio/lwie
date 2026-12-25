@@ -37,12 +37,25 @@
 - Whole prompt pass on the small model in the emulation: `state_sums` and `state_pairs` give the bits of the present kernels in every row. With `state_blocks` the rows differ by 4.7e-3 (limit 2e-2), because the products round their rows to BF16 and any change of a state moves some of them
 - The error does not grow with the length of the text, because the decay forgets it
 - BF16 keys put the state about 4,000 times further from f64 than two FP16 parts, so LWIE does not take that form
-- **Missing.** Every time and every check on the Mac mini, and the distances on a real prompt.
+- **On the Mac mini**, 2026-12-25, measured by the thread of issue #91. First token at 4,000 tokens, two visits each, at `cb6930e9`:
+
+| Form | ms | Against the present form |
+| --- | ---: | ---: |
+| Present | 2,552.5 | |
+| `state_sums` | 2,509.0 | -1.7% |
+| `state_pairs` | 2,549.8 | -0.1% |
+| `state_blocks` | 2,431.5 | -4.7% |
+
+- Together with the other new forms, `state_blocks` in place of `state_sums` takes 1,844.5 against 1,902.1 ms at 4,000 tokens and 15,567 against 16,128 at 32,000
+- With `state_sums` there, the inputs take 30.6 ms, the chain 177.2 and the outputs 19.2 at 4,000 tokens, and 243.3, 1,435.7 and 154.3 at 32,000. So the prediction of 80 to 140 ms for the chain was wrong, and the reads of the keys were not its main cost
+- Fidelity gate, first choices and odds: 95.90% and 96.10% with `state_blocks`, 95.90% and 96.24% without it. Its largest KL is 4.60, at one position of new prose, against 2.10
+- **Missing.** The distances of the states on a real prompt, the stages of `state_blocks`, and the cause of the KL of 4.60.
 
 ## History
 
 - 2026-12-25 · Opened before the first run, with the kernels proved in the emulation.
+- 2026-12-25 · Timed on the Mac mini. `state_sums` joins the defaults, `state_pairs` wins nothing, and `state_blocks` waits for the maintainer's decision.
 
 ## Next step
 
-On the Mac mini, time `best,again,+state_sums,+state_pairs,+state_blocks` at 4,000 and 32,000 tokens, with `stages` for the parts, and compare the states of a real prompt with `plain_step MODEL compare`.
+The maintainer decides on `state_blocks`. Until then it stays off. Run `plain_step MODEL compare` on the real prompt, and look at the position with the largest KL.
