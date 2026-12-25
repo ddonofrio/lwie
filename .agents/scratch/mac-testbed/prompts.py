@@ -15,6 +15,7 @@ p.add_argument("out", type=Path)
 for name in ("lwied", "module", "model", "splash", "prompts", "draft"):
     p.add_argument("--" + name, type=Path, required=True)
 p.add_argument("--minutes", type=float, default=80)
+p.add_argument("--usual-only", action="store_true", help="change no setting and use no sudo, so there is no clock or GPU power")
 p.add_argument("--prompt", default="code-32k")
 a = p.parse_args()
 a.out.mkdir(parents=True)
@@ -112,6 +113,8 @@ def ladder(state):
 def run():
     prompt("discarded", 0); prompt("discarded", 1)
     series("usual-row", 10)  # Back to back until it settles
+    if a.usual_only:
+        return ladder("usual")
     fan.hold(2400)
     series("fan-row", 14)  # The same load goes on, so only the fan changes
     ladder("fan")
@@ -141,23 +144,23 @@ def end(*_):
 
 
 signal.signal(signal.SIGTERM, end); signal.signal(signal.SIGHUP, end)
-if subprocess.run([*sudo, "true"], capture_output=True).returncode:
+if not a.usual_only and subprocess.run([*sudo, "true"], capture_output=True).returncode:
     raise SystemExit("no sudo without a password")
 if others := splash.shell("pgrep -fl 'lwied|serve-native' | grep -v prompts.py"):
     raise SystemExit(f"another engine runs: {others}")
 say("energy mode before", before)
-power = subprocess.Popen([*sudo, "powermetrics", "--samplers", "gpu_power,cpu_power,thermal", "-i", "1000"], stdout=(a.out / "powermetrics.txt").open("w"), stderr=subprocess.STDOUT)
+power = None if a.usual_only else subprocess.Popen([*sudo, "powermetrics", "--samplers", "gpu_power,cpu_power,thermal", "-i", "1000"], stdout=(a.out / "powermetrics.txt").open("w"), stderr=subprocess.STDOUT)
 watch = subprocess.Popen([str(HERE / "smc"), "watch", str(a.out / "sensors.tsv")])
 try:
     start()
     run()
 finally:
-    for step in (stop, fan.free, lambda: before and mode() != before and set_mode(before)):
+    for step in (stop,) if a.usual_only else (stop, fan.free, lambda: before and mode() != before and set_mode(before)):
         try:
             step()
         except Exception as error:
             say("COULD NOT PUT BACK", repr(error))
-    for pid in out("pgrep", "-P", str(power.pid)).split():
+    for pid in out("pgrep", "-P", str(power.pid)).split() if power else ():
         subprocess.run([*sudo, "kill", "-TERM", pid])
     watch.terminate()
     time.sleep(4)
