@@ -385,8 +385,6 @@ pub(super) struct Reader {
 enum Router {
     /// Eight rows by one expert in a SIMD group.
     Rows,
-    /// 64 rows by eight experts in a SIMD group, with its matrices.
-    Blocks,
     /// 64 rows by 32 experts in the matrix units, with each value as the sum of two
     /// FP16 values. `staged` has the weights in threadgroup memory and the rows in
     /// buffers, not both in registers.
@@ -407,8 +405,6 @@ impl Router {
             Self::Units { staged: true }
         } else if forms.has(Forms::ROUTER) {
             Self::Units { staged: false }
-        } else if forms.has(Forms::ROUTER_BLOCKS) {
-            Self::Blocks
         } else {
             Self::Rows
         }
@@ -499,12 +495,8 @@ impl Reader {
 
 /// The kernels of `router.metal`, if the router uses them.
 fn route_tiles(device: &Device, router: Router) -> io::Result<Option<RouteTiles>> {
-    let (units, staged) = match router {
-        Router::Rows => return Ok(None),
-        Router::Blocks => (false, false),
-        Router::Units { staged } => (true, staged),
-    };
-    let library = device.library(prompt::ROUTER_SOURCE, &[("UNITS", units.into()), ("STAGED", staged.into())])?;
+    let Router::Units { staged } = router else { return Ok(None) };
+    let library = device.library(prompt::ROUTER_SOURCE, &[("STAGED", staged.into())])?;
     Ok(Some(RouteTiles {
         halves: staged.then(|| library.pipeline("lwie_prompt_halves", 256)).transpose()?,
         scores: library.pipeline("lwie_prompt_route_tiles", if staged { 64 } else { 256 })?,
@@ -512,19 +504,16 @@ fn route_tiles(device: &Device, router: Router) -> io::Result<Option<RouteTiles>
 }
 
 /// Splits `rows` rows for the kernel that scores them, if it reads them so.
-fn encode_halves(command: &mut Command, kernels: &RouteTiles, scales: Option<&[f32; 3]>, inputs: &View, halves: &[View; 2], rows: usize) {
-    if let (Some(kernel), Some(scales)) = (&kernels.halves, scales) {
+fn encode_halves(command: &mut Command, kernels: &RouteTiles, scales: &[f32; 3], inputs: &View, halves: &[View; 2], rows: usize) {
+    if let Some(kernel) = &kernels.halves {
         let [weights, factor, back] = scales.map(f32::to_bits);
         command.dispatch(kernel, &[inputs, &halves[0], &halves[1]], &[rows as u32, weights, factor, back], (rows * ROW / 4).div_ceil(256));
     }
 }
 
 /// Scores the routed experts of `rows` rows. `views` has the weights, the rows and the scores.
-fn encode_route_tiles(command: &mut Command, kernels: &RouteTiles, scales: Option<&[f32; 3]>, views: &[&View; 3], halves: &[View; 2], rows: usize) {
+fn encode_route_tiles(command: &mut Command, kernels: &RouteTiles, scales: &[f32; 3], views: &[&View; 3], halves: &[View; 2], rows: usize) {
     let (kernel, tiles) = (&kernels.scores, rows.div_ceil(64));
-    let Some(scales) = scales else {
-        return command.dispatch(kernel, views, &[rows as u32], (tiles * EXPERTS as usize / 8).div_ceil(8));
-    };
     let [weights, factor, back] = scales.map(f32::to_bits);
     let constants = [rows as u32, weights, factor, back];
     if kernels.halves.is_some() {
@@ -1791,8 +1780,8 @@ impl Pass<'_> {
         let shared = |view, inputs, outputs| Operand { shape: shared_shape(inputs, outputs), view, arranged: false };
         let (first, scored) = if kernels.route_tiles.is_some() { (EXPERTS as usize, 1) } else { (0, SCORES) };
         let tiles = rows.div_ceil(8) * scored;
-        let scales = kernels.scales.get(block);
-        if let Some(tiles) = kernels.route_tiles.as_ref().filter(|tiles| tiles.halves.is_some()) {
+        let tiled = kernels.route_tiles.as_ref().zip(kernels.scales.get(block));
+        if let Some((tiles, scales)) = tiled.filter(|(tiles, _)| tiles.halves.is_some()) {
             encode_halves(command, tiles, scales, exact, router_halves, rows);
             command.barrier();
             self.ends(command, "router, rows in halves")?;
@@ -1801,7 +1790,7 @@ impl Pass<'_> {
             &kernels.route, &[&experts.router, &experts.shared_router, exact, router_scores],
             &[rows, first, scored].map(|value| value as u32), tiles.div_ceil(8),
         );
-        if let Some(tiles) = &kernels.route_tiles {
+        if let Some((tiles, scales)) = tiled {
             encode_route_tiles(command, tiles, scales, &[&experts.router, exact, router_scores], router_halves, rows);
         }
         self.ends(command, "router")?;
@@ -2206,16 +2195,15 @@ mod tests {
         let first = device.library(prompt::ROWS_SOURCE, &[]).unwrap().pipeline("lwie_prompt_route", 256).unwrap();
         let mut errors = Vec::new();
         let halves = [0; 2].map(|_: u8| device.buffer(ROWS.next_multiple_of(64) * ROW * 2).unwrap().whole());
-        for form in [Router::Rows, Router::Blocks, Router::Units { staged: false }, Router::Units { staged: true }] {
+        for form in [Router::Rows, Router::Units { staged: false }, Router::Units { staged: true }] {
             let scores = device.buffer(ROWS.next_multiple_of(64) * SCORES * FLOAT).unwrap().whole();
             let mut command = device.command().unwrap();
             match route_tiles(&device, form).unwrap() {
                 None => command.dispatch(&first, &[router, shared, rows, &scores], &[ROWS as u32, 0, SCORES as u32], (ROWS.div_ceil(8) * SCORES).div_ceil(8)),
                 Some(tiles) => {
-                    let scales = matches!(form, Router::Units { .. }).then_some(&scales);
-                    encode_halves(&mut command, &tiles, scales, rows, &halves, ROWS);
+                    encode_halves(&mut command, &tiles, &scales, rows, &halves, ROWS);
                     command.barrier();
-                    encode_route_tiles(&mut command, &tiles, scales, &[router, rows, &scores], &halves, ROWS);
+                    encode_route_tiles(&mut command, &tiles, &scales, &[router, rows, &scores], &halves, ROWS);
                 }
             }
             command.commit().wait().unwrap();
@@ -2227,7 +2215,7 @@ mod tests {
             println!("{form:?}: mean error {mean:.2e} of the sum of sizes, largest {most:.2e}");
             errors.push((mean, most));
         }
-        // The first form has 32 short chains of sums, and the others have longer ones.
+        // Each form has 32 short chains of sums. One chain over all inputs loses more.
         for (mean, most) in &errors {
             assert!(*mean <= 2.0_f64.powi(-24) && *most <= 2.0_f64.powi(-20));
         }

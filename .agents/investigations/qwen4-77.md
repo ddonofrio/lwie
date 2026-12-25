@@ -47,11 +47,24 @@
 - In 4,992 rows of the real prompt no row has other experts than sums in f64, with the present kernel, with `router` and with `router_apart`
 - The fidelity gate passes with `sort`, `router` and `lists`: 95.65% of the first choices and 96.12% of the odds, and 95.68% and 96.16% without them. The marks are 94.51% and 95.07%
 - Peak footprint 19.0 GB. Swap went from 1,093 to 1,097 MB
-- `router_blocks` did not compile on Metal, whose SIMD group matrices have no sum. The emulation had accepted it. That stopped two device tests before they reached `router`
-- Code: [router.metal](../../modules/apple-m5-pro/qwen4/compute/src/prompt/router.metal), `lwie_prompt_sort_spread` in [experts.metal](../../modules/apple-m5-pro/qwen4/compute/src/prompt/experts.metal), and [the switches](../../modules/apple-m5-pro/qwen4/compute/src/prompt/forms.rs) `sort`, `router`, `router_staged` and `router_blocks`
-- In the emulation of the device, against sums in f64 over made weights with one large channel, as a part of the sum of sizes. The present kernel has a mean error of 8e-9, `router_blocks` 3.3e-8, `router` 2.1e-8, `router_staged` 1.6e-8 and `router_apart` 1.3e-8. All are under the rounding of one FP32 sum, 6e-8
+- `router_blocks`, 64 rows by eight experts with SIMD group matrices, did not compile on Metal, whose SIMD group matrices have no sum. Once it did, it gave wrong scores on the device (mean error 8.8e-2) and right ones in the emulation. It was only a control, so it left the code without a time and its fault was not looked for
+
+**The error of the sums, and its cause.** The unit test then ran on the M5 Pro, at `cb6930e9`, with made weights and one large channel. It allows a largest error of 2^-20 = 9.5e-7 of the sum of sizes, and `router` and `router_staged` had 9.9e-7, with a mean of 3.9e-8. The present kernel had 1.2e-7 and 6.2e-9. The same test data, computed in f64 with one source of error at a time:
+
+| Source of error | Mean | Largest |
+| --- | ---: | ---: |
+| The split into halves and the pair of small parts that is left out, sums exact | 4.4e-9 | 1.05e-7 |
+| The same, with FP16 values below 2^-14 taken as zero | 4.8e-9 | 1.04e-7 |
+| One FP32 sum over all inputs, four inputs an addition | 3.95e-8 | 1.40e-6 |
+| The same, 16 inputs an addition | 2.0e-8 | 5.7e-7 |
+| A sum for each 64 inputs, and those added at the end, four inputs an addition | 1.05e-8 | 2.2e-7 |
+
+So the halves are not the cause. The cause is one FP32 sum over all 2,048 inputs: after the product of the large channel, every addition loses the bits below that sum. The mean on the device is that of a sum that takes four inputs an addition. That is an inference from the mean, and Apple documents no such number. The emulation adds 16 inputs at once and so showed less. The kernels now start a new sum every 64 inputs, for no more products. The limit of the test did not change.
+
+- Code: [router.metal](../../modules/apple-m5-pro/qwen4/compute/src/prompt/router.metal), `lwie_prompt_sort_spread` in [experts.metal](../../modules/apple-m5-pro/qwen4/compute/src/prompt/experts.metal), and [the switches](../../modules/apple-m5-pro/qwen4/compute/src/prompt/forms.rs) `sort`, `router` and `router_staged`
+- In the emulation of the device, against sums in f64 over made weights with one large channel, as a part of the sum of sizes, with a new sum every 64 inputs: the present kernel has a mean error of 8.1e-9 and a largest one of 1.9e-7, `router` 9.0e-9 and 1.6e-7, `router_staged` 1.0e-8 and 1.9e-7
 - On the small model in that emulation, 256 of 256 rows choose the experts of sums in f64 with every form
-- **Missing.** On the Mac mini, the times and checks of `router_staged` and `router_blocks`, and the unit tests of all the routers.
+- **Missing.** On the Mac mini, the times of `router_staged`, and the unit test and the times of both routers with a new sum every 64 inputs.
 
 ## History
 
