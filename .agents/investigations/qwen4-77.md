@@ -1,6 +1,6 @@
 # QWEN4-77 · What do the router and the sort of the routes cost a Qwen4 prompt?
 
-**Status.** Open · **Stage.** Prototype · **Scope.** Prompt pass of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows · **Opened.** 2026-12-25
+**Status.** Confirmed · **Stage.** Prototype · **Scope.** Prompt pass of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows · **Opened.** 2026-12-25
 
 ## Reason
 
@@ -77,12 +77,22 @@ So the halves are not the cause. The cause is one FP32 sum over all 2,048 inputs
 - On the small model in that emulation, 256 of 256 rows choose the experts of sums in f64 with every form
 - **Missing.** The time of `router` alone at 32,000 tokens, and why it stays at 94 ms.
 
+**Weights that wait in the operands**, at `d35da97d`. The router still took 98 ms at 4,000 tokens, where its products need about 21 at the peak of the matrix units. The two forms before wrote each weight again for every 16 rows, or shared 32 KB of threadgroup memory among two SIMD groups. `router_two` writes the weights once for two sets of rows. The products of the small parts have a sum of their own over all inputs, and the large ones a new sum every 64.
+
+- It takes the router to 55 ms, and a prompt of 4,000 tokens is 49 ms faster in the median of the pairs of four visits.
+- `router_staged`, now with 8 KB of threadgroup memory and gathered scores, takes 86 ms. It wins only for 65 to 257 tokens.
+- Four sets of rows gain less than two (87 against 54 ms). Threadgroups of 32 experts gain nothing.
+- The errors against f64 did not grow, no row of 4,992 has other experts, and the fidelity gate passes.
+
+[The report](../../benchmarks/results/qwen4-prompt-products/README.md#router) has every length.
+
 ## History
 
 - 2026-12-25 · Opened before the first run, with the kernels proved in the emulation.
 - 2026-12-25 · First run. `sort` and `router` win at both lengths and join `Forms::BEST`. The sort did as predicted. The router took 94 ms, not 25 to 50.
 - 2026-12-25 · The unit test on the device found the loss of one long sum. A sum for each 64 inputs repaired it. `router_staged` gave no gain and went out.
+- 2026-12-25 · `router_two` wins at 4,000 and 32,000 tokens and joins `Forms::BEST`. The earlier finding, that the way of the operands does not matter, was wrong: it compared two ways that both cost too much.
 
 ## Next step
 
-Merge the forms with those of the other stages of the prompt. The router's remaining time does not come from the way its operands reach the units: two ways gave the same time.
+A choice by the rows of a chunk, with `router_staged` for few rows ([issue #184](https://github.com/ddonofrio/lwie/issues/184)).
