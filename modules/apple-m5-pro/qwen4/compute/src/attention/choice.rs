@@ -26,8 +26,8 @@ const POOL: u32 = 4;
 const BUDGET: usize = 512;
 /// Places of a row's list: its blocks and the one after the last complete one.
 const LIST: usize = 520;
-/// Rows that a group of the score kernel takes.
-const TOGETHER: usize = 8;
+/// Rows that a group of `lwie_choice_score_own` takes.
+const OWN_ROWS: usize = 8;
 /// Rows of a prompt that one call takes.
 pub const PROMPT_ROWS: usize = 64;
 
@@ -73,10 +73,13 @@ impl Seen<'_> {
 /// pass run one after the other, so they share it.
 #[derive(Debug)]
 pub struct Choice {
-    score: Pipeline,
+    /// Scores stored blocks for one row, and for rows by two.
+    score: [Pipeline; 2],
+    /// Scores the blocks that a pass completes.
+    own: Pipeline,
     select: Pipeline,
-    /// Blocks in one group of `score`.
-    run: usize,
+    /// Blocks in one group of `score`, if not by the length of the history.
+    run: Option<usize>,
     scores: Option<Buffer>,
     /// Places for the scores of a row.
     stride: usize,
@@ -88,20 +91,25 @@ impl Choice {
         Self::compile(device, &[])
     }
 
-    /// With the macros that the two sources list. A GPU that refuses groups of
+    /// With the macros that the two sources list, and `RUN_BLOCKS` for the blocks of
+    /// one group: 64, 128, 256 or 512. A GPU that refuses groups of
     /// 1,024 threads gets smaller ones, as in `Kernels::compile`.
     pub fn compile(device: &Device, macros: &[(&str, i64)]) -> io::Result<Self> {
-        let value = |name, default| macros.iter().find(|(known, _)| *known == name).map_or(default, |(_, value)| *value) as usize;
-        let scorers = value("SCORERS", 8);
+        let value = |name| macros.iter().find(|(known, _)| *known == name).map(|(_, value)| *value as usize);
+        let scorers = value("SCORERS").unwrap_or(8);
         let source = format!("{ATTENTION}\n{SOURCE}");
         // Equal scores have to be equal bits, and the reference states their sums.
-        let choice = device.safe_library(&source, macros)?;
+        let holding = |held| {
+            let macros: Vec<_> = macros.iter().copied().chain([("HELD", held)]).collect();
+            device.safe_library(&source, &macros)?.pipeline("lwie_choice_score", 32 * scorers)
+        };
         Ok(Self {
-            score: choice.pipeline("lwie_choice_score", 32 * scorers)?,
+            score: [holding(1)?, holding(2)?],
+            own: device.safe_library(&source, macros)?.pipeline("lwie_choice_score_own", 32 * scorers)?,
             select: in_largest_groups("COUNTERS", macros, |macros, threads| {
                 device.safe_library(&source, macros)?.pipeline("lwie_choice_select", threads)
             })?,
-            run: 32 * scorers,
+            run: value("RUN_BLOCKS"),
             scores: None,
             stride: 0,
             lists: device.buffer(PROMPT_ROWS * LIST * size_of::<u16>())?.whole(),
@@ -170,22 +178,34 @@ impl Choice {
             }
         };
         let [index_in, _] = cache.index_views(block)?;
-        let parts = (seen.stored() as usize).div_ceil(self.run) + usize::from(matches!(seen, Seen::Pass(_)));
-        command.dispatch(
-            &self.score,
-            &[
-                index_queries, norms[0], norms[1], rotations, &index_in, &cache.open.view(block * OPEN_BYTES, OPEN_BYTES)?,
-                &cache.addresses.whole(), &self.scores().whole(),
-            ],
-            &self.constants(block, seen), parts * count.div_ceil(TOGETHER),
-        );
+        // `open` is bound so that the command waits for the one that wrote the last keys.
+        let (scores, open) = (self.scores().whole(), cache.open.view(block * OPEN_BYTES, OPEN_BYTES)?);
+        let stored = seen.stored() as usize;
+        let run = self.run.unwrap_or_else(|| run_of(stored, count));
+        let mut dispatch = |held: usize, start: usize, rows: usize| {
+            if rows > 0 && stored > 0 {
+                command.dispatch(
+                    &self.score[held - 1],
+                    &[index_queries, norms[0], rotations, &open, &cache.addresses.whole(), &scores],
+                    &self.constants(block, seen, [rows, start, run]), stored.div_ceil(run) * rows.div_ceil(2 * held),
+                );
+            }
+        };
+        dispatch(2, 0, count / 2 * 2);
+        dispatch(1, count / 2 * 2, count % 2);
+        if matches!(seen, Seen::Pass(_)) && seen.longest() / POOL > seen.stored() {
+            command.dispatch(
+                &self.own, &[index_queries, norms[0], norms[1], rotations, &index_in, &open, &scores],
+                &self.constants(block, seen, [count, 0, run]), count.div_ceil(OWN_ROWS),
+            );
+        }
         Ok(())
     }
 
     /// Lists the blocks of each row from its scores.
     pub fn select(&self, command: &mut Command, seen: Seen<'_>) {
         command.dispatch(
-            &self.select, &[&self.scores().whole(), &self.lists], &self.constants(0, seen), seen.count(),
+            &self.select, &[&self.scores().whole(), &self.lists], &self.constants(0, seen, [seen.count(), 0, 0]), seen.count(),
         );
     }
 
@@ -216,7 +236,8 @@ impl Choice {
         self.scores.as_ref().expect("`prepare` makes room for the scores")
     }
 
-    fn constants(&self, block: usize, seen: Seen<'_>) -> Vec<u32> {
+    /// `scored` has the rows to score, the first of them, and the blocks of a group.
+    fn constants(&self, block: usize, seen: Seen<'_>, scored: [usize; 3]) -> Vec<u32> {
         assert!(block < BLOCKS);
         assert!(seen.longest() as usize / POOL as usize <= self.stride, "`prepare` was called for fewer tokens");
         // A list holds blocks in 16 bits.
@@ -227,13 +248,28 @@ impl Choice {
             Seen::Prompt { first, .. } => (first, false),
         };
         assert!((1..=if tree { ROWS } else { PROMPT_ROWS }).contains(&count));
-        let mut all = vec![block as u32, first, count as u32, seen.stored(), self.stride as u32, tree.into()];
+        let [rows, start, run] = scored.map(|value| value as u32);
+        let mut all = vec![block as u32, first, rows, seen.stored(), self.stride as u32, tree.into(), start, run];
         if let Seen::Pass(rows) = seen {
             all.extend(&constants(block, rows)[2..]);
         }
-        all.resize(6 + 3 * ROWS, 0);
+        all.resize(8 + 3 * ROWS, 0);
         all
     }
+}
+
+/// Blocks for one group of `lwie_choice_score`. The measured times jump once a
+/// dispatch has more than about 32 groups with two rows for each lane, or 64 with
+/// one, so a longer history takes longer runs. Past those the length matters little.
+fn run_of(stored: usize, count: usize) -> usize {
+    let sets = (count / 2).div_ceil(2) + count % 2;
+    let (groups, longest, past) = match count {
+        1 => (64, 256, 256),
+        2 | 3 => (32, 512, 512),
+        _ => (32, 512, 256),
+    };
+    [64, 128, 256, 512].into_iter().filter(|&run| run <= longest)
+        .find(|&run| stored.div_ceil(run) * sets <= groups).unwrap_or(past)
 }
 
 /// Whether a row of the pass sees more tokens than it can attend to.

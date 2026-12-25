@@ -134,3 +134,4 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-43](qwen4-43.md) | Can LWIE read a prompt as fast as Splash? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, one prompt |
 | [QWEN4-44](qwen4-44.md) | What does a pass pay to choose 512 blocks in a long context? | Open | Qwen4-35B-A3B on Apple M5 Pro, 2,052 to 131,072 tokens |
 | [QWEN4-48](qwen4-48.md) | Does writing the recurrent state in some passes only save time? | Confirmed | Qwen4-35B-A3B, isolated kernel, 1 to 16 rows |
+| [QWEN4-64](qwen4-64.md) | Can the choice of 512 blocks cost little more than reading its keys? | Open | Qwen4-35B-A3B on Apple M5 Pro, 2,052 to 131,072 tokens |

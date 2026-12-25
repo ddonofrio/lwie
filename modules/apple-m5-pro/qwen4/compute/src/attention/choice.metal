@@ -3,23 +3,30 @@
 // math. ../../../attention.md holds the design, and REFERENCE.md the formulas.
 //
 //   SCORERS   SIMD groups that score one run of blocks, 4 or 8
+//   HELD      rows whose queries a lane of `lwie_choice_score` holds, 1 or 2
 //   COUNTERS  SIMD groups that choose the blocks of a row, 8, 16 or 32
 
 #ifndef SCORERS
 #define SCORERS 8
+#endif
+#ifndef HELD
+#define HELD 2
 #endif
 #ifndef COUNTERS
 #define COUNTERS 32
 #endif
 
 constant constexpr uint INDEX_HEADS = 4;
-// Rows that a group scores together. Their queries fill half of its memory.
-constant constexpr uint TOGETHER = 8;
-// Blocks that one path of 16 rows can complete.
-constant constexpr uint OWN = 4;
-constant constexpr uint RUN_BLOCKS = SCORERS * LANES;
+// Partial sums of a score in one head.
+constant constexpr uint SUMS = 16;
+// Rows whose queries a group of `lwie_choice_score` keeps, and the blocks that one
+// SIMD group scores at a time, so that it has 16 sums to finish for each half.
+constant constexpr uint TOGETHER = 2 * HELD, TURN = 2 * SUMS / (HELD * INDEX_HEADS);
+// Rows that a group of `lwie_choice_score_own` takes, and the blocks that one path
+// of 16 rows can complete.
+constant constexpr uint OWN_ROWS = 8, OWN = 4;
 
-// What both kernels read. A pass holds the rows of a tree, with the table of
+// What the kernels read. A pass holds the rows of a tree, with the table of
 // attention.metal. A prompt's rows follow each other and have no table, and all
 // the blocks that they complete are in the extents already.
 struct Choice {
@@ -32,6 +39,9 @@ struct Choice {
     // Scores from one row to the next.
     uint stride;
     uint tree;
+    // The first row to score, and blocks for one group.
+    uint start;
+    uint run;
     uint table[3 * ROWS];
 };
 
@@ -67,83 +77,160 @@ float4 wide(ushort4 bits) {
     return as_type<float4>(uint4(bits) << 16);
 }
 
-// Scores the blocks of each row. One lane holds one block's key and scores it for
-// eight rows. The last group of each eight rows scores the blocks that a path of
-// the pass completes, and pools their keys itself, so this can run beside
-// `lwie_attention_store`.
+// Norms and rotates the index query of one head of a row.
+void index_query(threadgroup float4 (&query)[INDEX_HEAD / 4], constant Choice &choice, uint row, uint head,
+                 device const float *index_queries, device const float *query_norm, device const float *rotations, uint lane) {
+    const uint place = choice.tree ? (choice.first + depth_of(choice, row)) % RING : row;
+    float own[INDEX_PART];
+    for (uint j = 0; j < INDEX_PART; ++j) {
+        own[j] = index_queries[(row * INDEX_HEADS + head) * INDEX_HEAD + lane + LANES * j];
+    }
+    norm_and_rotate<INDEX_PART>(own, query_norm, rotations + place * 2 * PAIRS, lane);
+    for (uint j = 0; j < INDEX_PART; ++j) {
+        ((threadgroup float *)query)[lane + LANES * j] = own[j];
+    }
+}
+
+// Scores the stored blocks for the rows from `start` on, `rows` of them. A lane
+// computes one of the 16 partial sums, so it holds only its eighth of each query,
+// in registers. Half a SIMD group reads one key. The 16 sums of a score then go
+// through the memory of the group to one lane, which adds them from the first.
 kernel void lwie_choice_score(device const float *index_queries [[buffer(0)]],
                               device const float *query_norm [[buffer(1)]],
-                              device const float *index_norm [[buffer(2)]],
-                              device const float *rotations [[buffer(3)]],
-                              device const float *index_in [[buffer(4)]],
-                              device const float *open [[buffer(5)]],
-                              device const Extent *extents [[buffer(6)]],
-                              device float *scores [[buffer(7)]],
-                              constant Choice &choice [[buffer(8)]],
+                              device const float *rotations [[buffer(2)]],
+                              device const float *waited [[buffer(3)]],
+                              device const Extent *extents [[buffer(4)]],
+                              device float *scores [[buffer(5)]],
+                              constant Choice &choice [[buffer(6)]],
                               uint group [[threadgroup_position_in_grid]],
-                              uint index [[thread_index_in_threadgroup]],
                               uint simd [[simdgroup_index_in_threadgroup]],
                               uint lane [[thread_index_in_simdgroup]]) {
+    constexpr uint STEPS = INDEX_HEAD / SUMS, PAIRS_READ = TURN / 2;
     threadgroup float4 queries[TOGETHER][INDEX_HEADS][INDEX_HEAD / 4];
-    threadgroup ushort4 pooled[ROWS][INDEX_HEAD / 4];
-    const uint runs = (choice.stored + RUN_BLOCKS - 1) / RUN_BLOCKS, parts = runs + choice.tree;
-    const uint start = group / parts * TOGETHER, part = group % parts, count = min(choice.rows - start, TOGETHER);
-
+    threadgroup float4 crossed[SCORERS][SUMS][LANES / 4];
+    if (choice.stored == 0) {
+        // Never so. The read keeps the binding, for which the command waits for the one before.
+        scores[0] = waited[0];
+        return;
+    }
+    const uint runs = (choice.stored + choice.run - 1) / choice.run;
+    const uint first_row = group / runs * TOGETHER, part = group % runs, count = min(choice.rows - first_row, TOGETHER);
     for (uint task = simd; task < count * INDEX_HEADS; task += SCORERS) {
-        const uint row = start + task / INDEX_HEADS;
-        const uint place = choice.tree ? (choice.first + depth_of(choice, row)) % RING : row;
-        float own[INDEX_PART];
-        for (uint j = 0; j < INDEX_PART; ++j) {
-            own[j] = index_queries[(row * INDEX_HEADS + task % INDEX_HEADS) * INDEX_HEAD + lane + LANES * j];
-        }
-        norm_and_rotate<INDEX_PART>(own, query_norm, rotations + place * 2 * PAIRS, lane);
-        for (uint j = 0; j < INDEX_PART; ++j) {
-            ((threadgroup float *)queries[task / INDEX_HEADS][task % INDEX_HEADS])[lane + LANES * j] = own[j];
+        index_query(queries[task / INDEX_HEADS][task % INDEX_HEADS], choice, choice.start + first_row + task / INDEX_HEADS,
+                    task % INDEX_HEADS, index_queries, query_norm, rotations, lane);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    // SIMD groups beside each other read the same keys for other rows.
+    const uint sides = count / HELD, side = simd % sides, own = lane % SUMS, second = lane / SUMS;
+    float query[HELD][INDEX_HEADS][STEPS];
+#pragma unroll
+    for (uint row = 0; row < HELD; ++row) {
+#pragma unroll
+        for (uint head = 0; head < INDEX_HEADS; ++head) {
+#pragma unroll
+            for (uint i = 0; i < STEPS; ++i) {
+                query[row][head][i] = ((threadgroup const float *)queries[side * HELD + row][head])[SUMS * i + own];
+            }
         }
     }
-    if (part == runs) {
-        for (uint row = simd; row < choice.rows; row += SCORERS) {
-            const Row place = row_of(choice.table, row);
-            const uint position = choice.first + place.depth;
-            if (position % POOL != POOL - 1) {
-                continue;
+    // The score that this lane finishes: its pair of keys, row and head.
+    const uint pair = own / INDEX_HEADS / HELD, row = choice.start + first_row + side * HELD + own / INDEX_HEADS % HELD;
+    const uint complete = min(choice.stored, complete_of(choice, row));
+    const uint end = min((part + 1) * choice.run, choice.stored);
+    for (uint block = part * choice.run + simd / sides * TURN; block < end; block += SCORERS / sides * TURN) {
+        // The runs and the extents both start at whole turns.
+        device const uchar *region = extents[block / BLOCKS].bytes + choice.block * REGION;
+        device const ushort *keys = (device const ushort *)(region + INDEX) + block % BLOCKS * INDEX_HEAD + second * INDEX_HEAD + own;
+#pragma unroll
+        for (uint two = 0; two < PAIRS_READ; ++two) {
+            float key[STEPS];
+#pragma unroll
+            for (uint i = 0; i < STEPS; ++i) {
+                key[i] = as_type<float>(uint(keys[2 * two * INDEX_HEAD + SUMS * i]) << 16);
             }
-            float own[INDEX_PART];
-            block_key(own, place, choice.first, position, open, index_in, index_norm, rotations, lane);
-            for (uint j = 0; j < INDEX_PART; ++j) {
-                ((threadgroup ushort *)pooled[row])[lane + LANES * j] = bf16(own[j]);
+#pragma unroll
+            for (uint held = 0; held < HELD; ++held) {
+#pragma unroll
+                for (uint head = 0; head < INDEX_HEADS; ++head) {
+                    float sum = key[0] * query[held][head][0];
+#pragma unroll
+                    for (uint i = 1; i < STEPS; ++i) {
+                        sum += key[i] * query[held][head][i];
+                    }
+                    ((threadgroup float *)crossed[simd][(two * HELD + held) * INDEX_HEADS + head])[lane] = sum;
+                }
             }
+        }
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        float sum = 0;
+#pragma unroll
+        for (uint i = 0; i < SUMS / 4; ++i) {
+            const float4 next = crossed[simd][own][second * (SUMS / 4) + i];
+            sum += next.x;
+            sum += next.y;
+            sum += next.z;
+            sum += next.w;
+        }
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+        // The heads of a score lie in four lanes. The first one adds them in order.
+        const float positive = max(sum, 0.0f);
+        float score = positive;
+        score += simd_shuffle_xor(positive, 1);
+        score += simd_shuffle_xor(positive, 2);
+        score += simd_shuffle_xor(positive, 3);
+        const uint scored = block + 2 * pair + second;
+        if (own % INDEX_HEADS == 0 && scored < complete) {
+            scores[row * choice.stride + scored] = score * precise::divide(1.0f, precise::sqrt(float(INDEX_HEAD)));
+        }
+    }
+}
+
+// Scores the blocks that a path of the pass completes. It pools their keys itself,
+// so this can run beside `lwie_attention_store`. One lane scores one block.
+kernel void lwie_choice_score_own(device const float *index_queries [[buffer(0)]],
+                                  device const float *query_norm [[buffer(1)]],
+                                  device const float *index_norm [[buffer(2)]],
+                                  device const float *rotations [[buffer(3)]],
+                                  device const float *index_in [[buffer(4)]],
+                                  device const float *open [[buffer(5)]],
+                                  device float *scores [[buffer(6)]],
+                                  constant Choice &choice [[buffer(7)]],
+                                  uint group [[threadgroup_position_in_grid]],
+                                  uint index [[thread_index_in_threadgroup]],
+                                  uint simd [[simdgroup_index_in_threadgroup]],
+                                  uint lane [[thread_index_in_simdgroup]]) {
+    threadgroup float4 queries[OWN_ROWS][INDEX_HEADS][INDEX_HEAD / 4];
+    threadgroup ushort4 pooled[ROWS][INDEX_HEAD / 4];
+    const uint start = group * OWN_ROWS, count = min(choice.rows - start, OWN_ROWS);
+    for (uint task = simd; task < count * INDEX_HEADS; task += SCORERS) {
+        index_query(queries[task / INDEX_HEADS][task % INDEX_HEADS], choice, start + task / INDEX_HEADS, task % INDEX_HEADS,
+                    index_queries, query_norm, rotations, lane);
+    }
+    for (uint row = simd; row < choice.rows; row += SCORERS) {
+        const Row place = row_of(choice.table, row);
+        const uint position = choice.first + place.depth;
+        if (position % POOL != POOL - 1) {
+            continue;
+        }
+        float own[INDEX_PART];
+        block_key(own, place, choice.first, position, open, index_in, index_norm, rotations, lane);
+        for (uint j = 0; j < INDEX_PART; ++j) {
+            ((threadgroup ushort *)pooled[row])[lane + LANES * j] = bf16(own[j]);
         }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
+    const uint row = index / OWN, scored = choice.stored + index % OWN;
+    if (row >= count || scored >= complete_of(choice, start + row)) {
+        return;
+    }
+    const uint last = row_of(choice.table, start + row).at(scored * POOL + POOL - 1 - choice.first);
     float4 key[INDEX_HEAD / 4];
-    if (part == runs) {
-        const uint row = index / OWN, scored = choice.stored + index % OWN;
-        if (row >= count || scored >= complete_of(choice, start + row)) {
-            return;
-        }
-        const uint last = row_of(choice.table, start + row).at(scored * POOL + POOL - 1 - choice.first);
-        for (uint i = 0; i < INDEX_HEAD / 4; ++i) {
-            key[i] = wide(pooled[last][i]);
-        }
-        scores[(start + row) * choice.stride + scored] = score_of(key, queries[row]);
-        return;
-    }
-    const uint scored = part * RUN_BLOCKS + index;
-    if (scored >= choice.stored) {
-        return;
-    }
-    device const uchar *region = extents[scored / BLOCKS].bytes + choice.block * REGION;
-    device const ushort4 *stored = (device const ushort4 *)(region + INDEX) + scored % BLOCKS * (INDEX_HEAD / 4);
     for (uint i = 0; i < INDEX_HEAD / 4; ++i) {
-        key[i] = wide(stored[i]);
+        key[i] = wide(pooled[last][i]);
     }
-    for (uint row = 0; row < count; ++row) {
-        if (scored < complete_of(choice, start + row)) {
-            scores[(start + row) * choice.stride + scored] = score_of(key, queries[row]);
-        }
-    }
+    scores[(start + row) * choice.stride + scored] = score_of(key, queries[row]);
 }
 
 // Lists the best 512 blocks of a row in the order of the text, the earlier block

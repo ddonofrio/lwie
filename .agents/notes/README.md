@@ -120,3 +120,5 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Run one token of Qwen4 through the whole model](2026-12-24-qwen4-plain-step.md)
 - [Build the prompt pass of Qwen4](2026-12-24-qwen4-prompt-pass.md)
 - [Let the engine of Qwen4 read long contexts](2026-12-24-qwen4-long-context.md)
+- [Weigh the shared expert in the device test of the Qwen4 expert step](2026-12-24-qwen4-expert-step-test.md)
+- [Score the blocks of a long Qwen4 context faster, with the same blocks chosen](2026-12-25-qwen4-block-choice.md)
