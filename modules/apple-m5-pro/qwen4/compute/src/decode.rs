@@ -181,7 +181,7 @@ pub(crate) fn scale(bytes: &[u8], at: usize) -> io::Result<f32> {
     Ok(half_to_f32(half))
 }
 
-pub(crate) fn half_to_f32(half: u16) -> f32 {
+fn half_to_f32(half: u16) -> f32 {
     let sign = u32::from(half & 0x8000) << 16;
     let exponent = u32::from(half >> 10 & 31);
     let fraction = u32::from(half & 1023);

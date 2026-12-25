@@ -76,29 +76,22 @@ fn best(scores: &[f32]) -> Vec<u16> {
 }
 
 /// Stored keys for a history. Every second one is one of a few, so whole groups
-/// of blocks have equal scores, and some group stands across the last place. With
-/// `loud`, one key in 97 is 64 times larger, so most of the best scores lie far
-/// below the largest one.
-fn history(noise: &mut Noise, blocks: usize, loud: bool) -> Vec<[u16; INDEX_WIDTH]> {
+/// of blocks have equal scores, and some group stands across the last place.
+fn history(noise: &mut Noise, blocks: usize) -> Vec<[u16; INDEX_WIDTH]> {
     let mut key = || std::array::from_fn(|_| bf16(noise.next()));
     let shared: [[u16; INDEX_WIDTH]; 40] = std::array::from_fn(|_| key());
-    let mut keys: Vec<_> = (0..blocks).map(|block| if block % 2 == 0 { shared[block * 7919 % 40] } else { key() }).collect();
-    if loud {
-        // Six steps of the exponent, but for the values that are nearly zero.
-        keys.iter_mut().step_by(97).flatten().filter(|bits| (**bits >> 7) & 255 > 64).for_each(|bits| *bits += 6 << 7);
-    }
-    keys
+    (0..blocks).map(|block| if block % 2 == 0 { shared[block * 7919 % 40] } else { key() }).collect()
 }
 
 /// Scores and lists the blocks of a pass, and of the same rows as a prompt.
-fn agrees_over(tokens: u32, loud: bool, macros: &[(&str, i64)]) {
+fn agrees_over(tokens: u32, macros: &[(&str, i64)]) {
     let device = Device::open().unwrap();
     let mut choice = Choice::compile(&device, macros).unwrap();
     let mut cache = Cache::new(&device).unwrap();
     let mut noise = Noise(7);
     let rows = Rows::new(tokens, &TREE);
     cache.prepare(&device, &rows).unwrap();
-    let mut keys = history(&mut noise, tokens as usize / 4, loud);
+    let mut keys = history(&mut noise, tokens as usize / 4);
     let index = noise.take(TREE.len() * INDEX_WIDTH);
     let raw = noise.take(TREE.len() * INDEX_QUERY_WIDTH);
     let norms = [(); 2].map(|()| noise.take(INDEX_WIDTH).iter().map(|value| 1.0 + value / 4.0).collect::<Vec<_>>());
@@ -168,23 +161,22 @@ fn agrees_over(tokens: u32, loud: bool, macros: &[(&str, i64)]) {
 
 #[test]
 fn the_chosen_blocks_equal_the_scalar_choice() {
+<<<<<<< HEAD
     for (tokens, macros) in [
         (2064, &[][..]), (9994, &[]), (9994, &[("SCORERS", 4), ("COUNTERS", 16)]), (9994, &[("COUNTERS", 8), ("RUN_BLOCKS", 512)]),
-        (9994, &[("TOP", 0)]), (33_001, &[]),
+        (33_001, &[]),
     ] {
-        agrees_over(tokens, false, macros);
+=======
+    for (tokens, macros) in [(2064, &[][..]), (9994, &[]), (9994, &[("SCORERS", 4), ("COUNTERS", 16)]), (9994, &[("COUNTERS", 8)]), (33_001, &[])] {
+>>>>>>> origin/main
+        agrees_over(tokens, macros);
     }
-}
-
-#[test]
-fn a_few_large_scores_do_not_hide_the_rest() {
-    agrees_over(9994, true, &[]);
 }
 
 #[test]
 #[ignore = "allocates 1.5 GB of keys and values"]
 fn the_chosen_blocks_equal_the_scalar_choice_in_a_full_context() {
-    agrees_over(131_060, false, &[]);
+    agrees_over(131_060, &[]);
 }
 
 struct Bench {

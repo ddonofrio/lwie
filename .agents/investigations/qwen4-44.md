@@ -47,4 +47,4 @@
 
 ## Next step
 
-Make the choice cheaper with the same blocks chosen, in a ticket of its own. Run the test of a full context, the stage check on sequences of 3,000 to 8,000 tokens and the timing at 100,000 tokens and more on the Mac mini.
+Run the test of a full context, the stage check on sequences of 3,000 to 8,000 tokens and the timing at 100,000 tokens and more on the Mac mini.

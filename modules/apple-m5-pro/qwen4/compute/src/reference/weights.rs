@@ -1,8 +1,6 @@
 //! Maps the model's files and reads their rows as f32.
 
-use super::coarse::Matrix;
 use crate::gguf::Tensor;
-use std::collections::HashMap;
 use std::ffi::{c_int, c_void};
 use std::fs::File;
 use std::io;
@@ -71,12 +69,6 @@ impl Drop for Mapping {
 pub(super) struct Weights {
     files: Vec<Mapping>,
     threads: usize,
-    /// Matrices that are read with fewer bits than the file holds, by name.
-    coarse: HashMap<String, Matrix>,
-}
-
-fn named(tensor: &Tensor, error: io::Error) -> io::Error {
-    io::Error::new(error.kind(), format!("Tensor {}: {error}", tensor.name))
 }
 
 impl Weights {
@@ -85,39 +77,23 @@ impl Weights {
             let path = path.as_ref();
             Mapping::open(path).map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
         }).collect::<io::Result<_>>()?;
-        Ok(Self { files, threads: std::thread::available_parallelism().map_or(1, usize::from), coarse: HashMap::new() })
-    }
-
-    pub fn threads(&self) -> usize {
-        self.threads
-    }
-
-    pub fn replace(&mut self, tensor: &Tensor, matrix: Matrix) {
-        self.coarse.insert(tensor.name.clone(), matrix);
-    }
-
-    /// The stored bytes of consecutive rows, counted over the whole tensor.
-    pub fn packed(&self, tensor: &Tensor, first: usize, rows: usize) -> io::Result<&[u8]> {
-        let read = || {
-            let first = first as u64;
-            let range = tensor.format.row_bytes(tensor.dimensions[0], first..first + rows as u64)?;
-            let start = tensor.offset + range.start;
-            self.files.get(tensor.part).map(Mapping::bytes)
-                .filter(|_| range.end <= tensor.bytes)
-                .and_then(|file| file.get(start as usize..(start + range.end - range.start) as usize))
-                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Rows extend past the tensor"))
-        };
-        read().map_err(|error| named(tensor, error))
+        Ok(Self { files, threads: std::thread::available_parallelism().map_or(1, usize::from) })
     }
 
     /// Decodes consecutive rows, counted over the whole tensor.
     pub fn rows(&self, tensor: &Tensor, first: usize, output: &mut [f32]) -> io::Result<()> {
-        let width = tensor.dimensions[0] as usize;
-        let read = match self.coarse.get(&tensor.name) {
-            Some(matrix) => matrix.read(first * width, output),
-            None => tensor.format.decode(self.packed(tensor, first, output.len() / width)?, output),
+        let mut read = || {
+            let width = tensor.dimensions[0];
+            let first = first as u64;
+            let range = tensor.format.row_bytes(width, first..first + output.len() as u64 / width)?;
+            let start = tensor.offset + range.start;
+            let packed = self.files.get(tensor.part).map(Mapping::bytes)
+                .filter(|_| range.end <= tensor.bytes)
+                .and_then(|file| file.get(start as usize..(start + range.end - range.start) as usize))
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Rows extend past the tensor"))?;
+            tensor.format.decode(packed, output)
         };
-        read.map_err(|error| named(tensor, error))
+        read().map_err(|error| io::Error::new(error.kind(), format!("Tensor {}: {error}", tensor.name)))
     }
 
     pub fn whole(&self, tensor: &Tensor) -> io::Result<Vec<f32>> {

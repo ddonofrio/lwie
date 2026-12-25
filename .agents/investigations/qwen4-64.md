@@ -28,12 +28,32 @@
 - Code: [the kernels](../../modules/apple-m5-pro/qwen4/compute/src/attention/choice.metal) and [their Rust side](../../modules/apple-m5-pro/qwen4/compute/src/attention/choice.rs)
 - Tests: [the choice against a scalar one](../../modules/apple-m5-pro/qwen4/compute/tests/choice.rs)
 - [The note](../../modules/apple-m5-pro/qwen4/attention.md#past-2051-tokens) with the design
-- **Missing.** Every run on a Mac.
+- Times on the Mac mini, below. Four runs, new, old, old, new. The range over all rounds of both runs of a build is under 5% of its median, and most are under 1%.
+
+GPU ms of the scores of ten blocks, before and after, with the run lengths that are the default now:
+
+| Rows | 4,000 tokens | 32,000 tokens | 128,000 tokens |
+| --- | --- | --- | --- |
+| 1 | 0.086 → 0.048 | 0.455 → 0.110 | 1.496 → 0.326 |
+| 2 | 0.123 → 0.063 | 0.830 → 0.165 | 2.873 → 0.697 |
+| 3 | 0.160 → 0.063 | 1.206 → 0.208 | 4.325 → 0.853 |
+| 4 | 0.196 → 0.090 | 1.580 → 0.289 | 5.798 → 1.387 |
+| 6 | 0.269 → 0.119 | 2.334 → 0.436 | 8.774 → 1.869 |
+| 8 | 0.343 → 0.138 | 3.088 → 0.587 | 11.65 → 2.387 |
+| 12 | 0.336 → 0.184 | 4.548 → 1.025 | 16.24 → 3.342 |
+| 16 | 0.342 → 0.211 | 6.040 → 1.199 | 21.66 → 4.279 |
+
+The first run of the new build gave the figures after the arrow.
+
+- One row at 128,000 tokens reads 82 MB of keys, 0.27 ms at 307 GB/s, so its 0.33 ms are nearly all reads. From two rows on the arithmetic leads: 0.075 ms a row at 32,000 tokens and 0.27 at 128,000, at 16 rows.
+- With two rows in a lane, a dispatch of more than about 32 groups took 1.4 to 1.9 times as long for the same work at 4,000 and 32,000 tokens. The cause is not measured. The memory of the groups is the first suspect: 24 KB each, and the registers. The length of a run now follows the history so that there are at most 32 groups where 512 blocks allow it.
+- The shorter selection won nothing. It took 0.001 to 0.036 ms more than the old one at every length, and it is out.
 
 ## History
 
-- 2026-12-25 · Opened, with the figures of the turn on the Mac mini of 2026-12-24. The new kernels ran in the emulation of the lanes on the CPU. Rows of a tree and of a prompt choose the blocks of the scalar form at 2,064 to 131,060 tokens, with equal scores across the last place, and also when a few scores are far larger than the rest. That last test fails if the second search is taken out. Nothing was timed.
+- 2026-12-25 · Opened, with the figures of the turn on the Mac mini of 2026-12-24. The new kernels ran in the emulation of the lanes on the CPU. Rows of a tree and of a prompt choose the blocks of the scalar form at 2,064 to 131,060 tokens, with equal scores across the last place, and also when a few scores are far larger than the rest. Nothing was timed.
+- 2026-12-25 · Timed on the Mac mini against the kernels before the change. The scores at 32,000 tokens and 8 rows take 0.59 ms, under the 1 ms of the prediction, and 0.11 at 1 row, under 0.2. All device tests pass, the full context included. The prediction for the selection was wrong: two turns in place of three save nothing, so the selection is the old one again.
 
 ## Next step
 
-The tests and the timing on the Mac mini.
+Time 64 rows of a prompt. Each of its tokens chooses its blocks, so from the times of 16 rows the scores would take about 10 s over a prompt of 100,000 tokens (computed). Try the matrix units with an exact second look there.

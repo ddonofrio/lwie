@@ -72,15 +72,6 @@ Both files are mapped read-only and the system loads the pages that are read. Ea
 
 Memory grows with the length of the sequence. The largest rows are 12,288 values for each token, so sequences of a few thousand tokens fit easily.
 
-## Fewer bits
-
-`--bits FAMILIES:WAY` reads Q8_0 matrices of the 40 blocks with fewer bits, to measure what the model loses ([QWEN4-63](../../../../.agents/investigations/qwen4-63.md)). Without the option every matrix is read as the file holds it. The option can be repeated, and a later one replaces an earlier one for the same matrix.
-
-- **Families.** `outputs` (attention and recurrent), `mixes` (the first half of each mix), `attention` (queries, keys and values), `shared` (the shared expert), `gates` (the recurrent beta and alpha) and `all`. Join several with `+`.
-- **Ways.** `drop6` and `drop4` keep the first bits of each code, rounded to the nearest. `fit4`, `fit5` and `fit6` make new scales and minimums. `fit4` and `fit5` give the weights that llama.cpp's Q4_K and Q5_K encoders make without an importance matrix.
-
-[The code](src/reference/coarse.rs) keeps each changed matrix in memory, 1.0 GB for `all`.
-
 ## Records
 
 [The example](examples/reference.rs) runs sequences of token IDs and writes a folder.
