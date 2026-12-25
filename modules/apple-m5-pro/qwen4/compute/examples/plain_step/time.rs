@@ -80,7 +80,7 @@ impl Turns {
             // Odd rounds turn the other way, so that no arm always follows the same one.
             let arm = |index: usize| {
                 let ahead = if self.by_step { index % count } else { 0 };
-                (round + turn + if round % 2 == 0 { ahead } else { count - ahead }) % count
+                (round + turn + if round.is_multiple_of(2) { ahead } else { count - ahead }) % count
             };
             for (index, stepped) in read(engine, text, steps, |index| self.arms[arm(index)].1)?.iter().enumerate() {
                 samples[arm(index)][index] = Some(Sample::new(stepped));
