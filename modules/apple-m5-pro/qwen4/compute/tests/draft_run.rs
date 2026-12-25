@@ -324,14 +324,16 @@ fn a_text_that_goes_back_leaves_no_row_behind() {
     draft.keep(60);
     assert_eq!((run(&mut draft, 60..80), draft.held()), (expected, 0..80));
 
-    // The rows from 2,048 on took the places of the first ones.
+    // The rows from 2,048 on took the places of the first ones, and the block's own rows
+    // those of eight more.
+    const OLDEST: usize = LONG + 8 - 2048;
     run(&mut draft, 80..LONG as u32);
-    assert_eq!(draft.held(), LONG - 2048..LONG);
+    assert_eq!(draft.held(), OLDEST..LONG);
     draft.keep(1000);
     let found = run(&mut draft, 1000..1010);
-    assert_eq!(draft.held(), LONG - 2048..1010);
+    assert_eq!(draft.held(), OLDEST..1010);
     let mut late = setup.load(Tuning::default());
-    assert_eq!(run(&mut late, (LONG - 2048) as u32..1010), found);
+    assert_eq!(run(&mut late, OLDEST as u32..1010), found);
     draft.keep(0);
     assert_eq!((run(&mut draft, 0..80), draft.held()), (run(&mut plain, 0..80), 0..80));
 }

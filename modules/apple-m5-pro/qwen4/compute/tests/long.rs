@@ -10,7 +10,7 @@ use lwie_qwen4_metal::engine::{Engine, Form, Session, Settings};
 use lwie_qwen4_metal::expert_step::{Mechanism, Options};
 use lwie_qwen4_metal::expert_store::CHUNK;
 use lwie_qwen4_metal::memory::{extent_bytes, Limits, Parts, Plan, EXPERT_BYTES};
-use lwie_qwen4_metal::metal::Device;
+use lwie_qwen4_metal::metal::{Device, Times};
 use lwie_qwen4_metal::reference::{KeyValues, Stage};
 use lwie_qwen4_metal::routing::USED;
 use small::{engine, Small, BLOCKS, SLOTS};
@@ -147,8 +147,10 @@ fn a_choice_adds_three_dispatches_and_one_wait(engine: &mut Engine, text: &[u32]
     read(engine, &mut session, &text[..2050]);
     let [short, long] = [0, 1].map(|_| engine.step(&mut session, 5).unwrap().times);
     if engine.experts().mechanism() == Mechanism::Spin {
-        assert_eq!(long[0].dispatches - short[0].dispatches, 3);
-        assert_eq!(long[0].barriers - short[0].barriers, 1);
+        // A step has two commands, and the attention is in the second one.
+        let sum = |times: &[Times]| times.iter().map(|times| (times.dispatches, times.barriers)).fold((0, 0), |sum, one| (sum.0 + one.0, sum.1 + one.1));
+        let (short, long) = (sum(&short), sum(&long));
+        assert_eq!((long.0 - short.0, long.1 - short.1), (3, 1));
     }
 }
 
