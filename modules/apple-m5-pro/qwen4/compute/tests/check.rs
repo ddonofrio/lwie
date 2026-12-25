@@ -48,6 +48,10 @@ fn each_token_has_ten_times_the_limit_of_all() {
     assert!(passes(|i| if i < 100 { 0.29 } else { 0.0 }));
     assert!(!passes(|i| if i < 100 { 0.31 } else { 0.0 }));
     assert!(!passes(|_| 0.031));
+    // One value by more than the size of its row, in a row that stays within its limit.
+    assert!(passes(|i| if i == 7 { 0.99 } else { 0.0 }));
+    assert!(!passes(|i| if i == 7 { 1.01 } else { 0.0 }));
+    assert!(!passes(|i| if i == 7 { f32::NAN } else { 0.0 }));
 }
 
 #[test]

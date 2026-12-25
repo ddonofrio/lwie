@@ -116,12 +116,22 @@ impl Report {
     /// As `compare_rounded`, for the rows of `width` values of many tokens. A few tokens
     /// carry the rounding much further than the others, so ten times the limit holds for
     /// the root mean square of each token's row, and not for its single values. A row
-    /// from a wrong place is off by more than its own size.
+    /// from a wrong place is off by more than its own size. A second line holds each
+    /// single value to the size of its row, which rounding does not reach.
     pub fn compare_tokens(&mut self, name: impl Into<String>, limit: f64, width: usize, expected: &[f32], found: &[f32]) {
-        let rows = expected.chunks(width).zip(found.chunks(width));
-        let furthest = rows.map(|(expected, found)| difference(expected, found).mean).fold(0.0, f64::max);
-        let difference = Difference { largest: furthest, ..difference(expected, found) };
-        self.0.push(Row { name: name.into(), values: expected.len(), limit, most: Some(10.0 * limit), share: None, difference, same_bits: None });
+        let name = name.into();
+        let (mut furthest, mut stray) = (0.0_f64, 0.0_f64);
+        for (expected, found) in expected.chunks(width).zip(found.chunks(width)) {
+            let Difference { mean, largest } = difference(expected, found);
+            (furthest, stray) = (furthest.max(mean), stray.max(largest));
+        }
+        let whole = difference(expected, found);
+        let one = Difference { largest: stray, ..whole };
+        self.0.push(Row {
+            name: name.clone(), values: expected.len(), limit, most: Some(10.0 * limit), share: None,
+            difference: Difference { largest: furthest, ..whole }, same_bits: None,
+        });
+        self.0.push(Row { name: format!("{name}, one value"), values: expected.len(), limit: 1.0, most: None, share: None, difference: one, same_bits: None });
     }
 
     /// As `compare_rounded`, but each error has a bound of its own, `bounds`, in
