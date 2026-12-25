@@ -328,7 +328,7 @@ pub fn main() -> Outcome<()> {
             println!("{}", json!({ "prompt": index, "visit": visit, "arm": arm.name, "replays": replayed }));
         }
     }
-    eprintln!("Footprint {} bytes", footprint()?);
+    eprintln!("Footprint {} bytes, buffers {} bytes", footprint()?, device.buffers());
     Ok(())
 }
 
