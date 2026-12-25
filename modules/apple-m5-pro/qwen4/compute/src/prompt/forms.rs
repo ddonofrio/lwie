@@ -41,7 +41,7 @@ impl Forms {
     /// what the form changes.
     pub const NAMES: &'static [(&'static str, Self)] = &[
         ("experts", Self::EXPERTS), ("grouped", Self::GROUPED),
-        ("sort", Self::SORT), ("router", Self::ROUTER),
+        ("sort", Self::SORT), ("router", Self::ROUTER), ("overlap", Self::OVERLAP),
         ("state_sums", Self::STATE_SUMS), ("state_pairs", Self::STATE_PAIRS), ("state_blocks", Self::STATE_BLOCKS),
         ("near_blocks", Self::NEAR_BLOCKS), ("pair_lists", Self::PAIR_LISTS), ("four_lists", Self::FOUR_LISTS),
         ("mixes", Self::MIXES), ("mixonce", Self::MIX_ONCE), ("mixslices", Self::MIX_SLICES), ("mixnormed", Self::MIX_NORMED),
@@ -68,6 +68,10 @@ impl Forms {
     pub const SORT: Self = Self(1 << 18);
     /// Scores 64 rows by 32 experts at a time in the matrix units.
     pub const ROUTER: Self = Self(1 << 19);
+
+    /// The scan of the recurrent state of a chunk shares the device with a product of the
+    /// chunk beside it. It takes scratch rows for two chunks, and changes no bit.
+    pub const OVERLAP: Self = Self(1 << 21);
 
     /// Whether every form of `other` is in this set.
     pub const fn has(self, other: Self) -> bool {

@@ -299,28 +299,34 @@ impl StateKernels {
 
     /// Advances the state and gives the output rows, after a barrier.
     fn encode(&self, command: &mut Command, views: &StateRows<'_>, chunk: &[u32; 5], rows: usize, ends: &Ends<'_>) -> io::Result<()> {
-        let StateRows { state, tape, weights, projected, gates, pairs, values, factors, solved, output } = *views;
+        self.encode_inputs(command, views, chunk, rows, ends)?;
+        self.encode_scan(command, views, chunk, rows)?;
+        command.barrier();
+        ends(command, "recurrent step, scan")?;
+        self.encode_outputs(command, views, chunk, rows);
+        command.barrier();
+        ends(command, "recurrent step, outputs")
+    }
+
+    /// What the scan reads, and a barrier after it. The chunk before has left its last
+    /// rows in the tape.
+    fn encode_inputs(&self, command: &mut Command, views: &StateRows<'_>, chunk: &[u32; 5], rows: usize, ends: &Ends<'_>) -> io::Result<()> {
+        let StateRows { tape, weights, projected, gates, pairs, values, factors, solved, .. } = *views;
         let products = [tape, projected, gates, &weights.convolution, &weights.a, &weights.bias];
         let mut inputs = |own: &[&View], groups| {
             command.dispatch(&self.inputs, &[&products[..], own].concat(), chunk, groups);
             command.barrier();
             ends(command, "recurrent step, inputs")
         };
-        // Threadgroups of the outputs.
-        let mut last = rows * STATE_HEADS;
         match self.form {
             StateForm::Rows => {
                 let [queries, keys] = Self::halves(pairs, rows)?;
-                inputs(&[&queries, &keys, values, factors], rows * STATE_KEY_HEADS)?;
-                command.dispatch(&self.scan, &[state, &queries, &keys, values, factors], chunk, STATE_HEADS);
+                inputs(&[&queries, &keys, values, factors], rows * STATE_KEY_HEADS)
             }
             StateForm::Sums | StateForm::Pairs => {
                 // Eight parts to a threadgroup. A part is one key head of 16 rows, eight
                 // rows of a state, and one value head of eight rows.
-                inputs(&[pairs, values, factors], rows.div_ceil(16) * STATE_KEY_HEADS / 8)?;
-                let heads = if self.form == StateForm::Sums { STATE_HEADS } else { STATE_KEY_HEADS };
-                command.dispatch(&self.scan, &[state, pairs, values, factors], chunk, heads * 16 / 8);
-                last = rows.div_ceil(8) * STATE_HEADS / 8;
+                inputs(&[pairs, values, factors], rows.div_ceil(16) * STATE_KEY_HEADS / 8)
             }
             StateForm::Blocks => {
                 let blocks = rows.div_ceil(STATE_BLOCK);
@@ -328,16 +334,36 @@ impl StateKernels {
                 let solve = self.solve.as_ref().expect("the forms in blocks solve them");
                 command.dispatch(solve, &[pairs, factors, solved], chunk, blocks * STATE_KEY_HEADS);
                 command.barrier();
-                ends(command, "recurrent step, solve")?;
-                command.dispatch(&self.scan, &[state, pairs, solved, values], chunk, STATE_HEADS);
+                ends(command, "recurrent step, solve")
             }
         }
+    }
+
+    /// Walks the state through the rows, and keeps the last ones in the tape.
+    fn encode_scan(&self, command: &mut Command, views: &StateRows<'_>, chunk: &[u32; 5], rows: usize) -> io::Result<()> {
+        let StateRows { state, tape, projected, pairs, values, factors, solved, .. } = *views;
+        match self.form {
+            StateForm::Rows => {
+                let [queries, keys] = Self::halves(pairs, rows)?;
+                command.dispatch(&self.scan, &[state, &queries, &keys, values, factors], chunk, STATE_HEADS);
+            }
+            StateForm::Sums | StateForm::Pairs => {
+                let heads = if self.form == StateForm::Sums { STATE_HEADS } else { STATE_KEY_HEADS };
+                command.dispatch(&self.scan, &[state, pairs, values, factors], chunk, heads * 16 / 8);
+            }
+            StateForm::Blocks => command.dispatch(&self.scan, &[state, pairs, solved, values], chunk, STATE_HEADS),
+        }
         command.dispatch(&self.keep, &[tape, projected], chunk, 8);
-        command.barrier();
-        ends(command, "recurrent step, scan")?;
-        command.dispatch(&self.outputs, &[values, projected, &weights.norm, output], chunk, last);
-        command.barrier();
-        ends(command, "recurrent step, outputs")
+        Ok(())
+    }
+
+    fn encode_outputs(&self, command: &mut Command, views: &StateRows<'_>, chunk: &[u32; 5], rows: usize) {
+        let StateRows { weights, projected, values, output, .. } = *views;
+        let groups = match self.form {
+            StateForm::Rows | StateForm::Blocks => rows * STATE_HEADS,
+            StateForm::Sums | StateForm::Pairs => rows.div_ceil(8) * STATE_HEADS / 8,
+        };
+        command.dispatch(&self.outputs, &[values, projected, &weights.norm, output], chunk, groups);
     }
 
     /// The queries and the keys of `rows` rows for the form row by row.
@@ -631,6 +657,45 @@ struct Scratch {
 }
 
 impl Scratch {
+    /// For chunks of up to `rows` rows, with the bytes that it takes. `expert_rows` rows
+    /// go through their routed experts at once. Without them there is no memory for
+    /// these and for an attention block.
+    fn new(device: &Device, options: &Options, rows: usize, expert_rows: Option<usize>) -> io::Result<(Self, usize)> {
+        let mut spans = Spans::new();
+        let (float, rounded) = (rows * FLOAT, rows * ROUNDED);
+        spans.take(0, [float * ROW, rounded * ROW, float * ROW, rows * WEIGHTS, rows * WEIGHTS]);
+        let start = spans.next;
+        spans.take(start, [rounded * WIDE, float * (RANK + STREAMS as usize), rounded * RANK, rounded * WIDE]);
+        spans.take(start, [float * ROW, rounded * ROW, float * WIDE]);
+        spans.take(start, [
+            float * PROJECTED, rows * Recurrent::GATE_BYTES, 2 * float * STATE_KEYS, float * STATE_VALUES,
+            float * STATE_FACTORS, rounded * STATE_VALUES, StateKernels::solved_bytes(StateForm::of(options.forms), rows).max(FLOAT),
+        ]);
+        let attention = [
+            float * QUERY_WIDTH, float * KEY_WIDTH, float * KEY_WIDTH, float * INDEX_WIDTH, float * INDEX_QUERY_WIDTH,
+            float * OUTPUT_WIDTH, rounded * OUTPUT_WIDTH, ATTENTION_BATCH / 3 * 2, ATTENTION_BATCH / 3, rounded * OUTPUT_WIDTH,
+        ];
+        // A view of nothing has a word.
+        spans.take(start, if expert_rows.is_some() { attention } else { [FLOAT; 10] });
+        spans.take(start, [float * SCORES, float * INNER, float * INNER, rounded * INNER]);
+        let routes = expert_rows.unwrap_or(1) * USED;
+        spans.take(start, [routes * INNER * ROUNDED, routes * ROW * options.expert_form().output_bytes()]);
+        let mut views = spans.views(device)?.into_iter();
+        let mut take = || views.next().expect("each span has a view");
+        let scratch = Self {
+            exact: take(), mixed: take(), added: take(), weights: take(), scales: take(),
+            normed: take(), down: take(), low: take(), gates: take(),
+            embedded: take(), ngram_input: take(), ngram_keys: take(),
+            projected: take(), state_gates: take(), state_pairs: take(), state_values: take(),
+            state_factors: take(), state_output: take(), state_solved: take(),
+            queries: take(), keys: take(), values: take(), index_keys: take(),
+            index_queries: take(), rotated: take(), rounded: take(), scores: take(), entry_weights: take(), attended: take(),
+            router_scores: take(), shared_gate: take(), shared_up: take(), shared_hidden: take(),
+            hidden: take(), outputs: take(),
+        };
+        Ok((scratch, spans.most))
+    }
+
     fn attention(&self) -> Memory<'_> {
         let Self { queries, keys, values, index_keys, index_queries, rotated, rounded, scores, entry_weights, attended, .. } = self;
         Memory { queries, keys, values, index_keys, index_queries, rotated, rounded, scores, entry_weights, attended }
@@ -645,6 +710,8 @@ struct Work {
     /// The rows of all the chunks, one after another, with `Forms::GROUPED`.
     whole: Option<Chunk>,
     scratch: Scratch,
+    /// For every other chunk of a recurrent block, with `Forms::OVERLAP`.
+    second: Option<Scratch>,
     /// The value rows and factors of the last `REACH` tokens and of a chunk, and the
     /// places of the rows that each row reads.
     ngram_values: View,
@@ -684,37 +751,9 @@ impl Work {
             }).collect::<io::Result<_>>()?;
             (chunks, None)
         };
-        let routes = Self::expert_rows(options, rows, count) * USED;
-
-        let mut spans = Spans::new();
-        let (float, rounded) = (rows * FLOAT, rows * ROUNDED);
-        spans.take(0, [float * ROW, rounded * ROW, float * ROW, rows * WEIGHTS, rows * WEIGHTS]);
-        let start = spans.next;
-        spans.take(start, [rounded * WIDE, float * (RANK + STREAMS as usize), rounded * RANK, rounded * WIDE]);
-        spans.take(start, [float * ROW, rounded * ROW, float * WIDE]);
-        spans.take(start, [
-            float * PROJECTED, rows * Recurrent::GATE_BYTES, 2 * float * STATE_KEYS, float * STATE_VALUES,
-            float * STATE_FACTORS, rounded * STATE_VALUES, StateKernels::solved_bytes(StateForm::of(options.forms), rows).max(FLOAT),
-        ]);
-        spans.take(start, [
-            float * QUERY_WIDTH, float * KEY_WIDTH, float * KEY_WIDTH, float * INDEX_WIDTH, float * INDEX_QUERY_WIDTH,
-            float * OUTPUT_WIDTH, rounded * OUTPUT_WIDTH, ATTENTION_BATCH / 3 * 2, ATTENTION_BATCH / 3, rounded * OUTPUT_WIDTH,
-        ]);
-        spans.take(start, [float * SCORES, float * INNER, float * INNER, rounded * INNER]);
-        spans.take(start, [routes * INNER * ROUNDED, routes * ROW * options.expert_form().output_bytes()]);
-        let mut views = made(&spans)?;
-        let mut take = || next(&mut views);
-        let scratch = Scratch {
-            exact: take(), mixed: take(), added: take(), weights: take(), scales: take(),
-            normed: take(), down: take(), low: take(), gates: take(),
-            embedded: take(), ngram_input: take(), ngram_keys: take(),
-            projected: take(), state_gates: take(), state_pairs: take(), state_values: take(),
-            state_factors: take(), state_output: take(), state_solved: take(),
-            queries: take(), keys: take(), values: take(), index_keys: take(),
-            index_queries: take(), rotated: take(), rounded: take(), scores: take(), entry_weights: take(), attended: take(),
-            router_scores: take(), shared_gate: take(), shared_up: take(), shared_hidden: take(),
-            hidden: take(), outputs: take(),
-        };
+        let (scratch, bytes) = Scratch::new(device, options, rows, Some(Self::expert_rows(options, rows, count)))?;
+        let second = Self::overlaps(options, count).then(|| Scratch::new(device, options, rows, None)).transpose()?;
+        let (second, more) = second.map_or((None, 0), |(second, bytes)| (Some(second), bytes));
 
         let mut spans = Spans::new();
         spans.take(0, [(REACH + rows) * ROW * FLOAT, (REACH + rows) * FACTORS * FLOAT, rows * 16]);
@@ -726,8 +765,14 @@ impl Work {
         unsafe { ngram_slots.write(0, &slots) };
 
         let rooms = (0..options.rooms).map(|_| device.buffer(ROOM * STAGE_BYTES)).collect::<io::Result<Vec<_>>>()?;
-        memory += chunk_memory + rooms.iter().map(Buffer::length).sum::<usize>();
-        Ok(Self { rows, host, chunks, whole, scratch, ngram_values, ngram_factors, ngram_slots, rooms, memory })
+        memory += chunk_memory + bytes + more + rooms.iter().map(Buffer::length).sum::<usize>();
+        Ok(Self { rows, host, chunks, whole, scratch, second, ngram_values, ngram_factors, ngram_slots, rooms, memory })
+    }
+
+    /// Whether the chunks of a group overlap in the recurrent blocks. The stages cannot be
+    /// told apart then, and the checks read the scratch rows of one chunk.
+    fn overlaps(options: &Options, count: usize) -> bool {
+        options.forms.has(Forms::OVERLAP) && count > 1 && !options.apart && !options.checks
     }
 
     /// The most rows whose routed experts run at once.
@@ -749,9 +794,15 @@ impl Work {
         let attention = rows * ((QUERY_WIDTH + 2 * KEY_WIDTH + INDEX_WIDTH + INDEX_QUERY_WIDTH + OUTPUT_WIDTH) * FLOAT
             + 2 * OUTPUT_WIDTH * ROUNDED) + ATTENTION_BATCH;
         let ngram = (REACH + rows) * (ROW + FACTORS) * FLOAT + rows * 16;
-        SETS * count * host + count * chunk + shared + recurrent.max(experts).max(attention).max(router) + ngram
+        let second = if Self::overlaps(options, count) { shared + recurrent.max(router) } else { 0 };
+        SETS * count * host + count * chunk + shared + recurrent.max(experts).max(attention).max(router) + second + ngram
             + options.rooms * ROOM * STAGE_BYTES
     }
+}
+
+/// Whether the output of the block before waits in the chunk. The n-gram block adds it first.
+fn waits(block: usize) -> bool {
+    block > 0 && block != NGRAM_BLOCK
 }
 
 /// Rows of one chunk of the text.
@@ -1263,7 +1314,14 @@ impl Pass<'_> {
             }
             let routes = block < routed_blocks;
             let mut first = commands.len();
-            for (index, span) in group.iter().enumerate() {
+            let recurrent = matches!(self.own.blocks[block].mixer, Mix::Recurrent { .. });
+            let overlaps = routes && recurrent && group.len() > 1 && self.work.second.is_some();
+            if overlaps {
+                let mut command = self.device.command()?;
+                self.recurrent_group(&mut command, block, group, host)?;
+                commands.push(command.commit());
+            }
+            for (index, span) in group.iter().enumerate().filter(|_| !overlaps) {
                 let mut command = self.device.command()?;
                 self.mixer(&mut command, block, span, &self.work.chunks[index], &host[index], routes)?;
                 commands.push(command.commit());
@@ -1513,34 +1571,7 @@ impl Pass<'_> {
         let rows = span.rows.len();
         let own = &self.own.blocks[block];
         let scratch = &self.work.scratch;
-        // The output of the block before waits in the chunk.
-        let mut waiting = block > 0;
-        if block == 0 {
-            self.own.embedding.encode(command, &self.own.embedding_matrix, &host.tokens, &chunk.streams, rows);
-            command.barrier();
-            self.ends(command, "embedding")?;
-        }
-        if block == NGRAM_BLOCK {
-            self.norm(command, None, chunk, &[(&chunk.output, &chunk.weights)], true, &(0..rows))?;
-            command.barrier();
-            waiting = false;
-            self.ngram(command, chunk, host, rows)?;
-            self.ends(command, "n-gram")?;
-        }
-
-        let capture = self.settings.captures.iter().position(|&before| before + 1 == block);
-        let joined = |form| self.options.forms.has(Forms::MIXES | form);
-        // The second mix of the block can add both outputs, unless there is none.
-        let once = joined(Forms::MIX_ONCE);
-        let outputs = [(&chunk.output, &chunk.weights), (&scratch.added, &scratch.weights)];
-        let own_rows = MixRows {
-            waiting: &outputs[..usize::from(waiting)], stores: !once, weights: &scratch.weights, mixed: &scratch.mixed, keeps: capture.is_some(),
-            exact: false,
-        };
-        self.mix(command, &own.mixer_mix, chunk, &own_rows, rows)?;
-        if let Some(capture) = capture {
-            self.capture(command, capture, span);
-        }
+        self.mixed_rows(command, block, span, chunk, host, scratch)?;
         match &own.mixer {
             Mix::Recurrent { index, projection, gates, weights, output } => {
                 self.product(command, projection.into(), &scratch.mixed, &scratch.projected, rows);
@@ -1579,14 +1610,130 @@ impl Pass<'_> {
             return Ok(());
         }
         command.barrier();
-        // The shared expert writes over the first output only after this.
+        self.expert_input(command, block, span, chunk, scratch)
+    }
+
+    /// The first mix, whose rows the mixer reads, after a barrier.
+    fn mixed_rows(
+        &self, command: &mut Command, block: usize, span: &Span, chunk: &Chunk, host: &HostRows, scratch: &Scratch,
+    ) -> io::Result<()> {
+        let rows = span.rows.len();
+        if block == 0 {
+            self.own.embedding.encode(command, &self.own.embedding_matrix, &host.tokens, &chunk.streams, rows);
+            command.barrier();
+            self.ends(command, "embedding")?;
+        }
+        if block == NGRAM_BLOCK {
+            self.norm(command, None, chunk, scratch, &[(&chunk.output, &chunk.weights)], true, &(0..rows))?;
+            command.barrier();
+            self.ngram(command, chunk, host, scratch, rows)?;
+            self.ends(command, "n-gram")?;
+        }
+        let capture = self.settings.captures.iter().position(|&before| before + 1 == block);
         let own_rows = MixRows {
-            waiting: &outputs[usize::from(!(once && waiting))..], stores: true, weights: &chunk.weights, mixed: &chunk.input, keeps: true,
-            exact: !joined(Forms::MIX_NORMED),
+            waiting: if waits(block) { &[(&chunk.output, &chunk.weights)] } else { &[] }, stores: !self.stores_once(), weights: &scratch.weights,
+            mixed: &scratch.mixed, keeps: capture.is_some(), exact: false,
         };
-        self.mix(command, &own.expert_mix, chunk, &own_rows, rows)?;
-        self.route(command, block, &own.experts, chunk, rows)?;
+        self.mix(command, &self.own.blocks[block].mixer_mix, chunk, scratch, &own_rows, rows)?;
+        if let Some(capture) = capture {
+            self.capture(command, capture, span, scratch);
+        }
+        Ok(())
+    }
+
+    /// Whether the second mix of a block adds both outputs that wait, and the first stores none.
+    fn stores_once(&self) -> bool {
+        self.options.forms.has(Forms::MIXES | Forms::MIX_ONCE)
+    }
+
+    /// From the output of the mixer on, after a barrier: the second mix, the routes and
+    /// the shared expert.
+    fn expert_input(&self, command: &mut Command, block: usize, span: &Span, chunk: &Chunk, scratch: &Scratch) -> io::Result<()> {
+        let (own, rows) = (&self.own.blocks[block], span.rows.len());
+        // The shared expert writes over the first output only after this.
+        let outputs = [(&chunk.output, &chunk.weights), (&scratch.added, &scratch.weights)];
+        let own_rows = MixRows {
+            waiting: &outputs[usize::from(!(self.stores_once() && waits(block)))..], stores: true, weights: &chunk.weights, mixed: &chunk.input,
+            keeps: true, exact: !self.options.forms.has(Forms::MIXES | Forms::MIX_NORMED),
+        };
+        self.mix(command, &own.expert_mix, chunk, scratch, &own_rows, rows)?;
+        self.route(command, block, &own.experts, chunk, scratch, rows)?;
         self.keep_tail(command, block, chunk, span)
+    }
+
+    /// As `mixer` for a recurrent block and each chunk of a group, with the same bits, in
+    /// one command. The scan of a chunk leaves cores free in its last part, so another
+    /// product follows it without a barrier: the input products of the next chunk, or
+    /// after the last scan the output product of the chunk before. Two chunks at a time
+    /// have scratch rows of their own.
+    fn recurrent_group(&self, command: &mut Command, block: usize, group: &[Span], hosts: &[HostRows]) -> io::Result<()> {
+        let Mix::Recurrent { index, projection, gates, weights, output } = &self.own.blocks[block].mixer else {
+            unreachable!("the caller has looked")
+        };
+        let sets = [&self.work.scratch, self.work.second.as_ref().expect("Forms::OVERLAP has two")];
+        let kernels = &self.kernels.recurrent;
+        let quiet = |_: &mut Command, _: &'static str| Ok(());
+        let rows = |chunk: usize| group[chunk].rows.len();
+        let scratch = |chunk: usize| sets[chunk % 2];
+        let multiply = |command: &mut Command, chunk: usize| {
+            let scratch = scratch(chunk);
+            self.product(command, projection.into(), &scratch.mixed, &scratch.projected, rows(chunk));
+            self.product(command, gates.into(), &scratch.mixed, &scratch.state_gates, rows(chunk));
+        };
+        let give = |command: &mut Command, chunk: usize| {
+            self.product(command, output.into(), &scratch(chunk).state_output, &scratch(chunk).added, rows(chunk));
+        };
+        let mix = |command: &mut Command, chunk: usize| {
+            self.mixed_rows(command, block, &group[chunk], &self.work.chunks[chunk], &hosts[chunk], scratch(chunk))?;
+            command.barrier();
+            io::Result::Ok(())
+        };
+        let finish = |command: &mut Command, chunk: usize| {
+            self.expert_input(command, block, &group[chunk], &self.work.chunks[chunk], scratch(chunk))?;
+            command.barrier();
+            io::Result::Ok(())
+        };
+        let state = (self.session.memory.state(*index), self.session.memory.tape(*index));
+        let views = |chunk| self.state_rows(&state, weights, scratch(chunk));
+        let constants = |chunk: usize| self.state_constants(&group[chunk]);
+
+        mix(command, 0)?;
+        multiply(command, 0);
+        command.barrier();
+        kernels.encode_inputs(command, &views(0), &constants(0), rows(0), &quiet)?;
+        let last = group.len() - 1;
+        for chunk in 0..=last {
+            if chunk < last {
+                // The rows of the chunk before the last one are no longer needed there.
+                mix(command, chunk + 1)?;
+            }
+            kernels.encode_scan(command, &views(chunk), &constants(chunk), rows(chunk))?;
+            if chunk < last {
+                multiply(command, chunk + 1);
+            } else if chunk > 0 {
+                give(command, chunk - 1);
+            }
+            command.barrier();
+            kernels.encode_outputs(command, &views(chunk), &constants(chunk), rows(chunk));
+            if chunk < last {
+                kernels.encode_inputs(command, &views(chunk + 1), &constants(chunk + 1), rows(chunk + 1), &quiet)?;
+            }
+            command.barrier();
+            if chunk == last {
+                if chunk > 0 {
+                    finish(command, chunk - 1)?;
+                }
+                give(command, chunk);
+                command.barrier();
+                finish(command, chunk)?;
+            } else if chunk + 1 < last {
+                give(command, chunk);
+                command.barrier();
+                finish(command, chunk)?;
+            }
+        }
+        command.name("recurrent blocks");
+        Ok(())
     }
 
     fn product(&self, command: &mut Command, matrix: Operand<'_>, input: &View, output: &View, rows: usize) {
@@ -1595,11 +1742,11 @@ impl Pass<'_> {
 
     /// Adds waiting outputs to the streams of some rows, and norms them if `norm` has
     /// weights. Only with `stores` do the streams keep the sum.
+    #[allow(clippy::too_many_arguments)] // The operands of one kernel.
     fn norm(
-        &self, command: &mut Command, norm: Option<&View>, chunk: &Chunk, waiting: &[(&View, &View)], stores: bool, rows: &Range<usize>,
+        &self, command: &mut Command, norm: Option<&View>, chunk: &Chunk, scratch: &Scratch, waiting: &[(&View, &View)], stores: bool, rows: &Range<usize>,
     ) -> io::Result<()> {
         assert!(waiting.len() <= 2);
-        let scratch = &self.work.scratch;
         let outputs = [0, 1].map(|index| waiting.get(index).copied().unwrap_or((&chunk.output, &chunk.weights)));
         let [first, second] = outputs.map(|(output, weights)| Ok::<_, io::Error>((of_rows(output, rows, ROW * FLOAT)?, of_rows(weights, rows, WEIGHTS)?)));
         let (first, second) = (first?, second?);
@@ -1617,8 +1764,8 @@ impl Pass<'_> {
     }
 
     /// Mixes the streams with the outputs that wait.
-    fn mix(&self, command: &mut Command, mix: &MixWeights, chunk: &Chunk, own: &MixRows<'_>, rows: usize) -> io::Result<()> {
-        let (kernels, scratch) = (self.kernels, &self.work.scratch);
+    fn mix(&self, command: &mut Command, mix: &MixWeights, chunk: &Chunk, scratch: &Scratch, own: &MixRows<'_>, rows: usize) -> io::Result<()> {
+        let kernels = self.kernels;
         if let Some(products) = &kernels.mixes {
             let sliced = self.options.forms.has(Forms::MIX_SLICES);
             let slice = if sliced { self.options.mixes.slice } else { rows };
@@ -1626,7 +1773,7 @@ impl Pass<'_> {
             // One slice in the norm and the two before it in the products.
             for turn in 0..slices.len() + 2 {
                 if let Some(rows) = slices.get(turn) {
-                    self.norm(command, Some(&mix.norm), chunk, own.waiting, own.stores, rows)?;
+                    self.norm(command, Some(&mix.norm), chunk, scratch, own.waiting, own.stores, rows)?;
                 }
                 if let Some(rows) = turn.checked_sub(1).and_then(|turn| slices.get(turn)) {
                     products.encode_down(command, mix, own, scratch, rows)?;
@@ -1641,7 +1788,7 @@ impl Pass<'_> {
             return Ok(());
         }
         let operand = |shape, view| Operand { shape, view, arranged: true };
-        self.norm(command, Some(&mix.norm), chunk, own.waiting, own.stores, &(0..rows))?;
+        self.norm(command, Some(&mix.norm), chunk, scratch, own.waiting, own.stores, &(0..rows))?;
         command.barrier();
         self.ends(command, "mixes, norm")?;
         self.product(command, operand(mix.down_shape, &mix.down), &scratch.normed, &scratch.down, rows);
@@ -1660,7 +1807,7 @@ impl Pass<'_> {
     }
 
     /// Keeps the rows that the draft reads, for a step and for its window.
-    fn capture(&self, command: &mut Command, capture: usize, span: &Span) {
+    fn capture(&self, command: &mut Command, capture: usize, span: &Span, scratch: &Scratch) {
         let rows = span.rows.len();
         let session = (&self.session.captures, MOST_ROWS);
         for (view, held) in [Some(session), self.kept].into_iter().flatten() {
@@ -1669,12 +1816,12 @@ impl Pass<'_> {
                 continue;
             }
             let constants = [span.position, skipped, self.settings.captures.len(), capture, held].map(|value| value as u32);
-            command.dispatch(&self.kernels.capture, &[&self.work.scratch.exact, view], &constants, rows - skipped);
+            command.dispatch(&self.kernels.capture, &[&scratch.exact, view], &constants, rows - skipped);
         }
     }
 
-    fn ngram(&self, command: &mut Command, chunk: &Chunk, host: &HostRows, rows: usize) -> io::Result<()> {
-        let Work { scratch, ngram_values, ngram_factors, ngram_slots, .. } = self.work;
+    fn ngram(&self, command: &mut Command, chunk: &Chunk, host: &HostRows, scratch: &Scratch, rows: usize) -> io::Result<()> {
+        let Work { ngram_values, ngram_factors, ngram_slots, .. } = self.work;
         let (stage, tensors) = (&self.own.ngram, &self.own.ngram_tensors);
         let state = NgramState::chunk(
             [&host.packed, ngram_slots, &scratch.embedded, &scratch.ngram_keys, ngram_values, ngram_factors], rows,
@@ -1702,23 +1849,31 @@ impl Pass<'_> {
     }
 
     fn recurrent(&self, command: &mut Command, index: usize, weights: &recurrent::Weights, span: &Span) -> io::Result<()> {
-        let scratch = &self.work.scratch;
-        let memory = &self.session.memory;
-        let (state, tape) = (memory.state(index), memory.tape(index));
-        let rows = span.rows.len();
+        let state = (self.session.memory.state(index), self.session.memory.tape(index));
+        self.kernels.recurrent.encode(
+            command, &self.state_rows(&state, weights, &self.work.scratch), &self.state_constants(span), span.rows.len(),
+            &|command, stage| self.ends(command, stage),
+        )
+    }
+
+    /// `state` has the state of a block and its tape.
+    fn state_rows<'b>(&self, state: &'b (View, View), weights: &'b recurrent::Weights, scratch: &'b Scratch) -> StateRows<'b> {
+        let Scratch { projected, state_gates, state_pairs, state_values, state_factors, state_output, state_solved, .. } = scratch;
+        StateRows {
+            state: &state.0, tape: &state.1, weights, projected, gates: state_gates, pairs: state_pairs, values: state_values,
+            factors: state_factors, solved: state_solved, output: state_output,
+        }
+    }
+
+    fn state_constants(&self, span: &Span) -> [u32; 5] {
         // Each chunk leaves its last rows in the first places.
         let (last, empty) = if span.rows.start == 0 { self.session.tape.last() } else { ([0, 1, 2], false) };
-        let constants = [rows as u32, empty.into(), last[0].into(), last[1].into(), last[2].into()];
-        let Scratch { projected, state_gates, state_pairs, state_values, state_factors, state_output, state_solved, .. } = scratch;
-        self.kernels.recurrent.encode(command, &StateRows {
-            state: &state, tape: &tape, weights, projected, gates: state_gates, pairs: state_pairs, values: state_values,
-            factors: state_factors, solved: state_solved, output: state_output,
-        }, &constants, rows, &|command, stage| self.ends(command, stage))
+        [span.rows.len() as u32, empty.into(), last[0].into(), last[1].into(), last[2].into()]
     }
 
     /// Chooses the experts of each row, sorts them, and runs the shared expert.
-    fn route(&self, command: &mut Command, block: usize, experts: &Matrices, chunk: &Chunk, rows: usize) -> io::Result<()> {
-        let (kernels, scratch) = (self.kernels, &self.work.scratch);
+    fn route(&self, command: &mut Command, block: usize, experts: &Matrices, chunk: &Chunk, scratch: &Scratch, rows: usize) -> io::Result<()> {
+        let kernels = self.kernels;
         let Scratch { exact, router_scores, shared_gate, shared_up, shared_hidden, .. } = scratch;
         let count = [rows as u32];
         let shared = |view, inputs, outputs| Operand { shape: shared_shape(inputs, outputs), view, arranged: false };
@@ -1777,7 +1932,7 @@ impl Pass<'_> {
         let own_rows = MixRows {
             waiting: &[(&chunk.output, &chunk.weights)], stores: true, weights: &scratch.weights, mixed: &scratch.mixed, keeps: true, exact: true,
         };
-        self.mix(&mut command, &self.own.output_mix, chunk, &own_rows, rows)?;
+        self.mix(&mut command, &self.own.output_mix, chunk, scratch, &own_rows, rows)?;
         command.commit().wait()?;
         for first in (skipped..rows).step_by(MOST_ROWS) {
             let count = MOST_ROWS.min(rows - first);
@@ -2193,8 +2348,8 @@ mod tests {
     #[test]
     fn the_work_takes_the_bytes_that_the_store_gives() {
         let device = Device::open().unwrap();
-        for (width, count, rooms) in [(64, 1, 2), (512, 2, 3)] {
-            let options = Options { width, rooms, ..Options::default() };
+        for (width, count, rooms, forms) in [(64, 1, 2, Forms::BEST), (512, 2, 3, Forms::BEST), (512, 2, 3, Forms::BEST | Forms::OVERLAP)] {
+            let options = Options { width, rooms, forms, ..Options::default() };
             let (taken, planned) = (Work::new(&device, &options, width, count).unwrap().memory, Work::bytes(&options, width, count));
             assert!(taken.abs_diff(planned) * 100 <= taken, "{taken} bytes, and {planned} in the plan");
         }

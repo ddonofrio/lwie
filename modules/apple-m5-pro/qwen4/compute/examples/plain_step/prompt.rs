@@ -338,16 +338,20 @@ pub fn beside(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> 
     }
     println!("# kernel, product: median ms of each order, and the part that the best order without a barrier saves");
     let mut pairs: Vec<_> = found.iter().map(|one| (one.kernel, one.product)).collect();
-    pairs.dedup();
     pairs.sort_unstable();
     pairs.dedup();
     for (kernel, product) in pairs {
-        let medians = Order::ALL.map(|order| {
+        let median = |order| {
             let mut times: Vec<_> = found.iter().filter(|one| (one.kernel, one.product, one.order) == (kernel, product, order))
                 .map(|one| one.time.as_secs_f64() * 1e3).collect();
             times.sort_by(f64::total_cmp);
             (times[(times.len() - 1) / 2] + times[times.len() / 2]) / 2.0
-        });
+        };
+        if product == "none" {
+            println!("# {kernel}: {:.3}", median(Order::Kernel));
+            continue;
+        }
+        let medians = Order::ALL.map(median);
         let best = medians[3..].iter().copied().fold(f64::INFINITY, f64::min);
         let shown: Vec<_> = Order::ALL.iter().zip(medians).map(|(order, time)| format!("{order:?} {time:.3}")).collect();
         println!("# {kernel}, {product}: {}, saves {:.1}%", shown.join(", "), 100.0 * (1.0 - best / medians[2]));

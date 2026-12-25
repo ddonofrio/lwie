@@ -10,7 +10,7 @@ use crate::prompt::product::ROOM_ROWS;
 use std::io;
 use std::time::Duration;
 
-/// Slices that a dispatch is cut into where two kernels take turns without a barrier.
+/// The most slices that a dispatch is cut into where two kernels take turns without a barrier.
 /// The chain of the state then has a threadgroup of 256 threads for each core, half of
 /// what a core runs at once, so that it cannot keep a product out.
 pub const SLICES: usize = 8;
@@ -26,12 +26,24 @@ pub enum Order {
     /// Without a barrier, in either order.
     KernelFirst,
     ProductFirst,
-    /// In slices that take turns, without a barrier.
+    /// In two, four or `SLICES` slices that take turns, without a barrier.
+    Halves,
+    Quarters,
     Turns,
 }
 
 impl Order {
-    pub const ALL: [Self; 6] = [Self::Kernel, Self::Product, Self::Apart, Self::KernelFirst, Self::ProductFirst, Self::Turns];
+    pub const ALL: [Self; 8] =
+        [Self::Kernel, Self::Product, Self::Apart, Self::KernelFirst, Self::ProductFirst, Self::Halves, Self::Quarters, Self::Turns];
+
+    fn slices(self) -> usize {
+        match self {
+            Self::Halves => 2,
+            Self::Quarters => 4,
+            Self::Turns => SLICES,
+            _ => 1,
+        }
+    }
 }
 
 /// The time of one kernel with one product, on average over a command.
@@ -44,8 +56,24 @@ pub struct Beside {
     pub time: Duration,
 }
 
+/// Threadgroups of the chain for each core of the M5 Pro that are timed alone. A step
+/// in these times shows how many a core runs at once.
+const PARTS: [(&str, usize); 7] = [
+    ("state chain, 16 groups", 16), ("state chain, 32 groups", 32), ("state chain, 48 groups", 48), ("state chain, 64 groups", 64),
+    ("state chain, 80 groups", 80), ("state chain, 96 groups", 96), ("state chain, 112 groups", 112),
+];
+
+/// One of some equal slices of a dispatch.
+#[derive(Clone, Copy)]
+struct Slice {
+    index: usize,
+    of: usize,
+}
+
+const WHOLE: Slice = Slice { index: 0, of: 1 };
+
 /// Encodes a slice of a dispatch, or all of it.
-type Encode<'a> = dyn Fn(&mut Command, Option<usize>) -> io::Result<()> + 'a;
+type Encode<'a> = dyn Fn(&mut Command, Slice) -> io::Result<()> + 'a;
 
 /// The chain of the state cut into slices: each kernel starts at a later threadgroup.
 fn sliced_scan(device: &Device) -> io::Result<Vec<Pipeline>> {
@@ -137,23 +165,24 @@ impl Engine {
         // The later chunk runs the kernels, and the earlier one the products.
         let pass = passes.pop().expect("the second one stays");
         let [first, second] = &works;
-        let slice = |slice: Option<usize>| slice.map_or(0..rows, |slice| slice * rows / SLICES..(slice + 1) * rows / SLICES);
+        let rows_of = |slice: Slice| slice.index * rows / slice.of..(slice.index + 1) * rows / slice.of;
 
         let (state, scratch) = (session.memory.state(*index), &second.scratch);
         let constants = [rows as u32, 0, 0, 1, 2];
-        let chain = |command: &mut Command, slice: Option<usize>| {
-            let views = [&state, &scratch.state_pairs, &scratch.state_values, &scratch.state_factors];
-            let (kernel, groups) = slice.map_or((&kernels.recurrent.scan, STATE_HEADS * 2), |slice| (&scans[slice], STATE_HEADS * 2 / SLICES));
-            command.dispatch(kernel, &views, &constants, groups);
+        let views = [&state, &scratch.state_pairs, &scratch.state_values, &scratch.state_factors];
+        let chain = |command: &mut Command, slice: Slice| {
+            // A kernel for each start of a slice, and the one of a prompt for the whole.
+            let kernel = if slice.of == 1 { &kernels.recurrent.scan } else { &scans[slice.index * SLICES / slice.of] };
+            command.dispatch(kernel, &views, &constants, STATE_HEADS * 2 / slice.of);
             Ok(())
         };
         let chunk = &second.chunks[0];
-        let norm = |command: &mut Command, own_slice: Option<usize>| {
+        let norm = |command: &mut Command, slice: Slice| {
             let waiting = [(&chunk.output, &chunk.weights), (&scratch.added, &scratch.weights)];
-            pass.norm(command, Some(&own.expert_mix.norm), chunk, &waiting, true, &slice(own_slice))
+            pass.norm(command, Some(&own.expert_mix.norm), chunk, scratch, &waiting, true, &rows_of(slice))
         };
-        let multiply = |command: &mut Command, own_slice: Option<usize>| {
-            let rows = slice(own_slice);
+        let multiply = |command: &mut Command, slice: Slice| {
+            let rows = rows_of(slice);
             let input = of_rows(&first.scratch.mixed, &rows, ROW * ROUNDED)?;
             let output = of_rows(&first.scratch.projected, &rows, PROJECTED * FLOAT)?;
             kernels.products.encode(command, projection.into(), &input, &output, Stored::Float, rows.len());
@@ -168,9 +197,9 @@ impl Engine {
         command.commit().wait()?;
         // The device finds its threadgroups, so it is not cut: all of it stands after the
         // first slice of the kernel, which leaves room on each core.
-        let experts = |command: &mut Command, slice: Option<usize>| match slice {
-            None | Some(0) => kernels.experts.encode_stage(command, Stage::Inputs, &part, &places, None, &operands),
-            Some(_) => Ok(()),
+        let experts = |command: &mut Command, slice: Slice| match slice.index {
+            0 => kernels.experts.encode_stage(command, Stage::Inputs, &part, &places, None, &operands),
+            _ => Ok(()),
         };
 
         let pairs: [(&str, &Encode<'_>, &str, &Encode<'_>); 4] = [
@@ -180,6 +209,19 @@ impl Engine {
         let mut found = Vec::new();
         // The first round warms the device up.
         for round in 0..=rounds {
+            for (kernel, groups) in PARTS {
+                let mut command = device.command()?;
+                for repeat in 0..repeats {
+                    if repeat > 0 {
+                        command.barrier();
+                    }
+                    command.dispatch(&kernels.recurrent.scan, &views, &constants, groups);
+                }
+                let time = command.commit().wait()?.length() / repeats as u32;
+                if round > 0 {
+                    found.push(Beside { kernel, product: "none", order: Order::Kernel, round, time });
+                }
+            }
             let mut arms: Vec<_> = pairs.iter().flat_map(|pair| Order::ALL.map(|order| (pair, order))).collect();
             if round % 2 == 1 {
                 arms.reverse();
@@ -191,25 +233,22 @@ impl Engine {
                         command.barrier();
                     }
                     match order {
-                        Order::Kernel => small(&mut command, None)?,
-                        Order::Product => large(&mut command, None)?,
+                        Order::Kernel => small(&mut command, WHOLE)?,
+                        Order::Product => large(&mut command, WHOLE)?,
                         Order::Apart => {
-                            small(&mut command, None)?;
+                            small(&mut command, WHOLE)?;
                             command.barrier();
-                            large(&mut command, None)?;
-                        }
-                        Order::KernelFirst => {
-                            small(&mut command, None)?;
-                            large(&mut command, None)?;
+                            large(&mut command, WHOLE)?;
                         }
                         Order::ProductFirst => {
-                            large(&mut command, None)?;
-                            small(&mut command, None)?;
+                            large(&mut command, WHOLE)?;
+                            small(&mut command, WHOLE)?;
                         }
-                        Order::Turns => {
-                            for slice in 0..SLICES {
-                                small(&mut command, Some(slice))?;
-                                large(&mut command, Some(slice))?;
+                        Order::KernelFirst | Order::Halves | Order::Quarters | Order::Turns => {
+                            for index in 0..order.slices() {
+                                let slice = Slice { index, of: order.slices() };
+                                small(&mut command, slice)?;
+                                large(&mut command, slice)?;
                             }
                         }
                     }

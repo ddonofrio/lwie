@@ -22,6 +22,8 @@ The experts then run in parts, each over all the rows of the group, in the order
 
 A kernel adds the eight outputs of a row in the order of the numbers too. So the bits of a prompt do not depend on what the store holds or on when a read ends, and a request with a seed gives the same reply again. A small group whose rows fit the memory of one chunk runs the experts of the store first, while the host reads the others, and adds all outputs at the end in the same order.
 
+With `Forms::OVERLAP` the chunks of a group share one command in a recurrent block. The scan of the state leaves cores free in its last part, so the input products of the next chunk follow it without a barrier, and after the last scan the output product of the chunk before. Every other chunk then has scratch rows of its own. It changes no bit, and it is off until [whole prompts are timed](../../../.agents/investigations/qwen4-80.md).
+
 The last block only stores its keys and values, because nothing reads its rows. A pass that has to give scores runs it whole for the groups that need them.
 
 The router reads its rows in FP32, and the matrix units take no such numbers. So `router.metal` splits each weight and each row value into two FP16 values that add up to it within 2^-24, and multiplies three of the four pairs. The sums are in FP32, and the experts are those of sums in f64. The sort runs on 32 threadgroups with eight experts each. [Both together](../../../.agents/investigations/qwen4-77.md) save 5% of the time to the first token at 4,000 tokens.

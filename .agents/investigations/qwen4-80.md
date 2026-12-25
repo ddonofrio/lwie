@@ -25,12 +25,24 @@
 
 - Program: `plain_step MODEL beside TEXT`, [beside.rs](../../modules/apple-m5-pro/qwen4/compute/src/engine/device/prompt/beside.rs). It pairs the chain and the norm of a mix with the input projection and with the first product of the routed experts, in six orders
 - It runs in the emulation of the device, which gives no times
-- **Missing.** Every time.
+- On the Mac mini, commit `3064ffbc`, 2026-12-25, 12 rounds. Medians in ms of the first run, and the second one saves the same within 0.4 points:
+
+| Kernel, product | Kernel | Product | Barrier | Kernel first | Product first | Eight slices | Best saves |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Chain, routed experts | 3.038 | 2.800 | 5.856 | 4.868 | 5.876 | 6.047 | 16.9% |
+| Chain, input projection | 3.038 | 5.700 | 8.751 | 7.716 | 8.676 | 8.457 | 11.8% |
+| Norm, routed experts | 0.717 | 2.806 | 3.506 | 3.504 | 3.461 | 3.476 | 1.3% |
+| Norm, input projection | 0.714 | 5.707 | 6.421 | 6.433 | 6.371 | 6.910 | 0.8% |
+
+- So the prediction holds for one pair. The gain is about 1.0 ms for each chain with either product, and only with the chain first. That fits a chain that leaves threads of the cores free in its last part, and not one that hides behind a product. The program now also times the chain with 16 to 112 of its 128 threadgroups, which shows how many a core runs at once
+- `Forms::OVERLAP` gives every chain such a product. In the emulation it changes no bit in groups of one, two and three chunks, with two forms of the state, at the start of a session and after other tokens
+- **Missing.** The time of a whole prompt with it.
 
 ## History
 
 - 2026-12-25 · Opened before the first run. The issue asks for the new order of a group before the test. The test comes first here, because it can make that order useless.
+- 2026-12-25 · The test held on the Mac mini. The order of the issue put the chunk before in the next block. The one written keeps the chunks of a group in one block, because the input products of the next chunk need no state of this one. So the routed experts still run over a whole group, and no expert waits in its room for two blocks.
 
 ## Next step
 
-Run the program on the Mac mini, 10 minutes.
+Time whole prompts of 4,000 and 32,000 tokens with `+overlap`, also with the other forms of the state. By arithmetic, 30 recurrent blocks and two chunks at 1 ms are 60 ms at 4,000 tokens.

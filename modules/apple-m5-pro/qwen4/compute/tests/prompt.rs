@@ -336,6 +336,41 @@ fn mixes_in_slices_change_no_bit() {
     }
 }
 
+/// The chunks of a group overlap in the recurrent blocks, in groups of two, three and
+/// one, at the start of a session and after other tokens. No bit changes, also in what
+/// the prompt leaves to the steps.
+#[test]
+fn chunks_that_overlap_change_no_bit() {
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        println!("{} has no matrix units, so no prompt pass", device.name());
+        return;
+    }
+    let text = text();
+    let small = Small::new(&text);
+    let mut own = engine(&device, &small, Settings::default());
+    let mut route = |forms, group, first: usize| {
+        let options = Options { forms, group, ..OPTIONS };
+        let (mut session, mut found) = (own.session().unwrap(), Vec::new());
+        for part in [&text[..first], &text[first..PROMPT]] {
+            if !part.is_empty() {
+                own.score_prompt(&mut session, part, &options, 0, &mut |_, hidden, _| found.extend_from_slice(hidden)).unwrap();
+            }
+        }
+        let left = go_on(&mut own, &mut session, &text[PROMPT..]);
+        [found, left.hidden, left.captures, left.state].concat().into_iter().map(f32::to_bits).collect::<Vec<_>>()
+    };
+    let blocks = (Forms::BEST - Forms::STATE_SUMS) | Forms::STATE_BLOCKS;
+    for (name, forms, group, first) in [
+        ("two and one", Forms::BEST, 2, 0), ("three", Forms::BEST, 3, 0), ("after 20 tokens", Forms::BEST, 3, 20),
+        ("without the other forms", Forms::NONE, 3, 0), ("the state in blocks", blocks, 3, 20),
+    ] {
+        let (apart, overlapped) = (route(forms - Forms::OVERLAP, group, first), route(forms | Forms::OVERLAP, group, first));
+        let changed = apart.iter().zip(&overlapped).filter(|(one, other)| one != other).count();
+        assert_eq!((changed, overlapped.len()), (0, apart.len()), "{name}");
+    }
+}
+
 /// The experts of the last rows come from the rooms of the pass. The steps after the
 /// prompt find them in the store, and give the same bits as if they had read them.
 #[test]
@@ -464,7 +499,7 @@ fn the_kernels_beside_products_run_in_every_order() {
     let tokens: Vec<u32> = text.iter().copied().cycle().take(2 * 512).collect();
     let mut session = own.session().unwrap();
     let found = own.time_beside(&mut session, &tokens, 1, 1, false).unwrap();
-    assert_eq!(found.len(), 4 * beside::Order::ALL.len());
+    assert_eq!(found.len(), 4 * beside::Order::ALL.len() + 7);
     assert!(own.time_beside(&mut session, &tokens, 1, 1, false).is_err());
     assert!(before.iter().zip(read(&mut own)).all(|(a, b)| a.to_bits() == b.to_bits()));
 }
