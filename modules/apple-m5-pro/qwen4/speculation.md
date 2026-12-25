@@ -2,7 +2,7 @@
 
 [Back to the module](README.md) · Investigation [QWEN4-42](../../../.agents/investigations/qwen4-42.md) · [What each draft costs](prediction-block.md) · [Tests](compute/DEVELOPMENT.md)
 
-A cycle checks several guesses of the draft in one pass of the target and keeps those that agree. [The host's part](compute/src/speculation.rs) decides which guesses get a row, which ones stay and how large the next pass is. It runs on every machine. [The device's part](compute/src/speculation/device.rs) joins it to the engine and the draft and needs Apple silicon. **No device has run it yet**, and nothing here is measured with the model.
+A cycle checks several guesses of the draft in one pass of the target and keeps those that agree. [The host's part](compute/src/speculation.rs) decides which guesses get a row, which ones stay and how large the next pass is. It runs on every machine. [The device's part](compute/src/speculation/device.rs) joins it to the engine and the draft and needs Apple silicon. The [first run on the Mac](../../../.agents/investigations/qwen4-42.md) used the measured pass times below, and the comparison with Splash is still to come. Where a figure comes from a replay, the text says so.
 
 ## A cycle
 

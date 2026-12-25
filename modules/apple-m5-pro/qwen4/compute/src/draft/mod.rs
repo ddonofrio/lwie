@@ -13,7 +13,7 @@ mod run;
 pub use folder::Folder;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub use run::{Dispatch, Draft, Guesses, Request, Tuning};
-pub use sizes::Sizes;
+pub use sizes::{Sizes, Window};
 
 use crate::qwen4;
 

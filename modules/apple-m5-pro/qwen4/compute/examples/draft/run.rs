@@ -1,7 +1,7 @@
 use lwie_qwen4_metal::decode::Format;
 use lwie_qwen4_metal::dense_product::arrange::arrange;
 use lwie_qwen4_metal::draft::{
-    Dispatch, Draft, Folder, Guesses, Request, Sizes, Tuning, Vocabulary, BLOCK, CANDIDATES, LEVELS, MOST_ROWS, WINDOW,
+    Dispatch, Draft, Folder, Guesses, Request, Sizes, Tuning, Vocabulary, Window, BLOCK, CANDIDATES, LEVELS, MOST_ROWS, WINDOW,
 };
 use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::gguf::{self, Directory};
@@ -189,23 +189,28 @@ fn odds(scores: &[f32; CANDIDATES]) -> [f32; CANDIDATES] {
 /// The choices of the kernels that `time` compares with the default.
 fn choices() -> Vec<(&'static str, Tuning)> {
     let plain = Tuning::default();
+    let exact = Tuning { window: Window::Fp32, ..plain };
     vec![
         ("again", plain),
-        ("cache-16", Tuning { cache_bits: 16, ..plain }),
-        ("pieces-1", Tuning { pieces: 1, ..plain }),
-        ("pieces-2", Tuning { pieces: 2, ..plain }),
-        ("head-1", Tuning { head_pieces: 1, ..plain }),
-        ("head-2", Tuning { head_pieces: 2, ..plain }),
+        // The exact window, and with it the first default of issue #89.
+        ("exact", exact),
+        ("exact-larger-groups", Tuning { pieces: 4, row_tiles: 2, ..exact }),
+        ("exact-fp16", Tuning { window: Window::Fp16, ..exact }),
+        ("parts-2", Tuning { parts: 2, ..plain }),
+        ("parts-4", Tuning { parts: 4, ..plain }),
+        ("int8", Tuning { window: Window::Int8, ..plain }),
+        ("pieces-4", Tuning { pieces: 4, ..plain }),
+        ("two-tiles", Tuning { row_tiles: 2, ..plain }),
+        ("one-number", Tuning { remainder: false, ..plain }),
         ("head-8", Tuning { head_pieces: 8, ..plain }),
         ("step-64", Tuning { step_columns: 64, ..plain }),
-        ("no-remainder", Tuning { remainder: false, ..plain }),
-        ("pieces-2-step-64", Tuning { pieces: 2, step_columns: 64, ..plain }),
+        ("gate-pieces-2", Tuning { gate_pieces: 2, ..plain }),
     ]
 }
 
 fn time(target: &Target, folder: &Folder, text: &Text) -> Outcome<()> {
     let plain = Tuning::default();
-    let sizes = Sizes::new(folder, plain.cache_bits);
+    let sizes = Sizes::new(folder, plain.window);
     println!("# {sizes:?}, {} bytes in all", sizes.total());
     let (allocated, held) = (target.device.allocated(), footprint()?);
     let clock = Instant::now();
@@ -254,7 +259,6 @@ fn time(target: &Target, folder: &Folder, text: &Text) -> Outcome<()> {
         println!("{name}\t{:.3}\t{:.3}\t{:.3}\t{same} of {}", median(&gpu),
             gpu.iter().copied().fold(f64::MAX, f64::min), median(&wall), own.len());
     }
-    arms.truncate(1);
     let draft = &mut arms[0].1;
 
     println!("\nvocabulary\tjoined\tgpu_ms\tdispatches\tsteps");
@@ -267,7 +271,15 @@ fn time(target: &Target, folder: &Folder, text: &Text) -> Outcome<()> {
         }
     }
 
-    println!("\ndispatch\tcount\tgpu_ms_alone");
+    println!("\narm\tdispatch\tcount\tgpu_ms_alone");
+    for (name, draft) in &mut arms {
+        alone(target, name, draft, text, start)?;
+    }
+    Ok(())
+}
+
+/// The time of each dispatch of a run in a command of its own.
+fn alone(target: &Target, arm: &str, draft: &mut Draft, text: &Text, start: usize) -> Outcome<()> {
     guess(target, draft, text, start, JOINED)?;
     let plan = draft.dispatches(&text.captures, JOINED, Vocabulary::Narrow);
     // A dispatch alone reads what the last whole run left, so a kernel whose work
@@ -279,9 +291,9 @@ fn time(target: &Target, folder: &Folder, text: &Text) -> Outcome<()> {
         *entry = (entry.0 + 1, entry.1 + time);
     }
     for (name, (count, time)) in &alone {
-        println!("{name}\t{count}\t{time:.3}");
+        println!("{arm}\t{name}\t{count}\t{time:.3}");
     }
-    println!("all\t{}\t{:.3}", alone.values().map(|own| own.0).sum::<usize>(), alone.values().map(|own| own.1).sum::<f64>());
+    println!("{arm}\tall\t{}\t{:.3}", alone.values().map(|own| own.0).sum::<usize>(), alone.values().map(|own| own.1).sum::<f64>());
     Ok(())
 }
 

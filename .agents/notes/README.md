@@ -99,7 +99,6 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Add the prediction block and the routing guess to the Qwen4 reference](2026-12-24-qwen4-prediction-block.md)
 - [Measure the layouts and kernels of Qwen4's expert pass, time them beside SSD reads and Splash's kernels, and choose one that runs both products in one dispatch](2026-12-24-qwen4-expert-pass.md)
 - [Score the Qwen4 reference against Splash on the real file](2026-12-24-qwen4-reference-agreement.md)
-- [Measure the layouts and kernels of Qwen4's expert pass, time them beside SSD reads and Splash's kernels, and choose one that runs both products in one dispatch](2026-12-24-qwen4-expert-pass.md)
 - [Add the replay of Qwen4 expert routes, with Splash's own recycler as the control](2026-12-24-qwen4-routing.md)
 - [Bound the rows of the Qwen4 head offline, with tests against full scoring, and record how Splash selects tokens](2026-12-24-qwen4-head-bounds.md)
 - [Check the cost of the sampler in the Splash baseline, correct its per-cycle figures, and tie its expert store to free disk](2026-12-24-splash-sampler-check.md)
@@ -126,3 +125,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Weigh the shared expert in the device test of the Qwen4 expert step](2026-12-24-qwen4-expert-step-test.md)
 - [Run one token of Qwen4 through the whole model](2026-12-24-qwen4-plain-step.md)
 - [Lift the cap on the Qwen4 expert store: the device has to write it as it fills](2026-12-25-qwen4-store-fill.md)
+- [Shorten the Qwen4 draft's attention and products](2026-12-25-qwen4-draft-forms.md)
