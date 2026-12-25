@@ -231,6 +231,7 @@ On the Mac mini, `305662c2`, medians of a chunk of 2,048 rows, two runs. The lib
 
 - Both replies pass. The figure that decides, fixed before the run, is the mean of both routes at 32,000 tokens: -0.08 points (-0.46 to +0.32) and -0.01 (-0.11 to +0.10). So no loss is seen. A loss of up to 0.46 points is not ruled out
 - Intervals are 98.75% for one route and 97.5% for the mean
+- Small losses of several forms could add up. When `rounded_blocks` joins the default, a run of both forms against neither is still owed
 - **Decision.** `state_joined` is the default. The maintainer approved that an improvement which only changes rounding stays on by default if it passes fidelity
 
 ## History
