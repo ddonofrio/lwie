@@ -267,7 +267,7 @@ fn mixes(engine: &mut Engine, text: &Text, rounds: usize) -> io::Result<()> {
     let mut other = [before(false)?, before(true)?];
     let mut norms_first = false;
     println!("rows\tround\tarm\t{COLUMNS}");
-    for rows in [1, 4, 8] {
+    for rows in [1, 4, 8, 16] {
         for round in 0..rounds {
             for turn in 0..arms.len() {
                 // Odd rounds go the other way.
