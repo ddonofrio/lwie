@@ -80,7 +80,7 @@ impl PromptExperts {
     }
 
     /// The kernels over the order of the store, 4, or of the file, 0.
-    fn library(device: &Device, form: ExpertForm, layout: i64) -> io::Result<Library> {
+    pub(crate) fn library(device: &Device, form: ExpertForm, layout: i64) -> io::Result<Library> {
         let source = format!("{SLOTS_SOURCE}{}\n{EXPERTS_SOURCE}\n{EXPERT_TILES_SOURCE}", include_str!("../expert_pass.metal"));
         let mut macros = vec![("LAYOUT", layout)];
         macros.extend(form.macros());
