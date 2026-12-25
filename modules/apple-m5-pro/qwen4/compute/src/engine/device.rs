@@ -1079,7 +1079,7 @@ impl Kernels {
                     encoder.beside(Part::Attention)?;
                     self.choice.score(encoder.command(), cache, *index, seen, &scoring, [index_query_norm, &norms[2]])?;
                     encoder.end(Part::Choice)?;
-                    self.choice.select(encoder.command(), seen);
+                    self.choice.select(encoder.command(), cache, *index, seen);
                     encoder.end(Part::Choice)?;
                     self.choice.attend(&after.attention, encoder.command(), &step, &work.gated);
                 } else {

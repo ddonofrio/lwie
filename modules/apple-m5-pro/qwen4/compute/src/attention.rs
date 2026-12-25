@@ -101,7 +101,7 @@ impl Rows {
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub(crate) use device::rotation;
+pub use device::rotation;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub use device::{Cache, Form, Kernels, Norms, Products, Read, Step, SOURCE};
 
@@ -136,7 +136,7 @@ mod device {
     pub(super) const OPEN_BYTES: usize = POOL as usize * INDEX_WIDTH * FLOAT;
 
     /// The cosines of a position and then its sines.
-    pub(crate) fn rotation(position: u32) -> [f32; 2 * PAIRS] {
+    pub fn rotation(position: u32) -> [f32; 2 * PAIRS] {
         static STEPS: LazyLock<[f64; PAIRS]> =
             LazyLock::new(|| std::array::from_fn(|pair| ROPE_BASE.powf(-2.0 * pair as f64 / (2 * PAIRS) as f64)));
         let steps: &[f64; PAIRS] = &STEPS;
@@ -201,7 +201,7 @@ mod device {
         }
 
         /// Makes room for `tokens` tokens, and gives the memory of all of them.
-        pub(crate) fn reserve(&mut self, device: &Device, tokens: u64) -> io::Result<Vec<View>> {
+        pub fn reserve(&mut self, device: &Device, tokens: u64) -> io::Result<Vec<View>> {
             while (self.extents.len() as u64) * EXTENT_TOKENS < tokens {
                 let extent = device.buffer(extent_bytes() as usize)?;
                 assert!(self.extents.len() < EXTENTS, "A sequence holds at most {} tokens", EXTENTS as u64 * EXTENT_TOKENS);

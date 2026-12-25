@@ -7,16 +7,23 @@
 //
 //   LAYOUT  4 reads the slots of the store, 0 a staging room
 //   SETS    sets of 16 rows that share one decode of an expert
+//   IN_BLOCKS, OUT_BLOCKS  threadgroups of a tile for gate with up, and for down
+//   OUTPUT_BF16  1 stores the output rows in BF16
 
 #ifndef SETS
 #define SETS 4
 #endif
-#define STAGED (LAYOUT == 0)
+#ifndef IN_BLOCKS
+#define IN_BLOCKS 4
+#endif
+#ifndef OUT_BLOCKS
+#define OUT_BLOCKS 8
+#endif
+#define FROM_ROOM (LAYOUT == 0)
 
 constant constexpr uint EXPERT_COUNT = 256, USED = 8, PLACES = USED + 1;
 constant constexpr uint SET = 16, TILE = SETS * SET, HELD = 16, GROUP_SIMDS = 8, LANES = 32;
 constant constexpr uint ROOM = 32;                       // experts of a staging room
-constant constexpr uint IN_BLOCKS = 4, OUT_BLOCKS = 8;   // threadgroups of a tile for each product
 constant constexpr uint NOT_NOW = 0xFFFFFFFFu, IN_ROOM = 0x80000000u;
 
 // plan.rs has the numbers of a part in the same order.
@@ -62,6 +69,37 @@ kernel void lwie_prompt_sort(device const ushort *chosen [[buffer(0)]],
         if (chosen[i] == expert) routes[at++] = ushort(i);
 }
 
+// The same on as many threadgroups as the device has places for. A group takes
+// eight experts, a SIMD group one of them, and a lane one of 32 pieces of the rows.
+kernel void lwie_prompt_sort_spread(device const ushort4 *chosen [[buffer(0)]],
+                                    device uint *firsts [[buffer(1)]],
+                                    device ushort *routes [[buffer(2)]],
+                                    constant uint &rows [[buffer(3)]],
+                                    uint group [[threadgroup_position_in_grid]],
+                                    uint simd [[simdgroup_index_in_threadgroup]],
+                                    uint lane [[thread_index_in_simdgroup]]) {
+    const uint expert = group * GROUP_SIMDS + simd, piece = (rows + LANES - 1) / LANES * (USED / 4);
+    const uint first = lane * piece, end = min(first + piece, rows * (USED / 4));
+    uint4 own = 0, lower = 0;
+    for (uint i = first; i < end; ++i) {
+        const uint4 four = uint4(chosen[i]);
+        own += select(uint4(0), uint4(1), four == expert);
+        lower += select(uint4(0), uint4(1), four < expert);
+    }
+    const uint count = own.x + own.y + own.z + own.w;
+    const uint start = simd_sum(lower.x + lower.y + lower.z + lower.w);
+    uint at = start + simd_prefix_exclusive_sum(count);
+    if (lane == 0) firsts[expert] = start;
+    if (lane == 0 && expert == EXPERT_COUNT - 1) firsts[EXPERT_COUNT] = rows * USED;
+    if (count == 0) return;
+    for (uint i = first; i < end; ++i) {
+        const uint4 four = uint4(chosen[i]);
+#pragma unroll
+        for (uint j = 0; j < 4; ++j)
+            if (four[j] == expert) routes[at++] = ushort(4 * i + j);
+    }
+}
+
 // Lists the tiles of a part, for the products of slots and of the room.
 kernel void lwie_prompt_tiles(device const uint *firsts [[buffer(0)]],
                               device Work *work [[buffer(1)]],
@@ -99,7 +137,7 @@ struct Matrices {
 };
 
 inline Matrices matrices(device const LwieChunk *chunks, device const uchar *room, constant Part &part, uint source) {
-#if STAGED
+#if FROM_ROOM
     const uint index = source & ~IN_ROOM;
     device const uchar *own = room + ulong(index) * (EXPERT_BYTES + 3 * 16384);
     return {own + part.places[index][0], own + part.places[index][1], own + part.places[index][2]};
@@ -110,7 +148,7 @@ inline Matrices matrices(device const LwieChunk *chunks, device const uchar *roo
 }
 
 inline PromptTile tile_at(device const Work *work, uint most, uint index) {
-    return work->tiles[STAGED ? most - 1 - index : index];
+    return work->tiles[FROM_ROOM ? most - 1 - index : index];
 }
 
 // The weights of a run that a lane holds, for its four columns.
@@ -234,7 +272,7 @@ kernel void lwie_prompt_experts_out(device const LwieChunk *chunks [[buffer(0)]]
                                     device const bfloat4 *hidden [[buffer(2)]],
                                     device const ushort *routes [[buffer(3)]],
                                     device const Work *work [[buffer(4)]],
-                                    device float *outputs [[buffer(5)]],
+                                    device Output *outputs [[buffer(5)]],
                                     constant Part &part [[buffer(6)]],
                                     uint group [[threadgroup_position_in_grid]],
                                     uint simd [[simdgroup_index_in_threadgroup]],
@@ -281,7 +319,7 @@ kernel void lwie_prompt_experts_out(device const LwieChunk *chunks [[buffer(0)]]
         for (uint e = 0; e < HELD; ++e) {
             const uint2 to = sum_place(at, e);
             const uint row = t * SET + to.x;
-            if (row < tile.rows) outputs[routes[tile.first + row] * WIDTH + first + to.y] = totals[t][e];
+            if (row < tile.rows) outputs[routes[tile.first + row] * WIDTH + first + to.y] = TO_OUTPUT(totals[t][e]);
         }
 }
 
@@ -292,7 +330,7 @@ kernel void lwie_prompt_experts_out(device const LwieChunk *chunks [[buffer(0)]]
 // between two numbers. So the bits do not depend on where the parts are cut.
 kernel void lwie_prompt_experts_sum(device const ushort *chosen [[buffer(0)]],
                                     device const float *weights [[buffer(1)]],
-                                    device const float4 *outputs [[buffer(2)]],
+                                    device const vec<Output, 4> *outputs [[buffer(2)]],
                                     device float4 *output [[buffer(3)]],
                                     constant Part &part [[buffer(4)]],
                                     uint row [[threadgroup_position_in_grid]],
@@ -309,7 +347,7 @@ kernel void lwie_prompt_experts_sum(device const ushort *chosen [[buffer(0)]],
         if (part.first) sum *= weights[row * PLACES + USED];
         for (uint n = 0; n < USED; ++n) {
             const uint k = order[n], route = row * USED + k;
-            if (part.sources[chosen[route]] != NOT_NOW) sum += outputs[route * VECTORS + i] * weights[row * PLACES + k];
+            if (part.sources[chosen[route]] != NOT_NOW) sum += float4(outputs[route * VECTORS + i]) * weights[row * PLACES + k];
         }
         output[row * VECTORS + i] = sum;
     }
