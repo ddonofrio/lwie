@@ -324,7 +324,12 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
         let (_, streams) = bench.run(&mut step, &mut store(), case, Mechanism::HostStep).unwrap();
         bench.check(&step, &BLOCKS, case, &streams, "before the second probe");
         let before = bits(case, &streams);
-        step.probe_again();
+        // A probe that has to end at once passes, or leaves the step as it was.
+        step.start_probe();
+        if step.end_probe().is_none() {
+            assert!(step.unproven() && step.mechanism() == Mechanism::HostStep && step.reason().is_some());
+            step.probe_again().unwrap().unwrap();
+        }
         assert!(!step.unproven() && step.mechanism() == Mechanism::Spin && step.reason().is_none());
         let (finished, streams) = bench.run(&mut step, &mut store(), case, Mechanism::Spin).unwrap();
         assert!(!finished.stalled);

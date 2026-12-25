@@ -49,7 +49,7 @@ pub fn report(counts: &Counts) -> Value {
 }
 
 /// When to try again something that failed at the load. The pauses double, because a try
-/// that fails holds a request for seconds.
+/// that fails keeps the device busy.
 #[derive(Debug, Clone, Copy)]
 pub struct Retries {
     next: Instant,
@@ -170,38 +170,35 @@ mod device {
                 probes: Retries::new(Instant::now()),
             };
             // What held the device can have ended while the rest was read.
-            loaded.leave_host_step();
+            let ended = loaded.engine.experts_mut().probe_again();
+            loaded.note(ended);
             Ok(loaded)
         }
 
-        /// A device that was busy at the load leaves the engine with the slower step. This
-        /// tries for the faster one again. No pass may be running.
-        fn leave_host_step(&mut self) {
-            if !self.engine.experts().unproven() || !self.probes.due(Instant::now()) {
-                return;
-            }
-            self.engine.probe_experts_again();
-            match self.engine.experts().reason() {
-                Some(reason) => {
+        /// Logs how a repeated probe of the expert step ended, if one did.
+        fn note(&mut self, ended: Option<io::Result<()>>) {
+            match ended {
+                Some(Ok(())) => eprintln!("expert_step: the faster step runs from now on"),
+                Some(Err(reason)) => {
                     self.probes.failed(Instant::now());
                     eprintln!("expert_step: still the slower host step: {reason}");
                 }
-                None => eprintln!("expert_step: the faster step runs from now on"),
+                None => (),
             }
         }
 
         pub fn status(&self) -> Value {
             let used = self.engine.counters();
             let step = self.engine.experts();
-            let mechanism = match step.mechanism() {
-                Mechanism::Spin => "spin",
-                Mechanism::HostStep => "host_step",
+            let (mechanism, reason) = match step.mechanism() {
+                Mechanism::HostStep if !step.proven() => ("host_step", step.reason()),
+                _ => ("spin", None),
             };
             json!({"context":self.capacity,"metal_bytes":self.engine.device().allocated(),
                 "plan":report_plan(&self.plan),"speculation":self.speculation,
                 "ngram_cache_bytes":self.plan.parts.ngram_cache,
                 "prefix":{"snapshots":self.snapshots,"snapshot_bytes":self.engine.copy_bytes()},
-                "experts":{"mechanism":mechanism,"mechanism_reason":step.reason(),"slots":self.engine.slots(),"routed":used.routed,"read":used.read,
+                "experts":{"mechanism":mechanism,"mechanism_reason":reason,"slots":self.engine.slots(),"routed":used.routed,"read":used.read,
                     "read_bytes":used.bytes,"waits":used.waits,"uses":self.uses,"remembered":self.engine.uses_at_start().map(|start| start.experts)}})
         }
     }
@@ -219,7 +216,9 @@ mod device {
             budget: usize,
             deliver: &mut dyn FnMut(u32) -> bool,
         ) -> Result<Value> {
-            self.leave_host_step();
+            // A probe that still runs gives way to the request.
+            let ended = self.engine.experts_mut().end_probe();
+            self.note(ended);
             let prompt = Prompt {
                 tokens: prompt,
                 stable,
@@ -259,6 +258,10 @@ mod device {
             // Also after a failure, so that no reply counts the uses of an earlier one.
             if let Err(error) = engine.end_reply() {
                 eprintln!("expert_uses: {error}");
+            }
+            // The engine rests now, so a probe that failed can run beside the end of the reply.
+            if self.probes.due(Instant::now()) {
+                self.engine.experts_mut().start_probe();
             }
             result.map_err(|e| e.to_string())
         }

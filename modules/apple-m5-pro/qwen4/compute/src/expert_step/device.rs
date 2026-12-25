@@ -11,7 +11,10 @@ use crate::qwen4::{Experts, EXPERT_WIDTH, STREAMS, WIDTH};
 use crate::routing::store::Load;
 use crate::routing::{BLOCKS, EXPERTS, USED};
 use std::io;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::Duration;
 
 const PASS_SOURCE: &str = include_str!("../expert_pass.metal");
 const THREADS: usize = 128;
@@ -359,8 +362,9 @@ pub struct ExpertStep {
     unfinished: bool,
     mechanism: Mechanism,
     reason: Option<String>,
-    /// The kernels that wait and the library of their probe, after a probe that failed.
-    unproven: Option<(Kernels, Library)>,
+    unproven: Option<Unproven>,
+    /// A probe that runs beside the caller. It holds what `unproven` had.
+    trial: Option<Trial>,
     chaining: Chaining,
     sharing: Sharing,
     /// The threadgroups for a slice of the router, for each of `CLASSES`.
@@ -449,7 +453,43 @@ fn probe_start(device: &Device, library: &Library, options: &Options) -> io::Res
     if options.fails_probe {
         return Err(io::Error::new(io::ErrorKind::Unsupported, "the options ask for a probe that fails"));
     }
-    probe::host_writes_reach_a_running_kernel(device, library, POLLS)
+    probe::host_writes_reach_a_running_kernel(device, library, POLLS, &AtomicBool::new(false))
+}
+
+/// The kernels that wait and the library of their probe, after a probe that failed.
+type Unproven = (Kernels, Library);
+
+#[derive(Default)]
+struct Signs {
+    stop: AtomicBool,
+    passed: AtomicBool,
+}
+
+struct Trial {
+    signs: Arc<Signs>,
+    /// None once it has ended.
+    thread: Option<JoinHandle<(Unproven, io::Result<()>)>>,
+}
+
+impl Trial {
+    fn runs(&self) -> bool {
+        self.thread.as_ref().is_some_and(|thread| !thread.is_finished())
+    }
+
+    /// None after a panic, which leaves the step as it was, for good.
+    fn end(mut self) -> Option<(Unproven, io::Result<()>)> {
+        self.signs.stop.store(true, Ordering::Relaxed);
+        self.thread.take()?.join().ok()
+    }
+}
+
+impl Drop for Trial {
+    fn drop(&mut self) {
+        if let Some(thread) = self.thread.take() {
+            self.signs.stop.store(true, Ordering::Relaxed);
+            let _ = thread.join();
+        }
+    }
 }
 
 /// The two code values of each byte of IQ4_XS, in FP16.
@@ -514,7 +554,7 @@ impl ExpertStep {
             },
         };
         Ok(Self {
-            kernels, mechanism, reason, unproven,
+            kernels, mechanism, reason, unproven, trial: None,
             chaining: options.chaining,
             sharing: options.sharing,
             route_groups: CLASSES.map(|class| options.sharing.route_groups(options.compiled(class))),
@@ -543,23 +583,58 @@ impl ExpertStep {
         self.reason.as_deref()
     }
 
-    /// Whether `probe_again` can change the mechanism. A device that was busy during the
-    /// probe can fail it.
+    /// Whether a probe failed that can still pass. A device that was busy can fail it.
     pub fn unproven(&self) -> bool {
-        self.unproven.is_some()
+        self.unproven.is_some() || self.trial.is_some()
     }
 
-    /// Repeats a probe that failed. The step runs `Spin` from the next pass on if it
-    /// passes now, and otherwise `reason` tells why not. It takes milliseconds on an idle
-    /// device, and seconds where it fails. Commands that already run keep their kernels.
-    pub fn probe_again(&mut self) {
-        let Some((kernels, library)) = self.unproven.take() else {
+    /// Repeats a probe that failed, on a thread of its own, so that nothing waits for it.
+    /// The step stays as it is until `end_probe`, and no pass may run before that.
+    pub fn start_probe(&mut self) {
+        let Some(unproven) = self.unproven.take() else {
             return;
         };
-        match probe::host_writes_reach_a_running_kernel(&self.device, &library, POLLS) {
-            Ok(()) => (self.kernels, self.mechanism, self.reason) = (kernels, Mechanism::Spin, None),
-            Err(error) => (self.reason, self.unproven) = (Some(error.to_string()), Some((kernels, library))),
+        let signs = Arc::new(Signs::default());
+        let (device, shared) = (self.device.clone(), signs.clone());
+        let thread = std::thread::spawn(move || {
+            let result = probe::host_writes_reach_a_running_kernel(&device, &unproven.1, POLLS, &shared.stop);
+            shared.passed.store(result.is_ok(), Ordering::Release);
+            (unproven, result)
+        });
+        self.trial = Some(Trial { signs, thread: Some(thread) });
+    }
+
+    /// Whether the probe that `start_probe` began has passed. The step runs `Spin` from
+    /// `end_probe` on.
+    pub fn proven(&self) -> bool {
+        self.trial.as_ref().is_some_and(|trial| trial.signs.passed.load(Ordering::Acquire))
+    }
+
+    /// Ends the probe of `start_probe` and cuts its wait for a busy device short. The
+    /// step runs `Spin` from now on if it passed, and otherwise `reason` tells why not.
+    /// None if there was no probe or it was cut.
+    pub fn end_probe(&mut self) -> Option<io::Result<()>> {
+        let (unproven, result) = self.trial.take()?.end()?;
+        match &result {
+            Ok(()) => (self.kernels, self.mechanism, self.reason) = (unproven.0, Mechanism::Spin, None),
+            Err(error) => {
+                self.unproven = Some(unproven);
+                if error.kind() == io::ErrorKind::Interrupted {
+                    return None;
+                }
+                self.reason = Some(error.to_string());
+            }
         }
+        Some(result)
+    }
+
+    /// `start_probe` and its whole wait, a second or two where it fails.
+    pub fn probe_again(&mut self) -> Option<io::Result<()>> {
+        self.start_probe();
+        while self.trial.as_ref().is_some_and(Trial::runs) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        self.end_probe()
     }
 
     /// Starts a pass. `mechanism` is that of the step, or `HostStep`.
