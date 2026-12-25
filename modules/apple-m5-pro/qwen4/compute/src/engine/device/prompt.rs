@@ -456,7 +456,10 @@ impl Reader {
             tail: rows.pipeline("lwie_prompt_tail", 32)?,
             recurrent: StateKernels::new(device, StateForm::of(forms))?,
             experts: PromptExperts::new(device, options.expert_form(), forms.has(Forms::SORT))?,
-            attention: Attention::new(device, options.width, options.forms.together())?,
+            attention: {
+                let attention = Attention::new(device, options.width, forms.together())?;
+                if forms.has(Forms::ATTENTION_TILES) { attention.with_tiles(device)? } else { attention }
+            },
         };
         Ok(Self { width: options.width, forms, mixes: options.mixes, kernels })
     }
@@ -2219,8 +2222,12 @@ mod tests {
         // Near scores or not, and the rows that share a list. The first arm gives the
         // lists that all the others have to choose too.
         let mut listed: Option<Vec<Vec<u16>>> = None;
-        for (scoring, together) in [
-            (Scoring::Exact, 0), (Scoring::Near, 0), (Scoring::Exact, 1), (Scoring::Exact, 2), (Scoring::Exact, 4), (Scoring::Near, 4),
+        // Tiles of rows have the room to which their weights may grow. With little of it
+        // the rows take new references often.
+        for (scoring, together, room) in [
+            (Scoring::Exact, 0, None), (Scoring::Near, 0, None),
+            (Scoring::Exact, 1, None), (Scoring::Exact, 2, None), (Scoring::Exact, 4, None), (Scoring::Near, 4, None),
+            (Scoring::Exact, 0, Some(11)), (Scoring::Exact, 0, Some(1)), (Scoring::Exact, 2, Some(1)), (Scoring::Near, 4, Some(11)),
         ] {
             let mut cache = Cache::new(&device).unwrap();
             steps(&device, &mut cache, &norm, 0..FIRST);
@@ -2229,7 +2236,10 @@ mod tests {
             let addresses = device.buffer_of(&addresses).unwrap().whole();
             let work = Work::new(&device, &options, ROWS, 1).unwrap();
             let (scratch, rotations) = (&work.scratch, &work.host[0][0].rotations);
-            let kernels = Attention::new(&device, ROWS, together).unwrap();
+            let mut kernels = Attention::new(&device, ROWS, together).unwrap();
+            if let Some(room) = room {
+                kernels = kernels.with_tiles_of(&device, &[("ROOM", room)]).unwrap();
+            }
             let mut choice = BlockChoice::new(&device).unwrap().always(scoring);
             choice.prepare(&device, Seen::Prompt { first: (FIRST + ROWS - 1) as u32, rows: 1, rotations }).unwrap();
             // SAFETY: no command uses the work yet.
@@ -2262,6 +2272,9 @@ mod tests {
                 let count = BUDGET + usize::from(!seen.is_multiple_of(4));
                 // SAFETY: as above.
                 unsafe {
+                    if together == 0 && room.is_some() {
+                        return scratch.entry_weights.read(row * LIST, count);
+                    }
                     if together == 0 {
                         return choice.lists().read((row - all) * LIST, count);
                     }
@@ -2270,7 +2283,7 @@ mod tests {
                     joined[1..][..joined[0] as usize].iter().filter(own).map(|place| (place >> 4) as u16).collect()
                 }
             }).collect();
-            assert!(*listed.get_or_insert_with(|| lists.clone()) == lists, "{scoring:?}, {together} rows with a list");
+            assert!(*listed.get_or_insert_with(|| lists.clone()) == lists, "{scoring:?}, {together} rows with a list, tiles with room {room:?}");
 
             let found: Vec<_> = found.into_iter().map(|bits| f32::from_bits(u32::from(bits) << 16)).collect();
             let mut report = Report::default();
@@ -2278,7 +2291,7 @@ mod tests {
                 let part = rows.start * OUTPUT_WIDTH..rows.end * OUTPUT_WIDTH;
                 report.compare_rounded(name, 1e-2, &expected[part.clone()], &found[part]);
             }
-            println!("{scoring:?}, {together} rows with a list\n{report}");
+            println!("{scoring:?}, {together} rows with a list, tiles with room {room:?}\n{report}");
             assert!(report.passed(), "{report}");
         }
     }

@@ -39,6 +39,8 @@ pub const EXPERT_TILES_SOURCE: &str = include_str!("expert_tiles.metal");
 pub const ATTENTION_SOURCE: &str = include_str!("attention.metal");
 /// Goes after `ATTENTION_SOURCE`.
 pub const SHARED_SOURCE: &str = include_str!("shared.metal");
+/// Goes after `SHARED_SOURCE`.
+pub const ATTENTION_TILE_SOURCE: &str = include_str!("attention_tile.metal");
 
 /// How the engine reads a prompt. The results do not depend on it beyond rounding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
