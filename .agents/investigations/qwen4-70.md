@@ -1,4 +1,4 @@
-# QWEN4-65 · Can the draft's run lose the time that it spends beyond its reads, outside the head?
+# QWEN4-70 · Can the draft's run lose the time that it spends beyond its reads, outside the head?
 
 **Status.** Confirmed · **Stage.** Prototype · **Scope.** DFlash2 for Qwen4-35B-A3B on Apple M5 Pro, eight rows, one sequence · **Opened.** 2026-12-25
 
