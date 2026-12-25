@@ -61,6 +61,10 @@ unsafe extern "C" {
         device: Raw, library: Raw, name: *const u8, length: usize, threads: usize,
         error: *mut c_char, capacity: usize, values: *const u32, count: usize,
     ) -> Raw;
+    fn lwie_qwen4_code_bytes(
+        device: Raw, library: Raw, name: *const u8, length: usize,
+        error: *mut c_char, capacity: usize, values: *const u32, count: usize,
+    ) -> u64;
     fn lwie_qwen4_begin(queue: Raw, command: *mut Raw, encoder: *mut Raw) -> bool;
     fn lwie_qwen4_dispatch(
         encoder: Raw, pipeline: Raw, bindings: *const Binding, count: usize,
@@ -528,6 +532,20 @@ impl Library {
             )
         };
         Ok(Pipeline { object: Object::new(raw, || format!("Kernel {name}: {}", error.text()))?, threads })
+    }
+
+    /// The bytes of a file that holds the device's code of a kernel. The file has parts
+    /// of its own, so only the difference between two kernels says how large they are.
+    pub fn code_bytes(&self, name: &str, values: &[u32]) -> io::Result<u64> {
+        let mut error = Message::new();
+        // SAFETY: both objects are live, and the name, the values and the message outlive the call.
+        let bytes = unsafe {
+            lwie_qwen4_code_bytes(
+                self.device.device.0, self.object.0, name.as_ptr(), name.len(),
+                error.0.as_mut_ptr(), MESSAGE, values.as_ptr(), values.len(),
+            )
+        };
+        if bytes == 0 { Err(io::Error::other(format!("Kernel {name}: {}", error.text()))) } else { Ok(bytes) }
     }
 }
 

@@ -148,24 +148,52 @@ const void *lwie_qwen4_compiled_library(const void *device, const uint8_t *path,
     }
 }
 
-const void *lwie_qwen4_pipeline(const void *device, const void *raw_library, const uint8_t *name, size_t length,
+// The kernel of a name, or nil and the reason.
+static id<MTLFunction> kernel(id<MTLLibrary> library, NSString *name, const uint32_t *constants, size_t count,
+                              char *error, size_t capacity) {
+    NSError *failure = nil;
+    id<MTLFunction> function;
+    if (count) {
+        MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+        [values setConstantValues:constants type:MTLDataTypeUInt withRange:NSMakeRange(0, count)];
+        function = [library newFunctionWithName:name constantValues:values error:&failure];
+    } else {
+        function = [library newFunctionWithName:name];
+    }
+    if (!function) write_text(error, capacity, failure ? failure.localizedDescription : @"the source has no kernel of this name");
+    return function;
+}
+
+// The bytes of a file with the device's code of one kernel, or zero and the reason.
+uint64_t lwie_qwen4_code_bytes(const void *device, const void *library, const uint8_t *name, size_t length,
+                               char *error, size_t capacity, const uint32_t *constants, size_t count) {
+    @autoreleasepool {
+        id<MTLFunction> function = kernel((__bridge id<MTLLibrary>)library, string(name, length), constants, count, error, capacity);
+        if (!function) return 0;
+        NSError *failure = nil;
+        id<MTLBinaryArchive> archive = [(__bridge id<MTLDevice>)device newBinaryArchiveWithDescriptor:[MTLBinaryArchiveDescriptor new]
+                                                                                              error:&failure];
+        MTLComputePipelineDescriptor *descriptor = [MTLComputePipelineDescriptor new];
+        descriptor.computeFunction = function;
+        NSURL *file = [[NSURL fileURLWithPath:NSTemporaryDirectory()] URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
+        uint64_t bytes = 0;
+        if (archive && [archive addComputePipelineFunctionsWithDescriptor:descriptor error:&failure] &&
+            [archive serializeToURL:file error:&failure]) {
+            bytes = [NSFileManager.defaultManager attributesOfItemAtPath:file.path error:&failure].fileSize;
+        }
+        if (!bytes) write_text(error, capacity, failure.localizedDescription);
+        [NSFileManager.defaultManager removeItemAtURL:file error:nil];
+        return bytes;
+    }
+}
+
+const void *lwie_qwen4_pipeline(const void *device, const void *library, const uint8_t *name, size_t length,
                                 size_t threads, char *error, size_t capacity, const uint32_t *constants,
                                 size_t count) {
     @autoreleasepool {
-        id<MTLLibrary> library = (__bridge id<MTLLibrary>)raw_library;
+        id<MTLFunction> function = kernel((__bridge id<MTLLibrary>)library, string(name, length), constants, count, error, capacity);
+        if (!function) return NULL;
         NSError *failure = nil;
-        id<MTLFunction> function;
-        if (count) {
-            MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
-            [values setConstantValues:constants type:MTLDataTypeUInt withRange:NSMakeRange(0, count)];
-            function = [library newFunctionWithName:string(name, length) constantValues:values error:&failure];
-        } else {
-            function = [library newFunctionWithName:string(name, length)];
-        }
-        if (!function) {
-            write_text(error, capacity, failure ? failure.localizedDescription : @"the source has no kernel of this name");
-            return NULL;
-        }
         id<MTLComputePipelineState> pipeline =
             [(__bridge id<MTLDevice>)device newComputePipelineStateWithFunction:function error:&failure];
         if (!pipeline) {
