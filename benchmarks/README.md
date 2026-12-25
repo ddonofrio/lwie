@@ -94,7 +94,7 @@ Both adapters use pretokenized input, a greedy sampler, the named model profile,
 
 ## Draft models on Qwen4
 
-[The protocol](qwen4-drafts.md) compares the guesses of two drafts on the same recorded text. [dflash.py](dflash.py) computes the DFlash2 draft and [drafts.py](drafts.py) counts what each pass keeps.
+[The protocol](qwen4-drafts.md) compares the guesses of two drafts on the same recorded text. [dflash.py](dflash.py) computes the DFlash2 draft and [drafts.py](drafts.py) counts what each pass keeps. [compare_drafts.py](compare_drafts.py) compares two records of one draft, such as LWIE's kernels against dflash.py.
 
 ## Embedding measurements
 
