@@ -12,7 +12,7 @@
 | --- | --- |
 | Observation | A second turn repeats the first prompt and mostly its reply. Reading a prompt whole costs time for each of its tokens |
 | Mechanism | Keys and values stay in place. A copy of the recurrent state, or the state itself, stands at the end of the shared part, so only the new tokens are read. Competing effect: each copy takes 66 MB, up to 39 expert slots, and a smaller store misses more experts |
-| Prediction | The first token of a second turn takes the time of a prompt with the new tokens only, whatever the shared part is. Three copies take 116 to 117 of about 9,240 slots at an empty context and of about 8,390 at the full one, and the rate changes by less than the noise |
+| Prediction | The first token of a second turn takes the time of a prompt with the new tokens only, whatever the shared part is. Three copies take 116 to 117 of about 9,355 slots at an empty context and of about 8,506 at the full one, and the rate changes by less than the noise |
 | Limit of the gain | The time of the shared tokens in a whole prompt |
 | Control | The same second turn after an unrelated request, which reads it whole, and replies with `prefix_snapshots` at 0 |
 | Inputs | The prompt of 32,000 tokens of [issue #42](https://github.com/ddonofrio/lwie/issues/42) and its first part of about 8,000 tokens. Its short prompts make no copy |
