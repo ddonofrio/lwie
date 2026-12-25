@@ -85,6 +85,8 @@ struct Sums {
 pub struct Pace {
     costs: Costs,
     repeatable: bool,
+    /// A pass runs all the rows of its size, used or not.
+    whole: bool,
     sums: Sums,
     cycles: u64,
     /// For each size, the decayed tokens that its rows gave above their cost.
@@ -93,11 +95,32 @@ pub struct Pace {
 
 impl Pace {
     pub fn new(costs: Costs, repeatable: bool) -> Self {
-        Self { costs, repeatable, sums: Sums::default(), cycles: 0, gains: [0.0; SIZES.len()] }
+        Self { costs, repeatable, whole: false, sums: Sums::default(), cycles: 0, gains: [0.0; SIZES.len()] }
+    }
+
+    /// For passes whose rows are paid for before the tree is known. Then every row of
+    /// the pass is worth using, a size costs all of its rows, and the line follows
+    /// the size.
+    pub fn whole(mut self, whole: bool) -> Self {
+        self.whole = whole;
+        self
     }
 
     pub fn repeatable(&self) -> bool {
         self.repeatable
+    }
+
+    /// The tokens that a pass of `size` rows gives above their cost, if each of its
+    /// guesses gives one of `gains`.
+    fn worth(&self, gains: impl Iterator<Item = f64>, size: usize, floors: &[f64; ROWS]) -> f64 {
+        let gains = gains.take(size - 1);
+        if self.whole {
+            // A row without a guess costs as much as one with it.
+            let (used, found) = gains.fold((1, 0.0), |(used, sum), gain| (used + 1, sum + gain));
+            found - floors[used..size].iter().sum::<f64>()
+        } else {
+            gains.take_while(|&gain| gain >= 0.0).sum()
+        }
     }
 
     fn spread(&self) -> f64 {
@@ -147,7 +170,7 @@ impl Pace {
 
     /// The floors of the next cycle.
     pub fn cut(&self) -> [f64; ROWS] {
-        if self.explores() { [0.0; ROWS] } else { self.floors() }
+        if self.whole || self.explores() { [0.0; ROWS] } else { self.floors() }
     }
 
     /// The size of the next pass, up to `most` rows: the one whose rows gave the
@@ -161,9 +184,7 @@ impl Pace {
         }
         // Copied tokens follow each other, so none stands beside another.
         let floors = self.floors();
-        let known = |size: usize| -> f64 {
-            ahead.iter().zip(&floors[1..size]).map(|(chance, floor)| chance - floor).take_while(|&gain| gain >= 0.0).sum()
-        };
+        let known = |size: usize| self.worth(ahead.iter().zip(&floors[1..]).map(|(chance, floor)| chance - floor), size, &floors);
         let worth = |index: usize| self.gains[index].max(known(SIZES[index])) - self.costs.sizes[index] * self.rate();
         let allowed = SIZES.iter().filter(|size| holds(size)).count();
         let best = (0..allowed).rev().max_by(|&a, &b| worth(a).total_cmp(&worth(b)));
@@ -174,15 +195,16 @@ impl Pace {
     pub fn observe(&mut self, tree: &Tree, size: usize, tokens: usize, milliseconds: f64) {
         let floors = self.floors();
         let old = if self.cycles == 0 { 0.0 } else { DECAY };
-        for (gain, size) in self.gains.iter_mut().zip(SIZES) {
-            let found: f64 = tree.gains(&floors).take(size).skip(1).take_while(|&gain| gain >= 0.0).sum();
-            *gain = old * *gain + (1.0 - old) * found;
+        for (index, size) in SIZES.into_iter().enumerate() {
+            let found = self.worth(tree.gains(&floors).skip(1), size, &floors);
+            self.gains[index] = old * self.gains[index] + (1.0 - old) * found;
         }
         self.cycles += 1;
         if self.repeatable || !(milliseconds > 0.0 && milliseconds.is_finite()) {
             return;
         }
-        let pass = self.costs.of(tree);
+        let empty = if self.whole { self.costs.pass[size - 1] - self.costs.pass[tree.rows - 1] } else { 0.0 };
+        let pass = self.costs.of(tree) + empty;
         let own = SIZES.iter().position(|&own| own == size).map_or(0.0, |index| self.costs.sizes[index]);
         let mut time = (milliseconds - own).max(0.0);
         if self.sums.cycles > 0.0 {

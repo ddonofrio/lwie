@@ -12,8 +12,8 @@
 //! The rows of the pass that see fewer tokens take the same way and give the same
 //! bits as `Kernels::attend` in registers.
 
-use super::device::{constants, in_largest_groups, Cache, Kernels, Step, FLOAT, OPEN_BYTES, SOURCE as ATTENTION};
-use super::{Rows, ATTENDED, BLOCKS, INDEX_QUERY_WIDTH, ROWS};
+use super::device::{in_largest_groups, Cache, Kernels, Step, FLOAT, OPEN_BYTES, SOURCE as ATTENTION};
+use super::{table, Rows, ATTENDED, BLOCKS, INDEX_QUERY_WIDTH, ROWS};
 use crate::memory::EXTENT_TOKENS;
 use crate::metal::{Buffer, Command, Device, Pipeline, View};
 use std::io;
@@ -214,7 +214,7 @@ impl Choice {
     /// earlier commands write, and this one reaches the extents by address. `kernels`
     /// are those of that store, and their form is the one that attends.
     pub fn attend(&self, kernels: &Kernels, command: &mut Command, step: &Step<'_>, output: &View) {
-        kernels.attend_to(command, step, Some(&self.lists), output);
+        kernels.attend_to(command, step, Some(&self.lists), output, None);
     }
 
     /// The blocks that a row attends to, in order. The last one holds the tokens
@@ -260,7 +260,7 @@ impl Choice {
         let [rows, start, run] = scored.map(|value| value as u32);
         let mut all = vec![block as u32, first, rows, seen.stored(), self.stride as u32, tree.into(), start, run];
         if let Seen::Pass(rows) = seen {
-            all.extend(&constants(block, rows)[2..]);
+            all.extend(&table(block, rows)[2..]);
         }
         all.resize(8 + 3 * ROWS, 0);
         all

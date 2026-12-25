@@ -106,6 +106,7 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Freeze the fidelity reference for Qwen4 and make its pass mark relative to Splash](2026-12-24-qwen4-fidelity-reference.md)
 - [Record where a cycle of Qwen4 spends its time](2026-12-24-qwen4-cycle-profile.md)
 - [Choose and test the guesses of the Qwen4 draft, and join them to the engine](2026-12-24-qwen4-speculation.md)
+- [Give the device each command of a Qwen4 cycle before its turn](2026-12-24-qwen4-no-handoffs.md)
 - [Measure where a Splash decode cycle spends its time](2026-12-24-splash-decode-profile.md)
 - [Check each pull request once and cancel its older runs](2026-12-24-ci-single-run.md)
 - [Build the engine base of Qwen4](2026-12-24-qwen4-engine-base.md)

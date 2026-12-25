@@ -33,6 +33,14 @@ pub trait Engine {
     fn odds(&mut self, row: usize) -> io::Result<Vec<Share>>;
     /// Commits the kept rows and starts nothing, at the end of a reply.
     fn settle(&mut self, kept: &[usize]) -> io::Result<()>;
+    /// Whether a pass runs all the rows that `prepare` was told, used or not.
+    fn whole(&self) -> bool {
+        false
+    }
+    /// Ends a cycle after `prepare` that nobody waits for. The kept rows stay.
+    fn abandon(&mut self) -> io::Result<()> {
+        self.guesses().map(|_| ())
+    }
 }
 
 /// What a reply asks of the loop.
@@ -71,7 +79,7 @@ impl<E: Engine, D: Draws> Generation<E, D> {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "a reply needs a known token"));
         };
         let ends = reply.tokens == 0 || reply.stops.contains(last);
-        let mut choices = Speculation::new(reply.shape, reply.costs, reply.repeatable, draws);
+        let mut choices = Speculation::new(reply.shape, reply.costs, reply.repeatable, draws).whole(engine.whole());
         let began = Instant::now();
         if !ends {
             engine.draft(&text, &[])?;
@@ -133,7 +141,7 @@ impl<E: Engine, D: Draws> Generation<E, D> {
     /// committed the kept rows, so only its guesses are lost.
     pub fn end(mut self) -> io::Result<(E, Vec<u32>, Counts)> {
         if self.began.take().is_some() {
-            self.engine.guesses()?;
+            self.engine.abandon()?;
         }
         Ok((self.engine, self.text, self.choices.counts))
     }

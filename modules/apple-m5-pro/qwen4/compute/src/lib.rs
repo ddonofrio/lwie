@@ -18,6 +18,8 @@ pub mod expert_step;
 pub mod expert_store;
 pub mod files;
 pub mod gguf;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub mod handoff;
 pub mod head;
 pub mod memory;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

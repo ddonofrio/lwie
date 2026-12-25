@@ -25,6 +25,7 @@ See [development](DEVELOPMENT.md) for the checks. This private Rust package hold
 ## On Apple silicon
 
 - [The device layer](src/metal/mod.rs) owns the device, its buffers, the compiled kernels and the commands. [The bridge](src/metal/bridge.m) holds its Metal calls.
+- [The gates and bells](src/handoff.rs) let the host and a running command hear each other, so that a command can be committed [before its turn](../speculation.md#commands-before-their-turn).
 - [The model](src/model.rs) loads the dense weights and keeps them with their plan.
 - [The draft](src/draft/run.rs) guesses the next seven tokens and gives the odds of 16 candidates for each.
 - [The engine](src/engine/device.rs) runs one token through every block and gives the best ones to follow. [The note](../plain-step.md) explains its chain.

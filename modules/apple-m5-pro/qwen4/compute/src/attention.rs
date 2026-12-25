@@ -90,7 +90,6 @@ impl Rows {
     }
 
     /// The path in two words. Four bits hold the row at each depth.
-    #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
     fn packed(&self, row: usize) -> [u32; 2] {
         let mut words = [0; 2];
         for (depth, row) in self.paths[row].iter().enumerate() {
@@ -110,7 +109,10 @@ pub mod choice;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
-    use super::{Rows, ATTENDED, BLOCKS, INDEX_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH, REGION_BYTES, ROWS};
+    use super::{
+        kept_words, table, Rows, ATTENDED, BLOCKS, INDEX_WIDTH, KEPT_WORDS, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH, REGION_BYTES, ROWS,
+        TABLE_WORDS,
+    };
     use crate::memory::{extent_bytes, EXTENT_TOKENS};
     use crate::metal::{Buffer, Command, Device, Pipeline, View, HARDWARE};
     use crate::qwen4::{HEAD, HEADS, KV_HEADS};
@@ -422,21 +424,21 @@ mod device {
     impl Units {
         /// With the lists of `choice`, a group takes one row and not two, because each
         /// row has blocks of its own.
-        fn attend(&self, command: &mut Command, step: &Step<'_>, lists: Option<&View>, output: &View, parts: usize) {
+        fn attend(&self, command: &mut Command, step: &Step<'_>, lists: Option<&View>, output: &View, parts: usize, later: Option<&View>) {
             let Step { cache, block, rows, products, queries } = *step;
             let count = rows.count();
             assert!((1..=PARTS).contains(&parts) && count * parts <= PARTED);
             let partial = self.partial.whole();
-            let constants: Vec<_> = constants(block, rows).into_iter().chain([parts as u32]).collect();
+            let words = [table(block, rows), vec![parts as u32]].concat();
             let groups = parts * KV_HEADS as usize;
             if let Some(lists) = lists {
                 command.dispatch(
-                    &self.chosen, &[&cache.addresses.whole(), queries, products.queries, output, &partial, lists], &constants,
+                    &self.chosen, &[&cache.addresses.whole(), queries, products.queries, output, &partial, lists], &words,
                     count * groups,
                 );
             } else {
-                command.dispatch(
-                    &self.attend, &[&cache.extents[0].whole(), queries, products.queries, output, &partial], &constants,
+                dispatch(
+                    command, &self.attend, &[&cache.extents[0].whole(), queries, products.queries, output, &partial], &words, later,
                     (count * (HEADS / KV_HEADS) as usize).div_ceil(TILE) * groups,
                 );
             }
@@ -523,6 +525,15 @@ mod device {
             }
         }
 
+        /// The last word that a pass reads after `table`: the parts of the history in
+        /// which its form attends.
+        pub fn parts(&self, rows: &Rows) -> u32 {
+            match self.choose(rows) {
+                Form::Units { parts } => parts as u32,
+                Form::Registers { .. } => 1,
+            }
+        }
+
         /// SIMD groups in one group of the attention in registers.
         pub fn simds(&self) -> i64 {
             self.attend[0].threads() as i64 / 32
@@ -530,6 +541,13 @@ mod device {
 
         /// Stores the keys and values of the rows, and writes `Step::queries`.
         pub fn store(&self, command: &mut Command, step: &Step<'_>, norms: Norms<'_>) -> io::Result<()> {
+            self.store_with(command, step, norms, None)
+        }
+
+        /// As `store`. With `later`, the device finds the words of `table` there, and
+        /// `parts` after them, when it comes to the step. `Step::rows` then gives only
+        /// the number of rows, the committed tokens and the form.
+        pub fn store_with(&self, command: &mut Command, step: &Step<'_>, norms: Norms<'_>, later: Option<&View>) -> io::Result<()> {
             let Step { cache, block, rows, products, queries } = *step;
             let count = rows.count();
             assert!(products.queries.length() >= count * QUERY_WIDTH * FLOAT);
@@ -541,11 +559,11 @@ mod device {
                 (Form::Units { .. }, Some(units)) => &units.store,
                 _ => &self.store,
             };
-            command.dispatch(store, &[
+            dispatch(command, store, &[
                 products.queries, products.keys, products.values, norms[0], norms[1], norms[2],
                 &cache.rotations.whole(), &index_in, &cache.open.view(block * OPEN_BYTES, OPEN_BYTES)?,
                 queries, &index_out, &extent, &next,
-            ], &constants(block, rows), count * (HEADS + 2 * KV_HEADS + 1) as usize);
+            ], &table(block, rows), later, count * (HEADS + 2 * KV_HEADS + 1) as usize);
             Ok(())
         }
 
@@ -553,28 +571,35 @@ mod device {
         /// `output` takes `OUTPUT_WIDTH` values for each row. A form with parts has a
         /// barrier inside.
         pub fn attend(&self, command: &mut Command, step: &Step<'_>, output: &View) {
-            assert!(step.rows.longest() <= ATTENDED, "A row that sees {} tokens has to choose among them", step.rows.longest());
-            self.attend_to(command, step, None, output);
+            self.attend_with(command, step, output, None);
         }
 
-        /// Attends to the blocks of `lists`, or to every token without them.
-        pub(super) fn attend_to(&self, command: &mut Command, step: &Step<'_>, lists: Option<&View>, output: &View) {
+        /// As `attend`, with the tree as in `store_with`.
+        pub fn attend_with(&self, command: &mut Command, step: &Step<'_>, output: &View, later: Option<&View>) {
+            assert!(step.rows.longest() <= ATTENDED, "A row that sees {} tokens has to choose among them", step.rows.longest());
+            self.attend_to(command, step, None, output, later);
+        }
+
+        /// Attends to the blocks of `lists`, or to every token without them. Lists have
+        /// no tree that comes later.
+        pub(super) fn attend_to(&self, command: &mut Command, step: &Step<'_>, lists: Option<&View>, output: &View, later: Option<&View>) {
+            assert!(lists.is_none() || later.is_none());
             let Step { cache, block, rows, products, queries } = *step;
             let count = rows.count();
             assert!(queries.length().min(output.length()) >= count * OUTPUT_WIDTH * FLOAT);
             assert!(products.queries.length() >= count * QUERY_WIDTH * FLOAT);
             let heads = match (self.choose(rows), &self.units) {
-                (Form::Units { parts }, Some(units)) => return units.attend(command, step, lists, output, parts),
+                (Form::Units { parts }, Some(units)) => return units.attend(command, step, lists, output, parts, later),
                 (Form::Registers { heads }, _) => heads,
                 _ => unreachable!("The units were asked of a GPU that has none"),
             };
-            let (constants, groups) = (constants(block, rows), count * HEADS as usize / heads);
+            let (words, groups) = (table(block, rows), count * HEADS as usize / heads);
             if let Some(lists) = lists {
                 let views = [&cache.addresses.whole(), queries, products.queries, output, lists];
-                command.dispatch(&self.chosen[heads - 1], &views, &constants, groups);
+                command.dispatch(&self.chosen[heads - 1], &views, &words, groups);
             } else {
                 let views = [&cache.extents[0].whole(), queries, products.queries, output];
-                command.dispatch(&self.attend[heads - 1], &views, &constants, groups);
+                dispatch(command, &self.attend[heads - 1], &views, &words, later, groups);
             }
         }
 
@@ -582,30 +607,65 @@ mod device {
         /// rows leave nothing that a later pass reads.
         pub fn keep(&self, command: &mut Command, cache: &Cache, rows: &Rows, last: usize) {
             let path = rows.path(last);
-            let [low, high] = rows.packed(last);
             // Rows of a chain are already in their places.
             let moves = path.iter().enumerate().any(|(depth, row)| depth != *row);
             let parts = if moves { 1 + KV_HEADS as usize } else { 1 };
             let [extent, next] = cache.around(rows.committed());
             command.dispatch(
                 &self.keep, &[&cache.rows.whole(), &cache.open.whole(), &extent, &next],
-                &[BLOCKS as u32, rows.committed(), path.len() as u32, low, high], BLOCKS * parts,
+                &kept_words(rows, Some(last)), BLOCKS * parts,
+            );
+        }
+
+        /// As `keep`, for a pass of the next `committed` tokens whose kept rows are not
+        /// known yet. The device takes `kept_words` from `later` when it comes to it.
+        pub fn keep_later(&self, command: &mut Command, cache: &Cache, committed: u32, later: &View) {
+            assert!(KEPT_WORDS * 4 <= later.length());
+            if cache.extents.is_empty() {
+                return; // No pass has stored a row.
+            }
+            let [extent, next] = cache.around(committed);
+            command.dispatch::<u32>(
+                &self.keep, &[&cache.rows.whole(), &cache.open.whole(), &extent, &next, later], &[],
+                BLOCKS * (1 + KV_HEADS as usize),
             );
         }
     }
 
-    /// The block, the committed tokens, `ROWS` places of the table, and the rows.
-    pub(super) fn constants(block: usize, rows: &Rows) -> Vec<u32> {
-        assert!(block < BLOCKS);
-        let mut constants = vec![block as u32, rows.committed()];
-        for row in 0..rows.count() {
-            let [low, high] = rows.packed(row);
-            constants.extend([rows.path(row).len() as u32 - 1, low, high]);
+    /// The words of the table come as constants, or from memory at the same place.
+    fn dispatch(command: &mut Command, pipeline: &Pipeline, views: &[&View], words: &[u32], later: Option<&View>, groups: usize) {
+        match later {
+            Some(table) => {
+                assert!(TABLE_WORDS * 4 <= table.length());
+                command.dispatch::<u32>(pipeline, &[views, &[table]].concat(), &[], groups);
+            }
+            None => command.dispatch(pipeline, views, words, groups),
         }
-        constants.resize(2 + 3 * ROWS, 0);
-        constants.push(rows.count() as u32);
-        constants
     }
 
     const _: () = assert!(REGION_BYTES * BLOCKS as u64 == extent_bytes());
+}
+
+/// The words of `table`, and the parts of the history that the matrix units take.
+pub const TABLE_WORDS: usize = 2 + 3 * ROWS + 2;
+/// The words of `kept_words`.
+pub const KEPT_WORDS: usize = 5;
+
+/// The block, the committed tokens, `ROWS` places for the tree, and the rows.
+pub fn table(block: usize, rows: &Rows) -> Vec<u32> {
+    assert!(block < BLOCKS);
+    let mut words = vec![block as u32, rows.committed()];
+    for row in 0..rows.count() {
+        let [low, high] = rows.packed(row);
+        words.extend([rows.path(row).len() as u32 - 1, low, high]);
+    }
+    words.resize(2 + 3 * ROWS, 0);
+    words.push(rows.count() as u32);
+    words
+}
+
+/// What makes `last` and its ancestors committed tokens, or no row.
+pub fn kept_words(rows: &Rows, last: Option<usize>) -> [u32; KEPT_WORDS] {
+    let (count, [low, high]) = last.map_or((0, [0; 2]), |last| (rows.path(last).len(), rows.packed(last)));
+    [BLOCKS as u32, rows.committed(), count as u32, low, high]
 }

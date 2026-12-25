@@ -364,6 +364,21 @@ impl Draft {
     /// # Safety
     /// No committed command of this draft is still running.
     pub unsafe fn prepare(&mut self, request: &Request<'_>) -> io::Result<()> {
+        // SAFETY: the caller has the buffers alone.
+        unsafe {
+            let step = self.prepare_later(request)?;
+            self.work[Work::Step as usize].write(0, &step);
+        }
+        Ok(())
+    }
+
+    /// As `prepare`, but gives the words of the request in place of writing them.
+    /// They have to be in `request` when the run starts.
+    ///
+    /// # Safety
+    /// No kernel of this draft runs. A committed command that has not come to its
+    /// first one may.
+    pub unsafe fn prepare_later(&mut self, request: &Request<'_>) -> io::Result<[u32; STEP_WORDS]> {
         let rows = request.rows.len();
         assert!(rows <= MOST_ROWS && rows <= request.known);
         assert!(u64::from(request.token) < VOCABULARY);
@@ -373,7 +388,7 @@ impl Draft {
         }
         self.keep(first);
         self.held = self.held.start.max(request.known.saturating_sub(WINDOW))..request.known;
-        let mut step = [0_u32; STEP_WORDS];
+        let mut step = self.nothing();
         let cut = if request.temperature > 0.0 { request.cut } else { 1.0 };
         step[..7].copy_from_slice(&[
             request.known as u32, rows as u32, request.token, self.epsilon.to_bits(), request.temperature.to_bits(), cut.to_bits(),
@@ -382,13 +397,31 @@ impl Draft {
         step[8..][..rows].copy_from_slice(request.rows);
         // SAFETY: the caller has the buffers alone.
         unsafe {
-            self.work[Work::Step as usize].write(0, &step);
             self.open_row(0, request.token)?;
             for position in first..request.known + BLOCK {
                 self.turn(position);
             }
         }
-        Ok(())
+        Ok(step)
+    }
+
+    /// The words of a request that adds no row to the window. Its guesses mean nothing.
+    pub fn nothing(&self) -> [u32; STEP_WORDS] {
+        let mut step = [0_u32; STEP_WORDS];
+        step[3] = self.epsilon.to_bits();
+        step[5] = 1.0_f32.to_bits();
+        step
+    }
+
+    /// Where the kernels read the request.
+    pub fn request(&self) -> &View {
+        &self.work[Work::Step as usize]
+    }
+
+    /// Where a run leaves `Guesses::ids` and then `Guesses::table`.
+    pub fn results(&self) -> io::Result<[View; 2]> {
+        let table = LEVELS * CANDIDATES * CANDIDATES * F32;
+        Ok([self.at(Work::Ids).part(0, LEVELS * CANDIDATES * F32)?, self.at(Work::Table).part(0, table)?])
     }
 
     /// The angles of a position, unless they are in the table.

@@ -23,8 +23,11 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+mod ahead;
 mod copy;
 mod prompt;
+use ahead::{RowsGate, TABLE};
+pub use ahead::{Ahead, Beside, Encoded, Waiting};
 pub use copy::Copy;
 pub use prompt::Prompt;
 
@@ -512,7 +515,7 @@ impl Engine {
         }
         let step = session.tape.pass(&tree.parents);
         let arrived = AtomicBool::new(false);
-        let plan = Plan { form: *form, settings, session, step: &step, attended: &tree.attended, rows: count, keeps, arrived: &arrived };
+        let plan = Plan { form: *form, settings, session, step: &step, attended: &tree.attended, rows: count, keeps, arrived: &arrived, later: None };
 
         let packed = session.ngram.packed.part(0, count * TOKEN_BYTES)?;
         let mut fetch = || {
@@ -580,7 +583,8 @@ impl Engine {
         unsafe { spare.ngram.place(&[None]) };
         let step = spare.tape.pass(&[None]);
         let arrived = AtomicBool::new(true);
-        let plan = Plan { form: Form { early: false, ..Form::default() }, settings, session: spare, step: &step, attended: &attended, rows: 1, keeps: true, arrived: &arrived };
+        let form = Form { early: false, ..Form::default() };
+        let plan = Plan { form, settings, session: spare, step: &step, attended: &attended, rows: 1, keeps: true, arrived: &arrived, later: None };
         // SAFETY: the chain before has finished.
         let mut chain = unsafe { experts.begin(Pass { rows: 1, session: 0, token: spare.tokens as usize }, experts.mechanism())? };
         if !replay.waits {
@@ -743,6 +747,9 @@ struct Plan<'a> {
     keeps: bool,
     /// Set once the packed n-gram rows are in their place.
     arrived: &'a AtomicBool,
+    /// The tables of the tree, when the device gets it later: those of the
+    /// attention blocks and then the recurrent step.
+    later: Option<&'a View>,
 }
 
 impl Plan<'_> {
@@ -869,10 +876,17 @@ impl Kernels {
 
     /// The whole pass. Every group ends with a wait but the last.
     fn encode(&self, encoder: &mut Encoder<'_>, experts: &mut ExpertStep, store: &mut Slots, plan: &Plan<'_>) -> io::Result<()> {
+        self.encode_with(encoder, experts, store, plan, None)
+    }
+
+    /// The same, where `gate` stands before the n-gram rows.
+    fn encode_with(
+        &self, encoder: &mut Encoder<'_>, experts: &mut ExpertStep, store: &mut Slots, plan: &Plan<'_>, mut gate: Option<RowsGate<'_>>,
+    ) -> io::Result<()> {
         let work = &self.work;
         let (settings, ngram, count) = (plan.settings, &plan.session.ngram, plan.rows);
         // With an early first command the rows can still be on their way here.
-        let rows_ready = !plan.form.early || plan.form.apart;
+        let rows_ready = gate.is_none() && (!plan.form.early || plan.form.apart);
         self.embedding.encode(encoder.command(), &self.embedding_matrix, &work.tokens, &work.streams, count);
         if rows_ready {
             encoder.beside(Part::Embedding)?;
@@ -892,7 +906,13 @@ impl Kernels {
             }
             if index == NGRAM_BLOCK {
                 if !rows_ready {
-                    encoder.chain.split(encoder.device)?;
+                    match gate.take() {
+                        Some(gate) => {
+                            gate.encode(encoder.command());
+                            encoder.command().barrier();
+                        }
+                        None => encoder.chain.split(encoder.device)?,
+                    }
                     self.ngram.decode(encoder.command(), ngram, count);
                     encoder.end(Part::Ngram)?;
                     self.ngram.products(encoder.command(), &self.ngram_tensors, ngram, count);
@@ -982,7 +1002,14 @@ impl Kernels {
                 self.product(encoder, projection, mixed, &work.projected, count);
                 self.product(encoder, gates, mixed, &work.gates, count);
                 encoder.end(Part::RecurrentProducts)?;
-                self.recurrent(encoder.command(), plan.step, &plan.session.memory, *index, weights);
+                match plan.later {
+                    Some(tables) => {
+                        let Work { projected, gates, gated, .. } = work;
+                        let step = tables.part(attention::BLOCKS * TABLE, TABLE)?;
+                        self.recurrent.encode_later(encoder.command(), count, &step, &plan.session.memory, *index, weights, projected, gates, gated);
+                    }
+                    None => self.recurrent(encoder.command(), plan.step, &plan.session.memory, *index, weights),
+                }
                 (Part::RecurrentProducts, Part::Recurrent, output)
             }
             Mix::Attention { index, queries, keys, values, index_keys, index_queries, norms, index_query_norm, output } => {
@@ -1005,7 +1032,9 @@ impl Kernels {
                     products: attention::Products { queries: &rows[0], keys: &rows[1], values: &rows[2] },
                     queries: &work.queries,
                 };
-                self.attention.store(encoder.command(), &step, norms.each_ref())?;
+                // A pass whose rows choose has its tree when it is encoded.
+                let table = plan.later.map(|tables| tables.part(*index * TABLE, TABLE)).transpose()?;
+                self.attention.store_with(encoder.command(), &step, norms.each_ref(), table.as_ref())?;
                 if let Some(seen) = seen {
                     encoder.beside(Part::Attention)?;
                     self.choice.score(encoder.command(), cache, *index, seen, &scoring, [index_query_norm, &norms[2]])?;
@@ -1015,7 +1044,7 @@ impl Kernels {
                     self.choice.attend(&self.attention, encoder.command(), &step, &work.gated);
                 } else {
                     encoder.end(Part::Attention)?;
-                    self.attention.attend(encoder.command(), &step, &work.gated);
+                    self.attention.attend_with(encoder.command(), &step, &work.gated, table.as_ref());
                 }
                 (Part::AttentionProducts, Part::Attention, output)
             }

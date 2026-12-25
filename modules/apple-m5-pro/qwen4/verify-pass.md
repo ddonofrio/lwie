@@ -20,6 +20,8 @@ Each token is a row, and names the row that it follows. A row sees the text and 
 1. `Engine::verify` runs the rows, waits, and gives the best tokens of each. The text stays as it was.
 2. `Engine::keep` takes the rows that stay, a path from the text on, or none. It writes into a command of the caller, which can hold the draft too. The caller has to commit it before the next pass. Nothing checks that, so the call is `unsafe`.
 
+`Engine::encode_ahead` and `Engine::verify_ahead` are the same pass in two parts, for a caller that wants its commands [on the device before their turn](speculation.md#commands-before-their-turn). The first encodes a pass of a fixed size, and the second gives it the rows. The rows that are missing repeat the first one. `Engine::verify` stays as it is and is the way of every pass that its gate has lost.
+
 A plain step is a pass of one row that keeps itself. If an expert comes too late, the pass runs again with the host between the blocks, as [the plain step](plain-step.md#commands) does. The first run can already have written the recurrent state with the rows that waited. The tape forgets those rows when it plans the write, so the second run reads the new state and does not apply them again. Everything else that the first run wrote is in places that the second one writes over.
 
 ## Rounding

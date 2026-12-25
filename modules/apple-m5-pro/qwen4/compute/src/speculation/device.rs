@@ -1,10 +1,13 @@
 //! The cycle on the device: the engine's passes and the DFlash2 draft.
 
-use super::{Cycle, Doing, Engine, Guesses, Lattice, Recorder, Share, CANDIDATES, LEVELS};
+mod ahead;
+
+use super::{Cycle, Doing, Engine, Guesses, Lattice, Recorder, Share, CANDIDATES, LEVELS, SIZES};
 use crate::dense_product::MOST_ROWS;
 use crate::draft::{self, Draft, Request, Vocabulary};
 use crate::engine::{self, Copy, Session};
 use crate::metal::{now, Command, Device, Running, Times, View};
+use ahead::Handoff;
 use crate::output::sampler::Settings;
 use crate::output::Candidate;
 use crate::prompt::Options;
@@ -28,6 +31,39 @@ pub trait Guesser {
     }
     /// The text goes back to its first `tokens` tokens. None are left of another text.
     fn keep(&mut self, _tokens: usize) {}
+
+    /// For a run whose command is committed before its text is known. None if the
+    /// guesser has no such run. The other calls below are then never made.
+    fn later(&self) -> io::Result<Option<Later>> {
+        Ok(None)
+    }
+    /// Adds such a run. `text` is the one of the cycle before, and the run gets at
+    /// most `rows` rows of `captures`.
+    fn encode_later(&mut self, _command: &mut Command, _text: &[u32], _captures: &View, _rows: usize) -> io::Result<()> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "This guesser needs its text before the command"))
+    }
+    /// The words for `Later::request`, as `encode` takes the text and the rows. The
+    /// run may be committed, but waits. None if `encode_later` chose something that
+    /// does not fit this text.
+    fn request(&mut self, _text: &[u32], _rows: &[usize]) -> io::Result<Option<Vec<u32>>> {
+        Ok(None)
+    }
+    /// The guesses from the bytes that the run left in `Later::results`, one view
+    /// after the other.
+    fn read_results(&mut self, _results: &View) -> io::Result<Guesses> {
+        self.guesses()
+    }
+}
+
+/// The memory of a run that is encoded before its text is known.
+#[derive(Debug, Clone, Default)]
+pub struct Later {
+    /// Where the kernels read the request.
+    pub request: Option<View>,
+    /// The words of a request that changes nothing which a later run reads.
+    pub nothing: Vec<u32>,
+    /// What the host reads after the run.
+    pub results: Vec<View>,
 }
 
 /// No draft: every cycle is a plain step.
@@ -46,21 +82,44 @@ impl Guesser for Nothing {
     fn guesses(&mut self) -> io::Result<Guesses> {
         Ok(Guesses { ids: [[0; CANDIDATES]; LEVELS], scores: vec![f32::NEG_INFINITY; Lattice::SCORES] })
     }
+
+    fn later(&self) -> io::Result<Option<Later>> {
+        Ok(Some(Later::default()))
+    }
+
+    fn encode_later(&mut self, _: &mut Command, _: &[u32], _: &View, _: usize) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn request(&mut self, _: &[u32], _: &[usize]) -> io::Result<Option<Vec<u32>>> {
+        Ok(Some(Vec::new()))
+    }
 }
 
 /// A draft as one request uses it.
 #[derive(Debug)]
 pub struct DFlash<'a> {
     pub draft: &'a mut Draft,
+    /// The part of the head that the last run encoded ahead reads.
+    vocabulary: Vocabulary,
+}
+
+impl<'a> DFlash<'a> {
+    pub fn new(draft: &'a mut Draft) -> Self {
+        Self { draft, vocabulary: Vocabulary::Whole }
+    }
 }
 
 impl DFlash<'_> {
     fn prepare(&mut self, token: u32, known: usize, rows: &[usize]) -> io::Result<()> {
         let rows: Vec<_> = rows.iter().map(|&row| row as u32).collect();
-        // The loop computes the odds itself, from the scores.
-        let request = Request { token, known, rows: &rows, temperature: 0.0, cut: 1.0 };
-        // SAFETY: `Device` waits for each command of the draft before the next.
-        unsafe { self.draft.prepare(&request) }
+        // SAFETY: `Joined` waits for each run of the draft before the next.
+        unsafe { self.draft.prepare(&Self::request(token, known, &rows)) }
+    }
+
+    /// The loop computes the odds itself, from the scores.
+    fn request(token: u32, known: usize, rows: &[u32]) -> Request<'_> {
+        Request { token, known, rows, temperature: 0.0, cut: 1.0 }
     }
 }
 
@@ -94,6 +153,40 @@ impl Guesser for DFlash<'_> {
     fn keep(&mut self, tokens: usize) {
         self.draft.keep(tokens);
     }
+
+    fn later(&self) -> io::Result<Option<Later>> {
+        let results = self.draft.results()?.into();
+        Ok(Some(Later { request: Some(self.draft.request().clone()), nothing: self.draft.nothing().into(), results }))
+    }
+
+    fn encode_later(&mut self, command: &mut Command, text: &[u32], captures: &View, rows: usize) -> io::Result<()> {
+        self.vocabulary = Vocabulary::of(text);
+        self.draft.encode(command, captures, rows, self.vocabulary);
+        Ok(())
+    }
+
+    fn request(&mut self, text: &[u32], rows: &[usize]) -> io::Result<Option<Vec<u32>>> {
+        let Some((&token, before)) = text.split_last() else {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "the draft needs a known token"));
+        };
+        if self.vocabulary != Vocabulary::of(text) {
+            return Ok(None);
+        }
+        let rows: Vec<_> = rows.iter().map(|&row| row as u32).collect();
+        // SAFETY: `Joined` has the results of the run before, and the next one waits.
+        unsafe { self.draft.prepare_later(&Self::request(token, before.len(), &rows)) }.map(|words| Some(words.into()))
+    }
+
+    fn read_results(&mut self, results: &View) -> io::Result<Guesses> {
+        let mut ids = [[0; CANDIDATES]; LEVELS];
+        // SAFETY: the caller has waited for the results.
+        unsafe {
+            for (level, ids) in ids.iter_mut().enumerate() {
+                ids.copy_from_slice(&results.read(level * CANDIDATES, CANDIDATES));
+            }
+            Ok(Guesses { ids, scores: results.read(LEVELS * CANDIDATES, Lattice::SCORES) })
+        }
+    }
 }
 
 /// Seconds that the parts of a reply took.
@@ -112,10 +205,25 @@ pub struct Spent {
     pub device: f64,
     /// Passes that ran twice because an expert came too late.
     pub repeated: u64,
+    /// With `Joined::ahead`, from the host's hearing of a pass to its start of the
+    /// draft, and from that of the draft to its start of the pass. The device has
+    /// no work in that time and in the few microseconds in which each side sees
+    /// the other. `draft` and `device` then hold the waits too.
+    pub handoffs: [f64; 2],
+    /// Commands whose gate the host opened too late, and drafts that did not fit.
+    pub lost: u64,
+    pub misfits: u64,
+    /// Rows that repeated the first one, because the tree had fewer than the pass,
+    /// for each of `SIZES`.
+    pub filled: [u64; SIZES.len()],
+    /// Drafts that had ended when the host woke to listen for them, and the most
+    /// seconds by which it woke late.
+    pub overslept: u64,
+    pub latest: f64,
 }
 
 /// The engine with a session and a draft, for one reply.
-pub struct Joined<'a, G> {
+pub struct Joined<'a, G: Guesser> {
     device: Device,
     engine: &'a mut engine::Engine,
     session: &'a mut Session,
@@ -128,6 +236,9 @@ pub struct Joined<'a, G> {
     best: Vec<Vec<Candidate>>,
     spent: Spent,
     record: Option<Recorder>,
+    whole: bool,
+    /// The commands of the next steps, which the device has before their turn.
+    handoff: Option<Handoff>,
 }
 
 impl<'a, G: Guesser> Joined<'a, G> {
@@ -139,22 +250,51 @@ impl<'a, G: Guesser> Joined<'a, G> {
         Ok(Self {
             device: device.clone(), engine, session, guesser, sampler, running: None, open: false,
             rows: Default::default(), best: Vec::new(), spent: Spent::default(), record: None,
+            whole: false, handoff: None,
         })
+    }
+
+    /// Commits the draft and the pass before the one before them ends. Each waits at
+    /// a gate, so no cycle has a command's end or start between its steps. An error
+    /// of the kind `Unsupported` tells that this machine, these settings or this
+    /// guesser do not allow it. Every pass then runs all its rows, as with `whole`.
+    pub fn ahead(mut self) -> io::Result<Self> {
+        self.record = None;
+        self.handoff = Some(Handoff::new(&self.device, self.engine, &self.guesser)?);
+        self.whole = true;
+        Ok(self)
+    }
+
+    /// Chooses the rows as if every pass ran all the rows of its size. That is a
+    /// control for `ahead`, whose trees it repeats.
+    pub fn whole(mut self) -> Self {
+        self.whole = true;
+        self
     }
 
     pub fn spent(&self) -> Spent {
         self.spent
     }
 
+    /// The session has read every token of `text` but the last.
+    fn follows(&self, text: &[u32]) -> io::Result<()> {
+        let read = self.session.tokens() as usize;
+        if read + 1 == text.len() {
+            return Ok(());
+        }
+        Err(io::Error::new(io::ErrorKind::InvalidInput, format!("the session has read {read} tokens of a text of {}", text.len())))
+    }
+
     /// Notes when the device and the host work, from the next cycle on. It adds
-    /// about a dozen clock readings to a cycle, and one for each edge of a wait.
+    /// about a dozen clock readings to a cycle, and one for each edge of a wait. It
+    /// notes nothing with `ahead`, whose commands start before their work.
     pub fn record(&mut self) {
-        self.record = Some(Recorder::default());
+        self.record = self.handoff.is_none().then(Recorder::default);
     }
 
     /// The cycles since `record` that have ended.
-    pub fn cycles(self) -> Vec<Cycle> {
-        self.record.map_or(Vec::new(), Recorder::cycles)
+    pub fn cycles(mut self) -> Vec<Cycle> {
+        self.record.take().map_or(Vec::new(), Recorder::cycles)
     }
 
     fn mark(&mut self, doing: Doing) {
@@ -224,18 +364,16 @@ pub fn read_prompt(
 
 impl<G: Guesser> Engine for Joined<'_, G> {
     fn draft(&mut self, text: &[u32], kept: &[usize]) -> io::Result<()> {
+        if self.handoff.is_some() {
+            return self.draft_ahead(text, kept);
+        }
         if let Some(record) = &mut self.record {
             let at = now();
             record.end(kept, at);
             record.start(at);
         }
         let running = self.keep(kept, |own, command| {
-            let read = own.session.tokens() as usize;
-            if read + 1 != text.len() {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, format!(
-                    "the session has read {read} tokens of a text of {}", text.len()
-                )));
-            }
+            own.follows(text)?;
             own.guesser.encode(command, text, own.session.captures(), kept)
         })?;
         self.running = Some(running);
@@ -243,13 +381,16 @@ impl<G: Guesser> Engine for Joined<'_, G> {
         Ok(())
     }
 
-    /// The engine encodes a pass when it starts.
-    fn prepare(&mut self, _: usize) -> io::Result<()> {
+    /// Without `ahead`, the engine encodes a pass when it starts.
+    fn prepare(&mut self, size: usize) -> io::Result<()> {
         self.mark(Doing::Learn);
-        Ok(())
+        if self.handoff.is_some() { self.prepare_ahead(size) } else { Ok(()) }
     }
 
     fn guesses(&mut self) -> io::Result<Guesses> {
+        if self.handoff.is_some() {
+            return self.guesses_ahead();
+        }
         self.mark(Doing::Caller);
         if let Some(running) = self.running.take() {
             let times = running.wait()?;
@@ -270,7 +411,10 @@ impl<G: Guesser> Engine for Joined<'_, G> {
 
     fn finish(&mut self) -> io::Result<u64> {
         self.engine.form.clocked = self.record.is_some();
-        let stepped = self.engine.verify(self.session, &self.rows.0, &self.rows.1)?;
+        let stepped = match self.finish_ahead()? {
+            Some(stepped) => stepped,
+            None => self.engine.verify(self.session, &self.rows.0, &self.rows.1)?,
+        };
         self.open = true;
         let spent = &mut self.spent;
         spent.passes += stepped.total.as_secs_f64();
@@ -304,6 +448,10 @@ impl<G: Guesser> Engine for Joined<'_, G> {
     }
 
     fn settle(&mut self, kept: &[usize]) -> io::Result<()> {
+        if self.settle_ahead(kept)? {
+            // The waiting draft has added no row, and the next prompt of the text needs them.
+            return self.read_kept(kept);
+        }
         if let Some(record) = &mut self.record {
             record.end(kept, now());
         }
@@ -312,6 +460,14 @@ impl<G: Guesser> Engine for Joined<'_, G> {
             [] => Ok(()),
             _ => own.guesser.read(command, own.session.tokens() as usize, own.session.captures(), kept),
         })?.wait().map(drop)
+    }
+
+    fn whole(&self) -> bool {
+        self.whole
+    }
+
+    fn abandon(&mut self) -> io::Result<()> {
+        if self.handoff.is_some() { self.stop_ahead() } else { self.guesses().map(|_| ()) }
     }
 }
 

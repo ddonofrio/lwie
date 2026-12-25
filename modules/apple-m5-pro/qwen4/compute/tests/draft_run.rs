@@ -287,6 +287,51 @@ fn a_text_that_goes_back_leaves_no_row_behind() {
     assert_eq!((run(&mut draft, 0..80), draft.held()), (run(&mut plain, 0..80), 0..80));
 }
 
+/// The words of the request can come when the command is encoded, and a run for
+/// nothing between two others leaves the window as it was.
+#[test]
+fn a_request_can_come_after_its_command() {
+    let Some(setup) = setup() else { return };
+    let rows: Vec<u32> = (0..30).collect();
+    let (first, second) = rows.split_at(20);
+    let run = |later: bool| {
+        let mut draft = setup.load(Tuning::default());
+        for rows in [first, second] {
+            let request = Request { token: 77, known: *rows.last().unwrap() as usize + 1, rows, temperature: 0.0, cut: 1.0 };
+            let mut command = setup.device.command().unwrap();
+            if later {
+                let mut nothing = setup.device.command().unwrap();
+                draft.encode(&mut nothing, &setup.captures, 16, Vocabulary::Narrow);
+                // SAFETY: every earlier command has ended.
+                unsafe { draft.request().write(0, &draft.nothing()) };
+                nothing.commit().wait().unwrap();
+                draft.encode(&mut command, &setup.captures, rows.len(), Vocabulary::Narrow);
+                // SAFETY: as above.
+                unsafe {
+                    let words = draft.prepare_later(&request).unwrap();
+                    draft.request().write(0, &words);
+                }
+            } else {
+                // SAFETY: as above.
+                unsafe { draft.prepare(&request).unwrap() };
+                draft.encode(&mut command, &setup.captures, rows.len(), Vocabulary::Narrow);
+            }
+            command.commit().wait().unwrap();
+        }
+        // SAFETY: as above.
+        let found = unsafe { draft.guesses() };
+        let [ids, table] = draft.results().unwrap();
+        // SAFETY: as above.
+        unsafe {
+            assert_eq!(ids.read::<u32>(0, LEVELS * CANDIDATES), found.ids.as_flattened());
+            assert_eq!(table.read::<f32>(0, found.table.len()), found.table);
+        }
+        found
+    };
+    let (expected, found) = (run(false), run(true));
+    assert!(expected.ids == found.ids && expected.table == found.table);
+}
+
 #[test]
 fn the_odds_are_those_of_the_scores() {
     let Some(setup) = setup() else { return };
