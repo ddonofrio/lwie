@@ -405,6 +405,14 @@ mod device {
             Self { form: Some(form), ..self }
         }
 
+        /// Keeps the partial sums where `other` does. The two then never run at once.
+        pub fn sharing(mut self, other: &Self) -> Self {
+            if let (Some(own), Some(other)) = (&mut self.units, &other.units) {
+                own.partial = other.partial.clone();
+            }
+            self
+        }
+
         /// The form of a pass. A GPU without the matrix units takes registers.
         fn choose(&self, rows: &Rows) -> Form {
             match self.form.unwrap_or_else(|| Form::new(rows)) {

@@ -76,12 +76,12 @@ mod run {
         let plan = Plan::new(Limits::default(), Parts::planned(dense))?;
         let stored = option(rest, "--bf16")?.map(str::parse::<usize>).transpose()?;
         let head_registers = rest.iter().any(|argument| argument == "--head-registers");
-        let mut settings = Settings { rounded: stored.is_some(), head_registers, ..Settings::default() };
+        let mut settings = Settings { head_registers, ..Settings::default() };
         if mode == "waits" {
             settings.experts.scratches = 2 * LAYERS;
         }
         let mut engine = Engine::load(Model::load(directory, plan)?, CONTEXT, settings)?;
-        engine.form.rounded = stored.map_or(Rounded::NEVER, Rounded::from);
+        engine.form.rounded = stored.map_or(Rounded::FASTEST, Rounded::from);
         eprintln!(
             "Loaded in {:.1} s: {} expert slots, {:?}{}", start.elapsed().as_secs_f64(), engine.slots(), engine.experts().mechanism(),
             engine.experts().reason().map_or(String::new(), |reason| format!(" ({reason})")),

@@ -148,7 +148,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     let directory = gguf::open(Path::new(path))?;
     let dense = Layout::new(&qwen4::bind(&directory)?.trunk).total();
     let plan = Plan::new(Limits::default(), Parts::planned(dense))?;
-    let mut engine = Engine::load(Model::load(directory, plan)?, CONTEXT, Settings { rounded: mode == "bf16", ..Settings::default() })?;
+    let mut engine = Engine::load(Model::load(directory, plan)?, CONTEXT, Settings::default())?;
     println!("# {} expert slots, {:?} {:?}", engine.slots(), engine.experts().mechanism(), engine.experts().reason());
     let mut session = engine.session()?;
     let best = read(&mut engine, &mut session, &tokens)?;

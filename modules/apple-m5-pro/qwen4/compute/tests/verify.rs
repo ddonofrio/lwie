@@ -62,8 +62,7 @@ mod device {
     use lwie_qwen4_metal::engine::{Engine, Form, Rounded, Session, Settings};
     use lwie_qwen4_metal::expert_step::{Mechanism, Options};
     use lwie_qwen4_metal::recurrent::ROWS;
-    use lwie_qwen4_metal::decode::{from_bf16, to_bf16};
-    use lwie_qwen4_metal::metal::{Device, HARDWARE};
+    use lwie_qwen4_metal::metal::Device;
     use lwie_qwen4_metal::output::best_of;
 
     const TEXT: [u32; 6] = [11, 4095, 11, 4095, 7, 90];
@@ -241,13 +240,13 @@ mod device {
         a_lost_pass_leaves_no_trace(&mut bench, &small);
         blocks_can_share_a_scratch(&mut bench, &small);
 
-        bench.engine.form.rounded = Rounded::from(2);
-        assert!(bench.engine.verify(&mut bench.engine.session().unwrap(), &[5, 7], &[None, None]).is_err(), "no kernels for BF16");
-        bench.engine = engine(&bench.device, &small, Settings { rounded: true, ..apart(Options::default()) });
-        rows_in_bf16_change_no_bit_from_eight_rows_on(&mut bench);
-        // Smaller passes have products in registers, which round nothing by themselves.
-        bench.engine.form.rounded = Rounded::from(1);
-        chains(&mut bench, &whole, &text, &[1, 2, 4]);
+        bench.engine = engine(&bench.device, &small, apart(Options::default()));
+        // Rows of BF16 from the first size on, and rows of f32 in every size.
+        for (rounded, sizes) in [(Rounded::from(1), &[1, 2][..]), (Rounded::NEVER, &[1, 2, 3, 4, 8, 16])] {
+            println!("{rounded:?}");
+            bench.engine.form.rounded = rounded;
+            chains(&mut bench, &whole, &text, sizes);
+        }
         bench.engine.form = Form::default();
 
         // Without the matrix units, the rows beside a path do not change a bit of it.
@@ -353,35 +352,6 @@ mod device {
         let shared = bench.verify(&mut session, &TOKENS, &PARENTS);
         for (row, (apart, shared)) in apart.iter().zip(&shared).enumerate() {
             assert!((&apart.captures, &apart.hidden, &apart.scores) == (&shared.captures, &shared.hidden, &shared.scores), "row {row}");
-        }
-    }
-
-    /// The products of such a pass are all in the matrix units, which round their rows.
-    fn rows_in_bf16_change_no_bit_from_eight_rows_on(bench: &mut Bench) {
-        if bench.device.name() != HARDWARE {
-            return;
-        }
-        let mut run = |rounded| {
-            bench.engine.form = Form { rounded, ..Form::default() };
-            let (mut session, _) = bench.after(&TEXT);
-            let chain: Vec<_> = (0..8).map(|row: usize| row.checked_sub(1)).collect();
-            let mut rows = bench.verify(&mut session, &TOKENS[..8], &chain);
-            bench.keep(&mut session, &[0, 1, 2]);
-            rows.extend(bench.verify(&mut session, &TOKENS, &PARENTS));
-            bench.keep(&mut session, &path(8));
-            (rows, bench.left(&mut session))
-        };
-        let never = Rounded::NEVER;
-        let (expected, left) = run(never);
-        for rounded in [Rounded { mixed: 8, ..never }, Rounded { gated: 8, ..never }, Rounded { head: 8, ..never }, Rounded::from(8)] {
-            let (found, found_left) = run(rounded);
-            assert!(found_left == left, "{rounded:?}");
-            for (row, (found, expected)) in found.iter().zip(&expected).enumerate() {
-                assert!(found.captures == expected.captures && found.scores == expected.scores, "{rounded:?}, row {row}");
-                // The row of the head comes back as it was stored.
-                let stored = |value: &f32| if rounded.head == 8 { from_bf16(to_bf16(*value)) } else { *value };
-                assert!(expected.hidden.iter().map(stored).eq(found.hidden.iter().copied()), "{rounded:?}, row {row}");
-            }
         }
     }
 

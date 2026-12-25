@@ -8,7 +8,7 @@ use crate::embedding::{Embedding, ROW_BYTES};
 use crate::expert_step::{Chain, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Pass};
 use crate::expert_store::{Counters, ExpertFiles, Reading, Recent, Slots};
 use crate::gguf::Tensor;
-use crate::metal::{Command, Device, Times, View};
+use crate::metal::{Command, Device, Times, View, HARDWARE};
 use crate::ngram::kernels::{Kernels as NgramKernels, State as NgramState, Tensors as NgramTensors};
 use crate::model::Model;
 use crate::ngram::store::{Reads, RowStore, Window, TOKEN_BYTES};
@@ -35,9 +35,6 @@ pub struct Settings {
     /// every size of a pass. The number of rows then no longer chooses the
     /// arithmetic, which checks for equal results need. It is slower.
     pub registers: bool,
-    /// Also compiles the kernels that `Form::rounded` needs. Not with
-    /// `registers` or `head_registers`.
-    pub rounded: bool,
     /// The same for the product of the head alone, to tell its share of a difference.
     pub head_registers: bool,
     pub experts: Options,
@@ -45,14 +42,14 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { keep: 20, captures: DRAFT_BLOCKS.to_vec(), registers: false, rounded: false, head_registers: false, experts: Options::default() }
+        Self { keep: 20, captures: DRAFT_BLOCKS.to_vec(), registers: false, head_registers: false, experts: Options::default() }
     }
 }
 
-/// The rows of the fewest tokens in a pass from which on they are stored in BF16.
-/// The matrix units round the rows of a dense product anyway, so from eight rows on
-/// the results keep their bits. A smaller pass has products in registers, which lose
-/// precision.
+/// The rows of the fewest tokens in a pass from which on they are stored in BF16. The
+/// matrix units, which take over at such sizes, round the rows of a dense product
+/// anyway and then read them from memory by themselves. An engine without the units
+/// keeps f32, and so does one that computes in registers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rounded {
     /// What a recurrent block or an attention block reads. The captured blocks keep
@@ -66,6 +63,8 @@ pub struct Rounded {
 
 impl Rounded {
     pub const NEVER: Self = Self::from(usize::MAX);
+    /// Whole passes are faster from here on, and slower at two rows.
+    pub const FASTEST: Self = Self::from(3);
 
     /// All rows of passes of `rows` tokens or more.
     pub const fn from(rows: usize) -> Self {
@@ -89,7 +88,6 @@ pub struct Form {
     pub patience: usize,
     /// Lets the host serve every block, on a device whose kernels could wait.
     pub host_step: bool,
-    /// Needs `Settings::rounded`.
     pub rounded: Rounded,
     /// Runs each part in a command of its own, to time it. A step then takes longer.
     pub apart: bool,
@@ -97,7 +95,7 @@ pub struct Form {
 
 impl Default for Form {
     fn default() -> Self {
-        Self { early: true, blocks: 0, patience: recurrent::PATIENCE, host_step: false, rounded: Rounded::NEVER, apart: false }
+        Self { early: true, blocks: 0, patience: recurrent::PATIENCE, host_step: false, rounded: Rounded::FASTEST, apart: false }
     }
 }
 
@@ -268,9 +266,6 @@ impl Engine {
         if trunk.layers.len() <= NGRAM_BLOCK || settings.captures.iter().any(|&block| block + 1 >= trunk.layers.len()) {
             return Err(invalid("The model has too few blocks for the n-gram rows or the captured blocks".into()));
         }
-        if settings.rounded && (settings.registers || settings.head_registers) {
-            return Err(invalid("Rows in BF16 would make the size of a pass choose the arithmetic".into()));
-        }
         let mut arranged = Vec::new();
         for layer in &trunk.layers {
             arranged.extend([layer.mixer_mix.down, layer.mixer_mix.up, layer.expert_mix.down, layer.expert_mix.up]);
@@ -384,11 +379,7 @@ impl Engine {
     /// Runs a pass, a second time if an expert came too late. The caller then
     /// advances the session. A pass that `keeps` commits its only row itself.
     fn pass(&mut self, session: &mut Session, tree: &Tree, keeps: bool) -> io::Result<Stepped<Vec<Vec<Candidate>>>> {
-        let Rounded { mixed, gated, head } = self.form.rounded;
-        if tree.rows() >= mixed.min(gated).min(head) && self.kernels.rounded.is_none() {
-            return Err(invalid("The settings of this engine leave out the rows in BF16".into()));
-        }
-        self.head_rounded = tree.rows() >= head;
+        self.head_rounded = self.kernels.rounded.is_some() && self.kernels.head_product.is_none() && tree.rows() >= self.form.rounded.head;
         session.broken = true;
         let mechanism = if self.form.host_step { Mechanism::HostStep } else { self.experts.mechanism() };
         let (mut stepped, mut stalled) = self.run(session, tree, keeps, mechanism)?;
@@ -705,11 +696,12 @@ impl Kernels {
             io::Result::Ok(if settings.registers { kernels.always(attention::Form::Registers { heads: 1 }) } else { kernels })
         };
         let exact = Pieces { products, mixes, recurrent: Recurrent::new(device)?, attention: attends(&[])? };
-        let rounded = settings.rounded.then(|| io::Result::Ok(Pieces {
+        let units = device.name() == HARDWARE && !settings.registers;
+        let rounded = units.then(|| io::Result::Ok(Pieces {
             products: DenseProducts::over_bf16(device, &shapes)?,
             mixes: StreamMixes::into_bf16(device)?,
             recurrent: Recurrent::into_bf16(device)?,
-            attention: attends(&[("ROUNDED", 1)])?,
+            attention: attends(&[("ROUNDED", 1)])?.sharing(&exact.attention),
         })).transpose()?;
         let rows = |bytes: usize| io::Result::Ok(device.buffer(MOST_ROWS * bytes)?.whole());
         Ok(Self {
@@ -803,7 +795,8 @@ impl Kernels {
             self.exact.attention.keep(encoder.command(), &plan.session.cache, plan.attended, 0);
             encoder.beside(Part::Attention)?;
         }
-        let last = self.pieces(rounded.head, count);
+        // The registers of `head_registers` read f32.
+        let last = self.pieces(if self.head_product.is_none() { rounded.head } else { usize::MAX }, count);
         self.mix(encoder, &last.mixes, &self.output_mix, hidden, count)?;
         self.head.encode(encoder.command(), self.head_product.as_ref().unwrap_or(&last.products), &self.head_matrix, hidden, None, settings.keep, &work.best, count);
         if encoder.apart {
@@ -842,7 +835,7 @@ impl Kernels {
 
     /// The pieces for rows that are in BF16 `from` some size of a pass on.
     fn pieces(&self, from: usize, rows: usize) -> &Pieces {
-        if rows < from { &self.exact } else { self.rounded.as_ref().expect("the pass checked the form") }
+        self.rounded.as_ref().filter(|_| rows >= from).unwrap_or(&self.exact)
     }
 
     /// The recurrent step or the attention of a block, added into the streams.
