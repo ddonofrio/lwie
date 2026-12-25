@@ -82,6 +82,12 @@ Milliseconds of eight matrices, and 1e12 products a second in brackets. The best
 - **It takes 1,700 ms at 4,000 tokens against 1,894** for `staged-48-2-subnormal`, two visits.
 - `mixes-staged` took 1,678 ms, but its two visits are 47 ms apart, so it stays open.
 
+### Fourth run, at dba6e365
+
+- **The products keep every bit.** The rows and scores of the gate are equal byte for byte with the default, `staged-48-2-subnormal` and `sets-4`.
+- **The choice by matrix and one form for all are level** in whole prompts of both lengths.
+- **The router gains from the same idea.** [QWEN4-77](qwen4-77.md) has it.
+
 ## Next step
 
-One form for all matrices against the choice by matrix, in whole prompts of one process at both lengths. More visits of `mixes-staged`. And the router with weights that wait in the operands (`router_two`, `router_four`), which [QWEN4-77](qwen4-77.md) left at 89 ms where its products need about 21 at the peak.
+None here. Issue 175 took this kernel for both products of a mix.
