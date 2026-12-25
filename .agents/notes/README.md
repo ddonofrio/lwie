@@ -146,6 +146,7 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Attend from tiles of rows in a Qwen4 prompt, without stored scores](2026-12-25-qwen4-prompt-attention.md)
 - [Join the steps of a mix with its products in a Qwen4 prompt](2026-12-25-qwen4-prompt-mixes.md)
 - [Read Qwen4 prompts with faster kernels](2026-12-25-qwen4-prompt-forms.md)
+- [Measure Qwen4 after long prompts](2026-12-25-qwen4-long-fidelity.md)
 - [Keep the weights of a prompt's router in the matrix units](2026-12-25-qwen4-prompt-router-operands.md)
 - [Hold each block of the Qwen4 engine to a limit of its own](2026-12-25-qwen4-blocks-alone.md)
 - [Leave expert rows of 8 bits out of the Qwen4 prompt](2026-12-25-qwen4-expert-codes.md)
@@ -153,4 +154,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Take the early router of the Qwen4 experts out](2026-12-25-qwen4-early-router.md)
 - [Shorten the choice of blocks in long Qwen4 texts](2026-12-25-qwen4-shorter-choice.md)
 - [Read the recurrent state of a Qwen4 prompt in BF16](2026-12-25-qwen4-prompt-state.md)
-- [Read Qwen4 prompts of up to 384 tokens with their own sizes](2026-12-25-qwen4-short-prompts.md)
+- [Read Qwen4 prompts of up to 511 tokens with their own sizes](2026-12-25-qwen4-short-prompts.md)
