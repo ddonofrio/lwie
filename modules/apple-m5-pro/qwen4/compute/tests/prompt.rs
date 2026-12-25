@@ -7,6 +7,8 @@ mod small;
 
 use lwie_qwen4_metal::check::{difference, Report};
 use lwie_qwen4_metal::engine::{Engine, Form, Session, Settings};
+use lwie_qwen4_metal::expert_store::CHUNK;
+use lwie_qwen4_metal::memory::{extent_bytes, Limits, Parts, Plan, EXPERT_BYTES};
 use lwie_qwen4_metal::metal::{Device, HARDWARE};
 use lwie_qwen4_metal::prompt::{product, Cut, ExpertForm, Forms, Options};
 use lwie_qwen4_metal::reference::{KeyValues, Reference, Run, Stage};
@@ -480,6 +482,40 @@ fn the_order_of_the_first_group_changes_no_bit() {
             assert_eq!((changed, found.len()), (0, usual.len()), "{name}, lead {lead}, rows first: {rows_first}");
         }
     }
+}
+
+/// The store gets the memory of a prompt back before the prompt ends, or on another
+/// thread while the next passes run. Then a prompt can also come right after it.
+#[test]
+fn a_store_that_grows_later_changes_no_bit() {
+    const MOST: usize = SLOTS + 8 * CHUNK;
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        println!("{} has no matrix units, so no prompt pass", device.name());
+        return;
+    }
+    let text = text();
+    let small = Small::new(&text);
+    let parts = Parts { dense: 0, draft: 0, state: 0, ngram_cache: 0, head: 0, choice: 0, process: 0 };
+    let ceiling = MOST as u64 * EXPERT_BYTES + extent_bytes();
+    let plan = Plan::new(Limits { ceiling, image_reserve: 0, context: 4096, most_slots: MOST as u64 }, parts).unwrap();
+    let mut own = engine(&device, &small, Settings::default()).with_plan(plan);
+    let mut read = |grow_later: bool| {
+        let options = Options { borrow: true, grow_later, ..OPTIONS };
+        let mut session = own.session().unwrap();
+        for part in [&text[..80], &text[80..PROMPT]] {
+            own.prompt(&mut session, part, &options).unwrap();
+            assert_eq!(own.slots() < MOST - CHUNK, grow_later, "{} slots", own.slots());
+        }
+        let left = go_on(&mut own, &mut session, &text[PROMPT..]);
+        // By now the memory is there, and the next pass takes it.
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        own.step(&mut session, text[0]).unwrap();
+        assert_eq!(own.slots(), MOST);
+        [left.hidden, left.captures, left.state, own.hidden()].concat().into_iter().map(f32::to_bits).collect::<Vec<_>>()
+    };
+    let usual = read(false);
+    assert!(usual == read(true), "the rows differ");
 }
 
 /// The experts of the last rows come from the rooms of the pass. The steps after the
