@@ -42,7 +42,7 @@ pub struct Tuning {
 
 impl Default for Tuning {
     fn default() -> Self {
-        Self { window: Window::default(), parts: 4, step_columns: 32, pieces: 4, gate_pieces: 4, row_tiles: 2, head_pieces: 4, low_bits: true, remainder: true }
+        Self { window: Window::default(), parts: 8, step_columns: 32, pieces: 8, gate_pieces: 4, row_tiles: 1, head_pieces: 4, low_bits: true, remainder: true }
     }
 }
 
@@ -454,9 +454,9 @@ impl Draft {
         self.held = self.held.start.max(request.known.saturating_sub(WINDOW))..request.known;
         let mut step = self.nothing();
         let cut = if request.temperature > 0.0 { request.cut } else { 1.0 };
-        step[..7].copy_from_slice(&[
+        step[..8].copy_from_slice(&[
             request.known as u32, rows as u32, request.token, self.epsilon.to_bits(), request.temperature.to_bits(), cut.to_bits(),
-            self.held.len() as u32,
+            self.held.len() as u32, 0,
         ]);
         step[8..][..rows].copy_from_slice(request.rows);
         // SAFETY: the caller has the buffers alone.
@@ -469,11 +469,12 @@ impl Draft {
         Ok(step)
     }
 
-    /// The words of a request that adds no row to the window. Its guesses mean nothing.
+    /// The words of a request that leaves the window as it is. Its guesses mean nothing.
     pub fn nothing(&self) -> [u32; STEP_WORDS] {
         let mut step = [0_u32; STEP_WORDS];
         step[3] = self.epsilon.to_bits();
         step[5] = 1.0_f32.to_bits();
+        step[7] = 1;
         step
     }
 

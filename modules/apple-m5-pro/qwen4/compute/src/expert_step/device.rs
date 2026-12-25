@@ -637,6 +637,10 @@ impl ExpertStep {
         self.kernels.early_route.is_some() && matches!(rows, 3 | 4)
     }
 
+    pub fn form(&self) -> Form {
+        self.form
+    }
+
     pub fn mechanism(&self) -> Mechanism {
         self.mechanism
     }

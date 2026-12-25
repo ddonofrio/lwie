@@ -20,6 +20,8 @@ const SAME_BITS: [&[(&str, i64)]; 5] = [
     &[("SHARED_TILES", 1), ("AHEAD", 1)],
     &[("NARROW", 1), ("SHARED_TILES", 1), ("AHEAD", 1)],
 ];
+/// The default of `expert_step::Form`.
+const DEFAULT: [(&str, i64); 3] = [("NARROW", 1), ("AHEAD", 1), ("STEP", 32)];
 const SHARED: [Matrix; 3] = [
     Matrix { format: Format::Q8_0, inputs: 2048, rows: 512 },
     Matrix { format: Format::Q8_0, inputs: 2048, rows: 512 },
@@ -118,8 +120,10 @@ fn forms_of_the_chained_pass_agree() {
         }
         let rounded: Vec<u16> = expected.iter().map(|word| bf16(*word)).collect();
         assert!(halves(&run(&[("OUTPUT_BF16", 1)], rows)) == rounded, "BF16 outputs are not the rounded ones at {rows} rows");
-        // The sums of 32 products in one step round apart from those of two steps.
+        // The sums of 32 products in one step may round apart from those of two steps.
+        // On an Apple M5 Pro they do not.
         let steps = run(&[("STEP", 32)], rows);
+        assert!(run(&DEFAULT, rows) == steps, "The default changes more than its steps do at {rows} rows");
         let (mut error, mut size) = (0.0, 0.0);
         for (found, wanted) in steps.iter().zip(&expected) {
             let (found, wanted) = (f64::from(f32::from_bits(*found)), f64::from(f32::from_bits(*wanted)));
@@ -128,6 +132,6 @@ fn forms_of_the_chained_pass_agree() {
         }
         let error = (error / size).sqrt();
         println!("{rows} rows: steps of 32 inputs differ by {error:.1e}");
-        assert!(error < 1e-3, "Steps of 32 inputs differ by {error} at {rows} rows");
+        assert!(error < 1e-5, "Steps of 32 inputs differ by {error} at {rows} rows");
     }
 }

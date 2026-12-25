@@ -4,7 +4,7 @@
 
 [The kernels](compute/src/dense_product.metal) multiply a stored matrix by the 1 to 16 rows of a pass. On the Mac mini they pass their check on the real model at every number of rows.
 
-In passes of three rows or more they read [rows in BF16](#rows-in-bf16), which takes 0.4 ms off a whole pass at 4 rows, 1.2 at 8 and 1.6 at 16.
+In passes of two rows or more they read [rows in BF16](#rows-in-bf16), and the head from three. That takes 0.3 ms off a whole pass at 2 rows, 1.1 at 3 and 4, 1.7 at 8 and 2.2 at 16.
 
 At one row the products that Splash's profile counts as projections take **5.16 ms**, against 5.5 in Splash. The head adds **1.40 ms** to them, against 1.41. In a command of its own the head takes 1.60 ms, so the engine should not give it one.
 
@@ -123,7 +123,7 @@ The [screen](dense-products-screen.md) has the fastest arm of every kind, and th
 
 ## Rows in BF16
 
-The matrix units round their rows to BF16 anyway. So from three rows on the engine stores the rows between a kernel and the dense products after it in BF16, and the units read them from memory by themselves. `Form::rounded` gives, for each kind of row, the size of a pass from which on it applies. An engine with a stage in registers, or on another GPU, keeps f32.
+The matrix units round their rows to BF16 anyway. So from two rows on, and for the head from three, the engine stores the rows between a kernel and the dense products after it in BF16, and the units read them from memory by themselves. `Form::rounded` gives, for each kind of row, the size of a pass from which on it applies. An engine with a stage in registers, or on another GPU, keeps f32.
 
 GPU milliseconds of the projections, medians of 12 rounds of one run ([QWEN4-51](../../../.agents/investigations/qwen4-51.md) has each family):
 
@@ -140,7 +140,7 @@ GPU milliseconds of the projections, medians of 12 rounds of one run ([QWEN4-51]
 | 8 | chain | 8.83 | **7.76** | 6.91 | 5.85 |
 | 16 | chain | 9.98 | **8.28** | 7.25 | 5.84 |
 
-The engine takes the bold ones. Whole passes over f32 and BF16 rows, trees without a draft, take 14.75 and 14.87 ms at 2 rows, 17.39 and 17.11 at 3, 18.40 and 18.02 at 4, 22.20 and 21.02 at 8, and 28.42 and 26.83 at 16. The fidelity against Splash stays: 95.63% of first choices at 8 rows, and 95.65% before.
+The engine takes the bold ones. Whole passes over f32 and BF16 rows, trees without a draft, take 14.72 and 14.44 ms at 2 rows, 17.27 and 16.19 at 3, 18.34 and 17.27 at 4, 22.26 and 20.56 at 8, and 28.45 and 26.23 at 16. The fidelity against Splash with the kernels before `slim` was 95.63% of first choices at 8 rows, and 95.65% over f32. With `slim` it has not run yet.
 
 | Rows | Written by | Read by | In BF16 |
 | --- | --- | --- | --- |
@@ -157,7 +157,9 @@ Writing BF16 costs those kernels at most 0.013 ms a pass.
 `Choice::over_bf16` holds the choices over such rows, and `Choice::new` those over f32. They are different kernels, so the outputs do not have the same bits. Both stay within the limits below. Three ways to get the weights of a coded matrix are in use:
 
 - **`Mantissa` and `Subnormal`** put a code into the bits of an FP16 number, so that nothing converts an integer. `Mantissa` serves registers too.
-- **`Late`** multiplies the codes as int8, and applies the scales to sums of 32 inputs. Over f32 rows only the recurrent in-projection gains from it, and over BF16 most families do. The in-projection takes 2.15 ms at 4 rows in a chain of its own, against 2.72 before and 1.79 for the read.
+- **`Late`** multiplies the codes as int8, and applies the scales to sums of 32 inputs. Only the table's entry for the mixes' matrix of 8,192 to 256 still uses it, and the engine multiplies that one with the mixes' own kernels. `slim` is faster in every other family.
+
+**From three rows on every product over BF16 runs a `slim` kernel, and at two all but the head and Q8_0 2,048 to 64.** Its groups are small and share the inputs in many parts, as Splash's do, and its code is short. A pass's products without the mixes take 4.83, 4.89 and 5.04 ms at 4, 8 and 16 rows in a chain. Splash's kernels take 5.05, 5.10 and 5.26 in the same rounds, and the read 4.56. At two rows `slim` takes 4.75, the kernels in registers 5.47 and Splash's 5.00. At one row it gains nothing. The table above is older and holds the matrices of the mixes too, which the engine multiplies with other kernels.
 
 **A change of kernel costs time in a chain:** at four rows the projections take 0.58 ms more in the order of a pass than sorted by shape. Even copies of one kernel lose time once more than two take turns, so the likely cause is that a kernel's code has to be loaded again.
 
@@ -207,7 +209,7 @@ A mix in one dispatch, whose groups wait by polling, lost to these at every numb
 
 Rows that stay in f32 have a limit of 1e-5 for the largest error over the root mean square of the outputs of its row. The matrix units take rows in BF16 and weights in FP16. The root mean square of their error, over that of their row, has a limit of 5e-3, the measure and the limit of issue #52. Each single error also has a bound of its own: 2^-8 + 2^-11 of the sum of the sizes of the terms that make the value, which is what the two roundings can move. A value whose terms cancel can have a large error next to its row's size without any fault, up to 6.8e-2 on the real model. The expected values are sums in f64.
 
-**The values of a row depend on the number of rows in its pass.** One or two rows go through registers, and from five rows every matrix goes through the matrix units with that rounding. At three and four, Q8_0 2,048 to 64 and Q8_0 8,192 to 256 still take registers, over rows that are BF16 already. So a row of a tree has the bits of its plain step only while both passes use the same choice, even when the kernels after these products keep the bits. Speculation can therefore change a text where two tokens are nearly tied. A fidelity run has to use the mix of passes that the engine runs in service, since plain steps alone never reach the rounded products. `Choice::new` and `Choice::over_bf16` hold the choice of each shape, from the timing.
+**The values of a row depend on the number of rows in its pass.** One row goes through registers, and from three rows every matrix goes through the matrix units with that rounding. At two, the head and Q8_0 2,048 to 64 still take registers, the second over rows that are BF16 already. So a row of a tree has the bits of its plain step only while both passes use the same choice, even when the kernels after these products keep the bits. Speculation can therefore change a text where two tokens are nearly tied. A fidelity run has to use the mix of passes that the engine runs in service, since plain steps alone never reach the rounded products. `Choice::new` and `Choice::over_bf16` hold the choice of each shape, from the timing.
 
 On a GPU other than the M5 Pro's, `DenseProducts` keeps every pass in registers, and the test of the matrix units says that it was skipped. There a kernel uses groups of at most 256 threads, and a GPU that refuses those gives an error.
 
