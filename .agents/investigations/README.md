@@ -165,3 +165,4 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-57](qwen4-57.md) | What makes a missing Qwen4 expert cost 0.36 to 0.47 ms in a pass, and how much of it can go? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, the expert step with the store |
 | [QWEN4-74](qwen4-74.md) | How far are the dense products of a prompt from the matrix units' peak? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows |
 | [QWEN4-80](qwen4-80.md) | Do rows of 8 bits make the routed experts of a prompt faster than BF16 allows? | Rejected | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows |
+| [QWEN4-81](qwen4-81.md) | Which form of the routed experts suits a prompt chunk of 32 to 512 rows? | Rejected | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 32 to 2,048 rows |

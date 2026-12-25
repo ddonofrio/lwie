@@ -58,4 +58,4 @@
 
 ## Next step
 
-None. The waits cost what the prediction said, but no form wins a part of them back in a whole pass. Reopen only with a way to read rows of a running dispatch without coherent memory.
+None. The waits cost what the prediction said, but no form wins a part of them back in a whole pass. Reopen only with a way to read rows of a running dispatch without coherent memory. Or, for the early router, if [issue #123](https://github.com/ddonofrio/lwie/issues/123) removes the late signal of the end of a pass: the device gained 0.02 to 0.07 ms and only the host lost it. The code is in the history of [PR 176](https://github.com/ddonofrio/lwie/pull/176).

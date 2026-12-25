@@ -8,7 +8,7 @@
 //!     cargo run --release --example verify_pass -- MODEL between SEQUENCES [--line 0] [--from 800] [--passes 64]
 //!     cargo run --release --example verify_pass -- MODEL short-mixes SEQUENCES [--line 0] [--from 800] [--passes 64] [--rows 1,2,4,8,16]
 //!     cargo run --release --example verify_pass -- MODEL short SEQUENCES [--line 0] [--from 800] [--passes 64] [--rows 1,2,4,8,16]
-//!     cargo run --release --example verify_pass -- MODEL experts SEQUENCES [--line 0] [--from 800] [--passes 64] [--rows 1,2,4,8,16]
+//!     cargo run --release --example verify_pass -- MODEL experts SEQUENCES [--forms usual,unrounded] [--line 0] [--from 800] [--passes 64] [--rows 1,2,4,8,16]
 //!     cargo run --release --example verify_pass -- MODEL kernels SEQUENCES [--line 0] [--from 800] [--passes 64]
 //!
 //! MODEL is the first file of the model, and SEQUENCES has a line of token IDs for
