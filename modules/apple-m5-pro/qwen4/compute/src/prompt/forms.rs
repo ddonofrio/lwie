@@ -22,8 +22,8 @@ impl Forms {
     pub const ATTENTION_TILES: Self = Self(1 << 7);
     /// Those that won on whole prompts.
     pub const BEST: Self = Self(
-        Self::SORT.0 | Self::ROUTER.0 | Self::ROUTER_TWO.0 | Self::EXPERTS.0 | Self::GROUPED.0
-            | Self::STATE_SUMS.0 | Self::NEAR_BLOCKS.0 | Self::MIXES.0 | Self::MIX_ONCE.0
+        Self::SORT.0 | Self::ROUTER.0 | Self::ROUTER_TWO.0 | Self::ROUTER_SHARED.0 | Self::EXPERTS.0
+            | Self::GROUPED.0 | Self::STATE_SUMS.0 | Self::NEAR_BLOCKS.0 | Self::MIXES.0 | Self::MIX_ONCE.0
             | Self::ATTENTION_TILES.0 | Self::PAIR_LISTS.0,
     );
     /// A mix takes three dispatches: the small step after each product runs in its
@@ -37,6 +37,7 @@ impl Forms {
     pub const NAMES: &'static [(&'static str, Self)] = &[
         ("experts", Self::EXPERTS), ("grouped", Self::GROUPED),
         ("sort", Self::SORT), ("router", Self::ROUTER), ("router_two", Self::ROUTER_TWO), ("router_staged", Self::ROUTER_STAGED),
+        ("router_shared", Self::ROUTER_SHARED),
         ("state_sums", Self::STATE_SUMS), ("state_pairs", Self::STATE_PAIRS), ("state_blocks", Self::STATE_BLOCKS),
         ("state_rounded", Self::STATE_ROUNDED),
         ("near_blocks", Self::NEAR_BLOCKS), ("pair_lists", Self::PAIR_LISTS), ("four_lists", Self::FOUR_LISTS),
@@ -74,6 +75,9 @@ impl Forms {
     /// They go through threadgroup memory for 48 rows, and the units read the rows from
     /// buffers. It goes before `ROUTER_TWO` and needs `ROUTER` too.
     pub const ROUTER_STAGED: Self = Self(1 << 21);
+    /// The same for four SIMD groups with 16 rows each, which share the weights. It goes
+    /// before `ROUTER_STAGED` and needs `ROUTER` too.
+    pub const ROUTER_SHARED: Self = Self(1 << 22);
 
     /// Whether every form of `other` is in this set.
     pub const fn has(self, other: Self) -> bool {

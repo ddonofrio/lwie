@@ -81,6 +81,9 @@ pub struct Prompt {
     pub checked: usize,
     /// With `Options::checks`, the experts of each row for each block that routes.
     pub chosen: Vec<Vec<u32>>,
+    /// With them, the rows of the prompt that took an expert from a room and not from
+    /// the store, with its key.
+    pub roomed: Vec<(Range<usize>, u32)>,
     /// Experts that `Options::prime` brought into the store.
     pub primed: usize,
     /// Those of them that were read from the SSD after the prompt, and the time of
@@ -345,14 +348,16 @@ impl Reader {
 enum RouterForm {
     /// In their operands, for that many sets of 16 rows. With 0 each set writes its own.
     Held(usize),
-    /// In threadgroup memory.
-    Staged,
+    /// In threadgroup memory, for that many SIMD groups, 1 or 4.
+    Staged(usize),
 }
 
 impl RouterForm {
     fn of(forms: Forms) -> Self {
-        if forms.has(Forms::ROUTER_STAGED) {
-            Self::Staged
+        if forms.has(Forms::ROUTER_SHARED) {
+            Self::Staged(4)
+        } else if forms.has(Forms::ROUTER_STAGED) {
+            Self::Staged(1)
         } else if forms.has(Forms::ROUTER_TWO) {
             Self::Held(2)
         } else {
@@ -361,8 +366,11 @@ impl RouterForm {
     }
 
     fn library(self, device: &Device) -> io::Result<Library> {
-        let held = if let Self::Held(sets) = self { sets } else { 0 };
-        device.library(prompt::ROUTER_SOURCE, &[("HELD_SETS", held as i64), ("STAGED", (self == Self::Staged).into())])
+        let (held, staged) = match self {
+            Self::Held(sets) => (sets, 0),
+            Self::Staged(simds) => (0, simds),
+        };
+        device.library(prompt::ROUTER_SOURCE, &[("HELD_SETS", held as i64), ("STAGED", staged as i64)])
     }
 }
 
@@ -377,10 +385,13 @@ struct RouteTiles {
 impl RouteTiles {
     fn new(device: &Device, form: RouterForm) -> io::Result<Self> {
         let library = form.library(device)?;
-        let staged = form == RouterForm::Staged;
+        let (threads, staged) = match form {
+            RouterForm::Held(_) => (256, false),
+            RouterForm::Staged(simds) => (32 * simds, true),
+        };
         Ok(Self {
             form,
-            scores: library.pipeline("lwie_prompt_route_tiles", if staged { 32 } else { 256 })?,
+            scores: library.pipeline("lwie_prompt_route_tiles", threads)?,
             halves: staged.then(|| library.pipeline("lwie_prompt_halves", 256)).transpose()?,
         })
     }
@@ -391,15 +402,15 @@ impl RouteTiles {
         let [weights, factor, back] = scales.map(f32::to_bits);
         let constants = [rows as u32, weights, factor, back];
         match (self.form, &self.halves) {
-            (RouterForm::Staged, Some(halves)) => {
+            (RouterForm::Staged(simds), Some(halves)) => {
                 let half = rows.next_multiple_of(64) * ROW * ROUNDED;
                 let (large, small) = (room.part(0, half)?, room.part(half, half)?);
                 command.dispatch(halves, &[views[1], &large, &small], &constants, (rows * ROW / 4).div_ceil(256));
                 command.barrier();
-                command.dispatch(&self.scores, &[views[0], &large, &small, views[2]], &constants, rows.div_ceil(48) * EXPERTS as usize / 32);
+                command.dispatch(&self.scores, &[views[0], &large, &small, views[2]], &constants, rows.div_ceil(if simds == 1 { 48 } else { 16 * simds }) * EXPERTS as usize / 32);
             }
             (RouterForm::Held(sets), _) => command.dispatch(&self.scores, views, &constants, rows.div_ceil(if sets == 0 { 64 } else { 16 * sets })),
-            (RouterForm::Staged, None) => unreachable!("The staged router has both kernels"),
+            (RouterForm::Staged(_), None) => unreachable!("The staged router has both kernels"),
         }
         Ok(())
     }
@@ -1373,6 +1384,9 @@ impl Pass<'_> {
     ) -> io::Result<()> {
         let room = read.reads % self.work.rooms.len();
         read.reads += 1;
+        if let (true, Some(first), Some(last)) = (self.options.checks, group.first(), group.last()) {
+            read.roomed.extend(keys.iter().map(|&key| (first.rows.start..last.rows.end, key)));
+        }
         self.part(block, group, stored, Some((room, keys)), sums, commands)?;
         let _ = links.done.send(commands.pop().expect("the part is the last command"));
         Ok(())
@@ -1810,7 +1824,7 @@ mod tests {
         for layout in [4, 0] {
             PromptExperts::library(&device, prompt::ExpertForm::BEST, layout).unwrap();
         }
-        for form in (0..=4).map(RouterForm::Held).chain([RouterForm::Staged]) {
+        for form in (0..=4).map(RouterForm::Held).chain([1, 4].map(RouterForm::Staged)) {
             form.library(&device).unwrap();
         }
         for form in StateForm::ALL {
@@ -1947,7 +1961,7 @@ mod tests {
         let first = device.library(prompt::ROWS_SOURCE, &[]).unwrap().pipeline("lwie_prompt_route", 256).unwrap();
         let mut errors = Vec::new();
         let room = device.buffer(ROWS.next_multiple_of(64) * ROW * FLOAT).unwrap().whole();
-        for form in [None, Some(RouterForm::Held(0)), Some(RouterForm::Held(1)), Some(RouterForm::Held(2)), Some(RouterForm::Held(4)), Some(RouterForm::Staged)] {
+        for form in [None, Some(RouterForm::Held(0)), Some(RouterForm::Held(1)), Some(RouterForm::Held(2)), Some(RouterForm::Held(4)), Some(RouterForm::Staged(1)), Some(RouterForm::Staged(4))] {
             let scores = device.buffer(ROWS.next_multiple_of(64) * SCORES * FLOAT).unwrap().whole();
             let mut command = device.command().unwrap();
             if let Some(form) = form {

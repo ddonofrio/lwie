@@ -76,7 +76,7 @@ What each change takes off the products of nine blocks, BF16 matrices included:
 
 ## Router
 
-The same idea as in "held", for the scores of the experts. `router_two` writes the weights into the operands once for two sets of 16 rows, and is the default. `router_staged` keeps them in threadgroup memory for 48 rows of a buffer. First token in milliseconds at `d35da97d`, with the staged mixes, medians. The differences are medians of the pairs of a visit.
+The same idea as in "held", for the scores of the experts. `router_two` writes the weights into the operands once for two sets of 16 rows. `router_staged` keeps them in threadgroup memory for 48 rows of a buffer. First token in milliseconds at `d35da97d`, with the staged mixes, medians. The differences are medians of the pairs of a visit.
 
 | Tokens | Visits | Weights written for each set | `router_two` | `router_staged` |
 | ---: | ---: | ---: | ---: | ---: |
@@ -94,3 +94,18 @@ The same idea as in "held", for the scores of the experts. `router_two` writes t
 - **Without the form, one first token differs**, at 129 tokens. Rounding decides between two close choices there.
 - **Threadgroups of 32 experts, not 256, gained nothing**, so that form left the code. Commit `3894a133` has it.
 - Peak footprint 19.0 GB, swap flat.
+
+### Four SIMD groups that share the weights
+
+`router_shared` against `router_two`, on the Mac mini at `98af632b`, 2026-12-25, in one process with the arms in mirrored order. That tree holds other forms too, all off. The differences are `router_shared` minus `router_two`, medians of the pairs of a visit. [router-shared.tsv](router-shared.tsv) has every visit.
+
+| Tokens | Pairs | First token, difference | Faster pairs | GPU time, difference | Faster pairs |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,025 | 12 | -2.1 ms (-0.5%) | 9 | -2.2 ms | 11 |
+| 4,000 | 12 | -10.3 ms (-0.6%) | 10 | -8.9 ms | 10 |
+
+- **The stage of the router takes 0.92 s against 1.28 at 99,000 tokens**, one visit each at `4ad31677`.
+- **The scores of the fidelity gate have the same bits** with both forms: the logits, hidden rows and captured blocks of its texts of 1,062 to 1,073 tokens. The gate passes with 95.43% of first choices and 95.94% of odds. The marks are 94.51% and 95.07%.
+- **Compare the pairs and not the medians of an arm.** The first token at 1,025 tokens rose from 424 to 460 ms during the visits, with both arms. The cause is not known.
+- Prompts under 1,025 tokens are not timed.
+- Footprint 18.9 GB at 99,000 tokens, swap flat.
