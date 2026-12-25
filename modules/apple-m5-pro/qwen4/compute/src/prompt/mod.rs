@@ -19,7 +19,7 @@ pub mod state;
 pub mod attention;
 
 pub use form::{Cut, ExpertForm};
-pub use forms::Forms;
+pub use forms::{Forms, Lists};
 pub use plan::{chunks, places, Part, ATTENTION_BATCH, NOT_NOW, ROOM};
 
 /// The kernels, in the order in which `engine` compiles them.

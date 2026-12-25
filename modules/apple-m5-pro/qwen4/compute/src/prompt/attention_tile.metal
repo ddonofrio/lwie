@@ -20,12 +20,19 @@
 //              needs the pages of the first values. 1: the lanes load them into the
 //              operands of the matrix units, as every list needs
 //   TOGETHER   rows of a tile, 1, 2 or 4
+//   SPLIT      1, with four rows over a joined list: each pair of rows has products of its
+//              own, which leave out the pages of blocks that only the other pair chose.
+//              The list has the blocks of both pairs first, then those of the first pair
+//              and those of the second, each part in whole pages
 //   ROOM       the logarithm, to the base 2, of how far the weights of a row may grow
 //              past those of its first turn before it needs a new reference, 1 to 11
 //   SIDES_APART  1: groups that run beside each other read the same key head. 0: the
 //              two heads take turns
 //   ADDS       0 leaves the values out, to time the scores alone
 
+#ifndef SPLIT
+#define SPLIT 0
+#endif
 #ifndef LOADS
 #define LOADS CHOSEN
 #endif
@@ -39,8 +46,10 @@
 #define ADDS 1
 #endif
 
+// Products that a page takes, one for each part of the tile, and the heads of a part.
+constant constexpr uint HALVES = SPLIT ? 2 : 1, PART = SET / HALVES;
 // Rows that a lane has sums of. Each has eight in two runs of four columns.
-constant constexpr uint OWN_ROWS = SET / 8, OWN_RUNS = 2, RUN_COLUMNS = 4;
+constant constexpr uint OWN_ROWS = SET / 8, PART_ROWS = PART / 8, OWN_RUNS = 2, RUN_COLUMNS = 4;
 // The logarithm of a row's largest weight after it takes a reference, and the least
 // weight that asks for a new one. FP16 ends just below 2^16.
 constant constexpr float HIGHEST = 4.0f, MOST_WEIGHT = float(1 << (4 + ROOM));
@@ -63,19 +72,19 @@ struct TileMemory {
 template <typename T>
 using Operand = remove_addrspace_t<T>;
 
-typedef tensor<threadgroup half, extents<int, PAGE, SET>, tensor_inline> TileWeights;
+typedef tensor<threadgroup half, extents<int, PAGE, PART>, tensor_inline> TileWeights;
 constant constexpr auto TILE_SUMS =
-    matmul2d_descriptor(SET, LANES, PAGE, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
+    matmul2d_descriptor(PART, LANES, PAGE, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
 #if LOADS
-typedef tensor<device bfloat, extents<int, LANES, SET>, tensor_inline> TileQueries;
+typedef tensor<device bfloat, extents<int, LANES, PART>, tensor_inline> TileQueries;
 constant constexpr auto TILE_SCORES =
-    matmul2d_descriptor(SET, PAGE, LANES, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
+    matmul2d_descriptor(PART, PAGE, LANES, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
 #else
-typedef tensor<device bfloat, extents<int, HEAD, SET>, tensor_inline> TileQueries;
+typedef tensor<device bfloat, extents<int, HEAD, PART>, tensor_inline> TileQueries;
 typedef tensor<device int8_t, extents<int, HEAD, PAGE>, tensor_inline> TileKeys;
 typedef tensor<device int8_t, extents<int, PAGE, LANES>, tensor_inline> TileValues;
 constant constexpr auto TILE_SCORES =
-    matmul2d_descriptor(SET, PAGE, HEAD, false, true, false, matmul2d_descriptor::mode::multiply);
+    matmul2d_descriptor(PART, PAGE, HEAD, false, true, false, matmul2d_descriptor::mode::multiply);
 #endif
 
 // The first column and row of a lane's elements, in the sums and in the operands. A
@@ -104,6 +113,12 @@ inline float row_max(float value) {
 struct Four {
     uint token;  // the first. Token 0 where the tile has no such entries
     uint rows;   // a bit for each row of the tile that may see them
+};
+
+// Which parts of the tile a page has entries for, where the compiler knows it.
+template <bool ONE, bool TWO>
+struct Needs {
+    static constexpr constant bool one = ONE, two = TWO;
 };
 
 struct TileEntries {
@@ -178,10 +193,15 @@ kernel void lwie_prompt_tile(device const Extent *extents_in [[buffer(0)]],
 #if LOADS
     auto keys = score.template get_right_input_cooperative_tensor<bfloat, int8_t, float>();
     auto values = add.template get_right_input_cooperative_tensor<half, int8_t, float>();
-    auto total = add.template get_destination_cooperative_tensor<TileWeights, Operand<decltype(values)>, float>();
+#define TOTAL(name) auto name = add.template get_destination_cooperative_tensor<TileWeights, Operand<decltype(values)>, float>()
 #else
-    auto total = add.template get_destination_cooperative_tensor<TileWeights, TileValues, float>();
+#define TOTAL(name) auto name = add.template get_destination_cooperative_tensor<TileWeights, TileValues, float>()
 #endif
+    // The tensors of the matrix units are no elements of an array. Without SPLIT the
+    // second ones have no use.
+    TOTAL(total_one);
+    TOTAL(total_two);
+#undef TOTAL
     const auto each_element = [&](auto run_element) __attribute__((always_inline)) {
 #pragma unroll
         for (uint r = 0; r < OWN_ROWS; ++r)
@@ -189,10 +209,34 @@ kernel void lwie_prompt_tile(device const Extent *extents_in [[buffer(0)]],
             for (uint j = 0; j < OWN_RUNS; ++j)
 #pragma unroll
                 for (uint i = 0; i < RUN_COLUMNS; ++i)
-                    run_element(ushort(tile_element(r, j) + i), place.y + 8 * r, place.x + 16 * j + i);
+                {
+                    const ushort e = ushort(tile_element(r % PART_ROWS, j) + i);
+                    if (r < PART_ROWS) run_element(total_one, e, place.y + 8 * r, place.x + 16 * j + i);
+                    else run_element(total_two, e, place.y + 8 * r, place.x + 16 * j + i);
+                }
     };
+    const auto clear = [&](thread auto &one, thread auto &two) __attribute__((always_inline)) {
 #pragma unroll
-    for (ushort e = 0; e < 16 * ((OWN_ROWS + 1) / 2); ++e) total[e] = 0.0f;
+        for (ushort e = 0; e < 16 * ((PART_ROWS + 1) / 2); ++e) {
+            one[e] = 0.0f;
+            if (SPLIT) two[e] = 0.0f;
+        }
+    };
+    clear(total_one, total_two);
+#if SPLIT
+    // Where the pages of both pairs of rows end, and those of the first.
+    const uint both_end = list[1 + list[0]] & 0xFFFF, first_end = list[1 + list[0]] >> 16;
+#endif
+    // Runs a function with what a page needs as a constant.
+    const auto with_needs = [&](uint page, auto run_page) __attribute__((always_inline)) {
+#if SPLIT
+        if (page < both_end) run_page(Needs<true, true>());
+        else if (page < first_end) run_page(Needs<true, false>());
+        else run_page(Needs<false, true>());
+#else
+        run_page(Needs<true, false>());
+#endif
+    };
     if (thread_index < SET) {
         memory.reference[thread_index] = LOWEST;
         memory.sums[thread_index] = 0.0f;
@@ -207,9 +251,9 @@ kernel void lwie_prompt_tile(device const Extent *extents_in [[buffer(0)]],
         const bool held = page < pages;
 #if LOADS
         auto scores = score.template get_destination_cooperative_tensor<TileQueries, Operand<decltype(keys)>, float>();
-#pragma unroll
-        for (ushort e = 0; e < 16 * ((OWN_ROWS + 1) / 2); ++e) scores[e] = 0.0f;
-        if (held) {
+        auto scores_two = score.template get_destination_cooperative_tensor<TileQueries, Operand<decltype(keys)>, float>();
+        clear(scores, scores_two);
+        if (held) with_needs(page, [&](auto needs) __attribute__((always_inline)) {
             device const uchar *own[4];
 #pragma unroll
             for (uint j = 0; j < 4; ++j) {
@@ -226,14 +270,17 @@ kernel void lwie_prompt_tile(device const Extent *extents_in [[buffer(0)]],
 #pragma unroll
                         for (uint i = 0; i < 4; ++i) keys[ushort(16 * h + 4 * j + i)] = codes[i];
                     }
-                TileQueries left(own_queries + step * LANES, extents<int, LANES, SET>(), array<int, 2>{1, int(HEAD)});
-                score.run(left, keys, scores);
+                TileQueries one(own_queries + step * LANES, extents<int, LANES, PART>(), array<int, 2>{1, int(HEAD)});
+                TileQueries two(own_queries + PART * HEAD + step * LANES, extents<int, LANES, PART>(), array<int, 2>{1, int(HEAD)});
+                if constexpr (decltype(needs)::one) score.run(one, keys, scores);
+                if constexpr (decltype(needs)::two) score.run(two, keys, scores_two);
             }
-        }
+        });
 #else
         auto scores = score.template get_destination_cooperative_tensor<TileQueries, TileKeys, float>();
+        thread auto &scores_two = scores;
         if (held) {
-            TileQueries left(own_queries, extents<int, HEAD, SET>(), array<int, 2>{1, int(HEAD)});
+            TileQueries left(own_queries, extents<int, HEAD, PART>(), array<int, 2>{1, int(HEAD)});
             TileKeys right((device int8_t *)const_cast<device uchar *>(at_entries.key(page * PAGE)), extents<int, HEAD, PAGE>(), array<int, 2>{1, int(HEAD)});
             score.run(left, right, scores);
         }
@@ -253,8 +300,11 @@ kernel void lwie_prompt_tile(device const Extent *extents_in [[buffer(0)]],
             return bool4(may) && fours[j].token + uint4(0, 1, 2, 3) <= uint4(position + row);
         };
         const auto scored = [&](uint r, uint j) __attribute__((always_inline)) {
-            const ushort e = tile_element(r, j);
-            return float4(scores[e], scores[ushort(e + 1)], scores[ushort(e + 2)], scores[ushort(e + 3)]) * key_scales[j];
+            const ushort e = tile_element(r % PART_ROWS, j);
+            const auto four = [&](thread auto &sums) __attribute__((always_inline)) {
+                return float4(sums[e], sums[ushort(e + 1)], sums[ushort(e + 2)], sums[ushort(e + 3)]);
+            };
+            return (r < PART_ROWS ? four(scores) : four(scores_two)) * key_scales[j];
         };
 
         if (raise) {
@@ -285,7 +335,7 @@ kernel void lwie_prompt_tile(device const Extent *extents_in [[buffer(0)]],
             }
             threadgroup_barrier(mem_flags::mem_threadgroup);
             if (thread_index == 0) atomic_store_explicit(&memory.raised, 0, memory_order_relaxed);
-            each_element([&](ushort e, uint head, uint) __attribute__((always_inline)) { total[e] *= memory.shrink[head]; });
+            each_element([&](thread auto &total, ushort e, uint head, uint) __attribute__((always_inline)) { total[e] *= memory.shrink[head]; });
         }
 
         uint raised = 0;
@@ -322,7 +372,7 @@ kernel void lwie_prompt_tile(device const Extent *extents_in [[buffer(0)]],
         }
 
         for (uint p = 0; ADDS && p < GROUP_SIMDS && turn + p < pages; ++p) {
-            TileWeights left(&memory.weights[p][0][0], extents<int, PAGE, SET>(), array<int, 2>{1, int(PAGE)});
+            TileWeights left(&memory.weights[p][0][0], extents<int, PAGE, PART>(), array<int, 2>{1, int(PAGE)});
 #if LOADS
 #pragma unroll
             for (uint h = 0; h < 2; ++h) {
@@ -336,12 +386,16 @@ kernel void lwie_prompt_tile(device const Extent *extents_in [[buffer(0)]],
                     for (uint i = 0; i < 4; ++i) values[ushort(16 * h + 4 * j + i)] = codes[i];
                 }
             }
-            add.run(left, values, total);
+            with_needs(turn + p, [&](auto needs) __attribute__((always_inline)) {
+                TileWeights left_two(&memory.weights[p][PART % SET][0], extents<int, PAGE, PART>(), array<int, 2>{1, int(PAGE)});
+                if constexpr (decltype(needs)::one) add.run(left, values, total_one);
+                if constexpr (decltype(needs)::two) add.run(left_two, values, total_two);
+            });
 #else
             device const uchar *own = extents_in[PAGED_PLACE].bytes + ulong(pass.block * KV_HEADS + side) * PAGED * HEAD
                 + ((turn + p) * HEAD + simd * LANES) * PAGE;
             TileValues right((device int8_t *)const_cast<device uchar *>(own), extents<int, PAGE, LANES>(), array<int, 2>{1, int(PAGE)});
-            add.run(left, right, total);
+            add.run(left, right, total_one);
 #endif
         }
         // The weights of the next turn take the place of these.
@@ -349,7 +403,7 @@ kernel void lwie_prompt_tile(device const Extent *extents_in [[buffer(0)]],
         turn += GROUP_SIMDS;
     }
 
-    each_element([&](ushort e, uint head, uint column) __attribute__((always_inline)) {
+    each_element([&](thread auto &total, ushort e, uint head, uint column) __attribute__((always_inline)) {
         const uint row = head / SHARED;
         if (row >= rows) return;
         const uint index = (first + row) * HEADS + side * SHARED + head % SHARED, dimension = simd * LANES + column;

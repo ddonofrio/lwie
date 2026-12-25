@@ -457,8 +457,11 @@ impl Reader {
             recurrent: StateKernels::new(device, StateForm::of(forms))?,
             experts: PromptExperts::new(device, options.expert_form(), forms.has(Forms::SORT))?,
             attention: {
-                let attention = Attention::new(device, options.width, forms.together())?;
-                if forms.has(Forms::ATTENTION_TILES) { attention.with_tiles(device)? } else { attention }
+                let attention = Attention::new(device, options.width)?;
+                match forms.lists() {
+                    Some(lists) => attention.with_tiles(device, lists)?,
+                    None => attention,
+                }
             },
         };
         Ok(Self { width: options.width, forms, mixes: options.mixes, kernels })
@@ -2218,27 +2221,27 @@ mod tests {
         let mut plain = Cache::new(&device).unwrap();
         let expected = steps(&device, &mut plain, &norm, 0..FIRST + ROWS).split_off(FIRST * OUTPUT_WIDTH);
 
-        // Near scores or not, and the rows that share a list. The first arm gives the
-        // lists that all the others have to choose too.
+        // The first arm gives the lists that all the others have to choose too.
         let mut listed: Option<Vec<Vec<u16>>> = None;
-        // Tiles of rows have the macros of their kernels. With little room for their
-        // weights to grow the rows take new references often.
-        type Macros = &'static [(&'static str, i64)];
-        let arms: [(Scoring, usize, Option<Macros>); 10] = [
-            (Scoring::Exact, 0, None), (Scoring::Near, 0, None),
-            (Scoring::Exact, 1, None), (Scoring::Exact, 2, None), (Scoring::Exact, 4, None), (Scoring::Near, 4, None),
-            (Scoring::Exact, 0, Some(&[])), (Scoring::Exact, 0, Some(&[("ROOM", 1), ("LOADS", 1)])),
-            (Scoring::Exact, 2, Some(&[("ROOM", 1), ("SIDES_APART", 0)])), (Scoring::Near, 4, Some(&[])),
+        // Tiles of rows have their lists and the macros of their kernels. With little room
+        // for their weights to grow the rows take new references often.
+        type Tiles = Option<(usize, bool, &'static [(&'static str, i64)])>;
+        let arms: [(Scoring, Tiles); 8] = [
+            (Scoring::Exact, None), (Scoring::Near, None),
+            (Scoring::Exact, Some((1, false, &[]))), (Scoring::Exact, Some((1, false, &[("ROOM", 1), ("LOADS", 1)]))),
+            (Scoring::Exact, Some((2, false, &[("ROOM", 1), ("SIDES_APART", 0)]))), (Scoring::Near, Some((4, false, &[]))),
+            (Scoring::Near, Some((4, true, &[]))), (Scoring::Exact, Some((4, true, &[("ROOM", 1)]))),
         ];
-        for (scoring, together, tiles) in arms {
+        for (scoring, tiles) in arms {
+            let together = tiles.map_or(1, |(rows, ..)| rows);
             let mut cache = Cache::new(&device).unwrap();
             steps(&device, &mut cache, &norm, 0..FIRST);
             let extents = cache.reserve(&device, (FIRST + ROWS) as u64).unwrap();
             let work = Work::new(&device, &options, ROWS, 1).unwrap();
             let (scratch, rotations) = (&work.scratch, &work.host[0][0].rotations);
-            let mut kernels = Attention::new(&device, ROWS, together).unwrap();
-            if let Some(macros) = tiles {
-                kernels = kernels.with_tiles_of(&device, macros).unwrap();
+            let mut kernels = Attention::new(&device, ROWS).unwrap();
+            if let Some((rows, split, macros)) = tiles {
+                kernels = kernels.with_tiles_of(&device, prompt::Lists { rows, split }, macros).unwrap();
             }
             let mut choice = BlockChoice::new(&device).unwrap().always(scoring);
             choice.prepare(&device, Seen::Prompt { first: (FIRST + ROWS - 1) as u32, rows: 1, rotations }).unwrap();
@@ -2273,18 +2276,21 @@ mod tests {
                 let count = BUDGET + usize::from(!seen.is_multiple_of(4));
                 // SAFETY: as above.
                 unsafe {
-                    if together == 0 && tiles.is_some() {
-                        return scratch.entry_weights.read(row * LIST, count);
-                    }
-                    if together == 0 {
+                    if tiles.is_none() {
                         return choice.lists().read((row - all) * LIST, count);
+                    }
+                    if together == 1 {
+                        return scratch.entry_weights.read(row * LIST, count);
                     }
                     let joined: Vec<u32> = scratch.scores.read((row - all) / together * together * LIST, together * LIST);
                     let own = |place: &&u32| **place >> ((row - all) % together) & 1 == 1;
-                    joined[1..][..joined[0] as usize].iter().filter(own).map(|place| (place >> 4) as u16).collect()
+                    let mut blocks: Vec<_> = joined[1..][..joined[0] as usize].iter().filter(own).map(|place| (place >> 4) as u16).collect();
+                    // A split list has its blocks in three parts.
+                    blocks.sort_unstable();
+                    blocks
                 }
             }).collect();
-            assert!(*listed.get_or_insert_with(|| lists.clone()) == lists, "{scoring:?}, {together} rows with a list, tiles with {tiles:?}");
+            assert!(*listed.get_or_insert_with(|| lists.clone()) == lists, "{scoring:?}, tiles {tiles:?}");
 
             let found: Vec<_> = found.into_iter().map(|bits| f32::from_bits(u32::from(bits) << 16)).collect();
             let mut report = Report::default();
@@ -2292,7 +2298,7 @@ mod tests {
                 let part = rows.start * OUTPUT_WIDTH..rows.end * OUTPUT_WIDTH;
                 report.compare_rounded(name, 1e-2, &expected[part.clone()], &found[part]);
             }
-            println!("{scoring:?}, {together} rows with a list, tiles with {tiles:?}\n{report}");
+            println!("{scoring:?}, tiles {tiles:?}\n{report}");
             assert!(report.passed(), "{report}");
         }
     }
