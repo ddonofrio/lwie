@@ -9,7 +9,7 @@ use lwie_qwen4_metal::decode::Format;
 use lwie_qwen4_metal::dense_product::arrange::arrange;
 use lwie_qwen4_metal::draft::list::Span;
 use lwie_qwen4_metal::draft::pack::round_bf16;
-use lwie_qwen4_metal::draft::{Draft, Folder, Guesses, Request, Sizes, Tuning, Vocabulary, CANDIDATES, LEVELS, MOST_ROWS, SOURCE};
+use lwie_qwen4_metal::draft::{Draft, Folder, Guesses, Request, Sizes, Tuning, Vocabulary, Window, CANDIDATES, LEVELS, MOST_ROWS, SOURCE};
 use lwie_qwen4_metal::metal::{Device, View, HARDWARE};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -156,6 +156,8 @@ fn the_kernels_compile() {
         vec![],
         vec![("CACHE_BITS", 16), ("PIECES", 1), ("HEAD_PIECES", 1), ("STEP_COLUMNS", 32), ("REMAINDER", 0), ("CAUSAL", 0)],
         vec![("PIECES", 4), ("HEAD_PIECES", 8), ("LAYERS", 1)],
+        vec![("CACHE_BITS", 8), ("UNITS", 1), ("PIECES", 8), ("REMAINDER", 0)],
+        vec![("CACHE_BITS", 16), ("UNITS", 1), ("PARTS", 2), ("CAUSAL", 0)],
     ] {
         match device.library(SOURCE, &macros) {
             Ok(_) => (),
@@ -207,11 +209,53 @@ fn every_choice_of_kernels_gives_the_same_guesses() {
         ("one piece", Tuning { pieces: 1, head_pieces: 1, ..plain }),
         ("fewer pieces", Tuning { pieces: 2, head_pieces: 8, ..plain }),
         ("wide steps", Tuning { step_columns: 64, head_pieces: 2, ..plain }),
-        ("half precision window", Tuning { cache_bits: 16, ..plain }),
+        ("eight pieces", Tuning { pieces: 8, gate_pieces: 2, ..plain }),
+        ("half precision window", Tuning { window: Window::Fp16, ..plain }),
     ] {
         let mut draft = setup.load(tuning);
         assert_close(&setup.guesses(&mut draft, ROWS, MOST_ROWS, Vocabulary::Narrow), &expected, name);
     }
+}
+
+/// These forms round otherwise, and leave out the oldest tokens of a full window.
+#[test]
+fn the_matrix_units_attend_to_the_window() {
+    let Some(setup) = setup() else { return };
+    let plain = Tuning::default();
+    for rows in [1, ROWS, LONG] {
+        let expected = setup.guesses(&mut setup.load(plain), rows, MOST_ROWS, Vocabulary::Narrow);
+        for (window, parts) in [(Window::Bf16, 2), (Window::Int8, 4)] {
+            let mut draft = setup.load(Tuning { window, parts, ..plain });
+            let found = setup.guesses(&mut draft, rows, MOST_ROWS, Vocabulary::Narrow);
+            assert_near(&found, &expected, &format!("{window:?} in {parts}, {rows} rows"));
+            let again = setup.guesses(&mut draft, rows, 61, Vocabulary::Narrow);
+            assert_eq!((again.ids, again.odds), (found.ids, found.odds), "{window:?}, {rows} rows in small shares");
+        }
+    }
+}
+
+#[test]
+fn one_number_for_each_value_gives_near_guesses() {
+    let Some(setup) = setup() else { return };
+    let plain = Tuning::default();
+    let expected = setup.guesses(&mut setup.load(plain), ROWS, MOST_ROWS, Vocabulary::Narrow);
+    let mut draft = setup.load(Tuning { remainder: false, ..plain });
+    assert_near(&setup.guesses(&mut draft, ROWS, MOST_ROWS, Vocabulary::Narrow), &expected, "one number");
+}
+
+/// Most of the candidates, with scores that a rounding of 8 bits explains.
+fn assert_near(found: &Guesses, expected: &Guesses, name: &str) {
+    let (mut common, mut most) = (0, 0.0_f32);
+    for level in 0..LEVELS {
+        for (id, score) in expected.ids[level].iter().zip(expected.scores[level]) {
+            if let Some(place) = found.ids[level].iter().position(|own| own == id) {
+                common += 1;
+                most = most.max((found.scores[level][place] - score).abs());
+            }
+        }
+    }
+    eprintln!("{name}: {common} of {} candidates, scores within {most}", LEVELS * CANDIDATES);
+    assert!(common * 10 >= LEVELS * CANDIDATES * 9 && most < 0.5, "{name}: {common}, {most}");
 }
 
 #[test]
@@ -342,14 +386,16 @@ fn the_odds_are_those_of_the_scores() {
     let before = setup.device.allocated();
     let mut draft = setup.load(Tuning::default());
     let held = setup.device.allocated() - before;
-    let planned = Sizes::new(&setup.folder, Tuning::default().cache_bits).total() as u64;
+    let planned = Sizes::new(&setup.folder, Tuning::default().window).total() as u64;
     // Each of the six buffers may round up to a page.
     assert!((planned..planned + 6 * 16_384 + (1 << 20)).contains(&held), "{held} of {planned}");
 
     // Ten for each layer, four for the rows that join, one of them for each
-    // layer, four at the end, and one for the new rows of the list.
+    // layer, and four at the end. A run with tiles of the list copies its new rows.
     let plan = draft.dispatches(&setup.captures, 1, Vocabulary::Narrow);
-    assert_eq!((plan.len(), plan.iter().map(Vec::len).sum::<usize>()), (14, 19));
+    assert_eq!((plan.len(), plan.iter().map(Vec::len).sum::<usize>()), (14, 18));
+    let listed = draft.dispatches(&setup.captures, 1, Span { range: Vocabulary::Listed, tiles: 16 });
+    assert_eq!(listed.iter().map(Vec::len).sum::<usize>(), 19);
 
     let found = setup.guesses(&mut draft, ROWS, 5, Vocabulary::Middle);
     for level in 0..LEVELS {
@@ -389,7 +435,7 @@ fn a_list_gives_the_scores_of_the_whole_head() {
     let Some(setup) = setup() else { return };
     // Another scale for each token of a tile and each of its eight blocks.
     // SAFETY: no command uses the head yet.
-    for (block, bytes) in unsafe { setup.head.bytes_mut() }.chunks_exact_mut(32 * 210).enumerate() {
+    for (block, bytes) in unsafe { setup.head.bytes_mut() }.as_chunks_mut::<{ 32 * 210 }>().0.iter_mut().enumerate() {
         for (lane, scale) in bytes[32 * 208..].as_chunks_mut::<2>().0.iter_mut().enumerate() {
             *scale = (0x0600 + ((block * 32 + lane) * 7 % 200) as u16).to_le_bytes();
         }

@@ -146,3 +146,4 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-60](qwen4-60.md) | Why do the third and the ninth row of a pass cost more than the others? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, passes of 1 to 16 rows |
 | [QWEN4-39](qwen4-39.md) | Does the plain step give Splash's predictions, and in what time? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, one token a pass |
 | [QWEN4-62](qwen4-62.md) | Does the draft guess faster from a short list of tokens? | Open | DFlash2 for Qwen4-35B-A3B on Apple M5 Pro, one sequence |
+| [QWEN4-65](qwen4-65.md) | Can the draft's run lose the time that it spends beyond its reads, outside the head? | Open | DFlash2 for Qwen4-35B-A3B on Apple M5 Pro, eight rows, one sequence |
