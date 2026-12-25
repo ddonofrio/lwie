@@ -22,9 +22,11 @@ With several requests, the parallel driver of LWIE runs one joint pass with MTP 
 
 The GPU clock of this Mac falls under sustained work and recovers with rest. A process that starts after a long one is therefore slower, whichever engine it runs. Earlier studies left this uncontrolled.
 
-This study applies one measuring rule to every process of both engines. The rule prepares the machine before the process, records it while the process runs, and accepts or refuses the process afterwards. A refused process is excluded for the reason `conditions`, and its whole case repeats with all its arms. The [rule](protocol/conditions.py) is not installed yet, and the long run refuses to start without it.
+This study applies one measuring rule to every process of both engines. Before the process, the rule waits until the machine meets the starting condition. During the process it records the GPU clock, its power and temperature, and the fan. Afterwards it judges the timed interval of each request. When either request breaks the rule, the process is excluded for the reason `conditions`, and its whole case repeats with all its arms. The run freezes the digest of the measuring tool, so the whole series uses one rule. The report gives the range of clock, temperature and fan for each engine.
 
-Each process serves two requests. The first one starts from the prepared condition and gives the main values. The second one follows without a pause, so its speed is reported apart.
+The [schedule](protocol/conditions.py) refuses to start while the measuring tool is missing from the benchmark tools.
+
+Each process serves two requests. The first one follows the load of the model, so it can include work that an engine does once per process. It gives the main values, as in the earlier studies. The second one follows without a pause and is reported apart. Compare first with first and second with second.
 
 ## Schedule
 
@@ -32,7 +34,7 @@ One round launches 83 processes. Each process loads the model once and serves bo
 
 A process that breaks a host rule or the measuring rule repeats its whole case, up to twice. The report uses the first two complete rounds of each case. An output that differs from the stock reference completes its round, stays out of the performance values and is listed.
 
-The ledgers of the earlier studies predict 4.2 hours of requests per round. Two rounds take about 12 hours with 60 seconds of rest before each process, and about 17 hours with 180 seconds. These are estimates.
+The ledgers of the earlier studies predict 4.2 hours of requests per round. Two rounds take about 9 hours, and the wait for the starting condition adds to that. Each minute of wait per process adds 2.8 hours. These are estimates.
 
 ## Reading the values
 

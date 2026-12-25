@@ -234,7 +234,7 @@ def report(root):
     counts = [[TITLES[k], f"`{v['experiment_id']}`", str(v["visits"]), str(v["excluded"]), str(v["statuses"].get("mismatch", 0))]
               for k, v in summary["studies"].items()]
     lines += table(["Study", "Experiment", "Visits", "Excluded", "Divergent"], counts, 2)
-    lines += ["Each value is the midpoint of two rounds. Whiskers and parentheses span both observations. The second request starts while the machine is still warm from the first one, so its speed is reported apart.", "",
+    lines += ["Each value is the midpoint of two rounds. Whiskers and parentheses span both observations. The first request can include work that an engine does once per process, so the second one is reported apart.", "",
               "## Side by side", ""]
     for suffix, name in (("", "off"), ("-mtp", "on")):
         lines += [f"**MTP {name}, first request.** Request time favours LWIE when the change is negative, and the rates when it is positive.", ""]
@@ -248,6 +248,13 @@ def report(root):
         rows.append([name, str(len(spreads)), f"{spreads[len(spreads) // 2]:.1%}", f"{top['spread']:.1%}",
                      f"{label(summary, top['arm'])}, {size(top['case_id'])}"])
     lines += table(["Metric", "Points", "Median", "Largest", "Largest at"], rows)
+    lines += ["## The machine", "",
+              "Lowest and highest value over the accepted processes. The GPU temperature at the start is the one before the model loads. The clock is the mean of each request while the GPU is busy, and its slow part is the share of that time below the limit of the measuring rule.", ""]
+    lines += table(["Engine", "Request", "Requests", "GPU at the start (°C)", "GPU clock (MHz)", "Slow part", "Hottest GPU (°C)", "Slowest fan (rpm)"],
+                   [[r["engine"], VISIT_NAMES[r["visit"]], str(r["requests"]),
+                     *(" to ".join(form(v) for v in r[name]) for name, form in (
+                         ("start_c", "{:.0f}".format), ("mhz", "{:,.0f}".format), ("slow_share", "{:.1%}".format),
+                         ("gpu_c_max", "{:.0f}".format), ("rpm_min", "{:,.0f}".format)))] for r in summary["machine"]], 2)
     lines += ["## Observed timings", ""]
     rows = []
     for study, case in (("individual", SWEEP[0]), ("individual", SWEEP[9]), ("pair", PAIR_CASE), ("scale", SCALE_CASE)):

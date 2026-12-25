@@ -1,44 +1,41 @@
 """The starting condition of every measured process and the record of how it ran.
 
-The rule for this Mac is not written yet. `tool()` is the only place that has to change when it is.
+`tools/steady.py` holds this Mac at one speed. It gives the schedule three calls. `before(label)` waits for
+the starting condition, `during(label)` samples the machine beside the process, and the run that it yields
+judges the timed intervals. Its files go to WORK/conditions, under the label.
 """
 
-from contextlib import contextmanager
-
 from tools.metrics import require
-from tools.validate import read, write
+from tools.validate import HOME, digest, read, write
+
+FILES = ("steady.py", "steady.c")
+# Seconds to wait for the starting condition. Work of macOS itself can take several minutes.
+SETTLE = 1800
 
 
-class Conditions:
-    """What the schedule needs from a measuring tool."""
+def tool(work):
+    from tools import steady
 
-    def before(self, label):
-        """Wait until the machine meets the starting condition. Return the record of that wait."""
-        raise NotImplementedError
-
-    @contextmanager
-    def during(self, folder):
-        """Sample the machine beside the process and leave the samples in `folder`."""
-        raise NotImplementedError
-
-    def verdict(self, folder):
-        """Name the broken rule, or return None."""
-        raise NotImplementedError
-
-    def describe(self):
-        """The rule and its limits, frozen beside the manifests."""
-        raise NotImplementedError
+    return steady.Testbed(work / "conditions", settle=SETTLE)
 
 
-def tool():
-    raise ValueError("Install the measuring rule of this Mac before the first measured process")
+def rule():
+    """The exact tool of this checkout, which holds every limit."""
+    require(all((HOME / "tools" / name).is_file() for name in FILES),
+            "Install the measuring rule of this Mac before the first measured process")
+    return {name: digest(HOME / "tools" / name) for name in FILES}
 
 
-def freeze(work, conditions):
+def freeze(work, found):
     """Keep one rule for the whole series."""
     path = work / "conditions.json"
-    rule = conditions.describe()
     if path.exists():
-        require(read(path) == rule, "The rule of the processes already measured")
+        require(read(path) == found, "The rule of the processes already measured")
     else:
-        write(path, rule, "xb")
+        write(path, found, "xb")
+
+
+def verdicts(run, pair):
+    """Judge the timed interval of each request that produced an output."""
+    return {row["visit"]: run.verdict([(row["batch_start_ns"], row["batch_end_ns"])])
+            for row in pair if row["status"] in ("completed", "mismatch")}

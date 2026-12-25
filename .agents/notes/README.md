@@ -151,4 +151,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Read Qwen4 prompts of up to 511 tokens with their own sizes](2026-12-25-qwen4-short-prompts.md)
 - [Read the draft counts of the 0.5.0-alpha report by name](2026-12-25-draft-acceptance-columns.md)
 - [Withdraw the speed reports of Qwen3.5](2026-12-25-withdraw-speed-reports.md)
-- [Prepare Qwen3.5 beside llama.cpp again](2026-12-25-third-benchmark-study.md)
+- [Prepare Qwen3.5 beside llama.cpp again, on the steady testbed](2026-12-25-third-benchmark-study.md)

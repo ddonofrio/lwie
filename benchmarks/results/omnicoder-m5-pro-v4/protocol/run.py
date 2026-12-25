@@ -9,7 +9,8 @@ from pathlib import Path
 
 from study import (BASE, CANDIDATE, ROUNDS, SERVED, SPARES, STUDIES, Study, cases, groups, manifest, round_events,
                    stock_builds)
-from conditions import freeze as freeze_rule, tool
+import conditions
+from conditions import verdicts
 from archive import member_name
 from measure import exclusion
 from preflight import CONFIG, GEN, capabilities
@@ -244,79 +245,85 @@ def replacements(events, records):
     return short
 
 
-def samples(work, bundle, trial):
-    return work / "conditions" / bundle.m["experiment_id"] / trial
+def judged(work, bundle, trial):
+    return work / "conditions" / bundle.m["experiment_id"] / trial / "judged.json"
 
 
-def judge(work, bundle, ledger, pair, conditions):
+def judge(work, bundle, ledger, pair, start, run):
     """Exclude both visits of a process that broke a host rule or the measuring rule."""
     folder = bundle.directory(pair[0])
     rule = exclusion(read(folder / "host.json"), read(folder / "after.json"))
     reason = rule and bundle.p["exclusion_rules"][rule]
-    if not rule and (reason := conditions.verdict(samples(work, bundle, pair[0]["trial_id"]))):
-        rule = "conditions"
+    visits = verdicts(run, pair)
+    broken = [f"{visit}: {text}" for visit, found in visits.items() for text in found["reasons"]]
+    if not rule and broken:
+        rule, reason = "conditions", ". ".join(broken)
     for row in pair if rule else ():
         ledger.decide(row["run_id"], rule, reason)
         row.update(excluded=True, exclusion_reason=rule)
-    write(samples(work, bundle, pair[0]["trial_id"]) / "judged.json", dict(rule=rule, reason=reason))
+    write(judged(work, bundle, pair[0]["trial_id"]), dict(rule=rule, reason=reason, start=start, visits=visits))
 
 
 def settle(work, bundles, ledgers):
     """Exclude the process that a stop left without its check, so its case runs again."""
     for key, bundle in bundles.items():
         for row in validate(bundle):
-            if not row["excluded"] and not (samples(work, bundle, row["trial_id"]) / "judged.json").exists():
+            if not row["excluded"] and not judged(work, bundle, row["trial_id"]).exists():
                 ledgers[key].decide(row["run_id"], "conditions", "The series stopped before the check of this process")
 
 
-def execute(work, conditions=None):
-    conditions = conditions or tool()
+def execute(work, open_bed=conditions.tool, rule=conditions.rule):
+    found = rule()
     bundles = prepare(work)
-    freeze_rule(work, conditions)
+    conditions.freeze(work, found)
     root = work / "experiments"
     with (root / ".machine.lock").open("a") as machine:
         fcntl.flock(machine, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        ledgers = {k: Ledger(b).__enter__() for k, b in bundles.items()}
-        try:
-            for ledger in ledgers.values():
-                ledger.recover()
-            settle(work, bundles, ledgers)
-            records = {k: validate(b) for k, b in bundles.items()}
-            refs = {k: pins(b) for k, b in bundles.items()}
-            base = clock(), time.time_ns()
-            past = []
-            failures = 0
-            for iteration in range(1, ROUNDS + SPARES + 1):
-                only = None if iteration <= ROUNDS else replacements(past, records)
-                if only is not None and not only:
-                    break
-                for owner, ev in round_events(iteration, only):
-                    past.append((owner, ev))
-                    b, ledger = bundles[owner], ledgers[owner]
-                    if (ev["trial_id"], "first") in ledger.started:
-                        continue
-                    if (work / "stop").exists():
-                        print(utc(), "Stopped before the next process. Remove the stop file to continue.", flush=True)
-                        return
-                    require(shutil.disk_usage(work).free > LEAVE_DISK, "Free disk for the records")
-                    room(work, owner, b.cases[ev["case_id"]]["concurrency"])
-                    print(utc(), iteration, owner, ev["case_id"], ev["engine"], flush=True)
-                    label = f"{owner} {ev['case_id']} {ev['engine']} {ev['iteration']}"
-                    folder = samples(work, b, ev["trial_id"])
-                    folder.mkdir(parents=True, exist_ok=True)
-                    write(folder / "start.json", conditions.before(label))
-                    with conditions.during(folder):
-                        pair = launch(b, ledger, ev, refs[owner], base)
-                    judge(work, b, ledger, pair, conditions)
-                    records[owner].extend(pair)
-                    print(utc(), [(r["visit"], r["status"], r["exclusion_reason"], r["error"]) for r in pair],
-                          flush=True)
-                    broken = any(r["status"] not in ("completed", "mismatch") for r in pair)
-                    failures = failures + 1 if broken else 0
-                    require(failures < 3, "Three processes in a row ended without output. Review before resuming.")
-        finally:
-            for ledger in ledgers.values():
-                ledger.__exit__(None, None, None)
+        with open_bed(work) as bed:
+            measure(work, bundles, bed)
+
+
+def measure(work, bundles, bed):
+    ledgers = {k: Ledger(b).__enter__() for k, b in bundles.items()}
+    try:
+        for ledger in ledgers.values():
+            ledger.recover()
+        settle(work, bundles, ledgers)
+        records = {k: validate(b) for k, b in bundles.items()}
+        refs = {k: pins(b) for k, b in bundles.items()}
+        base = clock(), time.time_ns()
+        past = []
+        failures = 0
+        for iteration in range(1, ROUNDS + SPARES + 1):
+            only = None if iteration <= ROUNDS else replacements(past, records)
+            if only is not None and not only:
+                break
+            for owner, ev in round_events(iteration, only):
+                past.append((owner, ev))
+                b, ledger = bundles[owner], ledgers[owner]
+                if (ev["trial_id"], "first") in ledger.started:
+                    continue
+                if (work / "stop").exists():
+                    print(utc(), "Stopped before the next process. Remove the stop file to continue.", flush=True)
+                    return
+                require(shutil.disk_usage(work).free > LEAVE_DISK, "Free disk for the records")
+                room(work, owner, b.cases[ev["case_id"]]["concurrency"])
+                print(utc(), iteration, owner, ev["case_id"], ev["engine"], flush=True)
+                judged(work, b, ev["trial_id"]).parent.mkdir(parents=True, exist_ok=True)
+                label = f"{b.m['experiment_id']}/{ev['trial_id']}/process"
+                start = bed.before(label)
+                with bed.during(label) as run:
+                    pair = launch(b, ledger, ev, refs[owner], base)
+                judge(work, b, ledger, pair, start, run)
+                records[owner].extend(pair)
+                print(utc(), [(r["visit"], r["status"], r["exclusion_reason"], r["error"]) for r in pair],
+                      flush=True)
+                broken = any(r["status"] not in ("completed", "mismatch") for r in pair)
+                failures = failures + 1 if broken else 0
+                require(failures < 3, "Three processes in a row ended without output. Review before resuming.")
+    finally:
+        for ledger in ledgers.values():
+            ledger.__exit__(None, None, None)
     write(work / "complete.json", dict(at=utc(), studies={
         k: dict(manifest=b.sha, ledger_sha256=digest(b.root / "runs.jsonl"), visits=len(validate(b)))
         for k, b in bundles.items()}))

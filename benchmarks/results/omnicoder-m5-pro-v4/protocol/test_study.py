@@ -53,26 +53,25 @@ class Schedule(unittest.TestCase):
         self.assertEqual(set(ids.values()), {1})
 
 
-class Rule:
-    """A measuring rule for the tests. `broken` names the processes that break it."""
+class Bed(contextlib.nullcontext):
+    """Stand in for the measuring tool. `broken` counts the processes that break its rule."""
 
     def __init__(self, broken=()):
-        self.broken, self.label = set(broken), None
-
-    def describe(self):
-        return dict(rule="test")
+        super().__init__(self)
+        self.broken, self.count = set(broken), 0
 
     def before(self, label):
-        self.label = label
-        return dict(label=label)
+        self.count += 1
+        return dict(label=label, gpu_c=60)
 
     @contextlib.contextmanager
-    def during(self, folder):
-        (folder / "samples.jsonl").write_text("{}\n")
-        yield
+    def during(self, label):
+        yield self
 
-    def verdict(self, folder):
-        return "Clock below the limit" if self.label in self.broken else None
+    def verdict(self, windows):
+        (start, end), = windows
+        require(start < end, "One timed interval")
+        return dict(accepted=self.count not in self.broken, reasons=["slow clock"] if self.count in self.broken else [])
 
 
 class Host:
@@ -108,11 +107,12 @@ class Host:
         self.launched.append((bundle.key, ev["case_id"], ev["engine"], ev["iteration"]))
         self.excluded = outcome == "noisy"
         pair = [dict(ev, run_id=f"{ev['trial_id']}-{v}", visit=v, excluded=False, exclusion_reason=None, error=None,
+                     batch_start_ns=1, batch_end_ns=2,
                      status="completed" if outcome == "noisy" else outcome) for v in ("first", "reset")]
         self.rows[bundle.key] += [dict(r, excluded=self.excluded) for r in pair]
         return pair
 
-    def execute(self, rule=None, root=None, stop=False):
+    def execute(self, bed=None, root=None, stop=False):
         with contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()):
             root = root or Path(stack.enter_context(tempfile.TemporaryDirectory()))
             (root / "experiments").mkdir(exist_ok=True)
@@ -132,7 +132,7 @@ class Host:
                                ("room", lambda *a: None), ("launch", self.launch),
                                ("exclusion", lambda a, b: "noise" if self.excluded else None)):
                 stack.enter_context(patch.object(run, name, fake))
-            run.execute(root, rule or Rule())
+            run.execute(root, lambda work: bed or Bed(), lambda: dict(rule="test"))
             return (root / "complete.json").exists()
 
 
@@ -143,7 +143,7 @@ class Execution(unittest.TestCase):
         self.assertEqual(len(host.launched), ROUNDS * process_count())
 
     def test_no_process_starts_without_a_rule(self):
-        with self.assertRaisesRegex(ValueError, "Install the measuring rule"):
+        with patch.object(run.conditions, "FILES", ("absent.py",)), self.assertRaisesRegex(ValueError, "Install the measuring rule"):
             run.execute(Path("/nonexistent"))
 
     def test_noisy_process_repeats_its_whole_case_once(self):
@@ -156,8 +156,9 @@ class Execution(unittest.TestCase):
 
     def test_process_that_breaks_the_rule_repeats_its_case(self):
         host = Host()
-        host.execute(Rule([f"individual {SHORT} {STOCK} 1"]))
-        self.assertEqual({(c, i) for _, c, _, i in host.launched[ROUNDS * process_count():]}, {(SHORT, 3)})
+        host.execute(Bed([7]))
+        _, case, _, _ = host.launched[6]
+        self.assertEqual({(c, i) for _, c, _, i in host.launched[ROUNDS * process_count():]}, {(case, 3)})
 
     def test_divergent_output_completes_its_round(self):
         host = Host(lambda o, e: "mismatch" if e["case_id"] == SHORT else "completed")

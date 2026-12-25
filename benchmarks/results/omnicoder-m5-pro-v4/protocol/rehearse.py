@@ -6,7 +6,7 @@ import tarfile
 from pathlib import Path
 from uuid import UUID, uuid5
 
-from study import BASE, CANDIDATE, ID, ROUNDS, SERVED, STUDIES, Study, manifest, round_events
+from study import BASE, CANDIDATE, ID, ROUNDS, SERVED, STUDIES, VISITS, Study, manifest, round_events
 from release import restore_records
 from run import inputs, shape_of
 from tools.ledger import Ledger
@@ -103,6 +103,13 @@ def build(work):
                             obs["observed"]["configuration"] = m["configuration"]
                             obs["observed"]["dispatch"].update(lookup=True, speculation="adaptive")
                         ledger.finish(start, obs)
+        for trial in {r["trial_id"] for r in validate(b)}:
+            folder = work / "conditions" / name / trial
+            folder.mkdir(parents=True)
+            write(folder / "judged.json", dict(
+                rule=None, reason=None, start=dict(gpu_c=60.0),
+                visits={v: dict(accepted=True, reasons=[], mhz=1600.0, slow_share=0.0, gpu_c_max=95.0, rpm_min=4890.0)
+                        for v in VISITS}))
     require(shape_of("pair") == "parallel" and out["individual"].m["experiment_id"] == ID, "Study names")
     return out
 
@@ -118,9 +125,6 @@ def main(target):
         (work / name).write_text("{}\n")
     write(work / "complete.json", dict(studies={
         k: dict(manifest=b.sha, visits=len(validate(b))) for k, b in bundles.items()}))
-    for b in bundles.values():
-        for trial in {r["trial_id"] for r in validate(b)}:
-            write(work / "conditions" / b.m["experiment_id"] / trial / "judged.json", dict(rule=None, reason=None))
     package(work, series / "data")
     (series / "report.md").write_text(report(series), encoding="utf-8")
 
