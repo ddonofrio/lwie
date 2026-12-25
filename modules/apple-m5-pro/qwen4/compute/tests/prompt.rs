@@ -340,7 +340,7 @@ fn every_form_of_the_kernels_gives_the_same_rows() {
         assert!(bits(&rows(forms).0) == bits(&first.0), "{forms:?}");
     }
     let routers = [Forms::ROUTER, Forms::ROUTER | Forms::ROUTER_TWO, Forms::ROUTER | Forms::ROUTER_STAGED];
-    for form in [Forms::EXPERTS, Forms::STATE_BLOCKS, Forms::STATE_ROUNDED, Forms::BEST].into_iter().chain(routers) {
+    for form in [Forms::EXPERTS, Forms::STATE_BLOCKS, Forms::STATE_ROUNDED, Forms::ATTENTION_TILES, Forms::BEST].into_iter().chain(routers) {
         compare(form, &rows(form | Forms::SORT));
     }
     println!("{report}");
@@ -375,6 +375,42 @@ fn the_ends_of_the_chunks_change_no_bit() {
             let changed = (changed(&whole.0, &found.0), changed(&whole.1, &found.1));
             assert_eq!(changed, (0, 0), "{form:?}, chunks of {width}: values of the rows and of the state");
         }
+    }
+}
+
+/// The same past the tokens that every row sees. There the rows choose blocks, and
+/// neighbors read one list, which has to join the same rows wherever a chunk starts.
+#[test]
+fn the_ends_of_the_chunks_change_no_bit_of_a_row_that_chooses() {
+    const TOKENS: usize = 2150;
+    const FROM: usize = 2040;
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        println!("{} has no matrix units, so no prompt pass", device.name());
+        return;
+    }
+    let text: Vec<u32> = (0..TOKENS as u64).map(|i| (i * i * 37 % u64::from(VOCABULARY)) as u32).collect();
+    let mut own = engine(&device, &Small::new(&text), Settings::default());
+    // The rows after the last block, from `FROM` or the second start on.
+    let mut read = |width: usize, second: usize| {
+        let mut session = own.session().unwrap();
+        let options = Options { width, ..OPTIONS };
+        if second > 0 {
+            own.prompt(&mut session, &text[..second], &options).unwrap();
+        }
+        let mut rows: Vec<Vec<u32>> = Vec::new();
+        let first = FROM.saturating_sub(second);
+        own.score_prompt(&mut session, &text[second..], &options, first, &mut |_, hidden, _| rows.push(hidden.iter().map(|value| value.to_bits()).collect())).unwrap();
+        assert_eq!(rows.len(), TOKENS - second - first);
+        rows
+    };
+    let whole = read(512, 0);
+    // The second start is one that a copy of the state can have.
+    for (width, second) in [(64, 0), (512, 2116)] {
+        let found = read(width, second);
+        let first = TOKENS - found.len();
+        let other: Vec<_> = (first..TOKENS).filter(|&position| whole[position - FROM] != found[position - first]).collect();
+        assert!(other.is_empty(), "chunks of {width}, second start {second}: {} rows have other bits, first {}", other.len(), other[0]);
     }
 }
 
@@ -484,7 +520,7 @@ fn rows_that_choose_their_blocks_are_those_of_the_reference() {
 
     // A block of tokens has a clear key if its four tokens are clear.
     let marks: Vec<_> = clear.as_chunks::<4>().0.iter().map(|four| four == &[true; 4]).collect();
-    for forms in [Forms::NONE, Forms::NEAR_BLOCKS | Forms::FOUR_LISTS] {
+    for forms in [Forms::NONE, Forms::NEAR_BLOCKS | Forms::ATTENTION_TILES, Forms::ATTENTION_TILES | Forms::PAIR_LISTS] {
         println!("{forms:?}");
         let mut own = engine(&device, &small, Settings::default());
         let mut session = own.session().unwrap();

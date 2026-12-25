@@ -1,12 +1,16 @@
 //! Times the attention of the ten blocks for a chunk of a prompt. It needs no model.
 //!
-//!     cargo run --release --example prompt_attention_time -- [rounds] [alike] [history ...]
+//!     cargo run --release --example prompt_attention_time -- [rounds] [alike] [arms] [history ...]
+//!
+//! `arms` is `all`, or the numbers of some with commas between them. The first two
+//! always run.
 //!
 //! A chunk has 2,048 rows and ends at the history. Each part runs in the order of a
 //! chunk: all of its rows in one block, and then the next block. `Score` has the
 //! scores of the blocks of tokens, `Choose` the scores and the lists, and `Whole`
 //! the store, the choice and the attention. So the lists cost `Choose` less `Score`,
-//! and the attention costs `Whole` less `Choose` and `Store`.
+//! and the attention costs `Whole` less `Choose` and `Store`. With a history of 2,048
+//! tokens every row reads all of it, and there is nothing to choose.
 //!
 //! The keys are made up, so how much the lists of neighboring rows have in common is
 //! too. `alike`, from 0 to 1, is the part of the index queries that all rows share.
@@ -43,20 +47,21 @@ mod timing {
     const FLOAT: usize = 4;
     const HISTORIES: [usize; 4] = [4_098, 32_000, 100_000, 129_000];
 
-    /// How the blocks are scored, the rows that share a list, and the tokens in a run of
-    /// stored values. The store writes runs of 32. The reads in runs of 4 take codes of
-    /// other places, which the time does not depend on.
-    type Arm = (&'static str, Scoring, usize, usize);
-    const ARMS: [Arm; 9] = [
-        ("exact apart", Scoring::Exact, 0, 32),
-        ("exact apart again", Scoring::Exact, 0, 32),
-        ("near apart", Scoring::Near, 0, 32),
-        ("near apart in fours", Scoring::Near, 0, 4),
-        ("near with lists of 1", Scoring::Near, 1, 32),
-        ("near with lists of 2", Scoring::Near, 2, 32),
-        ("near with lists of 4", Scoring::Near, 4, 32),
-        ("near with lists of 4 in fours", Scoring::Near, 4, 4),
-        ("exact with lists of 4", Scoring::Exact, 4, 32),
+    /// How the blocks are scored. Tiles of rows have the rows that share a list and
+    /// the macros of their kernels.
+    type Arm = (&'static str, Scoring, Option<(usize, &'static [(&'static str, i64)])>);
+    const ARMS: [Arm; 11] = [
+        ("apart", Scoring::Near, None),
+        ("apart again", Scoring::Near, None),
+        ("apart, exact scores of blocks", Scoring::Exact, None),
+        ("tiles, lists of 1", Scoring::Near, Some((1, &[]))),
+        ("tiles, lists of 2", Scoring::Near, Some((2, &[]))),
+        ("tiles, lists of 4", Scoring::Near, Some((4, &[]))),
+        ("tiles that load all codes", Scoring::Near, Some((1, &[("LOADS", 1)]))),
+        ("tiles, lists of 2, heads in turn", Scoring::Near, Some((2, &[("SIDES_APART", 0)]))),
+        ("tiles, lists of 1, no values", Scoring::Near, Some((1, &[("ADDS", 0)]))),
+        ("tiles, lists of 2, no values", Scoring::Near, Some((2, &[("ADDS", 0)]))),
+        ("tiles, lists of 4, no values", Scoring::Near, Some((4, &[("ADDS", 0)]))),
     ];
 
     #[derive(Debug, Clone, Copy, PartialEq)]
@@ -171,17 +176,23 @@ mod timing {
         let mut arguments = std::env::args().skip(1);
         let rounds: usize = arguments.next().map_or(Ok(3), |rounds| rounds.parse())?;
         let alike: f32 = arguments.next().map_or(Ok(0.5), |alike| alike.parse())?;
+        let some = arguments.next().filter(|arms| arms != "all");
+        let some = some.map(|arms| arms.split(',').map(str::parse).collect::<Result<Vec<usize>, _>>()).transpose()?;
         let mut histories = arguments.map(|history| history.parse()).collect::<Result<Vec<usize>, _>>()?;
         if histories.is_empty() {
             histories.extend(HISTORIES);
         }
-        if histories.iter().any(|&history| history < ATTENDED as usize + ROWS - 1) {
-            return Err("Every row of the chunk has to choose its blocks, so a history has 4,098 tokens or more".into());
+        if histories.iter().any(|&history| history != ROWS && history < ATTENDED as usize + ROWS - 1) {
+            return Err("Every row of the chunk has to choose its blocks, or none: a history has 2,048 tokens, or 4,098 and more".into());
         }
         let bench = Bench::new(alike)?;
         println!("{}", bench.device.name());
-        let mut arms = ARMS.into_iter().map(|(_, scoring, together, run)| {
-            Ok((Attention::with_values_in(&bench.device, ROWS, together, run)?, Choice::new(&bench.device)?.always(scoring)))
+        let mut arms = ARMS.into_iter().map(|(_, scoring, tiles)| {
+            let mut attention = Attention::new(&bench.device, ROWS)?;
+            if let Some((rows, macros)) = tiles {
+                attention = attention.with_tiles_of(&bench.device, rows, macros)?;
+            }
+            Ok((attention, Choice::new(&bench.device)?.always(scoring)))
         }).collect::<io::Result<Vec<_>>>()?;
         println!("history,part,arm,median ms,lowest,highest,median difference from the first arm,lowest,highest,blocks of a list");
         for history in histories {
@@ -199,13 +210,20 @@ mod timing {
                 bench.run(&read(0), first, Part::Store)?;
             }
             let first = history - ROWS;
-            bench.run(&read(0), first, Part::Score)?;
-            // SAFETY: every command has ended.
-            let scores = unsafe { arms[0].1.scored(0, first / 4) };
-            assert!(scores.iter().any(|&score| score != scores[0]), "the history has no index keys");
+            let chooses = first > 0;
+            if chooses {
+                bench.run(&read(0), first, Part::Score)?;
+                // SAFETY: every command has ended.
+                let scores = unsafe { arms[0].1.scored(0, first / 4) };
+                assert!(scores.iter().any(|&score| score != scores[0]), "the history has no index keys");
+            }
             for part in [Part::Store, Part::Score, Part::Choose, Part::Whole] {
+                if !chooses && matches!(part, Part::Score | Part::Choose) {
+                    continue;
+                }
                 // The lists of an arm do not depend on the rows that share them.
-                let runs: Vec<_> = (0..ARMS.len()).filter(|&arm| arm < 2 || part == Part::Whole || (arm == 2 && part != Part::Store)).collect();
+                let runs: Vec<_> = (0..ARMS.len())
+                    .filter(|&arm| arm < 2 || (part == Part::Whole && some.as_ref().is_none_or(|some| some.contains(&arm)))).collect();
                 let mut found = vec![Vec::new(); runs.len()];
                 // SAFETY: every command has ended.
                 let earlier: Vec<_> = runs.iter().map(|&arm| unsafe { arms[arm].0.joined() }).collect();
