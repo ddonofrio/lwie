@@ -30,7 +30,7 @@ The router reads its rows in FP32, and the matrix units take no such numbers. So
 
 ## Attention
 
-**Past 2,051 tokens** replies keep the fidelity mark after prompts of 8,000 and 32,000 tokens, but the prompt's own rows miss it at 32,000 by 0.28 points ([report](../../../benchmarks/results/qwen4-long-context/README.md)). A row attends to the whole history up to 2,051 tokens. Past that, [the choice of blocks](attention.md) gives each row a list of 512 blocks of four tokens, for up to 64 rows at a time. The matrix units take the stored int8 codes as they are when the history is whole. For a list, each SIMD group first gathers the codes of 32 entries in its threadgroup memory, 32 dimensions at a time.
+**Past 2,051 tokens** replies keep the fidelity mark after prompts of 8,000 and 32,000 tokens, and so do the prompt's own rows ([report](../../../benchmarks/results/qwen4-long-context/README.md)). A row attends to the whole history up to 2,051 tokens. Past that, [the choice of blocks](attention.md) gives each row a list of 512 blocks of four tokens, for up to 64 rows at a time. The matrix units take the stored int8 codes as they are when the history is whole. For a list, each SIMD group first gathers the codes of 32 entries in its threadgroup memory, 32 dimensions at a time.
 
 ## The three threads
 

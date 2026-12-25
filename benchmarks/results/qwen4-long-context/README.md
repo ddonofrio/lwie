@@ -2,14 +2,14 @@
 
 Measured on 25 December 2026 for [issue #92](https://github.com/ddonofrio/lwie/issues/92), on the Mac mini with M5 Pro and 24 GiB. Past 2,051 tokens each row attends to its own best 512 blocks of four tokens, and nothing there had been compared with the real model.
 
-- **Replies pass at 8,000 tokens, and at 32,000 by 0.14 points.**
-- **The rows of the prompt itself pass at 8,000 tokens and miss the mark at 32,000**, 93.75% against 94.03%. Of these rows only the last is ever used, for the first token of a reply.
-- **At 32,000 tokens LWIE sits on the mark.** That pass and that miss are both smaller than the error of the measurement, about 0.6 points between two arms at one length, and one text of the four decides the total.
+- **Replies pass after 8,000 and 32,000 tokens.** Over [12 replies after 32,000 tokens](#the-longer-run-at-32000-tokens), 95.70% of the first choices equal Splash's, against a mark of 94.59%. The rows of the prompt pass too, with 95.40%.
+- **A first run of four texts was too small to tell.** There the replies passed at 32,000 tokens by 0.14 points and the prompt's own rows missed by 0.28, and one text decided both.
+- **The attention of #182 does no harm there.** Whether `state_rounded` costs up to 0.8 points in replies stays open.
 - **A pass of one row takes 13.8 ms at 97,000 tokens**, against 12.5 to 13.0 at the start. The process stays at 18.8 GB.
 
 The measured tree is commit `5dceb40c` of [PR #150](https://github.com/ddonofrio/lwie/pull/150): main at `98f3030d` with the forms of a prompt from #181 (`router_two`), #182 (`attention_tiles` and `pair_lists`) and issue #172 (`state_rounded`, off). It is not main, and the arms below need those changes.
 
-## The comparison
+## The first run
 
 Four texts at each length, half code and half prose, with 1,024 scored tokens after the prompt: 4,096 positions. Splash reads the prompt and decodes the rest in passes of 8 rows, and so does LWIE. **The mark** is 98% of Splash's agreement with itself when it starts again every 256 tokens. One count at or over it is enough, as in [the fidelity protocol](../../qwen4-fidelity.md). It was fixed before the run.
 
@@ -43,7 +43,7 @@ The rows of the prompt pass were not scored with the first kernels. [fidelity.ts
 
 **The intervals cover these texts and no others.** They come from drawing runs of 64 neighboring positions, in pairs: both arms at the same positions.
 
-## Why the prompt's own rows are lower
+## Why the prompt's own rows were lower
 
 [look.py](look.py) compares three arms of the prompt pass with the same three as replies, position by position. This too was chosen after the run.
 
@@ -59,7 +59,7 @@ The rows of the prompt pass were not scored with the first kernels. [fidelity.ts
 - **The forms of issue #177 are not shown to cause it.** Without them the prompt rows are 0.24 points under the replies at 32,000 tokens, and with them 0.42. The intervals overlap.
 - **The mark was made for replies.** Both of Splash's routes give their rows by passes of 8. How far Splash's own prompt rows are from its replies is unknown: its tool gives one such row for each prompt it reads.
 
-What remains is a difference between the kernels of a prompt and those of a reply over the same context, too small for these texts to tell from chance. No fault was found, and a small one is not excluded. To halve the intervals takes four times the texts, about 50 minutes on the Mac mini.
+What remained was a difference too small for these texts to tell from chance. In the longer run it is 0.1 points of first choices, the mean of three arms. No fault was found, and a small one is not excluded.
 
 ## The longer run at 32,000 tokens
 
@@ -73,6 +73,27 @@ One text of four decided the figures there, and both margins were smaller than t
 2. **The forms of #182, and `state_rounded`,** are each compared with the arm without them: replies and prompt rows apart, by both counts, with intervals of 98.75% for the four tests. Harm is one of them wholly under zero. No harm is all four lower ends over -0.5 points. Anything else is open and gets a ticket.
 3. **Harm, or a miss of the gate that the arm without the form does not share, keeps a form off past 2,051 tokens.** Open does not. A clear miss of the replies in every arm is a fault that goes before all other work. A clear miss of the prompt rows alone opens a ticket about the first token.
 4. The figures without the first 256 tokens of each text come second and decide nothing.
+
+**The result.** All three batches ended whole. Every arm is a clear pass:
+
+| 12,288 positions, first choices / odds | Replies | Rows of the prompt pass |
+| --- | ---: | ---: |
+| *The mark* | 94.59% / 95.05% | the same |
+| With the forms of #182 | 95.70% / 96.01% | 95.40% / 95.94% |
+| Without them | 95.39% / 95.94% | 95.35% / 95.92% |
+| With them and `state_rounded` | 95.39% / 95.92% | 95.47% / 95.97% |
+
+The smallest lower end of a margin is +0.14 points on first choices and +0.52 on the odds.
+
+| Difference, points (98.75%) | Replies, first choices | Replies, odds | Prompt rows, first choices | Prompt rows, odds | Verdict |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Forms of #182 | +0.32 (-0.32 to +0.98) | +0.06 (-0.08 to +0.20) | +0.06 (-0.48 to +0.60) | +0.02 (-0.18 to +0.21) | No harm |
+| `state_rounded` | -0.32 (-0.83 to +0.22) | -0.09 (-0.28 to +0.09) | +0.07 (-0.47 to +0.63) | +0.03 (-0.14 to +0.19) | Open |
+
+- **The forms of #182 stay on** past 2,051 tokens.
+- **`state_rounded` shows no harm, but the texts do not exclude a loss of 0.5 points in replies.** The first run had +0.38 points over both lengths. By the rule its fidelity does not hold it off.
+- **Without the first 256 tokens** every margin is 1.8 points or more. This decides nothing.
+- The highest footprint was 19.05 GB. [more.tsv](more.tsv) has every text.
 
 `run.sh more-texts` cuts the texts, `run.sh more more-1` runs a batch, and `run.sh more-report` applies the rule ([more.py](more.py)).
 
@@ -100,4 +121,4 @@ A context past 99,304 tokens, passes beside Splash in one session, and fidelity 
 
 ## How to repeat
 
-[run.sh](run.sh) runs every part and names its variables. [texts.py](texts.py) cuts the texts, and [score.py](score.py) scores a dump of 4 GB at a time, so that one LWIE dump lies on the disk. Splash was at `4250b866`. Its `teacher-logits` does not print the expert slots, neither here nor in [the reference](../qwen4-splash-baseline/reference.md). Parts `fidelity`, `first` and `chunks` name arms that main does not have before #182 and issue #172.
+[run.sh](run.sh) runs every part and names its variables. [texts.py](texts.py) cuts the texts, and [score.py](score.py) scores a dump of 4 GB at a time, so that one LWIE dump lies on the disk. Splash was at `4250b866`. Its `teacher-logits` does not print the expert slots, neither here nor in [the reference](../qwen4-splash-baseline/reference.md). Parts `fidelity`, `chunks` and `more` name arms that main does not have before #182. A batch of `more` needs 14 GB of free disk.
