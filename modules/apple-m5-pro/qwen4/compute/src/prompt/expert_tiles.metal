@@ -6,6 +6,7 @@
 //   BOTH    1: one SIMD group multiplies gate and up, and reads a row once for both.
 //           0: one multiplies gate and hands its sums to another, which multiplies up
 //   OUT_SIMDS    SIMD groups of a threadgroup of down
+//   OUT_TURNS    times that such a threadgroup runs, each over other outputs
 //   STEP         inputs that a product of the matrix units takes, 16 or 32
 //   NARROW       as in ../expert_pass.metal
 //   SCALES_ONCE  1: a lane decodes the scales of one output of down, for the four
@@ -16,6 +17,9 @@
 #endif
 #ifndef OUT_SIMDS
 #define OUT_SIMDS 2
+#endif
+#ifndef OUT_TURNS
+#define OUT_TURNS 1
 #endif
 #ifndef SCALES_ONCE
 #define SCALES_ONCE 0
@@ -203,7 +207,7 @@ kernel void lwie_prompt_tiles_out(device const LwieChunk *chunks [[buffer(0)]],
     threadgroup GroupScales *scales_at = nullptr;
 #endif
     const PromptTile tile = tile_at(work, part.most, group / OUT_BLOCKS);
-    const uint first = (group % OUT_BLOCKS * OUT_SIMDS + simd) * 32, sets = (tile.rows + SET - 1) / SET;
+    const uint sets = (tile.rows + SET - 1) / SET;
     const Matrices own = matrices(chunks, room, part, tile.source);
     const uint2 at = matrix_place(lane);
     SetRows rows;
@@ -214,29 +218,32 @@ kernel void lwie_prompt_tiles_out(device const LwieChunk *chunks [[buffer(0)]],
     TILE_TENSORS;
     TILE_SUMS(one);
     EACH_SET(each_set, one, one);
-    each_set([&](uint, thread auto &sums, thread auto &) __attribute__((always_inline)) { clear(sums); });
-    for (uint run = 0; run < INNER / 64; ++run) {
+    for (uint turn = 0; turn < OUT_TURNS; ++turn) {
+        const uint first = ((group % OUT_BLOCKS * OUT_TURNS + turn) * OUT_SIMDS + simd) * 32;
+        each_set([&](uint, thread auto &sums, thread auto &) __attribute__((always_inline)) { clear(sums); });
+        for (uint run = 0; run < INNER / 64; ++run) {
 #if SCALES_ONCE
-        if (run % 4 == 0) stage_scales(Header<DOWN_FORMAT>{own.down, WIDTH, INNER, first + lane}, run / 4, *scales_at, lane);
+            if (run % 4 == 0) stage_scales(Header<DOWN_FORMAT>{own.down, WIDTH, INNER, first + lane}, run / 4, *scales_at, lane);
 #endif
-        half4 weights[4][4];
-        tile_weights<DOWN_FORMAT, SCALES_ONCE>(own.down, WIDTH, INNER, first, run, at, nullptr, scales_at, weights);
+            half4 weights[4][4];
+            tile_weights<DOWN_FORMAT, SCALES_ONCE>(own.down, WIDTH, INNER, first, run, at, nullptr, scales_at, weights);
+            each_set([&](uint t, thread auto &sums, thread auto &) __attribute__((always_inline)) {
+#pragma unroll
+                for (uint s = 0; s < STEPS; ++s) {
+                    rows.load(left, t, run * 64 + s * STEP);
+#pragma unroll
+                    for (uint p = 0; p < PARTS; ++p) set_right(right, weights[s * PARTS + p], p);
+                    op.run(left, right, sums);
+                }
+            });
+        }
         each_set([&](uint t, thread auto &sums, thread auto &) __attribute__((always_inline)) {
 #pragma unroll
-            for (uint s = 0; s < STEPS; ++s) {
-                rows.load(left, t, run * 64 + s * STEP);
-#pragma unroll
-                for (uint p = 0; p < PARTS; ++p) set_right(right, weights[s * PARTS + p], p);
-                op.run(left, right, sums);
+            for (uint e = 0; e < HELD; ++e) {
+                const uint2 to = sum_place(at, e);
+                const uint row = t * SET + to.x;
+                if (row < tile.rows) outputs[routes[tile.first + row] * WIDTH + first + to.y] = TO_OUTPUT(float(sums[ushort(e)]));
             }
         });
     }
-    each_set([&](uint t, thread auto &sums, thread auto &) __attribute__((always_inline)) {
-#pragma unroll
-        for (uint e = 0; e < HELD; ++e) {
-            const uint2 to = sum_place(at, e);
-            const uint row = t * SET + to.x;
-            if (row < tile.rows) outputs[routes[tile.first + row] * WIDTH + first + to.y] = TO_OUTPUT(float(sums[ushort(e)]));
-        }
-    });
 }

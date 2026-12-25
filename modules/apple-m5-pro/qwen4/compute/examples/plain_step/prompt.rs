@@ -55,9 +55,15 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
     }
     let names = list(arguments, "--arms", "best,again")?;
     let known = arms();
-    let arms = names.iter().map(|name| known.iter().find(|(known, _)| known == name).ok_or_else(|| {
-        format!("Unknown arm {name}. There are {}", known.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(", "))
-    })).collect::<Result<Vec<_>, _>>()?;
+    let arms = names.iter().map(|name| {
+        // `experts-pair-4` is the best one with another form of the routed experts.
+        if let Some(form) = name.strip_prefix("experts-") {
+            return Ok((name.as_str(), Options { experts: form.parse()?, ..Options::default() }));
+        }
+        known.iter().find(|(known, _)| known == name).copied().ok_or_else(|| {
+            format!("Unknown arm {name}. There are {}", known.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(", "))
+        })
+    }).collect::<Result<Vec<_>, String>>()?;
     let visits = number(arguments, "--visits", 2)?;
     println!(
         "tokens\tvisit\tarm\tfirst token ms\tprompt ms\ttokens/s\tspan ms\tbusy ms\twaiting ms\texperts read\treading ms\tn-gram groups\t\
@@ -69,7 +75,7 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
             if visit % 2 == 1 {
                 order.reverse();
             }
-            for &&(name, options) in &order {
+            for &(name, options) in &order {
                 engine.prepare_prompt(&options)?;
                 let before = engine.counters().bytes;
                 let mut session = engine.session()?;

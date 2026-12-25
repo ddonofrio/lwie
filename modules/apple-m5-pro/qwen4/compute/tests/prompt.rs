@@ -8,7 +8,7 @@ mod small;
 use lwie_qwen4_metal::check::{difference, Report};
 use lwie_qwen4_metal::engine::{Engine, Form, Session, Settings};
 use lwie_qwen4_metal::metal::{Device, HARDWARE};
-use lwie_qwen4_metal::prompt::{ExpertForm, Options};
+use lwie_qwen4_metal::prompt::{Cut, ExpertForm, Options};
 use lwie_qwen4_metal::reference::{KeyValues, Reference, Run, Stage};
 use small::{engine, Small, CAPTURES, SLOTS, VOCABULARY};
 use std::fs::OpenOptions;
@@ -102,6 +102,9 @@ fn captured(run: &Run, tokens: usize, held: usize) -> Vec<f32> {
     rows
 }
 
+/// One SIMD group for gate and up, and outputs in BF16.
+const ROUNDED: ExpertForm = ExpertForm { cut: Cut::Both, sets: 4, step: 32, rounded: true, ..ExpertForm::PAIR };
+
 /// One test, because the model takes a while to write.
 #[test]
 fn a_prompt_leaves_what_plain_steps_leave() {
@@ -158,8 +161,8 @@ fn a_prompt_leaves_what_plain_steps_leave() {
     let mut own = engine(&device, &small, Settings::default());
     for (name, first, options) in [
         ("after three steps", 3, OPTIONS),
-        ("after one step", 1, Options { sets: 1, group: 1, prime: 4, ..OPTIONS }),
-        ("one chunk, read by routes", 0, Options { width: 192, ahead_from: 1000, sets: 2, ..OPTIONS }),
+        ("after one step", 1, Options { sets: 1, group: 1, prime: 4, experts: ExpertForm::PAIR, ..OPTIONS }),
+        ("one chunk, read by routes", 0, Options { width: 192, ahead_from: 1000, sets: 2, experts: ROUNDED, ..OPTIONS }),
     ] {
         let mut session = own.session().unwrap();
         for &token in &text[..first] {

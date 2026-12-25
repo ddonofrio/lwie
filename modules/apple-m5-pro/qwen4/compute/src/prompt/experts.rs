@@ -45,6 +45,14 @@ pub struct Operands<'a> {
     pub output: &'a View,
 }
 
+/// The list of tiles, the product with gate and up, and the one with down.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    Tiles,
+    Inputs,
+    Outputs,
+}
+
 impl PromptExperts {
     pub fn new(device: &Device, form: ExpertForm) -> io::Result<Self> {
         if let Some(problem) = form.problem() {
@@ -91,26 +99,43 @@ impl PromptExperts {
     /// Runs the experts of a part: `chunks` finds those of the store, and `room` has
     /// the others. With `sums` it adds them, and no expert with a smaller number may be left.
     pub fn encode(&self, command: &mut Command, part: &Part, chunks: &View, room: Option<&View>, operands: &Operands<'_>, sums: bool) -> io::Result<()> {
-        let Operands { rows, input, firsts, routes, work, hidden, outputs, .. } = *operands;
-        let words = part.words(rows, self.form.sets);
-        command.dispatch(&self.tiles, &[firsts, work], &words, 1);
-        command.barrier();
-        // A part without a room binds the input there, which no kernel of the store reads.
-        let staged = room.unwrap_or(input);
-        let kinds = [(0, part.stored()), (1, room.is_some())];
-        let groups = |kind: usize, product: usize| work.part((2 * kind + product) * 12, 12);
-        for (kind, _) in kinds.into_iter().filter(|(_, runs)| *runs) {
-            let views = [chunks, staged, input, routes, work, hidden, &self.pairs.whole()];
-            command.dispatch_indirect(&self.products[kind].inputs, &views, &words, &groups(kind, 0)?);
-        }
-        command.barrier();
-        for (kind, _) in kinds.into_iter().filter(|(_, runs)| *runs) {
-            let views = [chunks, staged, hidden, routes, work, outputs];
-            command.dispatch_indirect(&self.products[kind].outputs, &views, &words, &groups(kind, 1)?);
+        for stage in [Stage::Tiles, Stage::Inputs, Stage::Outputs] {
+            if stage != Stage::Tiles {
+                command.barrier();
+            }
+            self.encode_stage(command, stage, part, chunks, room, operands)?;
         }
         if sums {
             command.barrier();
             self.encode_sum(command, part, operands);
+        }
+        Ok(())
+    }
+
+    /// One of the three stages of `encode`, which reads what the one before wrote.
+    pub fn encode_stage(
+        &self, command: &mut Command, stage: Stage, part: &Part, chunks: &View, room: Option<&View>, operands: &Operands<'_>,
+    ) -> io::Result<()> {
+        let Operands { rows, input, firsts, routes, work, hidden, outputs, .. } = *operands;
+        let words = part.words(rows, self.form.sets);
+        if stage == Stage::Tiles {
+            command.dispatch(&self.tiles, &[firsts, work], &words, 1);
+            return Ok(());
+        }
+        // A part without a room binds the input there, which no kernel of the store reads.
+        let staged = room.unwrap_or(input);
+        for (kind, runs) in [part.stored(), room.is_some()].into_iter().enumerate() {
+            if !runs {
+                continue;
+            }
+            let groups = |product: usize| work.part((2 * kind + product) * 12, 12);
+            let own = &self.products[kind];
+            if stage == Stage::Inputs {
+                let views = [chunks, staged, input, routes, work, hidden, &self.pairs.whole()];
+                command.dispatch_indirect(&own.inputs, &views, &words, &groups(0)?);
+            } else {
+                command.dispatch_indirect(&own.outputs, &[chunks, staged, hidden, routes, work, outputs], &words, &groups(1)?);
+            }
         }
         Ok(())
     }
