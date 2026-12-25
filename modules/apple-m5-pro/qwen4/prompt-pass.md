@@ -80,10 +80,10 @@ cargo run --release --example plain_step -- MODEL prompt TEXT --tokens 4000,3200
 
 `+sort` is the default with that form, `-sort` without it, and `+all` and `-all` have every form or none. The forms can follow any other arm. The arm `stages` ends a command after each stage and prints the time of the device in each, which costs 2% of the whole. So `best` decides, and `stages` shows where the time went.
 
-The recurrent state has three forms beside the usual one, and [QWEN4-76](../../../.agents/investigations/qwen4-76.md) has their evidence. `state_sums` and `state_pairs` lay the same operations out so that a thread reads fewer keys, and keep every bit. `state_blocks` takes 16 rows at a time in the matrix units and rounds in other places. This prints how far the state and the last row of each arm are from those of the first:
+The recurrent state has three forms beside the usual one, and [QWEN4-76](../../../.agents/investigations/qwen4-76.md) has their evidence. `state_sums`, the default, and `state_pairs` lay the same operations out so that a thread reads fewer keys, and keep every bit. `state_blocks` takes 16 rows at a time in the matrix units and rounds in other places. This prints how far the state and the last row of each arm are from those of the first:
 
 ```sh
-cargo run --release --example plain_step -- MODEL compare TEXT --tokens 4000 --arms best,+state_sums,+state_pairs,+state_blocks,steps
+cargo run --release --example plain_step -- MODEL compare TEXT --tokens 4000 --arms best-state_sums,best,+state_pairs,+state_blocks,steps
 ```
 
 The routed experts have a set of forms with names of their own (`ExpertForm`), which follow an arm after `@`: `best@pair-4` is the default with that one. `+experts` takes the form that is meant to replace the present one, and `+grouped` runs any of them over the rows of a whole group. [QWEN4-79](../../../.agents/investigations/qwen4-79.md) lists the names, and a program times the kernels alone beside those of Splash:

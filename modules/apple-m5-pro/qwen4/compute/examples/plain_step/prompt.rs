@@ -33,6 +33,9 @@ fn arms() -> Vec<(String, Options)> {
         ("width-4096", Options { width: 4096, group: 2, ..best }),
         ("group-1", Options { group: 1, ..best }),
         ("group-2", Options { group: 2, ..best }),
+        // Before the forms of issues 169 to 175 were the default.
+        ("first", Options { products: Form::Sets(4), forms: Forms::NONE, ..best }),
+        ("sets-4", Options { products: Form::Sets(4), ..best }),
         ("sets-2", Options { products: Form::Sets(2), ..best }),
         ("sets-8", Options { products: Form::Sets(8), ..best }),
         ("rooms-2", Options { rooms: 2, ..best }),
@@ -289,7 +292,7 @@ pub fn compare(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) ->
     let width = DRAFT_BLOCKS.len() * WIDTH as usize;
     let mut first: Option<(Vec<Vec<f32>>, Vec<f32>)> = None;
     println!("arm\tstate values with other bits\tmean distance of a block's state, 2^-24\tlargest\tlast row with other bits\tits distance, 2^-24");
-    for name in list(arguments, "--arms", "best,+state_sums,+state_pairs,+state_blocks,steps")? {
+    for name in list(arguments, "--arms", "best-state_sums,best,+state_pairs,+state_blocks,steps")? {
         let mut session = engine.session()?;
         let row: Vec<f32> = if name == STEPS {
             for &token in text {
