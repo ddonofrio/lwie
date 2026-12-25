@@ -1,5 +1,7 @@
 # The fastest way to run a routed expert
 
+> **Speeds on this page are provisional.** [Why](../../../benchmarks/results/README.md#speed-is-being-measured-again)
+
 [Back to the module](README.md) · Journal entries [QWEN4-18](../../../.agents/investigations/qwen4-18.md), [19](../../../.agents/investigations/qwen4-19.md), [20](../../../.agents/investigations/qwen4-20.md), [21](../../../.agents/investigations/qwen4-21.md), [22](../../../.agents/investigations/qwen4-22.md), [23](../../../.agents/investigations/qwen4-23.md), [24](../../../.agents/investigations/qwen4-24.md), [25](../../../.agents/investigations/qwen4-25.md), [26](../../../.agents/investigations/qwen4-26.md) and [27](../../../.agents/investigations/qwen4-27.md) · [Issue #52](https://github.com/ddonofrio/lwie/issues/52)
 
 Store each expert in the `tiles` layout, encode the shared expert first, and run both products in one dispatch with `tiles-walk-chained-once-split2`, at every number of rows. When an expert is missing, run it in the file's order and convert it beside the down products. The kernels match the scalar decoders within the limits below, and the layout takes the bytes of the file. Every result here is about isolated kernels, not about an engine, and the chained kernel is not measured with missing experts.

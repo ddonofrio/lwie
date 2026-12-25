@@ -8,7 +8,7 @@ use lwie_qwen4_metal::metal::footprint;
 use lwie_qwen4_metal::ngram::store::ROW_BYTES;
 use lwie_qwen4_metal::prompt::product::{Form, Held, Selection, Staged};
 use lwie_qwen4_metal::prompt::state::distance;
-use lwie_qwen4_metal::prompt::{Forms, Options};
+use lwie_qwen4_metal::prompt::{Few, Forms, Options};
 use lwie_qwen4_metal::qwen4::{LAYERS, WIDTH};
 use lwie_qwen4_metal::reference::DRAFT_BLOCKS;
 use std::error::Error;
@@ -26,6 +26,8 @@ const EARLY: usize = 64;
 /// The forms of the pass. Each differs from `best` in one thing.
 fn arms() -> Vec<(String, Options)> {
     let best = Options::default();
+    let parts = |parts| Few { tokens: usize::MAX, parts, ..Few::NONE };
+    let room = |room| Few { tokens: usize::MAX, room, ..Few::NONE };
     let named = [
         ("best", best),
         ("again", best),
@@ -51,8 +53,21 @@ fn arms() -> Vec<(String, Options)> {
         ("sets-8", Options { products: Form::Sets(8).into(), ..best }),
         // The products of the mixes with other sizes.
         ("mixes-64", Options { mixes: Staged { height: 64, ..Staged::BEST }, ..best }),
+        // The first product of a mix with its inputs shared among SIMD groups.
+        ("parts-2", Options { few: parts(2), ..best }),
+        ("parts-4", Options { few: parts(4), ..best }),
         ("rooms-2", Options { rooms: 2, ..best }),
         ("rooms-4", Options { rooms: 4, ..best }),
+        // Fewer experts wait for each other, and less memory leaves the store.
+        ("room-4", Options { few: room(4), ..best }),
+        ("room-8", Options { few: room(8), ..best }),
+        ("room-16", Options { few: room(16), ..best }),
+        // What prompts of few tokens take, for none and for all.
+        ("few-0", Options { few: Few::NONE, ..best }),
+        ("few-all", Options { few: Few { tokens: usize::MAX, ..Few::BEST }, ..best }),
+        ("few-all-routes", Options { few: Few { tokens: usize::MAX, ..Few::BEST }, ahead_from: usize::MAX, ..best }),
+        // The experts of the last tokens stay in the store.
+        ("prime-64", Options { prime: 64, ..best }),
         ("by-routes", Options { ahead_from: usize::MAX, ..best }),
         ("ahead", Options { ahead_from: 0, ..best }),
         // Its memory comes on top of the plan. Only for prompts of one short chunk.
@@ -184,7 +199,7 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
                 if options.checks {
                     println!("# {} of {} rows have other experts than sums in f64", read.strays, read.checked);
                 }
-                println!("# before {:.1} ms, after {:.1} ms, the step after the first token {:.1} ms", ms(read.before), ms(read.after), ms(next));
+                println!("# before {:.1} ms, memory {:.1} ms, after {:.1} ms, the step after the first token {:.1} ms", ms(read.before), ms(read.made), ms(read.after), ms(next));
                 for (stage, time, commands) in &read.stages {
                     println!("# {stage}\t{:.1} ms\t{commands} commands", ms(*time));
                 }
