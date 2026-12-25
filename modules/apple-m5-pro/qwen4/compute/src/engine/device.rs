@@ -544,6 +544,33 @@ impl Engine {
         std::mem::swap(&mut self.experts, other);
     }
 
+    /// Copies of what the experts of every block read, with the shared expert in the
+    /// order of `expert_step::Form::tiled_shared`. For `exchange_matrices`.
+    pub fn tiled_shared(&self) -> io::Result<Vec<Matrices>> {
+        self.kernels.blocks.iter().map(|block| {
+            let copy = |view: &View| -> io::Result<View> {
+                // SAFETY: nothing writes the weights after the engine has them.
+                Ok(self.device.buffer_of(&unsafe { view.read::<u8>(0, view.length()) })?.whole())
+            };
+            let from = &block.experts;
+            let mut own = Matrices {
+                shared_gate: copy(&from.shared_gate)?, shared_up: copy(&from.shared_up)?, shared_down: copy(&from.shared_down)?, ..from.clone()
+            };
+            // SAFETY: nothing else knows the copies.
+            unsafe { own.tile_shared()? };
+            Ok(own)
+        }).collect()
+    }
+
+    /// Takes other matrices of every block and gives its own. They have to go with
+    /// the expert step that `exchange_experts` brings.
+    pub fn exchange_matrices(&mut self, others: &mut [Matrices]) {
+        assert_eq!(others.len(), self.kernels.blocks.len());
+        for (block, other) in self.kernels.blocks.iter_mut().zip(others) {
+            std::mem::swap(&mut block.experts, other);
+        }
+    }
+
     pub fn experts(&self) -> &ExpertStep {
         &self.experts
     }

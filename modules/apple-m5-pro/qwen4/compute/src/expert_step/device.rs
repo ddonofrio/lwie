@@ -564,6 +564,10 @@ impl ExpertStep {
         })
     }
 
+    pub fn form(&self) -> Form {
+        self.form
+    }
+
     pub fn mechanism(&self) -> Mechanism {
         self.mechanism
     }

@@ -296,7 +296,9 @@ inline Place<F> place(Bytes<F> matrix, uint rows, uint inputs, uint row, uint ru
 }
 
 // What a code of one is worth beside what `codes` returns. NARROW leaves the
-// codes of Q4_K as the low bits of FP16 numbers, each 2^-24 of its value.
+// codes of Q4_K as the low bits of FP16 numbers, each 2^-24 of its value. Those
+// are subnormal, so the device must not take them for zero. An Apple M5 Pro
+// keeps them, and tests/expert_forms.rs fails on a device that does not.
 template <uint F>
 constant constexpr float CODE_UNIT = NARROW && TILED<F> ? 0x1p24f : 1.0f;
 
