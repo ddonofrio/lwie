@@ -1,0 +1,37 @@
+#!/bin/bash
+# First token of long prompts: Splash, LWIE, and LWIE with `state_rounded` on (off by default). About 23 minutes with the builds.
+# Start it from this file, because a shell command that contains the name of the service is refused.
+#   WORK=TREE TREE=COMMIT OUT=NEW-FOLDER bash run.sh
+# TREE is checked out in WORK, built twice, and left as it was committed.
+set -euo pipefail
+work=${WORK:?a worktree of the joined engine}
+tree=${TREE:?the commit to measure}
+out=${OUT:?a new folder}
+here=$(cd "$(dirname "$0")" && pwd)
+repo=/Users/diego/code/lwie
+tools=$HOME/lwie-versus-tools
+splash=/Users/diego/code/splash
+export PATH=$repo/.build/qwen4-drafts-evidence/venv/bin:$PATH PYTHONPATH=$tools/benchmarks
+git -C "$tools" checkout --detach "${TOOLS:-dbe8e807d}"
+[ -z "$(git -C "$work" status --porcelain --untracked-files=no)" ] || { echo "$work has changes"; exit 1; }
+git -C "$work" checkout --detach "$tree"
+mkdir -p "$out"
+options=modules/apple-m5-pro/qwen4/compute/src/prompt/mod.rs
+build() { (cd "$work" && cargo build --release --locked -p lwied -p lwie-module-qwen4) && cp "$work/target/release/liblwie_module_qwen4.dylib" "$out/$1.dylib"; }
+trap 'git -C "$work" checkout -- "$options"' EXIT
+sed -i "" "s/forms: Forms::BEST, checks/forms: Forms::BEST | Forms::STATE_ROUNDED, checks/" "$work/$options"
+git -C "$work" diff --stat | tee "$out/rounded.txt"
+[ "$(git -C "$work" diff --numstat | cut -f1)" = 1 ] || { echo "the form was not switched on"; exit 1; }
+build rounded
+git -C "$work" checkout -- "$options"
+touch "$work/$options"
+build usual
+if cmp -s "$out/usual.dylib" "$out/rounded.dylib"; then echo "both builds are the same"; exit 1; fi
+python3 -B "$here/plan.py" "$tools/benchmarks/results/qwen4-m5-pro/long-prompts.json" "$out/three-arms.json"
+sysctl vm.swapusage
+time python3 -B "$here/arms.py" "$out/rounded.dylib" "${LIMIT:-1080}" run "$out/run" --plan "$out/three-arms.json" --prompts "$HOME/lwie-versus-trial/prompts.json" --splash "$splash" \
+    --lwied "$work/target/release/lwied" --module "$out/usual.dylib" \
+    --model "$splash/models/gguf/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf" \
+    --set prefix_snapshots=0 --set "draft=$repo/.build/qwen4-drafts-evidence/incoai"
+sysctl vm.swapusage
+python3 -B "$here/report.py" "$out/run" | tee "$out/table.md"

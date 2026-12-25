@@ -1,0 +1,87 @@
+"""First token of the three arms: medians of the processes, and differences with what a start right after Splash adds taken out."""
+import json
+import re
+import statistics
+import sys
+from pathlib import Path
+
+import numpy as np
+
+from tools.versus_report import T
+
+ARMS = {"splash": "Splash", "lwie": "LWIE", "lwie-rounded": "LWIE, state_rounded (off by default)"}
+PROMPTS = {"code-4k": "4,000", "code-32k": "32,000", "code-100k": "100,000"}
+
+
+def arm(process):
+    return re.search(r"-(lwie-rounded|lwie|splash)-\d+(?:~\d+)?$", process)[1]
+
+
+def fit(rows):
+    """Least squares over processes: one time for each arm, and one addition for a start right after Splash."""
+    x = np.array([[*(row["arm"] == name for name in ARMS), row["after"] == "splash"] for row in rows], float)
+    y = np.array([row["s"] for row in rows])
+    free = len(y) - np.linalg.matrix_rank(x)
+    if np.linalg.matrix_rank(x) < x.shape[1] or free < 1:
+        return None
+    found = np.linalg.lstsq(x, y, rcond=None)[0]
+    cover = np.linalg.inv(x.T @ x) * (((y - x @ found) ** 2).sum() / free)
+
+    def of(weights):
+        weights = np.array(weights, float)
+        reach = T[min(free, len(T)) - 1] * (weights @ cover @ weights) ** 0.5
+        return weights @ found, weights @ found - reach, weights @ found + reach
+    return of
+
+
+def main(folder):
+    folder = Path(folder)
+    def read(name):
+        return [json.loads(line) for line in (folder / name).open(encoding="utf-8")]
+    events = read("processes.jsonl")
+    ends = [row for row in events if row["event"] == "end"]
+    for row in events:
+        if row["event"] == "failed":
+            print("Failed:", row["process"], row["reason"])
+    # What ran before a process, whether or not it came to its end
+    starts = [row["process"] for row in events if row["event"] == "start"]
+    before = {name: arm(starts[place - 1]) if place else None for place, name in enumerate(starts)}
+    visits, left = {}, []
+    for row in read("visits.jsonl"):
+        if row["prompt"] not in PROMPTS or not isinstance(row["round"], int) or row["stage"] == "discarded":
+            continue
+        problems = [problem for problem in row["problems"] if "output tokens" not in problem]
+        if problems or row["process"] not in {end["process"] for end in ends}:
+            left.append((row["process"], row["prompt"], problems))
+            continue
+        visits.setdefault(row["prompt"], {}).setdefault(row["process"], []).append(row["ttft_s"])
+    print("| Tokens | Arm | Processes | Visits | First token, s: median (lowest to highest process) |\n| --- | --- | --- | --- | --- |")
+    for prompt, name in PROMPTS.items():
+        for key, title in ARMS.items():
+            own = [group for process, group in visits.get(prompt, {}).items() if arm(process) == key]
+            middles = [statistics.median(group) for group in own]
+            if own:
+                print(f"| {name} | {title} | {len(own)} | {sum(map(len, own))} | {statistics.median(middles):.3f} ({min(middles):.3f} to {max(middles):.3f}) |")
+    print("\n| Tokens | Difference | s, 95% interval | Share |\n| --- | --- | --- | --- |")
+    for prompt, name in PROMPTS.items():
+        of = fit([{"arm": arm(process), "after": before[process], "s": statistics.median(group)} for process, group in visits.get(prompt, {}).items()])
+        if of is None:
+            print(f"| {name} | too few processes | | |")
+            continue
+        for title, weights, base in (("LWIE less Splash", (-1, 1, 0, 0), (1, 0, 0, 0)), ("state_rounded less Splash", (-1, 0, 1, 0), (1, 0, 0, 0)),
+                                     ("state_rounded less LWIE", (0, -1, 1, 0), (0, 1, 0, 0)), ("A start right after Splash", (0, 0, 0, 1), (1, 0, 0, 0))):
+            value, low, high = of(weights)
+            print(f"| {name} | {title} | {value:+.3f} ({low:+.3f} to {high:+.3f}) | {value / of(base)[0]:+.1%} |")
+    print("\nProcess by process, first token in s:")
+    for process in starts:
+        print(process, "after", before[process], *(f"{prompt} " + " ".join(f"{s:.3f}" for s in visits[prompt][process]) for prompt in PROMPTS if process in visits.get(prompt, {})))
+    print("\nLeft out:", left or "nothing")
+    print("Swap, MB:", *(round(row["swap_after_bytes"] / 1e6) for row in ends))
+    for key, title in ARMS.items():
+        peaks = [row["peak_footprint_bytes"] or 0 for row in read("visits.jsonl") if arm(row["process"]) == key]
+        if peaks:
+            print(f"Peak memory, {title}: {max(peaks) / 1e9:.2f} GB")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])
