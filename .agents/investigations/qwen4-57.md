@@ -99,6 +99,7 @@ Run on 25 December 2026 at `a3247e1a`, on the Mac mini, without a change of the 
 - 2026-12-25 · Second turn, at `ece8b436`. The small reads pay and are on.
 - 2026-12-25 · Third turn, at `4611dff5`. The engine's own form of the small reads gains 0.4% to 1.7% and loses nowhere.
 - 2026-12-25 · Fourth turn, at `ec9f0903`. The small reads save 0.9 ± 0.3% again. The process uses 7.8% more energy, the machine shows no clear change, and they stay on.
+- 2026-12-25 · Fifth turn, at `c17c9f25`. All 227 device tests pass. The records show where the gain arises, and a hold only after misses is closed.
 
 ## The energy of the small reads
 
@@ -118,4 +119,6 @@ Two limits of the run. The second reply of a pair repeats the text of the first 
 
 ## Next step
 
-Win the energy back with small reads that run only when a read is near, for example from a pass that misses an expert until some passes in a row miss none. First count from the records how much of a reply that covers. The gain of the engine's form is also larger than its few missing experts explain in later replies: 26 to 56 reads at 0.06 ms are 0.1% of a reply, and the time fell by 0.7%. The rows of the n-gram table, which every pass reads from the SSD, may explain the rest. That is not tested.
+**Small reads only while experts are missing: closed by a count, not built.** [The table](../../benchmarks/results/qwen4-miss-cost/README.md#where-the-gain-of-the-small-reads-arises) splits the gain of about 0.1 ms in a cycle. Half of it, 0.052 ms, is the host that hears the end of a pass sooner while a thread is awake. The other half, 0.049 ± 0.032 ms, is the rows of the n-gram table. The missing experts give about 0.015 ms by the isolated reads, not visible here. A hold after a miss would cover 47% of a later reply's time to help 65% of its misses, and lose most of the gain. Only the first reply of a process misses enough, and there the hold would cover 92% of the time.
+
+**What could replace the small reads for less energy.** A host that polls for the end of a pass takes the first half, which [issue #123](https://github.com/ddonofrio/lwie/issues/123) has written. Then the reads are only needed from the end of a pass until the next pass has its n-gram rows, about an eighth of a cycle. So the next run of issue #123 on the Mac should have the arm `q` beside its own. If the 0.052 ms are gone there, build the short hold.
