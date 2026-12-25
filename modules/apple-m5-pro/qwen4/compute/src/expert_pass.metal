@@ -49,8 +49,6 @@ using namespace mpp::tensor_ops;
 //   OUTPUT_BF16  1 stores the output rows in BF16, as Splash does
 //   NARROW       1 decodes with less arithmetic and the same results: 4-bit codes
 //                stay the low bits of FP16 numbers, and Q8_0 scales in FP16
-//   SHARED_TILES 1 takes the shared expert in the order of `arrange_shared`
-//                (src/expert.rs), 32 rows side by side
 //   AHEAD        1: with walk, a lane loads the next 64 codes before it computes
 //   STEP         inputs that a product of the matrix units takes, 16 or 32
 //   SHORT_UNITS  1: a turn of the loops around the matrix units takes 32 inputs and
@@ -122,9 +120,6 @@ using namespace mpp::tensor_ops;
 #endif
 #ifndef NARROW
 #define NARROW 0
-#endif
-#ifndef SHARED_TILES
-#define SHARED_TILES 0
 #endif
 #ifndef AHEAD
 #define AHEAD 0
@@ -219,9 +214,6 @@ constant constexpr uint FRESH = 8;
 // Whether a matrix has its 4-bit codes in tiles.
 template <uint F>
 constant constexpr bool TILED = (F & 3) == Q4_K && !(F & STORED);
-// Whether a matrix is the shared expert's, in the order of `arrange_shared`.
-template <uint F>
-constant constexpr bool SHARED_TILED = SHARED_TILES && F == Q8_0;
 constant constexpr uint GATE_BYTES = 557056, EXPERT_BYTES = 1703936, SHARED_GATE_BYTES = 1114112;
 
 struct Tile {
@@ -267,8 +259,7 @@ inline T load(Bytes<F> at) {
 }
 
 // The 32 bytes of codes of 64 consecutive inputs of a row, and their header.
-// Q8_0 has no such run: `codes` is then the first of two blocks of 34 bytes, or
-// the first of two groups of 32 bytes with SHARED_TILES.
+// Q8_0 has no such run: `codes` is then the first of two blocks of 34 bytes.
 template <uint F>
 struct Place {
     Bytes<F> codes;
@@ -281,10 +272,6 @@ constant constexpr uint DOWN_TILE = 9216, DOWN_CODES = 8192;
 
 template <uint F>
 inline Place<F> place(Bytes<F> matrix, uint rows, uint inputs, uint row, uint run) {
-    if (SHARED_TILED<F>) {
-        const uint groups = inputs / 32, at = (row / 32 * groups + run * 2) * 32 + row % 32;
-        return {matrix + at * 32, matrix + rows * groups * 32 + at * 2};
-    }
     if ((F & 3) == Q8_0) {
         const Bytes<F> codes = matrix + (row * (inputs / 64) + run) * 68;
         return {codes, codes};
@@ -330,7 +317,7 @@ struct Scales {
 template <uint F>
 inline uint4 header_of(Place<F> at) {
     if ((F & 3) == Q8_0)
-        return uint4(load<F, ushort>(at.header), load<F, ushort>(at.header + (SHARED_TILED<F> ? 64 : 34)), 0, 0);
+        return uint4(load<F, ushort>(at.header), load<F, ushort>(at.header + 34), 0, 0);
     if ((F & 3) == IQ4_XS) return uint4(uint2(load<F, packed_uint2>(at.header)), 0, 0);
     return uint4(load<F, packed_uint4>(at.header));
 }
@@ -435,7 +422,7 @@ struct Codes {
 
 // The bytes of those codes, for formats that keep them in words.
 struct Words {
-    uint4 v[4];
+    uint4 v[2];
 };
 
 template <uint F>
@@ -443,21 +430,12 @@ inline Words words(Place<F> at) {
     Words result;
     result.v[0] = uint4(load<F, packed_uint4>(at.codes));
     result.v[1] = uint4(load<F, packed_uint4>(at.codes + (TILED<F> ? 512 : 16)));
-    if (SHARED_TILED<F>) {
-        result.v[2] = uint4(load<F, packed_uint4>(at.codes + 1024));
-        result.v[3] = uint4(load<F, packed_uint4>(at.codes + 1040));
-    }
     return result;
 }
 
 template <uint F>
 inline Codes codes(Words from, Pairs pairs) {
     Codes result;
-    if (SHARED_TILED<F>) {
-#pragma unroll
-        for (uint w = 0; w < 16; ++w) result.v[w] = signed_codes(from.v[w / 8 * 2 + w % 4 / 2][w % 4 % 2 * 2 + w / 4 % 2]);
-        return result;
-    }
     const uint4 a = from.v[0], b = from.v[1];
 #if NIBBLES
     if (TILED<F>) {
@@ -484,9 +462,9 @@ inline Codes codes(Words from, Pairs pairs) {
     return result;
 }
 
-// Whether the codes have words: the blocks of Q8_0 in the file's order do not.
+// Whether the codes have words: the blocks of Q8_0 do not.
 template <uint F>
-constant constexpr bool IN_WORDS = (F & 3) != Q8_0 || SHARED_TILED<F>;
+constant constexpr bool IN_WORDS = (F & 3) != Q8_0;
 
 template <uint F>
 inline Codes codes(Place<F> at, Pairs pairs) {
@@ -960,9 +938,6 @@ inline void gate_up_walk_pieces(Bytes<F> gate, Bytes<F> up, GateRows source, Hid
 #if SHORT_UNITS && !(STEP == 32 && ROW_ONCE && SCALE_FIRST && PIECES > 1)
 #error "Turns of 32 inputs belong to products of 32 inputs in pieces"
 #endif
-#if SHARED_TILES && DIRECT
-#error "DIRECT reads the shared expert in the order of the file"
-#endif
 
 // Where matmul2d(16, 32, 16) keeps its operands on the M5, for lane (x, y):
 // left element 4 r + i is input x + i of row y + 8 r, right element 4 j + i is
@@ -996,15 +971,6 @@ struct Steps {
 template <uint F>
 inline Steps steps(Place<F> at, uint x, Pairs pairs) {
     Steps result;
-    if (SHARED_TILED<F>) {
-#pragma unroll
-        for (uint s = 0; s < 4; s += 2) {
-            const uint2 both = uint2(load<F, packed_uint2>(at.codes + s / 2 * 1024 + x * 2));
-            result.v[s] = signed_codes(both.x);
-            result.v[s + 1] = signed_codes(both.y);
-        }
-        return result;
-    }
     if ((F & 3) == Q8_0) {
 #pragma unroll
         for (uint s = 0; s < 4; ++s) result.v[s] = signed_codes(q8_word<F>(at.codes + s / 2 * 34 + 2 + s % 2 * 16 + x));
