@@ -111,6 +111,7 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Check each pull request once and cancel its older runs](2026-12-24-ci-single-run.md)
 - [Build the engine base of Qwen4](2026-12-24-qwen4-engine-base.md)
 - [Turn the final rows of Qwen4 into tokens](2026-12-24-qwen4-head.md)
+- [Select up to 128 tokens on the GPU for Qwen4](2026-12-24-qwen4-top-k.md)
 - [Mix the streams of Qwen4 in two dispatches](2026-12-24-qwen4-stream-mixes.md)
 - [Build the recurrent step of Qwen4 for the rows of a tree, with bit comparisons across its kernels](2026-12-24-qwen4-recurrent-step.md)
 - [Add the attention of Qwen4 over int8 keys and values](2026-12-24-qwen4-attention.md)
@@ -136,3 +137,5 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Read the rows of Qwen4's dense products in BF16](2026-12-24-qwen4-bf16-rows.md)
 - [Serve Qwen4 through the SDK and HTTP: tokenizer, prompt, delivery, profile and the connection to the engine](2026-12-24-qwen4-serving.md)
 - [Cut what a missing Qwen4 expert costs, with a store that starts with the experts of earlier replies](2026-12-24-qwen4-miss-cost.md)
+- [Run one token of Qwen4 through the whole model](2026-12-24-qwen4-plain-step.md)
+- [Lift the cap on the Qwen4 expert store: the device has to write it as it fills](2026-12-25-qwen4-store-fill.md)

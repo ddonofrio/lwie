@@ -41,6 +41,10 @@ size_t lwie_qwen4_largest_buffer(const void *device) {
     return ((__bridge id<MTLDevice>)device).maxBufferLength;
 }
 
+uint64_t lwie_qwen4_working_set(const void *device) {
+    return ((__bridge id<MTLDevice>)device).recommendedMaxWorkingSetSize;
+}
+
 // The set of a queue's resident buffers, or null before macOS 15.
 const void *lwie_qwen4_residency(const void *device, const void *raw_queue) {
     if (@available(macOS 15.0, *)) {
@@ -309,8 +313,8 @@ uint64_t lwie_qwen4_footprint(void) {
     return result == KERN_SUCCESS ? info.phys_footprint : 0;
 }
 
-// Compressed bytes of this process, then free, file-backed and compressor bytes
-// and swapped-out bytes since the start of the system.
+// Compressed bytes of this process, then free, file-backed, compressor, wired and
+// anonymous bytes, and swapped-out bytes since the start of the system.
 bool lwie_qwen4_memory_use(uint64_t *values) {
     task_vm_info_data_t info;
     mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
@@ -325,7 +329,9 @@ bool lwie_qwen4_memory_use(uint64_t *values) {
     values[1] = (uint64_t)system.free_count * vm_kernel_page_size;
     values[2] = (uint64_t)system.external_page_count * vm_kernel_page_size;
     values[3] = (uint64_t)system.compressor_page_count * vm_kernel_page_size;
-    values[4] = system.swapouts * vm_kernel_page_size;
+    values[4] = (uint64_t)system.wire_count * vm_kernel_page_size;
+    values[5] = (uint64_t)system.internal_page_count * vm_kernel_page_size;
+    values[6] = system.swapouts * vm_kernel_page_size;
     return true;
 }
 
