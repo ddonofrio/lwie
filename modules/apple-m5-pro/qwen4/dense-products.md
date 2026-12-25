@@ -157,7 +157,7 @@ Writing BF16 costs those kernels at most 0.013 ms a pass.
 `Choice::over_bf16` holds the choices over such rows, and `Choice::new` those over f32. They are different kernels, so the outputs do not have the same bits. Both stay within the limits below. Three ways to get the weights of a coded matrix are in use:
 
 - **`Mantissa` and `Subnormal`** put a code into the bits of an FP16 number, so that nothing converts an integer. `Mantissa` serves registers too.
-- **`Late`** multiplies the codes as int8, and applies the scales to sums of 32 inputs. Only the recurrent in-projection gains from it. It takes 2.15 ms at 4 rows in a chain of its own, against 2.72 before and 1.79 for the read.
+- **`Late`** multiplies the codes as int8, and applies the scales to sums of 32 inputs. Over f32 rows only the recurrent in-projection gains from it, and over BF16 most families do. The in-projection takes 2.15 ms at 4 rows in a chain of its own, against 2.72 before and 1.79 for the read.
 
 **A change of kernel costs time in a chain:** at four rows the projections take 0.58 ms more in the order of a pass than sorted by shape. Even copies of one kernel lose time once more than two take turns, so the likely cause is that a kernel's code has to be loaded again.
 

@@ -237,7 +237,9 @@ mod device {
             let lanes = [Choice::lanes(4, 4), Choice::lanes(8, 8).spread().ahead(1), Choice::lanes(4, 16).ahead(2), Choice::lanes(4, 4).decode(Decode::Mantissa)];
             let matrix_units = [Decode::Centred, Decode::Offset, Decode::Half, Decode::Mantissa, Decode::Subnormal, Decode::Late, Decode::LateHeld]
                 .map(|decode| Choice::units(4, 4).spread().decode(decode));
-            let choices = lanes.into_iter().chain(matrix_units).filter(|choice| (units || !choice.matrix) && choice.valid(shape));
+            let slim = [(Decode::Mantissa, true), (Decode::Mantissa, false), (Decode::Subnormal, true)]
+                .map(|(decode, short)| Choice { rounded: true, direct: true, slim: true, short, ..Choice::units(4, 4).spread().decode(decode) });
+            let choices = lanes.into_iter().chain(matrix_units).chain(slim).filter(|choice| (units || !choice.matrix) && choice.valid(shape));
             for choice in choices.flat_map(|choice| [choice, choice.rounded()]) {
                 for rows in [1, 4] {
                     let run = |matrix: &View, choice: Choice| -> Vec<f32> {
