@@ -89,8 +89,9 @@ pub struct Chunk<'a> {
     pub cache: &'a Cache,
     /// Chooses among the blocks of tokens past `ATTENDED` tokens.
     pub choice: &'a Choice,
-    /// The memory of the cache.
+    /// The memory of the cache, and where each part of it lies.
     pub extents: &'a [View],
+    pub addresses: &'a View,
     /// By position modulo `Attention::ring`.
     pub rotations: &'a View,
     pub memory: Memory<'a>,
@@ -193,7 +194,7 @@ impl Attention {
         let open = cache.open(block)?;
         command.dispatch(&self.store, &[
             queries, keys, values, &norms[0], &norms[1], &norms[2], rotations, index_keys, &open,
-            rotated, index_keys, &extents[extent], &extents[next], &cache.pages(),
+            rotated, index_keys, &extents[extent], &extents[next],
         ], &[block as u32, position as u32], rows * (HEADS + 2 * KV_HEADS + 1) as usize);
         command.barrier();
         command.dispatch(&self.open, &[index_keys, &open], &[position as u32, rows as u32], 8);
@@ -254,7 +255,7 @@ impl Attention {
     /// Attends from rows to the whole history, or to the blocks of the lists of `Choice`.
     fn attend_batch(&self, command: &mut Command, chunk: &Chunk<'_>, rows: Range<usize>, chosen: bool, ends: &Ends<'_>) -> io::Result<()> {
         let Memory { queries, rounded, scores, entry_weights, attended, .. } = chunk.memory;
-        let (addresses, start, count) = (&chunk.cache.addresses.whole(), chunk.position + rows.start, rows.len());
+        let (addresses, start, count) = (chunk.addresses, chunk.position + rows.start, rows.len());
         let pages = entries(start + count) / PAGE;
         let constants = [chunk.block, start, count, pages].map(|value| value as u32);
         let own = part(rounded, &rows, OUTPUT_WIDTH * ROUNDED)?;
@@ -330,7 +331,7 @@ impl Attention {
             command.barrier();
             ends(command, "attention, queries of tiles")?;
             let (gated, output) = (part(queries, &rows, QUERY_WIDTH * FLOAT)?, part(attended, &rows, OUTPUT_WIDTH * ROUNDED)?);
-            let views = [&chunk.cache.addresses.whole(), rounded, &gated, &output, &lists];
+            let views = [chunk.addresses, rounded, &gated, &output, &lists];
             command.dispatch(tile, &views[..4 + usize::from(chosen)], &constants, rows.len().div_ceil(height) * KV_HEADS as usize);
             command.barrier();
             ends(command, if chosen { "attention over lists, in tiles" } else { "attention over the history, in tiles" })?;

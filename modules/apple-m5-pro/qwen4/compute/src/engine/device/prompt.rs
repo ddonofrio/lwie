@@ -14,7 +14,7 @@ use crate::decode::Format;
 use crate::dense_product::{self, Choice, Decode, Rows, MOST_ROWS};
 use crate::embedding::ROW_BYTES;
 use crate::expert_step::Matrices;
-use crate::expert_store::{Placed, Slots, CHUNK, STAGE_BYTES};
+use crate::expert_store::{self, Placed, Slots, CHUNK, STAGE_BYTES};
 use crate::memory::EXPERT_BYTES;
 use crate::metal::{Buffer, Command, Device, Library, Pipeline, Running, Times, View};
 use crate::ngram::history::REACH;
@@ -845,7 +845,7 @@ impl Engine {
         let rows = spans.iter().map(|span| span.rows.len()).max().unwrap_or(0).next_multiple_of(64);
         let slots = self.store.slots();
         let window = self.window_bytes(options, end);
-        self.kernels.choice.set_scoring(Some(if options.forms.has(Forms::NEAR_BLOCKS) { Scoring::Near } else { Scoring::Exact }));
+        self.kernels.choice.set_scoring(if options.forms.has(Forms::NEAR_BLOCKS) { Scoring::Near } else { Scoring::Exact });
         let borrowed = match options.borrow {
             // SAFETY: no command of this engine is running.
             true => unsafe { self.borrow(self.needed(options, rows, count, tokens.len(), end)) },
@@ -858,7 +858,7 @@ impl Engine {
             self.read_groups(session, tokens, options, &spans, rows, count, see)
         });
         let ended = start.elapsed();
-        self.kernels.choice.set_scoring(None);
+        self.kernels.choice.set_scoring(Scoring::Exact);
         // The caller has the window until the next pass, whose `make_room` takes
         // these slots back. A store without a plan does not wait for that.
         let lent = match (&read, &self.room) {
@@ -894,7 +894,9 @@ impl Engine {
     /// The most bytes that `read_groups` takes for a prompt of `tokens` tokens.
     fn needed(&self, options: &Options, rows: usize, count: usize, tokens: usize, end: usize) -> usize {
         let chosen = if end > ATTENDED as usize { self.kernels.choice.prompt_bytes(end) } else { 0 };
+        // The last page has the addresses of the extents.
         Work::bytes(options, rows, count) + self.window_bytes(options, end) + self.tail_bytes(options, tokens) + chosen
+            + expert_store::PAGE
     }
 
     /// Takes `needed` bytes or a few more from the store.
@@ -924,6 +926,7 @@ impl Engine {
             work.ngram_factors.write(0, &factors);
         }
         let extents = session.cache.reserve(&self.device, end as u64)?;
+        let addresses = extents.iter().map(View::address).collect::<io::Result<Vec<_>>>()?;
         let window = options.window.min(end).max(1);
         let made = |bytes| Ok::<_, io::Error>(if bytes == 0 { None } else { Some(self.device.buffer(bytes)?.whole()) });
         let kept = made(self.window_bytes(options, end))?;
@@ -945,7 +948,7 @@ impl Engine {
         let pass = Pass {
             own, kernels: &reader.kernels, store: RefCell::new(store), device, settings, session,
             claimed: RefCell::default(), converted: RefCell::default(), waited: RefCell::default(), split: RefCell::default(),
-            options, work: &work, extents, end,
+            options, work: &work, addresses: device.buffer_of(&addresses)?.whole(), extents, end,
             kept: kept.as_ref().map(|view| (view, window)), tail: tail.as_ref().map(|view| (view, prime)),
         };
 
@@ -1207,6 +1210,7 @@ struct Pass<'a> {
     options: &'a Options,
     work: &'a Work,
     /// Where each extent of keys and values lies.
+    addresses: View,
     extents: Vec<View>,
     /// Tokens of the session after the prompt.
     end: usize,
@@ -1571,7 +1575,7 @@ impl Pass<'_> {
                 command.barrier();
                 self.ends(command, "attention products")?;
                 let chunk = prompt_attention::Chunk {
-                    cache: &self.session.cache, choice: &self.own.choice, extents: &self.extents, rotations: &host.rotations,
+                    cache: &self.session.cache, choice: &self.own.choice, extents: &self.extents, addresses: &self.addresses, rotations: &host.rotations,
                     memory: scratch.attention(), block: *index, position: span.position, rows, norms, index_query_norm,
                 };
                 self.kernels.attention.encode(command, &chunk, routes, &|command, stage| self.ends(command, stage))?;
@@ -2249,6 +2253,8 @@ mod tests {
             let mut cache = Cache::new(&device).unwrap();
             steps(&device, &mut cache, &norm, 0..FIRST);
             let extents = cache.reserve(&device, (FIRST + ROWS) as u64).unwrap();
+            let addresses: Vec<_> = extents.iter().map(|extent| extent.address().unwrap()).collect();
+            let addresses = device.buffer_of(&addresses).unwrap().whole();
             let work = Work::new(&device, &options, ROWS, 1).unwrap();
             let (scratch, rotations) = (&work.scratch, &work.host[0][0].rotations);
             let mut kernels = Attention::new(&device, ROWS).unwrap();
@@ -2268,7 +2274,7 @@ mod tests {
             let mut command = device.command().unwrap();
             let norms = [(); 3].map(|()| norm.clone());
             let chunk = prompt_attention::Chunk {
-                cache: &cache, choice: &choice, extents: &extents, rotations, memory: scratch.attention(), block: BLOCK,
+                cache: &cache, choice: &choice, extents: &extents, addresses: &addresses, rotations, memory: scratch.attention(), block: BLOCK,
                 position: FIRST, rows: ROWS, norms: &norms, index_query_norm: &norm,
             };
             kernels.encode(&mut command, &chunk, true, &|_, _| Ok(())).unwrap();
@@ -2279,7 +2285,6 @@ mod tests {
                 (found, [&plain, &cache].map(|cache| cache.read(BLOCK, FIRST + ROWS).unwrap()))
             };
             assert!(expected_cache.keys == found_cache.keys && expected_cache.values == found_cache.values);
-            assert!(found_cache.paged_values == found_cache.values[..attention::PAGED * KEY_WIDTH]);
             assert!(expected_cache.block_keys == found_cache.block_keys);
 
             let all = ATTENDED as usize - FIRST;
