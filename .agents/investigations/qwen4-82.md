@@ -66,9 +66,34 @@ The forms on the Mac mini at `65f0e038`, with the router of [QWEN4-77](qwen4-77.
 
 Of the gain of `room-8`, 4 to 8 ms are memory that the pass neither takes nor gives back. With every expert in the store the control takes 76, 88, 102, 125 and 171 ms at 17 to 257 tokens (four visits), so the reads are most of a short prompt.
 
-The rule in the code, `Few::BEST`: a prompt of up to 256 tokens takes `room-8` with `parts-2`, and longer ones keep their forms. The two are not timed together yet, and the sizes between 257 and 513 tokens are not timed.
+Both forms together (`few-all`) at `dc438edb`, medians of six visits in ms until the first token. The cold store had not seen the text. The warm one had, and it kept the experts of the last 64 tokens. Every arm chose the same tokens as the control:
+
+| Tokens | Control, cold | Both, cold | Control, warm | Both, warm | Experts read, cold and warm |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 17 | 127.7 | 114.9 | | | 143 |
+| 65 | 226.3 | 204.1 | 104.3 | 90.9 | 430, 0 |
+| 129 | 279.1 | 252.5 | 128.5 | 115.1 | 562, 0 |
+| 257 | 338.3 | 311.4 | 184.0 | 172.2 | 652, 67 |
+| 385 | 375.8 | 354.7 | 230.2 | 219.8 | 683, 99 |
+| 513 | 315.9 | 323.7 | 310.8 | 322.6 | 1,064, 1,024 |
+| 1,025 | 488.3 | 492.7 | 490.1 | 512.5 | 1,127, 1,071 |
+
+The rule in the code, `Few::BEST`: a prompt of up to 384 tokens takes both, and longer ones keep their forms. The pass gets one token less than the prompt, because the last one is a plain step. The sizes between 385 and 511 tokens are not timed.
+
+**Reading by routes from 512 tokens depends on the store.** With both forms it takes 280.5 ms at 513 tokens from the warm store, against 310.8 for the control that reads ahead, and 408.8 against 315.9 from the cold one. At 1,025 tokens it loses in both. So `ahead_from` stays at 512 until the pass can tell the two stores apart.
+
+LWIE beside Splash through their servers, on the joined tree `3faf4c52`, which has neither form. Median time to the first text of 16 visits in ms, four texts at each length:
+
+| Tokens | LWIE | Splash |
+| ---: | ---: | ---: |
+| 64 | 172.4 | 359.3 |
+| 256 | 283.3 | 584.2 |
+| 1,024 | 499.9 | 949.1 |
+
+LWIE was faster on every text and in both pairs of processes. Its times at 64 and 256 tokens lie between those of the cold and the warm store above, so in this series a part of the experts was there.
 
 ## History
 
 - 2026-12-25 · First timing by size, by stage and by tile height. Opened with parts and small rooms written and tested in the emulator, before their first run on the Mac.
-- 2026-12-25 · The forms timed at 17 to 513 tokens. `room-8` and `parts-2` win up to 257 tokens, and the pass takes both by the length of the prompt. The fidelity gate is next.
+- 2026-12-25 · The forms timed at 17 to 513 tokens. `room-8` and `parts-2` win up to 257 tokens, and the pass takes both by the length of the prompt.
+- 2026-12-25 · Both forms timed together from a cold and a warm store. They win up to 385 tokens, so the limit went from 256 to 384. Splash timed beside LWIE through the servers.

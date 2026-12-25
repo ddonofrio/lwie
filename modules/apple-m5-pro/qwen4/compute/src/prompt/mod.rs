@@ -95,7 +95,7 @@ pub struct Few {
 }
 
 impl Few {
-    pub const BEST: Self = Self { tokens: 256, room: 8, parts: 2 };
+    pub const BEST: Self = Self { tokens: 384, room: 8, parts: 2 };
     /// Prompts of every length take the same form.
     pub const NONE: Self = Self { tokens: 0, room: ROOM, parts: 1 };
 }
