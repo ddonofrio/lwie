@@ -3,7 +3,7 @@ use lwie_qwen4_metal::dense::Layout;
 use lwie_qwen4_metal::draft::{Folder, Sizes};
 use lwie_qwen4_metal::engine::{self, Engine};
 use lwie_qwen4_metal::memory::{Limits, Parts, Plan, EXPERT_BYTES};
-use lwie_qwen4_metal::metal::{footprint, Device};
+use lwie_qwen4_metal::metal::{energy, footprint, Device};
 use lwie_qwen4_metal::model::Model;
 use lwie_qwen4_metal::output::sampler::Settings;
 use lwie_qwen4_metal::speculation::{
@@ -13,7 +13,7 @@ use lwie_qwen4_metal::speculation::{
 use lwie_qwen4_metal::{gguf, qwen4};
 use serde_json::{json, Value};
 use std::hash::{BuildHasher, Hasher, RandomState};
-use std::{error::Error, fs, io, path::{Path, PathBuf}, time::Instant};
+use std::{error::Error, fs, io, path::{Path, PathBuf}, time::{Duration, Instant}};
 
 type Outcome<T> = Result<T, Box<dyn Error>>;
 
@@ -74,9 +74,9 @@ impl Options {
 
     /// Refuses a misspelled option, which would otherwise measure the default.
     fn validate(&self) -> Outcome<()> {
-        const NAMES: [&str; 15] = [
+        const NAMES: [&str; 16] = [
             "--temperature", "--seed", "--arms", "--visits", "--slots", "--image-reserve", "--row", "--rate", "--stops", "--prompts",
-            "--check", "--registers", "--replays", "--uses", "--learn",
+            "--check", "--registers", "--replays", "--uses", "--learn", "--keep",
         ];
         let mut place = 0;
         while let Some(name) = self.0.get(place) {
@@ -217,6 +217,7 @@ pub fn main() -> Outcome<()> {
     if check && setting.sampler.temperature != 0.0 {
         return Err("--check needs --temperature 0".into());
     }
+    let keep: Option<u64> = options.number("--keep")?;
     if named("--learn") && options.text("--uses")?.is_none() {
         return Err("--learn needs --uses, the file that it writes".into());
     }
@@ -253,10 +254,14 @@ pub fn main() -> Outcome<()> {
             let seed = setting.seed.wrapping_add(visit as u64);
             for arm in order {
                 let before = engine.counters();
+                let kept = keep.map(|every| engine.keep_awake(Duration::from_micros(every))).transpose()?;
+                let joules = energy()?;
                 let done = match &mut draft {
                     Some(draft) => reply(&device, &mut engine, DFlash { draft }, prompt, arm, &setting, seed)?,
                     None => reply(&device, &mut engine, Nothing, prompt, arm, &setting, seed)?,
                 };
+                drop(kept);
+                eprintln!("The process took {:.3} J for the reply", energy()? - joules);
                 let experts = format!("{before:?} to {:?}", engine.counters());
                 if named("--learn") {
                     let start = Instant::now();

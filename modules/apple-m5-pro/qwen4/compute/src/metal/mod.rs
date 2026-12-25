@@ -73,6 +73,7 @@ unsafe extern "C" {
     fn lwie_qwen4_wait(command: Raw, start: *mut f64, end: *mut f64, error: *mut c_char, capacity: usize) -> bool;
     fn lwie_qwen4_now() -> f64;
     fn lwie_qwen4_footprint() -> u64;
+    fn lwie_qwen4_energy() -> u64;
     fn lwie_qwen4_memory_use(values: *mut u64) -> bool;
     fn lwie_qwen4_release(object: Raw);
 }
@@ -89,6 +90,15 @@ pub fn footprint() -> io::Result<u64> {
     match unsafe { lwie_qwen4_footprint() } {
         0 => Err(io::Error::other("The system does not report the footprint of the process")),
         bytes => Ok(bytes),
+    }
+}
+
+/// Joules that the system has counted for this process. The SSD's are not among them.
+pub fn energy() -> io::Result<f64> {
+    // SAFETY: the call reads the counters of this process.
+    match unsafe { lwie_qwen4_energy() } {
+        0 => Err(io::Error::other("The system does not report the energy of the process")),
+        nanojoules => Ok(nanojoules as f64 * 1e-9),
     }
 }
 

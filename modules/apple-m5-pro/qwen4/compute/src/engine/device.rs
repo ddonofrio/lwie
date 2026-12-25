@@ -5,7 +5,7 @@ use crate::dense::Weights;
 use crate::dense_product::{prepare, DenseProducts, Rows, Shape, MOST_ROWS};
 use crate::embedding::{Embedding, ROW_BYTES};
 use crate::expert_step::{Chain, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Pass};
-use crate::expert_store::{model_mark, Counters, ExpertFiles, Reading, Recent, Slots, UsesAtStart, UsesFile};
+use crate::expert_store::{model_mark, Counters, ExpertFiles, KeptAwake, Reading, Recent, Slots, UsesAtStart, UsesFile};
 use crate::gguf::Tensor;
 use crate::metal::{now, Command, Device, Times, View};
 use crate::ngram::kernels::{Kernels as NgramKernels, State as NgramState, Tensors as NgramTensors};
@@ -563,6 +563,11 @@ impl Engine {
     pub fn hidden_after(&self, row: usize) -> Vec<f32> {
         // SAFETY: as above.
         unsafe { self.kernels.work.mixed.read(row * ROW, ROW) }
+    }
+
+    /// Keeps the SSD from resting until the result drops, with one small read each `every`.
+    pub fn keep_awake(&self, every: Duration) -> io::Result<KeptAwake> {
+        self.store.keep_awake(every)
     }
 
     /// Adds what the steps since the last call used to the file of the settings,

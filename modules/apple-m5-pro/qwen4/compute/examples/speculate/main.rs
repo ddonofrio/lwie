@@ -17,6 +17,7 @@
 //!     --replays N      Cycles that a profile runs again, 128 by default.
 //!     --uses FILE      Fills the store by the uses of earlier replies.
 //!     --learn          Adds every reply to that file, or makes it.
+//!     --keep US        Reads one page every so many microseconds during a reply.
 //!     --visits N       Visits of each arm to a prompt, in the order ABBA. 1 by default.
 //!     --slots N        Expert slots in place of the plan's.
 //!     --image-reserve B  Bytes left for the image model, in place of the plan's.
