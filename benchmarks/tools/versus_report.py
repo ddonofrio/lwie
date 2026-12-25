@@ -565,7 +565,7 @@ def two_figures(found):
 def start_part(found):
     """The second figure, beside both engines without the file."""
     texts = found["plan"].get("uses_texts", {})
-    text = ["LWIE can keep a small file with the experts that earlier replies used, and fill its store by it when it loads. Splash has nothing like it. "
+    text = ["By default LWIE keeps a small file with the experts that earlier replies used, and fills its store by it when it loads. Splash has nothing like it. "
             f"In this section alone, one arm of LWIE loads such a file. It has seen {len(texts)} recorded sessions ({', '.join(f'`{name}`' for name in texts)}), which answer other prompts than the measured ones, though of the same two kinds, code and prose. "
             "Text of another kind gains less. Every process loads its own copy of one frozen file, so no measured reply reaches a later process.",
             "", "Each process is new and makes one reply to each short prompt with the settings of series L, without a warm-up. Three processes, one of each arm, run one after another and begin with the same prompt.", ""]
@@ -596,7 +596,7 @@ def start_part(found):
 
 def shipped_part(found):
     """What LWIE's default settings cost beside the settings of the comparison."""
-    text = ["The comparison loads LWIE with prefix reuse off, so that every prompt is read whole. What ships keeps up to three copies of its state for a prompt of 256 tokens or more. They serve the next turn of a conversation, and hold memory that the expert store has here. "
+    text = ["The comparison loads LWIE with prefix reuse off, so that every prompt is read whole. What ships also keeps a file of expert uses, which every process here starts without, and up to three copies of its state for a prompt of 256 tokens or more. They serve the next turn of a conversation, and hold memory that the expert store has here. "
             "This section compares both loads of LWIE, without Splash. Both make the same request, at temperature 0 and with one fixed seed, so that the replies should be the same and only their time differ. The count of equal replies below says whether that holds. "
             "Nothing is reused in either: a short prompt comes between the long ones. So this shows what the default costs and not what it gains on a second turn. It decides nothing in the acceptance, except that these visits also have to stay under the memory ceiling.", ""]
     cells = found["shipped"]["prompts"]

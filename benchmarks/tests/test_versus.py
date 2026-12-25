@@ -438,6 +438,8 @@ class Runs(unittest.TestCase):
         loads = {row["process"]: row["started"]["status"]["model"]["device"]["settings"] for row in self.rows("processes.jsonl") if row["event"] == "end" and row["stage"] == "shipped"}
         self.assertEqual(loads["shipped-lwie-default-1"], {})
         self.assertEqual(loads["shipped-lwie-1"], {"prefix_snapshots": 0, "expert_uses": "off"})
+        files = [versus.uses_in(row["started"]["status"]) for row in self.rows("processes.jsonl") if row["event"] == "end" and "default" in row["process"]]
+        self.assertEqual((len(set(files)), None in files), (2, False))  # Each process keeps its own, which no other fills
         own = [row for row in self.rows("visits.jsonl") if row["stage"] == "shipped"]
         self.assertEqual([row["prompt"] for row in own], ["code", "code", "code-32k"] * 4)  # A warm-up and the cells, without another check
         bodies = [json.loads(row["request_body"]) for row in self.rows("visits.jsonl")]
@@ -448,6 +450,10 @@ class Runs(unittest.TestCase):
         self.assertEqual(found["shipped"]["same"], {"code": (2, 2), "code-32k": (2, 2)})
         self.assertIn("0 of 12 visits found cached prompt tokens, as they should.", versus_report.write(found, "T"))
         self.assertEqual(stub_engines.run(self.out.parent / "other/run", plan, PROMPTS, {"splash": 4000, "lwie": 1000}, chosen=()), 2)  # Both loads would be the same
+        shared = self.out.parent / "shared/run"
+        alone = plan | {"stages": {"shipped": stage | {"processes": ["lwie-default", "lwie"]}}}
+        self.assertEqual(stub_engines.run(shared, alone, PROMPTS, {"splash": 4000, "lwie": 1000}, STUB_USES="/its/own"), 2)
+        self.assertIn("/its/own", versus.lines(shared / "processes.jsonl")[-1]["reason"])
 
     def test_a_file_in_the_main_figure_stops_the_run(self):
         """Also one that the engine chose by itself, with and without a second figure."""

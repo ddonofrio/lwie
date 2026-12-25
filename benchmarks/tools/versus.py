@@ -133,7 +133,7 @@ class Lwie(Engine):
         self.spawn([str(self.args.lwied)], log, cwd=self.home, env=env)
         wait((self.home / "control.sock").exists, self.process, log)
         chosen, own = dict(self.chosen), None
-        if self.args.uses and not self.shipped:  # Without the argument the module may be one that knows no such setting
+        if not self.shipped:  # By default LWIE keeps a file, and the main figure has none
             chosen["expert_uses"] = "off"
         if self.uses:
             # The engine adds every reply to its file. A copy that no other process loads keeps the measured prompts out.
@@ -143,7 +143,10 @@ class Lwie(Engine):
         loaded = self.control("load", path=str(self.args.model), settings=chosen)
         wait(lambda: serves(self.base), self.process, log)
         status = self.report()
-        if (found := uses_in(status)) != (own and str(own)):
+        found = uses_in(status)
+        # As it ships LWIE chooses a file itself. It has to lie in the folder of this process, where no earlier reply wrote.
+        private = self.shipped and found and self.home.resolve() in Path(found).resolve().parents
+        if found != (own and str(own)) and not private:
             raise Refused(f"LWIE reports the file of expert uses {found} and not {own}")
         return splash.tree(self.process.pid), {"loaded": loaded, "status": status}
 

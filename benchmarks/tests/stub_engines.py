@@ -96,7 +96,8 @@ def control(path):
                 op = asked["op"]
                 if op == "load":
                     chosen = asked["settings"]
-                    uses = asked["settings"].get("expert_uses", "off")
+                    uses = asked["settings"].get("expert_uses", "auto")
+                    uses = str(path.parent / "uses") if uses == "auto" else uses
                     uses = os.environ.get("STUB_USES") or (None if uses == "off" else uses)
                     if uses and Path(uses).exists():
                         Path(uses).write_text("It has seen a measured reply")
