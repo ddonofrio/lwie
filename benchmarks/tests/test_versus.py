@@ -387,6 +387,22 @@ class Trial(unittest.TestCase):
             text = versus_report.write(versus_report.reduce(rows, own, trial, None, BETS), "T")  # One process of an arm decides nothing, and stops no table
             self.assertIn("**The acceptance is not decided.**", text)
 
+    def test_a_plan_of_long_prompts_alone_gives_its_table(self):
+        plan = json.loads((FOLDER / "long-prompts.json").read_text())
+        chosen = plan["stages"]["depth"]
+        self.assertEqual([chosen["processes"].count(engine) for engine in ("lwie", "splash")], [4, 4])
+        with tempfile.TemporaryDirectory() as name:
+            out = Path(name) / "run"
+            prompts = {cell.split(":")[1]: "x" for cell in chosen["cells"]}
+            self.assertEqual(stub_engines.run(out, plan | {"tokens": 16, "free_disk_gib": 0}, prompts, {"splash": 4000, "lwie": 1000}), 0)
+            found = versus_report.reduce(*versus_report.read(out), plan, None, BETS)
+            for prompt in ("code-4k", "code-32k", "code-100k"):
+                cell = found["depth"]["D", prompt]["ttft_s"]
+                self.assertEqual([cell[engine]["visits"] for engine in ("lwie", "splash")], [4, 4])
+                self.assertTrue(cell["difference"]["paired"])
+            self.assertIsNone(found["result"])
+            self.assertIn("## Long prompts", versus_report.write(found, "T"))
+
 
 class Runs(unittest.TestCase):
     """The runner against stand-ins that listen on real sockets."""

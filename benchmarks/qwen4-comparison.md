@@ -102,6 +102,8 @@ PYTHONPATH=benchmarks python3 -B -m tools.versus run $OUT --plan benchmarks/resu
 
 **Try it first.** `trial.json` in place of `plan.json`, with an `OUT` of its own, makes one or two visits of each stage in nine processes. It takes about seven minutes and finds faults. No figure of it counts.
 
+**Long prompts alone.** `long-prompts.json` in place of `plan.json`, with an `OUT` of its own, gives four paired visits to each of 4,000, 32,000 and 100,000 tokens. It answers how long both engines take to read them, and is no part of the acceptance.
+
 `--stages main`, or another name, runs a part. Only `start` needs `--uses`. The same command continues a run that stopped: a complete process is not repeated, and an incomplete one starts again under a new name, with its visits kept and not counted. `--set KEY=VALUE` gives LWIE a load setting. The program stops only the engines that it started.
 
 ## Score the fidelity

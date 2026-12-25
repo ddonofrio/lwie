@@ -393,7 +393,8 @@ def reduce(rows, processes, plan, fidelity, bets, extended=()):
     compared = {key: {metric: compare(own, metric) for metric in METRICS} for key, own in cells.items()}
     main = {key[:2]: cell for key, cell in compared.items() if key[2] == "main"}
     depth = {key[:2]: cell for key, cell in compared.items() if key[2] == "depth"}
-    wanted = plan["stages"]["main"]["rounds"] * plan["stages"]["main"]["processes"].count("lwie")
+    first = plan["stages"].get("main")  # A plan for one question can leave it out, and then decides nothing
+    wanted = first["rounds"] * first["processes"].count("lwie") if first else 0
     planned, waiting = expected(plan, extended, wanted)
     # A visit that only precedes an added one also has to stay under the ceiling.
     goals = {"Speed": speed(main, planned, waiting), "Fidelity": faithful(fidelity), "Memory": memory([row for row in rows if isinstance(row["round"], int) and not with_uses(row)], [row for row in processes if not with_uses(row)], plan["memory_ceiling_bytes"])}
