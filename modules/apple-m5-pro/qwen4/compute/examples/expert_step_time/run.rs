@@ -14,6 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::io;
 use std::path::Path;
+use std::time::Instant;
 
 const ROW: usize = WIDTH as usize;
 const NOT_SHARED: &str = "spin, no rows shared";
@@ -277,7 +278,12 @@ fn resident(setup: &Setup<'_>, bench: &Bench<'_>, session: &Session, all_rows: &
     // The first one also brings the experts.
     let mut steps = forms.iter().enumerate().map(|(index, options)| {
         let used = index == 0 || chosen.iter().any(|&arm| arms[arm].1 == index);
-        used.then(|| ExpertStep::new(setup.device, options)).transpose()
+        let start = Instant::now();
+        let step = used.then(|| ExpertStep::new(setup.device, options)).transpose()?;
+        if used {
+            println!("Form {index} made in {:.0} ms", start.elapsed().as_secs_f64() * 1000.0);
+        }
+        Ok(step)
     }).collect::<io::Result<Vec<_>>>()?;
     println!("\n## Every expert in memory\n\nMilliseconds of 40 blocks: medians of {rounds} rounds, and the least and most of the paired difference.\n");
     println!("| Rows | Arm | Time | Without work | Against the first | Least | Most |\n| ---: | --- | ---: | ---: | ---: | ---: | ---: |");
