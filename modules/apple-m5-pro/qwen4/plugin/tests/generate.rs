@@ -2,7 +2,7 @@
 
 use compute::speculation::{Engine, Guesses, Lattice, Seeded, Share, CANDIDATES, LEVELS};
 use compute::tokenizer::IM_END;
-use lwie_module_qwen4::generate::{reply, report};
+use lwie_module_qwen4::generate::{asked, reply, report};
 use lwie_module_qwen4::serve::Sampling;
 use std::io;
 
@@ -99,10 +99,22 @@ fn run(last: u32, budget: usize, take: usize) -> (Vec<u32>, Vec<u32>, u64) {
     };
     let engine = Counter::new(last, &PROMPT);
     let draws = Seeded::new(sampling.seed);
-    let (engine, text, counts) =
-        reply(engine, &PROMPT, 10, &sampling, budget, draws, &mut deliver).unwrap();
+    let (engine, text, counts) = reply(
+        engine,
+        &PROMPT,
+        10,
+        asked(&sampling, 0, budget),
+        draws,
+        &mut deliver,
+    )
+    .unwrap();
     assert_eq!(engine.read, text[..text.len() - 1]);
-    assert_eq!(report(&counts)["cycles"], counts.cycles);
+    let told = report(&counts);
+    assert_eq!(told["cycles"], counts.cycles);
+    assert_eq!(
+        (&told["matches"], told["copied"].as_array().unwrap().len()),
+        (&0.into(), 15)
+    );
     (given, text[engine.prompt..].to_vec(), counts.cycles)
 }
 
