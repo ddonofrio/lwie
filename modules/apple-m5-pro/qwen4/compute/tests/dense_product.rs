@@ -146,14 +146,12 @@ fn every_matrix_of_a_pass_has_a_valid_choice() {
             let alike = Choice::alike(shape);
             let stored = Choice::over_bf16(shape, row_class(rows));
             assert!(stored.rounded && stored.valid(shape) && stored.fits(shape, row_class(rows)) && stored.in_registers().valid(shape), "{shape:?} {rows} {stored:?}");
-            // From eight rows on the size of a pass alone decides that rows lose nothing.
-            let plain = Choice { direct: false, short: false, ..stored };
-            assert!(rows <= 4 || plain == choice.rounded() && choice.matrix, "{shape:?} {rows}");
+            assert!(rows <= 4 || choice.matrix && stored.matrix, "{shape:?} {rows}");
             for operands in OPERANDS {
                 for choice in [choice, stored] {
                     let with = choice.with(operands, shape, row_class(rows));
                     assert!(with.valid(shape) && with.fits(shape, row_class(rows)), "{shape:?} {rows} {with:?}");
-                    assert!(choice.matrix || with == choice, "{shape:?} {rows} {with:?}");
+                    assert!(choice.matrix || !with.matrix, "{shape:?} {rows} {with:?}");
                 }
             }
             assert!(!alike.matrix && alike.valid(shape) && alike.fits(shape, row_class(rows)), "{shape:?} {rows} {alike:?}");
@@ -349,8 +347,6 @@ mod device {
                 let (class, new) = (row_class(rows), Choice::new(case.shape, row_class(rows)));
                 let mut choices = vec![Choice::units(4, 4)];
                 if new.matrix {
-                    let over = Choice::over_bf16(case.shape, class);
-                    assert_eq!(Choice { direct: false, short: false, ..over }, new.rounded());
                     choices.push(new);
                 }
                 for choice in choices {

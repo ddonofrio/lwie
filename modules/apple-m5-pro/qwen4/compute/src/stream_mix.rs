@@ -5,7 +5,7 @@
 //! output back, and the scale of each stream. `up` gives the mixed row.
 
 use crate::decode::Format;
-use crate::dense_product::{operands, row_class, Choice, Shape, MOST_ROWS, SOURCE as PRODUCTS};
+use crate::dense_product::{row_class, Choice, Shape, MOST_ROWS, SOURCE as PRODUCTS};
 use crate::qwen4::{MIX_RANK, STREAMS, STREAM_WIDTH};
 
 /// The most memory that the threads of a group share.
@@ -37,14 +37,7 @@ impl Half {
             (Self::Down, _) => Choice::units(16, 16).spread(),
             (Self::Up, 1) => Choice::lanes(4, 1),
             (Self::Up, 2) => Choice::lanes(8, 1),
-            (Self::Up, _) => {
-                let shape = Shape { format: Format::Q6_K, inputs: MIX_RANK as usize, outputs: STREAM_WIDTH as usize };
-                // The kernel of a mix multiplies weights and not codes.
-                match operands(shape, rows, false).decode {
-                    decode if decode.late() => Choice::units(8, 2),
-                    decode => Choice { decode, ..Choice::units(8, 2) },
-                }
-            }
+            (Self::Up, _) => Choice::units(8, 2),
         }
     }
 

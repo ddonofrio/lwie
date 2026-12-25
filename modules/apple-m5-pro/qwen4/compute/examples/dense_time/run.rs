@@ -3,6 +3,7 @@ mod decoding;
 mod mantissa;
 mod paired;
 mod splash;
+mod switches;
 
 use lwie_qwen4_metal::decode::Format;
 use lwie_qwen4_metal::dense::{Layout, Part, Weights};
@@ -97,6 +98,12 @@ enum Arm {
     Stored,
     /// The fastest choices for the rows of the pass, from the screen of the mode `between`.
     Picked,
+    /// The choices of the module over rows of BF16.
+    Rounded,
+    /// One kernel for each format, as far as the sizes allow.
+    Few,
+    /// Two kernels in turn.
+    Turns(Choice, Choice),
     /// The choices of the module with these operands, and whether over rows of BF16.
     With(Operands, bool),
     /// Reads the head in the order of its product.
@@ -119,6 +126,9 @@ impl Arm {
             Self::Splash => "splash".into(),
             Self::Stored => "bf16-rows".into(),
             Self::Picked => "picked".into(),
+            Self::Rounded => "bf16-module".into(),
+            Self::Few => "few-kernels".into(),
+            Self::Turns(first, second) => format!("{}-and-{}", Self::Own(first).name(), Self::Own(second).name()),
             Self::With(operands, rounded) => {
                 let mut name = String::from("all");
                 for (on, suffix) in [(rounded, "-bf16"), (operands.direct, "-direct"), (operands.short, "-short"), (operands.blocks, "-blocks")] {
@@ -258,6 +268,9 @@ impl Bench<'_> {
                 Arm::Last(_) => Choice::new(whole, rows),
                 Arm::Stored | Arm::Picked => self.stored[&(whole, rows, chain)],
                 Arm::With(operands, rounded) => with(whole, rows, operands, rounded),
+                Arm::Rounded => Choice::over_bf16(whole, rows),
+                Arm::Few => switches::few(whole, rows),
+                Arm::Turns(first, second) => if index % 2 == 0 { first } else { second },
                 Arm::Own(choice) => choice,
             };
             // The module compiles for classes of rows. The others are compiled for these.
@@ -367,10 +380,10 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         [path, mode] => (path, mode.as_str(), None, ""),
         [path, mode, rounds] => (path, mode.as_str(), Some(rounds.parse::<usize>()?), ""),
         [path, mode, rounds, only] => (path, mode.as_str(), Some(rounds.parse::<usize>()?), only.as_str()),
-        _ => return Err("Pass the first file of the model, a mode and optionally the rounds and the start of the names of the matrices. Modes: screen, chain, time, head, head-after, decode, between, mantissa, and paired with the path of Splash's library before the rounds".into()),
+        _ => return Err("Pass the first file of the model, a mode and optionally the rounds and the start of the names of the matrices. Modes: screen, chain, time, head, head-after, decode, between, mantissa, switches, and paired with the path of Splash's library before the rounds".into()),
     };
-    if !matches!(mode, "screen" | "chain" | "time" | "head" | "head-after" | "decode" | "between" | "mantissa" | "paired") || rounds == Some(0) {
-        return Err("The modes are screen, chain, time, head, head-after, decode, between, mantissa and paired, with at least one round".into());
+    if !matches!(mode, "screen" | "chain" | "time" | "head" | "head-after" | "decode" | "between" | "mantissa" | "switches" | "paired") || rounds == Some(0) {
+        return Err("The modes are screen, chain, time, head, head-after, decode, between, mantissa, switches and paired, with at least one round".into());
     }
     let directory = gguf::open(Path::new(path))?;
     let model = qwen4::bind(&directory)?;
@@ -431,7 +444,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         .filter(|(_, matrix)| !matches!(matrix.shape.format, Format::F32 | Format::BF16) && matrix.tensor.name.starts_with("blk."))
         .map(|(at, _)| at).collect();
     println!("matrices\trows\torder\tarm\tms\tleast\tmost\tagainst_first\tleast\tmost\tgb_per_s");
-    if matches!(mode, "paired" | "decode" | "between" | "mantissa") {
+    if matches!(mode, "paired" | "decode" | "between" | "mantissa" | "switches") {
         let mut families: Vec<Family> = families.into_iter().map(|(shape, set)| (name(shape), shape, set)).collect();
         // First those whose time grows most with the rows of a pass.
         // Then the most bytes.
@@ -441,7 +454,8 @@ pub fn main() -> Result<(), Box<dyn Error>> {
             let run = match mode {
                 "decode" => decoding::run,
                 "between" => between::run,
-                _ => mantissa::run,
+                "mantissa" => mantissa::run,
+                _ => switches::run,
             };
             run(&mut bench, families, projections, rounds.unwrap_or(12))?;
             println!("# footprint {}", footprint()?);

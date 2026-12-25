@@ -108,6 +108,11 @@ pub enum Decode {
 }
 
 impl Decode {
+    /// What registers can take of it. It changes no value there.
+    const fn in_registers(self) -> Self {
+        if matches!(self, Self::Mantissa) { self } else { Self::Centred }
+    }
+
     /// What the timing programs add to the name of a choice.
     pub const fn suffix(self) -> &'static str {
         match self {
@@ -138,17 +143,6 @@ pub struct Operands {
     /// Only over rows stored in BF16.
     pub direct: bool,
     pub short: bool,
-}
-
-/// The operands that the module uses for a matrix in a pass of `rows` rows, `rounded`
-/// if they are stored in BF16. From the mode `decode` of `dense_time`: over rows that
-/// the units read themselves, the codes as they are win from three rows on.
-pub(crate) const fn operands(_shape: Shape, rows: usize, rounded: bool) -> Operands {
-    if !rounded || rows <= 2 {
-        return Operands { decode: Decode::Centred, blocks: false, direct: false, short: false };
-    }
-    let most = rows > 8;
-    Operands { decode: if most { Decode::LateHeld } else { Decode::Late }, blocks: most, direct: true, short: !most }
 }
 
 impl Choice {
@@ -195,6 +189,23 @@ impl Choice {
         Self { ahead, ..self }
     }
 
+    pub const fn decode(self, decode: Decode) -> Self {
+        Self { decode, ..self }
+    }
+
+    /// Over rows stored in BF16 that the matrix units read themselves.
+    const fn direct(self) -> Self {
+        Self { rounded: true, direct: true, ..self }
+    }
+
+    const fn short(self) -> Self {
+        Self { short: true, ..self }
+    }
+
+    const fn blocks(self) -> Self {
+        Self { blocks: true, ..self }
+    }
+
     /// The fastest choice for a pass of `rows` rows. For the matrices of the model
     /// it comes from the timing in `dense-products.md`, where each product waits
     /// for the one before. Registers win for one and two rows and matrix units from
@@ -207,24 +218,25 @@ impl Choice {
         const fn units(simds: usize, parts: usize) -> Choice {
             Choice::units(simds, parts)
         }
+        const M: Decode = Decode::Mantissa;
+        const N: Decode = Decode::Subnormal;
         use Format::{BF16, F32, Q5_K, Q6_K, Q8_0};
         // For 1, 2, 4, 8 and 16 rows.
         let choices = match (shape.format, shape.inputs, shape.outputs) {
-            (Q8_0, 8192, 260) => [lanes(4, 16), lanes(8, 32).spread(), units(32, 32).spread(), units(32, 32).spread(), units(16, 16).spread()],
-            (Q6_K, 256, 8192) => [lanes(4, 1), lanes(4, 1).ahead(1), units(4, 4).spread(), units(4, 4).spread(), units(4, 4).spread()],
-            (Q5_K, 2048, 12288) => [lanes(4, 16).ahead(2), lanes(4, 8).spread(), lanes(4, 4).spread(), units(8, 8).spread(), units(8, 8).spread()],
-            (Q8_0, 2048, 64) => [lanes(8, 32), lanes(8, 32), lanes(8, 32).spread(), units(32, 32).spread(), units(16, 16).spread()],
-            (Q8_0, 4096, 2048) => [lanes(8, 16).spread(), units(8, 8).spread(), units(8, 8).spread(), units(8, 8).spread(), units(8, 8).spread()],
+            (Q8_0, 8192, 260) => [lanes(4, 16), lanes(8, 32).spread().ahead(1).decode(M), units(32, 32).spread().decode(N), units(32, 32).spread().decode(N), units(16, 16).spread().decode(N)],
+            (Q6_K, 256, 8192) => [lanes(4, 1).ahead(1).decode(M), lanes(4, 1).ahead(1), units(4, 4).spread().decode(N), units(4, 4).spread().decode(N), units(4, 4).spread().decode(N)],
+            (Q5_K, 2048, 12288) => [lanes(4, 16).ahead(2).decode(M), lanes(4, 8).spread().ahead(1).decode(M), units(4, 4).spread().decode(N), units(8, 8).spread().decode(N), units(8, 8).spread().decode(N)],
+            (Q8_0, 2048, 64) => [lanes(8, 32), lanes(8, 32).spread().ahead(1).decode(M), lanes(8, 32).spread(), units(32, 32).spread().decode(N), units(16, 16).spread().decode(N)],
+            (Q8_0, 4096, 2048) => [lanes(8, 16).spread(), lanes(8, 4).spread().ahead(1).decode(M), units(8, 8).spread().decode(N), units(8, 8).spread().decode(N), units(8, 8).spread().decode(N)],
             (F32, 2048, 256) => [lanes(4, 16).spread(), lanes(8, 32), units(16, 16).spread(), units(16, 16).spread(), units(16, 16).spread()],
-            (Q8_0, 2048, 512) => [lanes(8, 16).spread(), lanes(4, 16), units(16, 16), units(16, 16), units(16, 16)],
-            (Q8_0, 512, 2048) => [lanes(4, 4).spread(), lanes(8, 4).spread().ahead(3), units(4, 4), units(4, 4), units(4, 4)],
-            // Units of (4, 4) are up to 5% faster in a chain and 20% slower at once with others.
-            (Q8_0, 2048, 8192) => [lanes(4, 16).spread(), lanes(8, 4).spread().ahead(3), units(8, 8).spread(), units(8, 8).spread(), units(8, 8).spread()],
+            (Q8_0, 2048, 512) => [lanes(8, 16).spread(), lanes(8, 16).spread().ahead(1).decode(M), units(16, 16).decode(N), units(16, 16), units(16, 16)],
+            (Q8_0, 512, 2048) => [lanes(4, 4).spread(), lanes(4, 4).spread().decode(M), units(4, 4).decode(N), units(8, 8).spread().decode(N), units(4, 4)],
+            (Q8_0, 2048, 8192) => [lanes(4, 16).spread(), lanes(8, 4).spread().ahead(3).decode(M), units(8, 8).spread().decode(N), units(4, 4).decode(N), units(8, 8).spread().decode(N)],
             (BF16, 2048, 512) => [lanes(8, 16).spread(), lanes(4, 16).spread(), units(16, 16), units(16, 16), units(16, 16)],
             (BF16, 2048, 128) => [lanes(8, 32).spread(), lanes(8, 32).spread(), units(32, 32).spread(), units(32, 32).spread(), units(16, 16).spread()],
-            (Q8_0, 8192, 256) => [lanes(8, 64).spread(), lanes(32, 64).spread(), lanes(16, 64).spread(), units(32, 32).spread(), units(16, 16).spread()],
+            (Q8_0, 8192, 256) => [lanes(8, 64).spread(), lanes(32, 64).spread(), lanes(16, 64).spread(), units(32, 32).spread().decode(N), units(16, 16).spread()],
             (Q8_0, 256, 8192) => [lanes(4, 4).spread(), lanes(4, 1).ahead(3), units(4, 4), units(4, 4), units(4, 4)],
-            (Q6_K, 2048, 248_320) => [lanes(8, 16).spread().ahead(2), lanes(8, 16).spread().ahead(2), units(4, 4).spread(), units(8, 8).spread(), units(8, 8).spread()],
+            (Q6_K, 2048, 248_320) => [lanes(8, 16).spread().ahead(2), lanes(8, 8).spread().ahead(2).decode(M), units(4, 4).spread().decode(M), units(4, 4).decode(N), units(4, 4).spread().decode(N)],
             // No other matrix has a timing: few outputs take many parts.
             (_, inputs, outputs) => {
                 let few = outputs <= 512;
@@ -233,23 +245,43 @@ impl Choice {
                 [lanes, lanes, units, units, units]
             }
         };
-        let rows = row_class(rows);
-        choices[rows.ilog2() as usize].with(operands(shape, rows, false), shape, rows)
+        choices[row_class(rows).ilog2() as usize]
     }
 
-    /// The choice over rows stored in BF16. Where `new` takes the matrix units, which
-    /// round their rows, this is the same kernel and gives the same bits. In registers
-    /// the rows lose precision.
+    /// The fastest choice over rows stored in BF16, from the modes `decode` and
+    /// `mantissa` of `dense_time`. Up to two rows it is the kernel of `new`, whose
+    /// registers then lose precision.
     pub fn over_bf16(shape: Shape, rows: usize) -> Self {
-        let class = row_class(rows);
-        let base = if shape.format == Format::Q5_K && class >= 4 { Self::units(8, 2).spread() } else { Self::new(shape, rows) };
-        base.rounded().with(operands(shape, class, true), shape, class)
+        use Decode::{Late, LateHeld, Mantissa, Subnormal};
+        use Format::{Q5_K, Q6_K, Q8_0};
+        const fn units(simds: usize, parts: usize) -> Choice {
+            Choice::units(simds, parts).spread()
+        }
+        // For 4, 8 and 16 rows.
+        let choices = match (shape.format, shape.inputs, shape.outputs) {
+            (Q8_0, 8192, 260) => [units(32, 32).decode(Subnormal), units(32, 32).decode(Subnormal), units(16, 16).direct().decode(Subnormal)],
+            (Q6_K, 256, 8192) => [units(4, 4).decode(Subnormal), units(8, 4).decode(Subnormal), units(4, 4).direct().decode(Subnormal)],
+            (Q5_K, 2048, 12288) => [units(8, 2).direct().short().decode(Late), units(8, 2).direct().short().decode(Late), units(8, 2).direct().blocks().decode(LateHeld)],
+            (Q8_0, 2048, 64) => [Self::lanes(8, 32).spread().decode(Mantissa), units(16, 16).direct().short().decode(Late), units(16, 16).direct().decode(Subnormal)],
+            (Q8_0, 4096, 2048) => [units(4, 4).direct().short().decode(Late), units(4, 4).direct().short().blocks().decode(Late), units(8, 4).direct().blocks().decode(Late)],
+            (Q8_0, 2048, 512) => [Self::units(16, 16).direct().short().decode(Late), Self::units(16, 16).direct().short().decode(Late), Self::units(8, 8).direct().decode(Late)],
+            (Q8_0, 512, 2048) => [Self::units(4, 4).direct().short().decode(Late), Self::units(4, 4).direct().short().decode(Late), Self::units(4, 4).direct().decode(Late)],
+            (Q8_0, 2048, 8192) => [units(8, 2).direct().short().decode(Late), units(4, 4).direct().short().decode(Late), units(8, 8).direct().decode(Late)],
+            (Q8_0, 8192, 256) => [Self::lanes(32, 64).spread().decode(Mantissa), units(16, 16).direct().short().blocks().decode(Late), units(16, 16).direct().decode(Subnormal)],
+            (Q8_0, 256, 8192) => [units(8, 2).direct().short().decode(Late), units(4, 2).direct().short().decode(Late), units(8, 4).direct().decode(LateHeld)],
+            (Q6_K, 2048, 248_320) => [units(4, 4).decode(Mantissa), units(4, 4).decode(Subnormal), units(4, 4).direct().decode(Mantissa)],
+            _ => [Self::new(shape, rows); 3],
+        };
+        match row_class(rows) {
+            1 | 2 => Self::new(shape, rows),
+            class => choices[class.ilog2() as usize - 2],
+        }.rounded()
     }
 
     /// The same without the matrix units, for devices that lack them. Such a device
     /// can also refuse groups of more than 256 threads.
     pub fn in_registers(self) -> Self {
-        Self { matrix: false, direct: false, short: false, blocks: false, decode: Decode::Centred, simds: self.simds.min(8), ..self }
+        Self { matrix: false, direct: false, short: false, blocks: false, decode: self.decode.in_registers(), simds: self.simds.min(8), ..self }
     }
 
     /// One choice for passes of every size, in registers. The size then changes
