@@ -162,8 +162,7 @@ impl Choice {
         // `open` is bound so that the command waits for the one that wrote the last keys.
         let (scores, open) = (self.scores().whole(), cache.open.view(block * OPEN_BYTES, OPEN_BYTES)?);
         let stored = seen.stored() as usize;
-        // Enough groups for every core in a short history, and few of them in a long one.
-        let run = self.run.unwrap_or_else(|| (stored / 32).next_power_of_two().clamp(64, 256));
+        let run = self.run.unwrap_or_else(|| run_of(stored, count));
         let mut dispatch = |held: usize, start: usize, rows: usize| {
             if rows > 0 && stored > 0 {
                 command.dispatch(
@@ -238,6 +237,20 @@ impl Choice {
         all.resize(8 + 3 * ROWS, 0);
         all
     }
+}
+
+/// Blocks for one group of `lwie_choice_score`. The measured times jump once a
+/// dispatch has more than about 32 groups with two rows for each lane, or 64 with
+/// one, so a longer history takes longer runs. Past those the length matters little.
+fn run_of(stored: usize, count: usize) -> usize {
+    let sets = (count / 2).div_ceil(2) + count % 2;
+    let (groups, longest, past) = match count {
+        1 => (64, 256, 256),
+        2 | 3 => (32, 512, 512),
+        _ => (32, 512, 256),
+    };
+    [64, 128, 256, 512].into_iter().filter(|&run| run <= longest)
+        .find(|&run| stored.div_ceil(run) * sets <= groups).unwrap_or(past)
 }
 
 /// Whether a row of the pass sees more tokens than it can attend to.

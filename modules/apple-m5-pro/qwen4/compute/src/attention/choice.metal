@@ -5,7 +5,6 @@
 //   SCORERS   SIMD groups that score one run of blocks, 4 or 8
 //   HELD      rows whose queries a lane of `lwie_choice_score` holds, 1 or 2
 //   COUNTERS  SIMD groups that choose the blocks of a row, 8, 16 or 32
-//   TOP       1 looks for the last wanted score near the largest one first
 
 #ifndef SCORERS
 #define SCORERS 8
@@ -15,9 +14,6 @@
 #endif
 #ifndef COUNTERS
 #define COUNTERS 32
-#endif
-#ifndef TOP
-#define TOP 1
 #endif
 
 constant constexpr uint INDEX_HEADS = 4;
@@ -243,9 +239,7 @@ kernel void lwie_choice_score_own(device const float *index_queries [[buffer(0)]
 //
 // A score is not negative, so its bits order as it does. Each turn counts the
 // scores of a band in 4,096 bins of equal width and goes on inside the bin of
-// the last wanted score, until the bin holds one value or only wanted scores. The
-// first band has the 2^24 values below the largest score, a quarter of it or more.
-// Two turns are enough there. If it holds too few scores, the rest is searched.
+// the last wanted score, until the bin holds one value or only wanted scores.
 kernel void lwie_choice_select(device const uint *scores [[buffer(0)]],
                                device ushort *chosen [[buffer(1)]],
                                constant Choice &choice [[buffer(2)]],
@@ -279,7 +273,7 @@ kernel void lwie_choice_select(device const uint *scores [[buffer(0)]],
     largest = simd_max(lane < SIMD_GROUPS ? before[0][lane % SIMD_GROUPS] : 0);
 
     // The band is `low` to `low + width`. Scores above it are chosen.
-    uint width = TOP ? min(largest, (1u << 2 * BITS) - 1) : largest, low = largest - width, wanted = BUDGET;
+    uint low = 0, width = largest, wanted = BUDGET;
     while (true) {
         const uint used = 32 - clz(width), shift = used > BITS ? used - BITS : 0;
         for (uint i = index; i < BINS; i += THREADS) {
@@ -304,14 +298,6 @@ kernel void lwie_choice_select(device const uint *scores [[buffer(0)]],
             before[0][simd] = all;
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        const uint counted = simd_sum(lane < SIMD_GROUPS ? before[0][lane % SIMD_GROUPS] : 0);
-        if (counted < wanted) {
-            wanted -= counted;
-            width = low - 1;
-            low = 0;
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-            continue;
-        }
         uint higher = simd_shuffle(simd_prefix_exclusive_sum(lane < SIMD_GROUPS ? before[0][lane % SIMD_GROUPS] : 0), ushort(simd)) + simd_prefix_exclusive_sum(sum);
         for (uint i = 0; i < SHARE; ++i) {
             if (higher < wanted && higher + held[i] >= wanted) {

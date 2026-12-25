@@ -33,7 +33,7 @@ mod timing {
 
     /// A name, the macros of the kernels and their form.
     type Arm = (&'static str, &'static [(&'static str, i64)], Form);
-    const ARMS: [Arm; 14] = [
+    const ARMS: [Arm; 12] = [
         ("registers 1", &[], Form::Registers { heads: 1 }),
         ("registers 1 again", &[], Form::Registers { heads: 1 }),
         ("registers 2", &[], Form::Registers { heads: 2 }),
@@ -46,13 +46,9 @@ mod timing {
         ("runs of 256 blocks", &[("RUN_BLOCKS", 256)], Form::Registers { heads: 1 }),
         ("runs of 512 blocks", &[("RUN_BLOCKS", 512)], Form::Registers { heads: 1 }),
         ("four scorers", &[("SCORERS", 4)], Form::Registers { heads: 1 }),
-        ("search from zero", &[("TOP", 0)], Form::Registers { heads: 1 }),
-        ("half the counters", &[("COUNTERS", 16)], Form::Registers { heads: 1 }),
     ];
-    /// The macros that change the scores, and those that change the selection. Arms
-    /// with them time that part alone.
+    /// The macros that change the scores. Arms with them time that part alone.
     const SCORING: [&str; 2] = ["SCORERS", "RUN_BLOCKS"];
-    const SELECTING: [&str; 2] = ["TOP", "COUNTERS"];
     /// Rows times parts that the kernels have room for.
     const PARTED: usize = 64;
     const HISTORIES: [u32; 11] = [64, 128, 192, 256, 384, 512, 768, 1000, 1280, 1536, 2000];
@@ -86,9 +82,8 @@ mod timing {
         let has = |name| has(macros, name);
         match (part, form) {
             (Part::Score, _) => SCORING.into_iter().any(has),
-            (Part::Select, _) => SELECTING.into_iter().any(has),
-            (Part::Keep | Part::Empty, _) => false,
-            _ if SCORING.into_iter().chain(SELECTING).any(has) => false,
+            (Part::Select | Part::Keep | Part::Empty, _) => false,
+            _ if SCORING.into_iter().any(has) => false,
             // The order of the queries.
             (Part::Store, _) => *form == Form::Units { parts: 1 },
             (_, Form::Units { parts }) => parts * rows.count() <= PARTED,
