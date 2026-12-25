@@ -833,7 +833,7 @@ impl Kernels {
 
     fn mix(&self, encoder: &mut Encoder<'_>, weights: &MixWeights, mixed: Rows<'_>, rows: usize) -> io::Result<()> {
         let Work { streams, scratch, .. } = &self.work;
-        self.mixes.encode_down(encoder.command(), weights, streams, scratch, rows);
+        self.mixes.encode_down(encoder.command(), weights, streams, None, scratch, rows);
         encoder.end(Part::Mixes)?;
         self.mixes.encode_up(encoder.command(), weights, streams, scratch, mixed, rows);
         encoder.end(Part::Mixes)
