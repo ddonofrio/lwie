@@ -1879,7 +1879,7 @@ mod tests {
                 MixProducts::library(&device, format, Tile { sets, simds: 2 }, hold, exact).unwrap();
             }
         }
-        for staged in [Staged::new(48), Staged { step: 64, share: true, ..Staged::new(32) }] {
+        for staged in [Staged::new(48), Staged { batch: 32, ..Staged::new(32) }] {
             MixProducts::staged(&device, Format::Q8_0, staged).unwrap();
         }
         recurrent_library(&device).unwrap();

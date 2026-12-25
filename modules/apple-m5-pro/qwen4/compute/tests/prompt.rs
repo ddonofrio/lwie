@@ -166,18 +166,18 @@ fn a_prompt_leaves_what_plain_steps_leave() {
         ("experts of a whole group", 2, Options { forms: Forms::GROUPED, experts: ROUNDED, ..OPTIONS }),
         ("whole group, read by routes", 2, Options { forms: Forms::GROUPED, ahead_from: 1000, experts: ExpertForm::PAIR, ..OPTIONS }),
         ("one chunk, read by routes", 0, Options { width: 192, ahead_from: 1000, products: product::Form::Sets(2), apart: true, experts: ROUNDED, ..OPTIONS }),
-        ("staged products", 3, Options { products: product::Form::Staged(product::Staged::new(48)), ..OPTIONS }),
-        ("staged products over shared weights", 0, Options { products: product::Form::Staged(product::Staged { share: true, ..product::Staged::new(32) }), ..OPTIONS }),
+        ("products of held weights", 3, Options { products: product::Form::Held(product::Held { inputs: 64, once: true, ..product::Held::new(3) }), ..OPTIONS }),
+        ("staged products of small batches", 0, Options { products: product::Form::Staged(product::Staged { batch: 32, gather: true, ..product::Staged::new(48) }), ..OPTIONS }),
         ("joined mixes", 3, Options { width: 192, forms: Forms::MIXES, ..OPTIONS }),
         ("joined mixes, no operand kept, uneven tiles", 0, Options {
             width: 192, forms: Forms::MIXES | Forms::MIX_NORMED | Forms::MIX_ALONE,
             mixes: Mixes { down: Tile { sets: 3, simds: 3 }, staged: None, up: Tile { sets: 4, simds: 2 }, hold: false, ..Mixes::DEFAULT }, ..OPTIONS
         }),
         ("streams stored once", 0, Options { width: 192, forms: Forms::MIXES | Forms::MIX_ONCE, ..OPTIONS }),
-        ("mixes with the first product in registers", 0, Options { width: 192, forms: Forms::MIXES, mixes: Mixes { staged: None, ..Mixes::DEFAULT }, ..OPTIONS }),
-        ("staged mixes over shared weights, in slices", 1, Options {
+        ("mixes with the first product staged", 0, Options { width: 192, forms: Forms::MIXES, mixes: Mixes { staged: Some(Mixes::STAGED), ..Mixes::DEFAULT }, ..OPTIONS }),
+        ("staged mixes of small batches, in slices", 1, Options {
             width: 192, forms: Forms::MIXES | Forms::MIX_SLICES,
-            mixes: Mixes { slice: 64, staged: Some(product::Staged { share: true, ..product::Staged::new(32) }), ..Mixes::DEFAULT }, ..OPTIONS
+            mixes: Mixes { slice: 64, staged: Some(product::Staged { batch: 32, ..product::Staged::new(32) }), ..Mixes::DEFAULT }, ..OPTIONS
         }),
         ("mixes in slices", 1, Options {
             width: 192, forms: Forms::MIXES | Forms::MIX_ONCE | Forms::MIX_SLICES | Forms::MIX_ALONE, mixes: Mixes { slice: 64, ..Mixes::DEFAULT }, ..OPTIONS
@@ -318,12 +318,13 @@ fn mixes_in_slices_change_no_bit() {
         found
     };
     // The first mix of a block gates the normed rows in every one of these.
-    let registers = Mixes { staged: None, ..Mixes::DEFAULT };
-    let (all, held) = (rows(Forms::MIXES, Mixes::DEFAULT), rows(Forms::MIXES, registers));
+    let registers = Mixes::DEFAULT;
+    let staged = Mixes { staged: Some(Mixes::STAGED), ..registers };
+    let (all, held) = (rows(Forms::MIXES, staged), rows(Forms::MIXES, registers));
     for (name, forms, mixes) in [
-        ("no barrier in the norm", Forms::MIX_ALONE, Mixes::DEFAULT),
+        ("no barrier in the norm", Forms::MIX_ALONE, staged),
         ("stored once", Forms::MIX_ONCE, Mixes::DEFAULT),
-        ("in slices of 64", Forms::MIX_SLICES, Mixes { slice: 64, ..Mixes::DEFAULT }),
+        ("in slices of 64", Forms::MIX_SLICES, Mixes { slice: 64, ..staged }),
         ("both, in slices of 32", Forms::MIX_ONCE | Forms::MIX_SLICES, Mixes { slice: 32, ..registers }),
         ("no operand kept", Forms::NONE, Mixes { hold: false, ..registers }),
         ("other tiles", Forms::NONE, Mixes { down: Tile { sets: 1, simds: 3 }, up: Tile { sets: 4, simds: 8 }, ..registers }),

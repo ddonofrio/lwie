@@ -355,7 +355,7 @@ inline half4 weights_of(Place at, uint w, float scale, float minimum) {
 #endif
 }
 
-#if SLIM
+#if SLIM || defined(HELD_INPUTS)
 // The scale and the minimum of the `next` half of a group of 32 inputs in 256.
 inline float2 scale_of(Place at, uint group, uint next) {
 #if FORMAT == 2
