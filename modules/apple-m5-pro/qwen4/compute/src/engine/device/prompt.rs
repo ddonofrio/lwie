@@ -11,7 +11,7 @@ use crate::attention::{
     self, Cache, ATTENDED, BLOCKS as ATTENTION_BLOCKS, INDEX_QUERY_WIDTH, INDEX_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH,
 };
 use crate::decode::Format;
-use crate::dense_product::{self, Choice, Decode, Rows, MOST_ROWS};
+use crate::dense_product::{self, Rows, MOST_ROWS};
 use crate::embedding::ROW_BYTES;
 use crate::expert_step::{pairs, Matrices};
 use crate::expert_store::{self, Placed, Slots, CHUNK, SLOTS_SOURCE, STAGE_BYTES};
@@ -20,6 +20,7 @@ use crate::metal::{Buffer, Command, Device, Library, Pipeline, Running, Times, V
 use crate::ngram::history::REACH;
 use crate::ngram::kernels::{State as NgramState, FACTORS};
 use crate::ngram::store::{Window, TOKEN_BYTES};
+use crate::prompt::product::{Operand, Products, Stored};
 use crate::prompt::{self, chunks, places, Options, Part, ATTENTION_BATCH, ROOM, TILE_SETS};
 use crate::qwen4::{EXPERTS, EXPERT_WIDTH, HEADS, KV_HEADS, MIX_RANK, NGRAM_BLOCK, STREAMS};
 use crate::recurrent::{self, Recurrent};
@@ -27,7 +28,6 @@ use crate::routing::store::{Load, Use};
 use crate::routing::USED;
 use crate::stream_mix::MixWeights;
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::io;
 use std::ops::Range;
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
@@ -87,69 +87,9 @@ pub struct Prompt {
     pub window: Option<View>,
 }
 
-/// How a product stores its outputs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Stored {
-    Float = 0,
-    Half = 1,
-}
-
-/// A matrix with the order of its bytes.
-#[derive(Clone, Copy)]
-struct Operand<'a> {
-    shape: dense_product::Shape,
-    view: &'a View,
-    /// Whether it has the order of the dense products, or that of the file.
-    arranged: bool,
-}
-
 impl<'a> From<&'a Matrix> for Operand<'a> {
     fn from(matrix: &'a Matrix) -> Self {
         Self { shape: matrix.shape, view: &matrix.view, arranged: true }
-    }
-}
-
-/// A product kernel, by format, order, SIMD groups and result.
-type Key = (Format, bool, usize, Stored);
-
-struct Products {
-    kernels: HashMap<Key, Pipeline>,
-    sets: usize,
-}
-
-impl Products {
-    fn key(shape: dense_product::Shape, arranged: bool, stored: Stored) -> Key {
-        (shape.format, arranged, (shape.outputs / 32).clamp(1, 8), stored)
-    }
-
-    fn library(device: &Device, sets: usize, (format, tiles, simds, stored): Key) -> io::Result<Library> {
-        let choice = Choice { tiles, matrix: true, simds, parts: 1, spread: false, rounded: true, direct: false, ahead: 0, short: false, blocks: false, slim: false, decode: Decode::Centred };
-        let mut macros = choice.macros(format, MOST_ROWS, false).to_vec();
-        macros.extend([("SETS", sets as i64), ("RESULT", stored as i64)]);
-        device.library(&format!("{}\n{}", dense_product::SOURCE, prompt::PRODUCT_SOURCE), &macros)
-    }
-
-    fn new(device: &Device, sets: usize, keys: impl IntoIterator<Item = Key>) -> io::Result<Self> {
-        let mut kernels = HashMap::new();
-        for key in keys {
-            if kernels.contains_key(&key) {
-                continue;
-            }
-            kernels.insert(key, Self::library(device, sets, key)?.pipeline("lwie_prompt_product", key.2 * 32)?);
-        }
-        Ok(Self { kernels, sets })
-    }
-
-    /// Multiplies `rows` consecutive rows in BF16.
-    fn encode(&self, command: &mut Command, matrix: Operand<'_>, input: &View, output: &View, stored: Stored, rows: usize) {
-        let shape = matrix.shape;
-        let bytes = if stored == Stored::Half { ROUNDED } else { FLOAT };
-        assert!(rows * shape.inputs * ROUNDED <= input.length() && rows * shape.outputs * bytes <= output.length());
-        assert_eq!(matrix.view.length(), shape.bytes());
-        let key = Self::key(shape, matrix.arranged, stored);
-        let constants = [shape.inputs, shape.outputs, rows, shape.inputs, shape.outputs].map(|value| value as u32);
-        let groups = rows.div_ceil(16 * self.sets) * shape.outputs.div_ceil(key.2 * 32);
-        command.dispatch(&self.kernels[&key], &[matrix.view, input, output], &constants, groups);
     }
 }
 
@@ -316,8 +256,8 @@ impl Reader {
     fn new(engine: &Engine, options: &Options) -> io::Result<Self> {
         let device = &engine.device;
         let own = &engine.kernels;
-        let mut keys = Vec::new();
-        let mut add = |shape, arranged, stored| keys.push(Products::key(shape, arranged, stored));
+        let mut products = Vec::new();
+        let mut add = |shape, arranged, stored| products.push((shape, arranged, stored));
         for block in &own.blocks {
             for mix in [&block.mixer_mix, &block.expert_mix, &own.output_mix] {
                 add(mix.down_shape, true, Stored::Float);
@@ -338,7 +278,7 @@ impl Reader {
             outputs: library.pipeline("lwie_prompt_experts_out", 256)?,
         });
         let kernels = Kernels {
-            products: Products::new(device, options.sets, keys)?,
+            products: Products::new(device, options.products, products)?,
             norm: rows.pipeline("lwie_prompt_norm", 256)?,
             low: rows.pipeline("lwie_prompt_low", 64)?,
             mix: rows.pipeline("lwie_prompt_mix", 128)?,
@@ -653,7 +593,7 @@ impl Engine {
         if let Some(problem) = options.problem() {
             return Err(invalid(problem.into()));
         }
-        let same = |reader: &Reader| reader.width == options.width && reader.kernels.products.sets == options.sets;
+        let same = |reader: &Reader| reader.width == options.width && reader.kernels.products.form() == options.products;
         if !self.reader.as_ref().is_some_and(same) {
             self.reader = Some(Reader::new(self, options)?);
         }
@@ -1603,16 +1543,6 @@ mod tests {
     #[test]
     fn every_source_compiles() {
         let device = Device::open().unwrap();
-        for sets in [1, 2, 4, 8] {
-            for (format, tiles) in [
-                (Format::BF16, true), (Format::BF16, false), (Format::Q8_0, true), (Format::Q8_0, false), (Format::Q5_K, true),
-                (Format::Q6_K, true),
-            ] {
-                for stored in [Stored::Float, Stored::Half] {
-                    Products::library(&device, sets, (format, tiles, 8, stored)).unwrap();
-                }
-            }
-        }
         device.library(prompt::ROWS_SOURCE, &[]).unwrap();
         recurrent_library(&device).unwrap();
         for layout in [4, 0] {

@@ -1,9 +1,11 @@
 use super::run::{number, option};
 use lwie_qwen4_metal::check::difference;
+use lwie_qwen4_metal::dense_product::Decode;
 use lwie_qwen4_metal::engine::{Engine, Prompt, Session};
 use lwie_qwen4_metal::memory::EXPERT_BYTES;
 use lwie_qwen4_metal::metal::footprint;
 use lwie_qwen4_metal::ngram::store::ROW_BYTES;
+use lwie_qwen4_metal::prompt::product::{Form, Staged};
 use lwie_qwen4_metal::prompt::Options;
 use lwie_qwen4_metal::qwen4::WIDTH;
 use lwie_qwen4_metal::reference::DRAFT_BLOCKS;
@@ -20,17 +22,17 @@ const STEPS: &str = "steps";
 const EARLY: usize = 64;
 
 /// The forms of the pass. Each differs from `best` in one thing.
-fn arms() -> Vec<(&'static str, Options)> {
+fn arms() -> Vec<(String, Options)> {
     let best = Options::default();
-    vec![
+    let named = [
         ("best", best),
         ("again", best),
         ("width-1024", Options { width: 1024, group: 8, ..best }),
         ("width-4096", Options { width: 4096, group: 2, ..best }),
         ("group-1", Options { group: 1, ..best }),
         ("group-2", Options { group: 2, ..best }),
-        ("sets-2", Options { sets: 2, ..best }),
-        ("sets-8", Options { sets: 8, ..best }),
+        ("sets-2", Options { products: Form::Sets(2), ..best }),
+        ("sets-8", Options { products: Form::Sets(8), ..best }),
         ("rooms-2", Options { rooms: 2, ..best }),
         ("rooms-4", Options { rooms: 4, ..best }),
         ("by-routes", Options { ahead_from: usize::MAX, ..best }),
@@ -38,7 +40,22 @@ fn arms() -> Vec<(&'static str, Options)> {
         // Its memory comes on top of the plan. Only for prompts of one short chunk.
         ("no-borrow", Options { borrow: false, ..best }),
         (STEPS, best),
-    ]
+    ];
+    let staged = Staged::new(48);
+    // Each has the name that `Form::name` gives it.
+    let forms = [
+        staged,
+        Staged { height: 32, ..staged },
+        Staged { height: 64, ..staged },
+        Staged { height: 32, share: true, ..staged },
+        Staged { height: 64, share: true, ..staged },
+        Staged { walk: 1, ..staged },
+        Staged { walk: 0, ..staged },
+        Staged { decode: Decode::Subnormal, ..staged },
+    ].map(Form::Staged);
+    named.map(|(name, options)| (name.to_owned(), options)).into_iter()
+        .chain(forms.map(|products| (products.name(), Options { products, ..best })))
+        .collect()
 }
 
 fn list(arguments: &[String], name: &str, default: &str) -> Result<Vec<String>, String> {
@@ -56,7 +73,7 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
     let names = list(arguments, "--arms", "best,again")?;
     let known = arms();
     let arms = names.iter().map(|name| known.iter().find(|(known, _)| known == name).ok_or_else(|| {
-        format!("Unknown arm {name}. There are {}", known.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(", "))
+        format!("Unknown arm {name}. There are {}", known.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", "))
     })).collect::<Result<Vec<_>, _>>()?;
     let visits = number(arguments, "--visits", 2)?;
     println!(
@@ -69,7 +86,7 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
             if visit % 2 == 1 {
                 order.reverse();
             }
-            for &&(name, options) in &order {
+            for &&(ref name, options) in &order {
                 engine.prepare_prompt(&options)?;
                 let before = engine.counters().bytes;
                 let mut session = engine.session()?;

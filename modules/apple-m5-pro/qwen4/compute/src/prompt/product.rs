@@ -1,0 +1,215 @@
+//! The products of a prompt chunk with the dense matrices of the model.
+
+use crate::decode::Format;
+use crate::dense_product::{self, Choice, Decode, Shape, MOST_ROWS};
+
+/// Rows of a chunk that have memory come in multiples of this, so a product of whole
+/// tiles can read past the last row.
+pub const ROOM_ROWS: usize = 64;
+
+/// How a product divides its work. The results do not depend on it beyond rounding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Form {
+    /// Weights and rows in registers. So many sets of 16 rows share one decode: 1, 2, 4
+    /// or 8.
+    Sets(usize),
+    /// Weights in threadgroup memory and rows read by the matrix units.
+    Staged(Staged),
+}
+
+/// The choices of `staged.metal`, which explains each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Staged {
+    /// Rows of a product: 16, 32, 48 or 64.
+    pub height: usize,
+    /// SIMD groups of a threadgroup: 1, 2 or 4.
+    pub simds: usize,
+    /// Whether they share the weights and have rows of their own, or the other way round.
+    pub share: bool,
+    /// Inputs of a product, 32 or 64.
+    pub step: usize,
+    /// Threadgroups of rows side by side for the same outputs. 0 is all of them.
+    pub walk: usize,
+    /// `Centred`, `Mantissa` or `Subnormal`. The last two count only for arranged codes.
+    pub decode: Decode,
+    /// For measurements only, with wrong outputs: 1 decodes one run of weights, and 2 also
+    /// multiplies the same rows again and again.
+    pub peak: usize,
+}
+
+impl Staged {
+    pub const fn new(height: usize) -> Self {
+        Self { height, simds: 2, share: false, step: 32, walk: 2, decode: Decode::Centred, peak: 0 }
+    }
+}
+
+impl Default for Form {
+    fn default() -> Self {
+        Self::Sets(4)
+    }
+}
+
+impl Form {
+    /// Why no kernel has this form, if none has.
+    pub fn problem(&self) -> Option<&'static str> {
+        match *self {
+            Self::Sets(1 | 2 | 4 | 8) => None,
+            Self::Sets(_) => Some("A prompt product shares a decode among 1, 2, 4 or 8 sets of rows"),
+            Self::Staged(own) => {
+                let whole = matches!(own.height, 16 | 32 | 48 | 64) && matches!(own.simds, 1 | 2 | 4) && matches!(own.step, 32 | 64);
+                let decodes = matches!(own.decode, Decode::Centred | Decode::Mantissa | Decode::Subnormal);
+                (!whole || !decodes || own.peak > 2)
+                    .then_some("A staged product has 16 to 64 rows, 1, 2 or 4 SIMD groups, and steps of 32 or 64 inputs")
+            }
+        }
+    }
+
+    /// SIMD groups of a threadgroup for a matrix.
+    pub fn simds(&self, shape: Shape) -> usize {
+        match self {
+            Self::Sets(_) => (shape.outputs / 32).clamp(1, 8),
+            Self::Staged(own) => own.simds,
+        }
+    }
+
+    /// Threadgroups of a product with `rows` rows.
+    pub fn groups(&self, shape: Shape, rows: usize) -> usize {
+        let simds = self.simds(shape);
+        let tile = match self {
+            Self::Sets(sets) => sets * 16,
+            Self::Staged(own) => own.height * if own.share { own.simds } else { 1 },
+        };
+        rows.div_ceil(tile) * shape.outputs.div_ceil(simds * 32)
+    }
+
+    /// The source of the kernel `lwie_prompt_product` and its macros. `result` is the
+    /// number of the stored format in the sources.
+    pub fn source(&self, format: Format, arranged: bool, simds: usize, result: i64) -> (String, Vec<(&'static str, i64)>) {
+        // The registers of a SIMD group always hold 32 outputs.
+        let choice = Choice { matrix: true, tiles: arranged, rounded: true, ..Choice::lanes(simds, 1) };
+        match *self {
+            Self::Sets(sets) => {
+                let mut macros = choice.macros(format, MOST_ROWS, false).to_vec();
+                macros.extend([("SETS", sets as i64), ("RESULT", result)]);
+                (format!("{}\n{}", dense_product::SOURCE, super::PRODUCT_SOURCE), macros)
+            }
+            Self::Staged(own) => {
+                let codes = arranged && !matches!(format, Format::F32 | Format::BF16);
+                let choice = Choice { decode: if codes { own.decode } else { Decode::Centred }, ..choice };
+                let mut macros = choice.macros(format, MOST_ROWS, false).to_vec();
+                macros.extend([
+                    ("HEIGHT", own.height as i64), ("SHARE", own.share.into()), ("STEP_INPUTS", own.step as i64),
+                    ("WALK", own.walk as i64), ("PEAK", own.peak as i64), ("RESULT", result),
+                ]);
+                (format!("{}\n{}", dense_product::SOURCE, super::STAGED_SOURCE), macros)
+            }
+        }
+    }
+
+    /// What the timing programs call the form.
+    pub fn name(&self) -> String {
+        match self {
+            Self::Sets(sets) => format!("sets-{sets}"),
+            Self::Staged(own) => {
+                let mut name = format!("staged-{}-{}", own.height, own.simds);
+                name += if own.share { "-shared" } else { "" };
+                name += if own.step == 64 { "-step-64" } else { "" };
+                name += &match own.walk {
+                    2 => String::new(),
+                    0 => "-rows-first".into(),
+                    walk => format!("-walk-{walk}"),
+                };
+                name += own.decode.suffix();
+                name + ["", "-peak", "-peak-one-place"][own.peak]
+            }
+        }
+    }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub use device::{Operand, Products, Stored};
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod device {
+    use super::{Form, ROOM_ROWS};
+    use crate::decode::Format;
+    use crate::dense_product::Shape;
+    use crate::metal::{Command, Device, Library, Pipeline, View};
+    use std::collections::hash_map::{Entry, HashMap};
+    use std::io;
+
+    /// Bytes of a row's value in BF16.
+    const ROUNDED: usize = 2;
+
+    /// How a product stores its outputs.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum Stored {
+        Float = 0,
+        Half = 1,
+    }
+
+    impl Stored {
+        const fn bytes(self) -> usize {
+            match self {
+                Self::Float => 4,
+                Self::Half => 2,
+            }
+        }
+    }
+
+    /// A matrix with the order of its bytes.
+    #[derive(Clone, Copy)]
+    pub struct Operand<'a> {
+        pub shape: Shape,
+        pub view: &'a View,
+        /// Whether it has the order of the dense products, or that of the file.
+        pub arranged: bool,
+    }
+
+    /// A product kernel, by format, order, SIMD groups and result.
+    type Key = (Format, bool, usize, Stored);
+
+    /// The product kernels of a prompt, in one form.
+    pub struct Products {
+        kernels: HashMap<Key, Pipeline>,
+        form: Form,
+    }
+
+    impl Products {
+        /// Compiles a kernel for each matrix, given with its order and its result.
+        pub fn new(device: &Device, form: Form, matrices: impl IntoIterator<Item = (Shape, bool, Stored)>) -> io::Result<Self> {
+            let mut kernels = HashMap::new();
+            for (shape, arranged, stored) in matrices {
+                let key = (shape.format, arranged, form.simds(shape), stored);
+                if let Entry::Vacant(place) = kernels.entry(key) {
+                    place.insert(Self::library(device, form, key)?.pipeline("lwie_prompt_product", key.2 * 32)?);
+                }
+            }
+            Ok(Self { kernels, form })
+        }
+
+        fn library(device: &Device, form: Form, (format, arranged, simds, stored): Key) -> io::Result<Library> {
+            if let Some(problem) = form.problem() {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, problem));
+            }
+            let (source, macros) = form.source(format, arranged, simds, stored as i64);
+            device.library(&source, &macros)
+        }
+
+        pub fn form(&self) -> Form {
+            self.form
+        }
+
+        /// Multiplies `rows` consecutive rows in BF16. Past them, a staged product reads up
+        /// to the next multiple of `ROOM_ROWS`, and the values there do not matter.
+        pub fn encode(&self, command: &mut Command, matrix: Operand<'_>, input: &View, output: &View, stored: Stored, rows: usize) {
+            let shape = matrix.shape;
+            let read = if matches!(self.form, Form::Staged(_)) { rows.next_multiple_of(ROOM_ROWS) } else { rows };
+            assert!(read * shape.inputs * ROUNDED <= input.length() && rows * shape.outputs * stored.bytes() <= output.length());
+            assert_eq!(matrix.view.length(), shape.bytes());
+            let key = (shape.format, matrix.arranged, self.form.simds(shape), stored);
+            let constants = [shape.inputs, shape.outputs, rows, shape.inputs, shape.outputs].map(|value| value as u32);
+            command.dispatch(&self.kernels[&key], &[matrix.view, input, output], &constants, self.form.groups(shape, rows));
+        }
+    }
+}
