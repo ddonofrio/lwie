@@ -1,6 +1,6 @@
 # QWEN4-84 · Can the attention of a prompt run without stored scores, near the rate of the matrix units?
 
-**Status.** Open · **Stage.** Device test · **Scope.** Prompt pass of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows · **Opened.** 2026-12-25
+**Status.** Confirmed · **Stage.** Device test · **Scope.** Prompt pass of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows · **Opened.** 2026-12-25
 
 ## Reason
 
@@ -84,14 +84,26 @@ LWIE takes the tile, the FP16 weights and the rare new reference from it. The va
   | First choices that differ from those of plain steps by over 1 | 33 | 30 | 37 | 32 | |
 
 - The text is a sensitive one: Splash and our plain steps differ clearly at 30 of the 513 positions. The position is too: with `split_lists`, seven more tokens after it only change the last joined list, and move the lead of 248044 from 0.56 to 5.56
-- The block where the rows first leave main's is not known. The states of the recurrent blocks do not show it, because plain steps leave their last rows on the tape. `plain_step trace` compares the rows after each block, and has not run
+- **The rows leave main's at block 3, the first attention, by rounding.** `plain_step trace` at `81a57242` gives the distance of each row from that of main's forms after every block. The control keeps main's attention and changes only the kernel of the experts (`@pair-4`), so it differs from block 0 on:
+
+  | After block | `pair_lists`, mean of 512 rows | the row of the changed token | lists of one row, mean | that row | the control, mean | that row |
+  | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+  | 2 | 0 | 0 | 0 | 0 | 5.4e-3 | 3.6e-3 |
+  | 3 | 2.3e-3 | 0 | 2.3e-3 | 0 | 7.7e-3 | 3.9e-3 |
+  | 10 | 3.0e-2 | 1.3e-2 | 3.1e-2 | 1.5e-2 | 4.2e-2 | 2.0e-2 |
+  | 11 | 4.7e-2 | 8.3e-2 | 4.9e-2 | 8.3e-2 | 6.0e-2 | 7.3e-2 |
+  | 19 | 0.16 | 0.16 | 0.16 | 0.21 | 0.18 | 0.19 |
+  | 38 | 0.24 | 0.76 | 0.24 | 0.83 | 0.26 | 0.28 |
+
+  The first difference is that of the kernel tests, 2.3e-3. The model makes it a hundred times larger on the way, and does the same with the control. The row itself makes its one jump at block 11, another attention block, in all three. With lists of one row it ends farther from main's than with `pair_lists`, and still gives main's token. Which near-equal choice makes the jump at block 11 is not measured
 - Texts of 8,000 and 32,000 tokens, measured in [pull request 150](https://github.com/ddonofrio/lwie/pull/150) with these forms on: replies pass the mark at both. The prompt's own rows pass at 8,000 and miss it at 32,000, 93.75% against 94.03%, where a run without these forms passes. The difference is inside the noise of four texts
 - A longer run with four times the texts, by a rule fixed before it, shows no harm at 32,000 tokens: replies 95.70% of first choices with these forms and 95.39% without, against a mark of 94.59%, and the prompt's own rows 95.40% and 95.35%
 
-## Conclusion so far
+## Conclusion
 
 - `attention_tiles` with `pair_lists` is the default: 8.8% less time to the first token at 32,000 tokens and 6.3% at 4,000, over main with its other faster forms. The targets of the issue, 80 ms and 1 s for the attention, are met with 60 and 825 ms.
 - The fidelity gate passes, and so does the longer run at 32,000 tokens. So both forms stay on at every length.
+- The first token that changes at 4,000 tokens comes from rounding that the model amplifies, and not from an entry that a row lost.
 
 ## History
 
@@ -99,7 +111,4 @@ LWIE takes the tile, the FP16 weights and the rare new reference from it. The va
 - 2026-12-25 · First times on the Mac mini. Tiles over lists of two rows become the default.
 - 2026-12-25 · The order of values in fours is not decided, so the kernel goes to main without it. One function of the kernel knows the order.
 - 2026-12-25 · Second turn on the Mac mini, on main: the gate passes, the gain holds, and `split_lists` loses.
-
-## Next step
-
-The trace of the one position by block, with `plain_step trace`.
+- 2026-12-25 · The longer run on long texts shows no harm, the trace finds rounding at the first attention block, and the device tests pass at `81a57242`, with the first token 6.6% sooner at 4,000 tokens and 8.6% at 32,000. Closed.
