@@ -87,7 +87,7 @@ struct Step {
     float temperature;  // 0 gives the odds at temperature 1
     float cut;          // the share of the odds that stays
     uint held;          // tokens before the block whose rows the window has, without a gap
-    uint unused;
+    uint idle;          // 1 in a run for nothing, which leaves the window as it is
     uint row[MOST_ROWS];  // which captured rows join, in the order of their positions
 };
 
@@ -399,6 +399,7 @@ kernel void lwie_draft_turn(
     uint group [[threadgroup_position_in_grid]],
     uint simd [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
+    if (step.idle != 0) return;
     const uint side = group % KV_HEADS, row = group / KV_HEADS, position = step.known + row;
     device const float4 *source = (device const float4 *)(qkv + row * QKV) + lane;
     if (simd < SHARED) {
