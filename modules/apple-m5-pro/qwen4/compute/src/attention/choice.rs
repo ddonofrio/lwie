@@ -31,6 +31,8 @@ pub(crate) const LIST: usize = 520;
 const OWN_ROWS: usize = 8;
 /// Blocks that a group of `lwie_choice_near` scores.
 const NEAR_RUN: usize = 256;
+/// Blocks that share a pair of peaks.
+const NEIGHBORS: usize = 8;
 /// The least rows of a prompt that one call takes, and the most.
 const PROMPT_ROWS: [usize; 2] = [64, 512];
 /// Bytes for the scores of the rows of one call, unless the least rows take more.
@@ -106,7 +108,8 @@ struct NearMemory {
     bounds: Buffer,
     /// The length of each key.
     sizes: Buffer,
-    /// The largest near score among 32 blocks.
+    /// The highest of the highest possible scores of `NEIGHBORS` blocks, and the highest
+    /// of their lowest ones.
     peaks: Buffer,
 }
 
@@ -115,7 +118,7 @@ impl NearMemory {
     fn sizes(rows: usize, stride: usize) -> [usize; 5] {
         // A shorter history has more rows at once.
         let queries = PROMPT_ROWS[1] * INDEX_QUERY_WIDTH;
-        [queries * FLOAT, queries * size_of::<u16>(), PROMPT_ROWS[1] * FLOAT, stride * FLOAT, rows * stride / 32 * FLOAT]
+        [queries * FLOAT, queries * size_of::<u16>(), PROMPT_ROWS[1] * FLOAT, stride * FLOAT, rows * stride / NEIGHBORS * 2 * FLOAT]
     }
 
     fn all(&self) -> [&Buffer; 5] {
@@ -312,7 +315,7 @@ impl Choice {
             );
             command.barrier();
             command.dispatch(
-                &near.near, &[&rounded, &open, &cache.addresses.whole(), &scores, &sizes, &peaks], &constants,
+                &near.near, &[&rounded, &open, &cache.addresses.whole(), &scores, &sizes, &peaks, &bounds], &constants,
                 stored.div_ceil(NEAR_RUN) * count.div_ceil(near.rows),
             );
             return Ok(());

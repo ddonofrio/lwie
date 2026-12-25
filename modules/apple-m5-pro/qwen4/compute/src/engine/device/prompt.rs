@@ -14,7 +14,7 @@ use crate::decode::Format;
 use crate::dense_product::{self, Choice, Decode, Rows, MOST_ROWS};
 use crate::embedding::ROW_BYTES;
 use crate::expert_step::Matrices;
-use crate::expert_store::{self, Placed, Slots, CHUNK, STAGE_BYTES};
+use crate::expert_store::{Placed, Slots, CHUNK, STAGE_BYTES};
 use crate::memory::EXPERT_BYTES;
 use crate::metal::{Buffer, Command, Device, Library, Pipeline, Running, Times, View};
 use crate::ngram::history::REACH;
@@ -322,7 +322,10 @@ impl Reader {
             tail: rows.pipeline("lwie_prompt_tail", 32)?,
             recurrent: PromptState::new(device, StateForm::of(forms))?,
             experts: PromptExperts::new(device, options.expert_form(), forms.has(Forms::SORT))?,
-            attention: Attention::new(device, options.width, options.forms.together())?,
+            attention: {
+                let attention = Attention::new(device, options.width, forms.together())?;
+                if forms.has(Forms::ATTENTION_TILES) { attention.with_tiles(device)? } else { attention }
+            },
         };
         Ok(Self { width: options.width, forms, mixes: options.mixes, kernels })
     }
@@ -727,9 +730,7 @@ impl Engine {
     /// The most bytes that `read_groups` takes for a prompt of `tokens` tokens.
     fn needed(&self, options: &Options, rows: usize, count: usize, tokens: usize, end: usize) -> usize {
         let chosen = if end > ATTENDED as usize { self.kernels.choice.prompt_bytes(end) } else { 0 };
-        // The last page has the addresses of the extents.
         Work::bytes(options, rows, count) + self.window_bytes(options, end) + self.tail_bytes(options, tokens) + chosen
-            + expert_store::PAGE
     }
 
     /// Takes `needed` bytes or a few more from the store.
@@ -759,7 +760,6 @@ impl Engine {
             work.ngram_factors.write(0, &factors);
         }
         let extents = session.cache.reserve(&self.device, end as u64)?;
-        let addresses = extents.iter().map(View::address).collect::<io::Result<Vec<_>>>()?;
         let window = options.window.min(end).max(1);
         let made = |bytes| Ok::<_, io::Error>(if bytes == 0 { None } else { Some(self.device.buffer(bytes)?.whole()) });
         let kept = made(self.window_bytes(options, end))?;
@@ -781,7 +781,7 @@ impl Engine {
         let pass = Pass {
             own, kernels: &reader.kernels, store: RefCell::new(store), device, settings, session,
             claimed: RefCell::default(), converted: RefCell::default(), waited: RefCell::default(), split: RefCell::default(),
-            options, work: &work, addresses: device.buffer_of(&addresses)?.whole(), extents, end,
+            options, work: &work, extents, end,
             kept: kept.as_ref().map(|view| (view, window)), tail: tail.as_ref().map(|view| (view, prime)),
         };
 
@@ -1043,7 +1043,6 @@ struct Pass<'a> {
     options: &'a Options,
     work: &'a Work,
     /// Where each extent of keys and values lies.
-    addresses: View,
     extents: Vec<View>,
     /// Tokens of the session after the prompt.
     end: usize,
@@ -1409,7 +1408,7 @@ impl Pass<'_> {
                 command.barrier();
                 self.ends(command, "attention products")?;
                 let chunk = prompt_attention::Chunk {
-                    cache: &self.session.cache, choice: &self.own.choice, extents: &self.extents, addresses: &self.addresses, rotations: &host.rotations,
+                    cache: &self.session.cache, choice: &self.own.choice, extents: &self.extents, rotations: &host.rotations,
                     memory: scratch.attention(), block: *index, position: span.position, rows, norms, index_query_norm,
                 };
                 self.kernels.attention.encode(command, &chunk, routes, &|command, stage| self.ends(command, stage))?;
@@ -1957,17 +1956,25 @@ mod tests {
         // Near scores or not, and the rows that share a list. The first arm gives the
         // lists that all the others have to choose too.
         let mut listed: Option<Vec<Vec<u16>>> = None;
-        for (scoring, together) in [
-            (Scoring::Exact, 0), (Scoring::Near, 0), (Scoring::Exact, 1), (Scoring::Exact, 2), (Scoring::Exact, 4), (Scoring::Near, 4),
-        ] {
+        // Tiles of rows have the macros of their kernels. With little room for their
+        // weights to grow the rows take new references often.
+        type Macros = &'static [(&'static str, i64)];
+        let arms: [(Scoring, usize, Option<Macros>); 10] = [
+            (Scoring::Exact, 0, None), (Scoring::Near, 0, None),
+            (Scoring::Exact, 1, None), (Scoring::Exact, 2, None), (Scoring::Exact, 4, None), (Scoring::Near, 4, None),
+            (Scoring::Exact, 0, Some(&[])), (Scoring::Exact, 0, Some(&[("ROOM", 1), ("LOADS", 1)])),
+            (Scoring::Exact, 2, Some(&[("ROOM", 1), ("SIDES_APART", 0)])), (Scoring::Near, 4, Some(&[])),
+        ];
+        for (scoring, together, tiles) in arms {
             let mut cache = Cache::new(&device).unwrap();
             steps(&device, &mut cache, &norm, 0..FIRST);
             let extents = cache.reserve(&device, (FIRST + ROWS) as u64).unwrap();
-            let addresses: Vec<_> = extents.iter().map(|extent| extent.address().unwrap()).collect();
-            let addresses = device.buffer_of(&addresses).unwrap().whole();
             let work = Work::new(&device, &options, ROWS, 1).unwrap();
             let (scratch, rotations) = (&work.scratch, &work.host[0][0].rotations);
-            let kernels = Attention::new(&device, ROWS, together).unwrap();
+            let mut kernels = Attention::new(&device, ROWS, together).unwrap();
+            if let Some(macros) = tiles {
+                kernels = kernels.with_tiles_of(&device, macros).unwrap();
+            }
             let mut choice = BlockChoice::new(&device).unwrap().always(scoring);
             choice.prepare(&device, Seen::Prompt { first: (FIRST + ROWS - 1) as u32, rows: 1, rotations }).unwrap();
             // SAFETY: no command uses the work yet.
@@ -1981,7 +1988,7 @@ mod tests {
             let mut command = device.command().unwrap();
             let norms = [(); 3].map(|()| norm.clone());
             let chunk = prompt_attention::Chunk {
-                cache: &cache, choice: &choice, extents: &extents, addresses: &addresses, rotations, memory: scratch.attention(), block: BLOCK,
+                cache: &cache, choice: &choice, extents: &extents, rotations, memory: scratch.attention(), block: BLOCK,
                 position: FIRST, rows: ROWS, norms: &norms, index_query_norm: &norm,
             };
             kernels.encode(&mut command, &chunk, true, &|_, _| Ok(())).unwrap();
@@ -1992,6 +1999,7 @@ mod tests {
                 (found, [&plain, &cache].map(|cache| cache.read(BLOCK, FIRST + ROWS).unwrap()))
             };
             assert!(expected_cache.keys == found_cache.keys && expected_cache.values == found_cache.values);
+            assert!(found_cache.paged_values == found_cache.values[..attention::PAGED * KEY_WIDTH]);
             assert!(expected_cache.block_keys == found_cache.block_keys);
 
             let all = ATTENDED as usize - FIRST;
@@ -2000,6 +2008,9 @@ mod tests {
                 let count = BUDGET + usize::from(!seen.is_multiple_of(4));
                 // SAFETY: as above.
                 unsafe {
+                    if together == 0 && tiles.is_some() {
+                        return scratch.entry_weights.read(row * LIST, count);
+                    }
                     if together == 0 {
                         return choice.lists().read((row - all) * LIST, count);
                     }
@@ -2008,7 +2019,7 @@ mod tests {
                     joined[1..][..joined[0] as usize].iter().filter(own).map(|place| (place >> 4) as u16).collect()
                 }
             }).collect();
-            assert!(*listed.get_or_insert_with(|| lists.clone()) == lists, "{scoring:?}, {together} rows with a list");
+            assert!(*listed.get_or_insert_with(|| lists.clone()) == lists, "{scoring:?}, {together} rows with a list, tiles with {tiles:?}");
 
             let found: Vec<_> = found.into_iter().map(|bits| f32::from_bits(u32::from(bits) << 16)).collect();
             let mut report = Report::default();
@@ -2016,7 +2027,7 @@ mod tests {
                 let part = rows.start * OUTPUT_WIDTH..rows.end * OUTPUT_WIDTH;
                 report.compare_rounded(name, 1e-2, &expected[part.clone()], &found[part]);
             }
-            println!("{scoring:?}, {together} rows with a list\n{report}");
+            println!("{scoring:?}, {together} rows with a list, tiles with {tiles:?}\n{report}");
             assert!(report.passed(), "{report}");
         }
     }
