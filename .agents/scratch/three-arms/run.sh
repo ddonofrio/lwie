@@ -1,6 +1,7 @@
 #!/bin/bash
 # First token of long prompts: Splash, LWIE, and LWIE with `state_joined` on (off by default). About 23 minutes with the builds.
-# Start it from this file, because a shell command that contains the name of the service is refused.
+# The comparison tool looks for other running engines by their command lines and stops if it finds one.
+# A shell whose command line names the service looks like one to it, so this is a file.
 #   WORK=TREE TREE=COMMIT OUT=NEW-FOLDER bash run.sh
 # TREE is checked out in WORK, built twice, and left as it was committed.
 set -euo pipefail

@@ -12,7 +12,7 @@ from collections import Counter
 from pathlib import Path
 
 import texts
-from tools import splash, versus
+from tools import versus
 
 LENGTHS = {"code-4k": 4000, "code-32k": 32000, "code-100k": 100000}
 
@@ -49,17 +49,5 @@ def with_joined(arm, name, stage, chosen, plan, prompts, args, first):
     return drive(arm, name, stage, chosen, plan, Prompts(prompts, pool), args, first)
 
 
-def shell(command, ask=splash.shell):
-    """The check for other engines matches whole command lines. A shell that only names one is no engine."""
-    found = ask(command)
-    if not command.startswith("pgrep") or not found:
-        return found
-    rows = [row for row in found.splitlines() if Path(row.split()[1]).name.lstrip("-") not in ("sh", "bash", "zsh")]
-    if ignored := len(found.splitlines()) - len(rows):
-        print(ignored, "waiting shells name an engine and are none", flush=True)
-    return "\n".join(rows)
-
-
-splash.shell = shell
 versus.drive, versus.slots_in = with_joined, slots_then_texts
 sys.exit(versus.main(sys.argv[4:]))
