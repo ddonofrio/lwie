@@ -28,7 +28,7 @@ const MIXER_LIMIT: f64 = 6e-3;
 const MARGIN: f32 = 0.02;
 /// Chunks of 64 rows in groups of two, so a prompt has three and two groups.
 const OPTIONS: Options =
-    Options { width: 64, group: 2, products: product::Selection::ByMatrix, rooms: 2, room: 32, ahead_from: 100, borrow: false, window: 100, prime: 0, hand_over: true, experts: ExpertForm::COPIED, apart: false,
+    Options { width: 64, group: 2, products: product::Selection::ByMatrix, rooms: 2, room: 32, ahead_from: 100, lead: 0, rows_first: false, row_readers: 0, borrow: false, window: 100, prime: 0, hand_over: true, experts: ExpertForm::COPIED, apart: false,
         forms: Forms::BEST, checks: false, mixes: product::Staged::BEST, few: Few::NONE };
 
 fn text() -> Vec<u32> {
@@ -438,6 +438,52 @@ fn streams_stored_once_change_no_bit() {
     });
     let changed = twice.iter().zip(&once).filter(|(one, other)| one != other).count();
     assert_eq!((changed, once.len()), (0, twice.len()));
+}
+
+/// While n-gram rows arrive, the first half of the first group goes on alone, and the
+/// experts wait for the rows. No bit changes, also in what the prompt leaves to the steps.
+#[test]
+fn the_order_of_the_first_group_changes_no_bit() {
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        println!("{} has no matrix units, so no prompt pass", device.name());
+        return;
+    }
+    let text = text();
+    let small = Small::new(&text);
+    let mut own = engine(&device, &small, Settings::default());
+    let mut route = |options: Options, first: usize, scored: bool| {
+        own.forget_rows();
+        let (mut session, mut found) = (own.session().unwrap(), Vec::new());
+        for part in [&text[..first], &text[first..PROMPT]] {
+            if part.is_empty() {
+                continue;
+            }
+            if scored {
+                own.score_prompt(&mut session, part, &options, 0, &mut |_, hidden, _| found.extend_from_slice(hidden)).unwrap();
+            } else {
+                own.prompt(&mut session, part, &options).unwrap();
+            }
+        }
+        let left = go_on(&mut own, &mut session, &text[PROMPT..]);
+        [found, left.hidden, left.captures, left.state].concat().into_iter().map(f32::to_bits).collect::<Vec<_>>()
+    };
+    let one = Options { width: 192, ahead_from: 1, ..OPTIONS };
+    let groups = Options { ahead_from: 1, ..OPTIONS };
+    for (name, options, first, scored) in [
+        ("two chunks and one", groups, 0, false), ("three chunks", Options { group: 3, ..groups }, 0, true),
+        ("one chunk", one, 0, false), ("one chunk after 20 tokens", one, 20, true),
+        ("without the other forms", Options { group: 3, forms: Forms::NONE, ..groups }, 0, false),
+        ("the last experts stay", Options { group: 3, prime: 16, ..groups }, 0, false),
+    ] {
+        let usual = route(options, first, scored);
+        let Options { lead, rows_first, row_readers, .. } = Options::default();
+        for (lead, rows_first, row_readers) in [(lead, rows_first, row_readers), (0, true, 0), (1, false, 64), (2, true, 8), (9, true, 0)] {
+            let found = route(Options { lead, rows_first, row_readers, ..options }, first, scored);
+            let changed = usual.iter().zip(&found).filter(|(one, other)| one != other).count();
+            assert_eq!((changed, found.len()), (0, usual.len()), "{name}, lead {lead}, rows first: {rows_first}");
+        }
+    }
 }
 
 /// The experts of the last rows come from the rooms of the pass. The steps after the
