@@ -456,7 +456,7 @@ impl Choice {
 /// has a cost of its own, which few rows or a short history do not earn back.
 fn scoring_for(stored: u32, count: usize) -> Scoring {
     match (count, stored) {
-        (6.., 6_000..=NEAR_BLOCKS) | (4.., 24_000..=NEAR_BLOCKS) => Scoring::Near,
+        (8.., 8_000..=NEAR_BLOCKS) | (6.., 12_000..=NEAR_BLOCKS) | (4.., 24_000..=NEAR_BLOCKS) => Scoring::Near,
         _ => Scoring::Exact,
     }
 }
