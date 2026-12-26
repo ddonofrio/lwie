@@ -85,11 +85,6 @@ impl Forms {
     /// before `ROUTER_STAGED` and needs `ROUTER` too.
     pub const ROUTER_SHARED: Self = Self(1 << 22);
 
-    /// This set without the forms of `other`.
-    pub const fn without(self, other: Self) -> Self {
-        Self(self.0 & !other.0)
-    }
-
     /// Whether every form of `other` is in this set.
     pub const fn has(self, other: Self) -> bool {
         self.0 & other.0 == other.0
@@ -116,6 +111,11 @@ impl Forms {
     pub fn all() -> Self {
         Self::NAMES.iter().fold(Self::NONE, |all, &(_, form)| all | form)
     }
+
+    /// These forms but for those of `other`.
+    pub const fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
 }
 
 impl BitOr for Forms {
@@ -130,7 +130,7 @@ impl Sub for Forms {
     type Output = Self;
 
     fn sub(self, other: Self) -> Self {
-        Self(self.0 & !other.0)
+        self.without(other)
     }
 }
 

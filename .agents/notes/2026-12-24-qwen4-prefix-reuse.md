@@ -4,7 +4,7 @@
 
 ## Choices
 
-- **A copy stands at a multiple of four tokens.** The issue moves it back to the end of a full chunk, as Qwen3.5 does. Here the bits of a row do not depend on the chunk, so the copy can stand closer to the wanted place and fewer tokens are read again.
+- **A copy stands at a multiple of 64 tokens.** The issue moves it back to the end of a full chunk, as Qwen3.5 does. Here the bits of a row do not depend on the chunk, so the copy can stand closer to the wanted place and fewer tokens are read again. The default form of the recurrent state sets its scales anew every 64 rows. A state that goes row by row would allow a multiple of four.
 - **Generated state serves a prompt without a seed.** The issue excludes it. Such a request makes no promise about its bits, and the next turn then reads only what is new. A request with a seed never starts from it.
 - **The draft has to agree too.** Its window decides the guesses, and the guesses decide which draws a reply uses. So a request with a seed compares the window with the one that its prompt would leave.
 - **A chunk with copies runs the recurrent step once for each part.** Each part takes its first three taps from the raw rows of the copy before it. So no kernel knows of copies, and a prompt that starts between two blocks of 16 rows can still make them at any place that `Options::copy_step` allows. Only a request with a seed needs equal bits, and it starts at a multiple of that step.

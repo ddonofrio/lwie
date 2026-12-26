@@ -213,7 +213,7 @@ impl PromptState {
             ends(command, "recurrent step, solve")?;
             let views = [state, pairs, solved, projected, tape, &weights.convolution, &weights.norm, output];
             command.dispatch(&self.scan, &views, chunk, HEADS);
-            // The scan still reads the rows that this one writes over.
+            // The scan still reads the tape, which `kept` can be.
             command.barrier();
             command.dispatch(&self.keep, &[tape, projected, kept], chunk, 8);
             command.barrier();

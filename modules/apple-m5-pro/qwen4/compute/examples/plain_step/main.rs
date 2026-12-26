@@ -8,7 +8,7 @@
 //!     cargo run --release --example plain_step -- MODEL trace SEQUENCES [--tokens 3999] [--arms best-attention_tiles-pair_lists,best]
 //!     cargo run --release --example plain_step -- MODEL prime SEQUENCES [--from 1000] [--steps 256] [--visits 2]
 //!     cargo run --release --example plain_step -- MODEL repeat SEQUENCES [--tokens 8192] [--visits 20]
-//!     cargo run --release --example plain_step -- MODEL resume SEQUENCES [--tokens 9000] [--cuts 2048,2052,8000]
+//!     cargo run --release --example plain_step -- MODEL resume SEQUENCES [--tokens 9000] [--cuts 2048,2112,8000]
 //!     cargo run --release --example plain_step -- MODEL time SEQUENCES [--line 0] [--other 2] [--from 850] [--steps 200] [--rounds 4]
 //!     cargo run --release --example plain_step -- MODEL waits SEQUENCES [--line 0] [--from 850] [--steps 200]
 //!

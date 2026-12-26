@@ -309,7 +309,7 @@ pub fn resume(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> 
     let tokens = number(arguments, "--tokens", 9000)?;
     let text = texts.iter().max_by_key(|text| text.len()).and_then(|text| text.get(..=tokens)).ok_or("Pass a longer text")?;
     let (last, before) = text.split_last().expect("a text with a token more");
-    let cuts = list(arguments, "--cuts", "1024,2048,2052,2056,2500,4100,6148,8000,8980")?;
+    let cuts = list(arguments, "--cuts", "1024,2048,2112,2176,2560,4160,6208,8000,8960")?;
     let cuts = cuts.iter().map(|cut| cut.parse()).collect::<Result<Vec<usize>, _>>()?;
     engine.form.scored = Scored::All;
     let options = Options::default();
