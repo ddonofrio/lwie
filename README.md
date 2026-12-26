@@ -10,11 +10,11 @@ LWIE, pronounced *Louie*, is a native inference engine specialized for each comb
 
 During prompt processing, a block of tokens shares the cost of staging the weights. During generation, the module keeps state on the GPU and combines operations to reduce memory traffic. See [how Qwen3.5 runs on Apple M5 Pro](docs/architecture/qwen35-metal.md) for the execution paths, trade-offs and evidence.
 
-**Development · 0.47.0-alpha.** [Build, install and verify LWIE on a Mac](docs/install.md). Try the [Rust SDK](sdk/README.md) on Apple M5 Pro. Explore the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
+**Development · 0.47.1-alpha.** [Build, install and verify LWIE on a Mac](docs/install.md). Try the [Rust SDK](sdk/README.md) on Apple M5 Pro. Explore the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
 
 ## Performance
 
-Every speed figure is being measured again. The clock of the Mac's GPU depends on what ran before, so the earlier reports and charts were withdrawn. [What happened and what stays](benchmarks/results/README.md#speed-is-being-measured-again)
+The [Qwen3.5 report](benchmarks/results/omnicoder-m5-pro-v4/report.md) compares LWIE 0.41.0-alpha with llama.cpp on a Mac that holds its GPU clock. Every other speed figure is being measured again, because that clock depends on what ran before. [What happened and what stays](benchmarks/results/README.md#speed-is-being-measured-again)
 
 ## Try a local model
 
