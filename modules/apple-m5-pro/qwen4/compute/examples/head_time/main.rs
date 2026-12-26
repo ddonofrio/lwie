@@ -1,4 +1,4 @@
-//! Times the head of the real model with its selection, and the sampler.
+//! Times a product with the whole head of the real model, the selection and the sampler.
 //!
 //!     cargo run --release --example head_time -- <first model file> [screen]
 //!

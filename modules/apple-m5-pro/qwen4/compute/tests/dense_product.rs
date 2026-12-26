@@ -132,7 +132,7 @@ mod device {
     use lwie_qwen4_metal::check::Report;
     use lwie_qwen4_metal::decode::to_bf16;
     use lwie_qwen4_metal::dense_product::{arrange::arrange, row_class, Choice, DenseProducts, Kernel, Rows, Shape};
-    use lwie_qwen4_metal::metal::{Device, View, HARDWARE};
+    use lwie_qwen4_metal::metal::{Device, ByteOrder, View, HARDWARE};
 
     /// Values between -1 and 1.
     fn values(count: usize) -> Vec<f32> {
@@ -343,8 +343,8 @@ mod device {
         );
         let matrix = device.buffer_of(&case.arranged).unwrap().whole();
         let marked = matrix.clone().in_file_order();
-        marked.part(0, 16).unwrap().mark_arranged();
-        assert_eq!((matrix.arranged(), marked.arranged()), (None, Some(true)));
+        marked.part(0, 16).unwrap().mark(ByteOrder::Tiles);
+        assert_eq!((matrix.order(), marked.order()), (None, Some(ByteOrder::Tiles)));
         encode(&matrix);
         encode(&marked);
         encode(&matrix.in_file_order());

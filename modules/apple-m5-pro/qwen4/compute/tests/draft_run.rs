@@ -5,11 +5,10 @@
 #[path = "fixtures/draft/mod.rs"]
 mod fixture;
 
-use lwie_qwen4_metal::decode::Format;
-use lwie_qwen4_metal::dense_product::arrange::arrange;
 use lwie_qwen4_metal::draft::list::Span;
 use lwie_qwen4_metal::draft::pack::round_bf16;
 use lwie_qwen4_metal::draft::{Draft, Folder, Guesses, Request, Sizes, Tuning, Vocabulary, Window, CANDIDATES, LEVELS, MOST_ROWS, SOURCE};
+use lwie_qwen4_metal::output::parts::{split, HIGH_BYTES};
 use lwie_qwen4_metal::metal::{Device, View, HARDWARE};
 use std::sync::{PoisonError, RwLock};
 
@@ -90,7 +89,7 @@ fn setup() -> Option<Setup> {
     // F16 of about 0.002 and 0.0001.
     let (embedding, head) = (blocks(101, 176, &[0, 2], 0x1019), blocks(102, 210, &[208], 0x068E));
     // SAFETY: no command uses the head yet.
-    arrange(Format::Q6_K, WIDTH, unsafe { head.bytes_mut() }, 4).unwrap();
+    split(unsafe { head.bytes_mut() }, WIDTH, 4).unwrap();
     let mut random = Random::new(103);
     let captures: Vec<f32> = (0..LONG * TARGETS * WIDTH).map(|_| random.value()).collect();
     let captures = device.buffer_of(&captures).unwrap().whole();
@@ -331,8 +330,8 @@ fn a_list_gives_the_scores_of_the_whole_head() {
     let Some(setup) = setup() else { return };
     // Another scale for each token of a tile and each of its eight blocks.
     // SAFETY: no command uses the head yet.
-    for (block, bytes) in unsafe { setup.head.bytes_mut() }.as_chunks_mut::<{ 32 * 210 }>().0.iter_mut().enumerate() {
-        for (lane, scale) in bytes[32 * 208..].as_chunks_mut::<2>().0.iter_mut().enumerate() {
+    for (block, bytes) in unsafe { &mut setup.head.bytes_mut()[..VOCABULARY * WIDTH / 256 * HIGH_BYTES] }.as_chunks_mut::<{ 32 * HIGH_BYTES }>().0.iter_mut().enumerate() {
+        for (lane, scale) in bytes[32 * 144..].as_chunks_mut::<2>().0.iter_mut().enumerate() {
             *scale = (0x0600 + ((block * 32 + lane) * 7 % 200) as u16).to_le_bytes();
         }
     }
@@ -384,4 +383,41 @@ fn odds(scores: [f32; CANDIDATES], temperature: f32, cut: f32) -> [f32; CANDIDAT
     }
     let total: f32 = kept.iter().sum();
     kept.map(|weight| weight / total)
+}
+
+/// Without the low bits of the head, a code counts as the middle of the four that it
+/// can be. So a score is the mean of those with every low part at 1 and at 2.
+#[test]
+fn the_high_bits_alone_give_the_scores_in_the_middle() {
+    let Some(setup) = setup() else { return };
+    let low = VOCABULARY * WIDTH / 256 * HIGH_BYTES;
+    let guesses = |bits: u8, low_bits, span: &dyn Fn(&mut Draft) -> Span| {
+        // SAFETY: every command has ended.
+        unsafe { setup.head.bytes_mut()[low..].fill(bits) };
+        let mut draft = setup.load(Tuning { low_bits, ..Tuning::default() });
+        let span = span(&mut draft);
+        setup.guesses(&mut draft, ROWS, MOST_ROWS, span)
+    };
+    let whole = |_: &mut Draft| Vocabulary::Whole.into();
+    let listed = |draft: &mut Draft| {
+        draft.list().start(&(0..200).map(|n| 100_000 + 17 * n).collect::<Vec<_>>());
+        draft.list().span()
+    };
+    let spans: [&dyn Fn(&mut Draft) -> Span; 2] = [&whole, &listed];
+    for span in spans {
+        let [one, two] = [0x55, 0xAA].map(|bits| guesses(bits, true, span));
+        // The bits that the run leaves out are those of a code at the end.
+        let found = guesses(0xFF, false, span);
+        let mut shared = 0;
+        for level in 0..found.ids.len() {
+            let score = |other: &Guesses, id| other.ids[level].iter().position(|own| *own == id).map(|place| other.scores[level][place]);
+            for (&id, &score_found) in found.ids[level].iter().zip(&found.scores[level]) {
+                let (Some(one), Some(two)) = (score(&one, id), score(&two, id)) else { continue };
+                shared += 1;
+                let middle = (one + two) / 2.0;
+                assert!((score_found - middle).abs() <= middle.abs() * 5e-3, "token {id}: {score_found} for {middle}");
+            }
+        }
+        assert!(shared * 2 > found.ids.as_flattened().len(), "only {shared} candidates are in all three");
+    }
 }

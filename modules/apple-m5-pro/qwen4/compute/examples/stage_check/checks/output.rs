@@ -1,8 +1,7 @@
 use super::{Check, Setup};
 use lwie_qwen4_metal::check::{difference, Report};
-use lwie_qwen4_metal::dense_product::{prepare, row_class, Choice, DenseProducts, Kernel, Rows, Shape, MOST_ROWS};
-use lwie_qwen4_metal::metal::{Command, View};
-use lwie_qwen4_metal::output::{best_of, sampler::Settings, Candidate, Head, Selection};
+use lwie_qwen4_metal::dense_product::{Rows, Shape, MOST_ROWS};
+use lwie_qwen4_metal::output::{best_of, parts, sampler::Settings, Candidate, Head, Scored, Selection};
 use lwie_qwen4_metal::qwen4::WIDTH;
 use lwie_qwen4_metal::reference::Stage;
 use std::io;
@@ -17,71 +16,31 @@ const ROUNDED: f64 = 5e-3;
 pub enum Kind {
     /// The head of the engine.
     Best,
-    /// Its product in registers for every size of a pass. The odds of both kinds
-    /// show what the matrix units cost in fidelity.
+    /// In registers and with one formula for every size of a pass. The odds of both
+    /// kinds show what the matrix units cost in fidelity.
     Registers,
-    /// Over the head in the order of the file. This check has to fail.
-    Unprepared,
+    /// With the low bits of another token for each one. This check has to fail.
+    Mixed,
 }
 
 struct Best {
     kind: Kind,
-    matrix: View,
-    products: DenseProducts,
     head: Head,
-    /// By the rows of their class: 1, 2, 4, 8 and 16.
-    registers: Vec<Kernel>,
-    selection: Selection,
-    scores: View,
     sequence: usize,
 }
 
 pub fn check(setup: &Setup<'_>, kind: Kind) -> io::Result<Box<dyn Check>> {
-    let matrix = setup.model.trunk.output;
-    let stored = if kind == Kind::Unprepared {
-        let view = setup.weights.view(matrix)?;
-        // SAFETY: no command uses the weights yet. The copy is a plain buffer, which
-        // no product refuses for its order.
-        setup.device.buffer_of::<u8>(&unsafe { view.read(0, view.length()) })?.whole()
-    } else {
-        // SAFETY: as above.
-        unsafe { prepare(setup.weights, &[matrix])? };
-        setup.weights.view(matrix)?.clone()
+    let (matrix, shape) = (setup.weights.view(setup.model.trunk.output)?, Shape::of(setup.model.trunk.output));
+    // SAFETY: no command uses the weights yet.
+    let head = unsafe {
+        parts::prepare(setup.device, matrix, shape.inputs)?;
+        if kind == Kind::Mixed {
+            let high = shape.outputs * shape.inputs / 256 * parts::HIGH_BYTES;
+            matrix.bytes_mut()[high..].rotate_left(shape.inputs / 256 * parts::LOW_BYTES);
+        }
+        Head::new(setup.device, matrix, shape, MOST_ROWS, kind == Kind::Registers)?
     };
-    let shape = Shape::of(matrix);
-    let products = DenseProducts::new(setup.device, &[(shape, false)])?;
-    let registers = [1, 2, 4, 8, 16].map(|rows| Kernel::new(setup.device, shape, Choice::new(shape, rows).in_registers(), rows, false));
-    Ok(Box::new(Best {
-        kind,
-        matrix: stored,
-        products,
-        head: Head::new(setup.device, shape, MOST_ROWS)?,
-        registers: registers.into_iter().collect::<io::Result<_>>()?,
-        selection: Selection::new(setup.device, shape.outputs, MOST_ROWS)?,
-        scores: setup.device.buffer(MOST_ROWS * shape.outputs * size_of::<f32>())?.whole(),
-        sequence: 0,
-    }))
-}
-
-impl Best {
-    fn encode(&self, command: &mut Command, shape: Shape, input: Rows<'_>, keep: usize, best: &View, rows: usize) {
-        if self.kind != Kind::Registers {
-            return self.head.encode(command, &self.products, &self.matrix, input, None, keep, best, rows);
-        }
-        let scores = Rows { view: &self.scores, stride: shape.outputs };
-        self.registers[row_class(rows).ilog2() as usize].encode(command, shape, &self.matrix, input, scores, None, rows);
-        command.barrier();
-        self.selection.encode(command, scores, None, keep, best, rows);
-    }
-
-    /// # Safety
-    /// No command writes the scores during the call.
-    unsafe fn scores(&self, row: usize, vocabulary: usize) -> Vec<f32> {
-        // SAFETY: the caller leaves both places alone.
-        unsafe {
-            if self.kind == Kind::Registers { self.scores.read(row * vocabulary, vocabulary) } else { self.head.scores(row) }
-        }
-    }
+    Ok(Box::new(Best { kind, head, sequence: 0 }))
 }
 
 /// The part of the odds that both selections give to the same tokens.
@@ -92,7 +51,7 @@ fn overlap(a: &[Candidate], b: &[Candidate]) -> io::Result<f64> {
 
 impl Check for Best {
     /// Runs the head over every row, in passes of each size. The selection has to
-    /// equal the scalar one over the same scores. Against the scalar scores, two
+    /// equal the scalar one over the same scores, also where the head skips tokens. Against the scalar scores, two
     /// tokens can swap if they are closer than the error of the product allows, and
     /// each swap is printed.
     fn stage(&mut self, setup: &Setup<'_>, stage: Stage<'_>, report: &mut Report) -> io::Result<()> {
@@ -105,16 +64,22 @@ impl Check for Best {
         let expected: Vec<_> = scalar.iter().map(|scores| best_of(scores, None, keep)).collect();
         let best = setup.device.buffer(Selection::bytes(keep, MOST_ROWS))?.whole();
         for size in PASSES.into_iter().filter(|&size| size <= scalar.len()) {
-            let (mut own, mut found, mut scores) = (Vec::new(), Vec::new(), Vec::new());
+            let (mut own, mut found, mut skipping, mut scores) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
             for pass in hidden.chunks(size * width) {
                 let rows = pass.len() / width;
                 let input = setup.device.buffer_of(pass)?.whole();
-                let mut command = setup.device.command()?;
-                self.encode(&mut command, shape, Rows { view: &input, stride: width }, keep, &best, rows);
-                command.commit().wait()?;
+                let run = |scored| {
+                    let mut command = setup.device.command()?;
+                    self.head.encode(&mut command, Rows { view: &input, stride: width }, false, None, keep, &best, rows, scored);
+                    command.commit().wait()
+                };
+                run(Scored::Reachable)?;
+                // SAFETY: the only command that uses the selection has ended.
+                skipping.extend((0..rows).flat_map(|row| unsafe { Selection::read(&best, keep, row) }));
+                run(Scored::All)?;
                 for row in 0..rows {
                     // SAFETY: the only command that uses the head and the selection has ended.
-                    let (row, all) = unsafe { (Selection::read(&best, keep, row), self.scores(row, shape.outputs)) };
+                    let (row, all) = unsafe { (Selection::read(&best, keep, row), self.head.scores(row)) };
                     own.extend(best_of(&all, None, keep));
                     found.push(row);
                     scores.extend(all);
@@ -126,6 +91,8 @@ impl Check for Best {
             let values = |all: &[Candidate]| all.iter().map(|one| one.score).collect::<Vec<_>>();
             report.compare(format!("tokens of own scores x{size}"), 0.0, &ids(&own), &ids(&flat));
             report.compare(format!("their scores x{size}"), 0.0, &values(&own), &values(&flat));
+            report.compare(format!("tokens with skipping x{size}"), 0.0, &ids(&own), &ids(&skipping));
+            report.compare(format!("their scores with skipping x{size}"), 0.0, &values(&own), &values(&skipping));
 
             let (mut wanted, mut taken, mut swaps, mut shared, mut first) = (Vec::new(), Vec::new(), 0, 0.0, 0);
             for (row, (expected, found)) in expected.iter().zip(&found).enumerate() {
@@ -143,15 +110,12 @@ impl Check for Best {
             }
             let rows = scalar.len();
             println!("x{size}: {swaps} of {} places differ, {first} of {rows} first tokens agree, overlap of the odds {:.6}", wanted.len(), shared / rows as f64);
-            // The last pass of a size can be smaller and take another kernel, with
-            // an error no larger than that of the matrix units.
-            let choice = Choice::new(shape, row_class(size));
-            let choice = if self.kind == Kind::Registers { choice.in_registers() } else { choice };
             let all = scalar.concat();
             let error = difference(&all, &scores);
             println!("x{size}: errors of all the scores: mean {:.1e}, largest {:.1e}", error.mean, error.largest);
-            // Both scores of a swap can be off by the error of the product.
-            let limit = if choice.matrix || choice.rounded { ROUNDED } else { EXACT };
+            // Both scores of a swap can be off by the error of the product. The matrix
+            // units take passes of more than two rows.
+            let limit = if self.kind != Kind::Registers && size > 2 { ROUNDED } else { EXACT };
             report.compare_rounded(format!("scalar scores of the best x{size}"), 2.0 * limit, &wanted, &taken);
         }
         Ok(())

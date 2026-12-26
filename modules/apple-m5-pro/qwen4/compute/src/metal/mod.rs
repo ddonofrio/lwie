@@ -14,7 +14,7 @@
 use crate::order::Order;
 use std::ffi::{c_char, c_void, CStr};
 use std::marker::PhantomData;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::thread::{self, Thread};
 use std::time::Duration;
@@ -511,7 +511,7 @@ impl Buffer {
     }
 
     pub fn whole(&self) -> View {
-        View { buffer: self.clone(), offset: 0, length: self.0.length, arranged: None }
+        View { buffer: self.clone(), offset: 0, length: self.0.length, order: None }
     }
 
     pub fn view(&self, offset: usize, length: usize) -> io::Result<View> {
@@ -525,27 +525,38 @@ pub struct View {
     buffer: Buffer,
     offset: usize,
     length: usize,
-    /// Whether a stored matrix has left the order of the file. Clones and parts share it.
-    arranged: Option<Arc<AtomicBool>>,
+    /// The `ByteOrder` of a stored matrix. Clones and parts share it.
+    order: Option<Arc<AtomicU8>>,
+}
+
+/// The order of the bytes of a stored dense matrix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ByteOrder {
+    File,
+    /// That of `dense_product::arrange`.
+    Tiles,
+    /// That of `output::parts`.
+    Parts,
 }
 
 impl View {
     /// Marks the bytes as a matrix in the order of the file, so that a kernel for
     /// another order can refuse it.
     pub fn in_file_order(self) -> Self {
-        Self { arranged: Some(Arc::new(AtomicBool::new(false))), ..self }
+        Self { order: Some(Arc::new(AtomicU8::new(ByteOrder::File as u8))), ..self }
     }
 
-    /// Whether the matrix has the arranged order of the dense products. A view
-    /// that never got a mark cannot tell.
-    pub fn arranged(&self) -> Option<bool> {
-        self.arranged.as_ref().map(|mark| mark.load(Ordering::Relaxed))
+    /// The order that the matrix has. A view that never got a mark cannot tell.
+    pub fn order(&self) -> Option<ByteOrder> {
+        let mark = self.order.as_ref()?.load(Ordering::Relaxed);
+        [ByteOrder::File, ByteOrder::Tiles, ByteOrder::Parts].into_iter().find(|&order| order as u8 == mark)
     }
 
-    /// Records that the bytes now have the arranged order.
-    pub fn mark_arranged(&self) {
-        if let Some(mark) = &self.arranged {
-            mark.store(true, Ordering::Relaxed);
+    /// Records the order that the bytes have now.
+    pub fn mark(&self, order: ByteOrder) {
+        if let Some(mark) = &self.order {
+            mark.store(order as u8, Ordering::Relaxed);
         }
     }
 
@@ -560,7 +571,7 @@ impl View {
                 "{length} bytes from byte {offset} are not in a view of {} bytes", self.length
             )));
         }
-        Ok(Self { buffer: self.buffer.clone(), offset: self.offset + offset, length, arranged: self.arranged.clone() })
+        Ok(Self { buffer: self.buffer.clone(), offset: self.offset + offset, length, order: self.order.clone() })
     }
 
     fn contents(&self) -> *mut u8 {

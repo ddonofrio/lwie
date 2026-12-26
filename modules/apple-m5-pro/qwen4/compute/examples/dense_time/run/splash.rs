@@ -8,7 +8,7 @@ use lwie_qwen4_metal::decode::Format;
 use lwie_qwen4_metal::dense::Weights;
 use lwie_qwen4_metal::dense_product::{Shape, MOST_ROWS};
 use lwie_qwen4_metal::gguf::Tensor;
-use lwie_qwen4_metal::metal::{Buffer, Command, Device, Library, Pipeline, View};
+use lwie_qwen4_metal::metal::{Buffer, Command, Device, Library, ByteOrder, Pipeline, View};
 use std::collections::{BTreeMap, HashMap};
 use std::io;
 
@@ -104,7 +104,7 @@ impl Splash {
             ].map(|value| value as u32);
             let mut command = device.command()?;
             let source = weights.view(tensor)?;
-            assert_ne!(source.arranged(), Some(true), "The repack reads the order of the file");
+            assert!(matches!(source.order(), None | Some(ByteOrder::File)), "The repack reads the order of the file");
             command.dispatch(&repack, &[source, &own], &parameters, (shape.outputs * shape.inputs / 32).div_ceil(THREADS));
             command.commit().wait()?;
             let meta = own.part(bytes[0] + bytes[1], bytes[2])?;

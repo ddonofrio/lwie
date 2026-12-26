@@ -1,6 +1,9 @@
 //! From the final rows to tokens: the scores of the vocabulary, the best of each
 //! row and the sampler. `../../head.md` explains the parts.
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod head;
+pub mod parts;
 pub mod sampler;
 
 use std::cmp::Ordering;
@@ -48,12 +51,12 @@ pub fn best_of(scores: &[f32], admitted: Option<&[u32]>, keep: usize) -> Vec<Can
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub use device::{Head, Selection};
+pub use {device::Selection, head::{Head, Scored, MOST_SKIPPING, MOST_SOUGHT}};
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
     use super::{Candidate, BLOCK, MOST_KEPT, NO_TOKEN, SOURCE};
-    use crate::dense_product::{DenseProducts, Rows, Shape};
+    use crate::dense_product::Rows;
     use crate::metal::{Command, Device, Pipeline, View};
     use std::io;
 
@@ -143,6 +146,11 @@ mod device {
             command.dispatch(&self.tokens[usize::from(keep > 32) + usize::from(keep > 64)], &[scores.view, mask, &self.keys, best], &constants, rows);
         }
 
+        /// The best key of each block, which `encode_blocks` writes and `encode_tokens` reads.
+        pub(super) fn keys(&self) -> &View {
+            &self.keys
+        }
+
         /// Panics when an operand is too small.
         fn constants(&self, scores: Rows<'_>, admitted: Option<&View>, keep: usize, rows: usize) -> [u32; 6] {
             let blocks = self.vocabulary.div_ceil(BLOCK);
@@ -164,54 +172,6 @@ mod device {
                 .take_while(|[id, _]| *id != NO_TOKEN)
                 .map(|&[id, score]| Candidate { id, score: f32::from_bits(score) })
                 .collect()
-        }
-    }
-
-    /// The scores of the vocabulary and the best tokens of each row. A caller sees
-    /// no more than the selection, so another way to find it can take its place.
-    #[derive(Debug)]
-    pub struct Head {
-        shape: Shape,
-        selection: Selection,
-        scores: View,
-    }
-
-    impl Head {
-        /// `shape` is that of `output.weight`.
-        pub fn new(device: &Device, shape: Shape, rows: usize) -> io::Result<Self> {
-            let selection = Selection::new(device, shape.outputs, rows)?;
-            Ok(Self { shape, selection, scores: device.buffer(rows * shape.outputs * WORD)?.whole() })
-        }
-
-        /// Scores `rows` rows of the final mix and writes the best `keep` tokens of
-        /// each into `best`. `products` has a kernel for the shape of the head, and
-        /// `matrix` is prepared. The rest is as in `Selection::encode`.
-        #[allow(clippy::too_many_arguments)] // The operands of one step.
-        pub fn encode(
-            &self, command: &mut Command, products: &DenseProducts, matrix: &View, hidden: Rows<'_>,
-            admitted: Option<&View>, keep: usize, best: &View, rows: usize,
-        ) {
-            self.encode_scores(command, products, matrix, hidden, rows);
-            command.barrier();
-            self.selection.encode(command, self.stored(), admitted, keep, best, rows);
-        }
-
-        /// Only the scores, for a request that the device does not select for.
-        pub fn encode_scores(&self, command: &mut Command, products: &DenseProducts, matrix: &View, hidden: Rows<'_>, rows: usize) {
-            products.encode(command, self.shape, matrix, hidden, self.stored(), rows);
-        }
-
-        fn stored(&self) -> Rows<'_> {
-            Rows { view: &self.scores, stride: self.shape.outputs }
-        }
-
-        /// The scores of one row of the last pass.
-        ///
-        /// # Safety
-        /// No command uses the head during the call.
-        pub unsafe fn scores(&self, row: usize) -> Vec<f32> {
-            // SAFETY: the caller leaves the scores alone.
-            unsafe { self.scores.read(row * self.shape.outputs, self.shape.outputs) }
         }
     }
 }

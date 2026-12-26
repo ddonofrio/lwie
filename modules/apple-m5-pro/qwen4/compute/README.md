@@ -34,7 +34,7 @@ See [development](DEVELOPMENT.md) for the checks. This private Rust package hold
 - [The stream mixes](src/stream_mix.rs) turn the four streams of a row into the one that a mixer, the experts or the head reads, in [two dispatches](../dense-products.md#the-mixes).
 - [The recurrent step](src/recurrent.rs) plans the rows of a pass on every machine and runs them on the device. [Its note](../recurrent-step.md) explains it.
 - [The attention](src/attention.rs) stores int8 keys and values and attends to them, for the rows of a tree. [Its note](../attention.md) holds the layout.
-- [The head](src/output.rs) scores the vocabulary for the final rows and [selects](src/output/select.metal) the best tokens of each. [The note](../head.md#the-head-of-the-engine) explains it.
+- [The head](src/output/head.rs) scores the vocabulary for the final rows and [selects](src/output/select.metal) the best tokens of each. [The note](../head.md#the-head-of-the-engine) explains it.
 
 ## Memory plan
 
@@ -46,12 +46,12 @@ The plan is a pure function of the ceiling, the reserve for an image model, the 
 | Draft | 406,208,512 | What Splash plans for its own. A load of the module takes the size of the folder it finds instead, 435,828,480 bytes for five layers, or none |
 | Recurrent state, histories, captured rows and the rows between dispatches | 125,091,616 | [The engine](src/engine/mod.rs), compared with its buffers by a test |
 | N-gram row cache | 33,554,432 | The smallest size that found as many rows as Splash's 208,683,008 bytes on replies, in [QWEN4-37](../../../../.agents/investigations/qwen4-37.md) |
-| Scores and selection keys of the output head, for 16 rows | 16,389,120 | The buffers of the head in [issue #86](https://github.com/ddonofrio/lwie/issues/86) |
+| Scores, norms and selection of the output head, for 16 rows | 20,503,360 | The buffers of [the head](../head.md#skipping-tokens) |
 | Scores and lists of the blocks that attention chooses in a long context | 3,350,528 | The buffers for the 16 rows of a pass, with those of the near scores. A prompt takes room for more rows from the expert store while it runs |
 | Host process, pipelines, command memory, tokenizer, and experts and rows on their way from the SSD | 100,000,000 | [QWEN4-30](../../../../.agents/investigations/qwen4-30.md) measured 86 MB with the engine's store and its staging memory. The tokenizer adds 11 MB. The pipelines of the other stages are not measured yet |
 | Room of the image model, left empty | 901,939,200 | [The decision](https://github.com/ddonofrio/lwie/issues/78) |
 
-Under the ceiling of 20,030,000,000 bytes this leaves room for 9,378 expert slots at an empty context and 8,529 at 131,072 tokens. Stores with the same bytes held on the Mac mini for ten minutes with swap level. The store has to be filled by the device: when the processor wrote it, the system compressed what the device had not used yet, and swap grew. The store never has fewer than 256 slots, the experts of one block, because a prompt goes through all of them.
+Under the ceiling of 20,030,000,000 bytes this leaves room for 9,376 expert slots at an empty context and 8,526 at 131,072 tokens. Stores with the same bytes held on the Mac mini for ten minutes with swap level. The store has to be filled by the device: when the processor wrote it, the system compressed what the device had not used yet, and swap grew. The store never has fewer than 256 slots, the experts of one block, because a prompt goes through all of them.
 
 ## Two files
 
