@@ -57,6 +57,12 @@ Set High Power once in System Settings, Energy. The tool reads that setting and 
 
 With this rule the first token of 18 processes of LWIE and Splash, at 32,000 and 100,000 tokens, varied by 1.3% at most inside a session, and its mean by 0.33% at most between two sessions with another order. Both leave out the first long visit of each process. The [journal entry](../.agents/investigations/testbed-01.md#evidence) has the tables.
 
+The repeated Qwen3.5 battery then ran 166 processes of LWIE and llama.cpp in 8 h 36 min, with prompts of 10,000 to 110,000 tokens. No run was refused, the GPU stayed at 97.5 °C or less, and two mirrored rounds differ by 1.5% at most.
+
+## Before you publish the records
+
+`LABEL.before.json` names the busiest programs of the Mac and the command lines of engines. Remove `busiest`, `disturbing` and `engines` before you publish it.
+
 ## Limits
 
 The evidence is prompts of 4,000 to 100,000 tokens, and long replies. Intervals under a second show no clock. A sample takes half a second, so repeat short work back to back until it fills some seconds when its clock matters.

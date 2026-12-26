@@ -74,6 +74,7 @@ A load that defeats the fan, from the dense product timer (`dense_time MODEL bes
 - 2026-12-25 · The fan at its maximum held the clock in one process and in ten processes of both engines.
 - 2026-12-25 · Confirmed: a second session in another order gives the same means within 0.33%. Short prompts and replies checked, and the clock limit moved from a share of slow samples to the mean.
 - 2026-12-25 · Limit found: dense products without a pause for 48 s reach 101 °C with the fan at its maximum. The tool refuses those runs.
+- 2026-12-26 · First long use: the Qwen3.5 battery, 166 processes in 8 h 36 min, none refused, 97.5 °C at most.
 - 2026-12-26 · Saved verdicts of the three sessions judged again with the final limits.
 
 ## Next step
