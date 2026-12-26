@@ -55,6 +55,7 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 
 | ID | Question | Status | Scope |
 | --- | --- | --- | --- |
+| [TESTBED-01](testbed-01.md) | Why does the same Mac give different times, and what holds its speed? | Confirmed | Mac mini with M5 Pro, LWIE and Splash |
 | [STOCK-01](stock-01.md) | How does loaded LWIE 0.0.1 compare with stock llama.cpp across context sizes? | Inconclusive | OmniCoder-9B Q8_0, M5 Pro, SDK |
 | [STOCK-02](stock-02.md) | How does the current LWIE compare with 0.0.1 and stock llama.cpp? | Open | OmniCoder-9B Q8_0, M5 Pro, SDK |
 | [PARALLEL-01](parallel-01.md) | Does aggregate generation scale with concurrent native sequences? | Inconclusive | 1 to 8 lanes, 10K and 50K |
@@ -123,6 +124,8 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-26](qwen4-26.md) | Is the expert pass faster than Splash's in one program? | Rejected | Routed and shared experts of Qwen4-35B-A3B, isolated kernels |
 | [QWEN4-27](qwen4-27.md) | What do waits between dependent dispatches cost? | Rejected | Routed and shared experts of Qwen4-35B-A3B, isolated kernels |
 | [QWEN4-30](qwen4-30.md) | Is the memory plan of the first Qwen4 version livable? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS, resident memory without inference, with the engine's own expert store |
+| [QWEN4-42](qwen4-42.md) | Does the speculation loop generate faster than Splash with the text the target would give? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS, one sequence, sampled and greedy |
+| [QWEN4-66](qwen4-66.md) | Where does a decode cycle of LWIE spend its time on Qwen4? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, 1 to 16 rows |
 | [QWEN4-31](qwen4-31.md) | Do LWIE's dense products reach Splash's bandwidth from 1 to 16 rows? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS, isolated kernels |
 | [QWEN4-32](qwen4-32.md) | Does a block run faster as few fused dispatches than as many small ones? | Open | Qwen4-35B-A3B UD-IQ4_XS, the dense part of the 40 blocks |
 | [QWEN4-33](qwen4-33.md) | Can one read and one write of the recurrent state serve all the rows of a tree? | Confirmed | Qwen4-35B-A3B, isolated kernel, 1 to 16 rows |

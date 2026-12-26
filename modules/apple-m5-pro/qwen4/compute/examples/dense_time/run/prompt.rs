@@ -6,7 +6,7 @@ use super::{median, Bench, Family};
 use lwie_qwen4_metal::decode::Format;
 use lwie_qwen4_metal::dense_product::{Decode, Shape};
 use lwie_qwen4_metal::metal::{Pipeline, View};
-use lwie_qwen4_metal::prompt::product::{Form, Held, Operand, Products, Staged, Stored};
+use lwie_qwen4_metal::prompt::product::{Form, Held, Operand, Products, Selection, Staged, Stored};
 use std::collections::HashMap;
 use std::error::Error;
 use std::io;
@@ -17,6 +17,7 @@ const ROWS: usize = 2048;
 const MOST: usize = 8;
 /// Blocks of a chunk in one command: seven recurrent ones and the first two others.
 const BLOCKS: usize = 9;
+const COLUMNS: &str = "matrices\tarm\tms\tleast\tmost\tof_first\tlower_quarter\tupper_quarter\t1e12_products_per_s";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Arm {
@@ -120,6 +121,16 @@ impl Prompt<'_, '_> {
         }).sum()
     }
 
+    /// The products of the first blocks in their order.
+    fn chunk(&self) -> Vec<usize> {
+        let known = |at: &usize| self.picked.contains_key(&self.bench.all[*at].shape);
+        let block = |at: &usize| {
+            let name = &self.bench.all[*at].tensor.name;
+            name.strip_prefix("blk.").and_then(|rest| rest.split('.').next()).and_then(|number| number.parse::<usize>().ok())
+        };
+        (0..self.bench.all.len()).filter(known).filter(|at| block(at).is_some_and(|block| block < BLOCKS)).collect()
+    }
+
     /// GPU milliseconds of the products of `set`, one after another.
     fn command(&self, set: &[usize], arm: Arm) -> io::Result<f64> {
         let mut command = self.bench.device.command()?;
@@ -166,17 +177,21 @@ impl Prompt<'_, '_> {
         let first = times[0].clone();
         Ok(arms.iter().zip(times).map(|(&arm, mut times)| {
             let mut against: Vec<_> = times.iter().zip(&first).map(|(time, first)| time / first).collect();
-            let (against, time) = (median(&mut against), median(&mut times));
+            let (middle, time) = (median(&mut against), median(&mut times));
+            let quarter = against.len() / 4;
             println!(
-                "{name}\t{}\t{time:.3}\t{:.3}\t{:.3}\t{against:.3}\t{:.2}",
-                arm.name(), times[0], times[times.len() - 1], self.work(set, arm) / time / 1e9,
+                "{name}\t{}\t{time:.3}\t{:.3}\t{:.3}\t{middle:.4}\t{:.4}\t{:.4}\t{:.2}",
+                arm.name(), times[0], times[times.len() - 1],
+                against[quarter], against[against.len() - 1 - quarter], self.work(set, arm) / time / 1e9,
             );
             time
         }).collect())
     }
 }
 
-pub fn run(bench: &mut Bench<'_>, families: Vec<Family>, rounds: usize) -> Result<(), Box<dyn Error>> {
+/// Compiles the forms for every family, and makes the rows that all of them multiply.
+/// Gives back the families of a prompt.
+fn prepare<'a, 'b>(bench: &'a Bench<'b>, families: Vec<Family>, forms: &[Form]) -> Result<(Prompt<'a, 'b>, Vec<Family>), Box<dyn Error>> {
     let families: Vec<_> = families.into_iter()
         // A prompt has another kernel for the router, and it needs the head for one row.
         .filter(|(_, shape, _)| shape.format != Format::F32 && shape.outputs < 200_000)
@@ -188,13 +203,12 @@ pub fn run(bench: &mut Bench<'_>, families: Vec<Family>, rounds: usize) -> Resul
         (((state >> 40) as f32 / (1 << 23) as f32 - 1.0).to_bits() >> 16) as u16
     }).collect();
     let most = families.iter().map(|(_, shape, _)| shape.outputs).max().unwrap_or(0);
-    let (forms, peaks) = (forms(), peaks());
 
     let start = Instant::now();
     // Compilations of different forms run at once.
     let (device, wanted) = (&bench.device, &families);
     let products = std::thread::scope(|scope| {
-        let workers: Vec<_> = forms.iter().chain(&peaks).map(|&form| scope.spawn(move || {
+        let workers: Vec<_> = forms.iter().map(|&form| scope.spawn(move || {
             let matrices = wanted.iter().flat_map(|&(_, shape, _)| {
                 let file = matches!(shape.format, Format::Q8_0 | Format::BF16);
                 [Some(true), file.then_some(false)].into_iter().flatten().flat_map(move |arranged| {
@@ -208,12 +222,61 @@ pub fn run(bench: &mut Bench<'_>, families: Vec<Family>, rounds: usize) -> Resul
     })?;
     let splash = bench.splash.as_ref().ok_or("The mode loads Splash's kernels")?.prefill_kernels()?;
     println!("# {} forms compiled in {:.1} s", products.len(), start.elapsed().as_secs_f64());
-    let mut own = Prompt {
+    let own = Prompt {
         input: bench.device.buffer_of(&halves)?.whole(), output: bench.device.buffer(ROWS * most * 4)?.whole(),
         bench, products, splash, picked: HashMap::new(),
     };
+    Ok((own, families))
+}
 
-    println!("matrices\tarm\tms\tleast\tmost\tof_first\t1e12_products_per_s");
+/// The forms that a prompt runs beside Splash's kernels, and nothing else, in a minute.
+/// `again` shows the noise. Two more arms ask what the FP32 outputs and the number of SIMD
+/// groups cost.
+pub fn beside(bench: &mut Bench<'_>, families: Vec<Family>, rounds: usize) -> Result<(), Box<dyn Error>> {
+    let four = Form::Staged(Staged { simds: 4, ..Staged::BEST });
+    let (mut own, families) = prepare(bench, families, &[Form::BEST, Form::NARROW, four])?;
+    println!("{COLUMNS}");
+    for (name, shape, set) in &families {
+        let usual = Selection::ByMatrix.of(*shape);
+        let mut arms = vec![Arm::Own(usual), Arm::Own(usual), Arm::Rounded(usual)];
+        if usual == Form::BEST {
+            arms.push(Arm::Own(four));
+        }
+        if own.splash.contains_key(&shape.format) {
+            arms.push(Arm::Splash);
+        }
+        own.compare(name, &set[..set.len().min(MOST)], &arms, rounds)?;
+        own.picked.insert(*shape, Arm::Own(usual));
+    }
+    // Splash's kernels take no BF16 matrix.
+    let stored: Vec<_> = own.chunk().into_iter().filter(|&at| own.splash.contains_key(&own.bench.all[at].shape.format)).collect();
+    own.compare("chunk-quantized", &stored, &[Arm::Picked, Arm::Picked, Arm::Splash], rounds)?;
+    // The same blocks with four SIMD groups for the output matrices of the mixers, which gain from them alone.
+    let outputs: Vec<_> = own.picked.keys().copied().filter(|shape| shape.format == Format::Q8_0 && shape.inputs == 4096).collect();
+    let mut times = vec![Vec::new(); 3];
+    for round in 0..3 * rounds {
+        for turn in 0..3 {
+            let arm = (if round % 2 == 0 { turn } else { 2 - turn } + round / 2) % 3;
+            for &shape in &outputs {
+                own.picked.insert(shape, Arm::Own(if arm == 2 { four } else { Form::BEST }));
+            }
+            own.command(&stored, Arm::Picked)?;
+            times[arm].push(own.command(&stored, Arm::Picked)?);
+        }
+    }
+    for (name, own) in ["usual", "usual again", "four SIMD groups"].into_iter().zip(&times) {
+        let mut less: Vec<_> = times[0].iter().zip(own).map(|(first, own)| own - first).collect();
+        let (middle, quarter) = (median(&mut less), less.len() / 4);
+        println!("# chunk-quantized, {name}: {middle:+.3} ms [{:+.3} {:+.3}]", less[quarter], less[less.len() - 1 - quarter]);
+    }
+    Ok(())
+}
+
+pub fn run(bench: &mut Bench<'_>, families: Vec<Family>, rounds: usize) -> Result<(), Box<dyn Error>> {
+    let (forms, peaks) = (forms(), peaks());
+    let all: Vec<_> = forms.iter().chain(&peaks).copied().collect();
+    let (mut own, families) = prepare(bench, families, &all)?;
+    println!("{COLUMNS}");
     for (name, shape, set) in &families {
         let mut arms: Vec<_> = forms.iter().map(|&form| Arm::Own(form)).collect();
         let choices = arms.len();
@@ -235,12 +298,7 @@ pub fn run(bench: &mut Bench<'_>, families: Vec<Family>, rounds: usize) -> Resul
     }
 
     // The products of whole blocks in their order, so that the kernels take turns.
-    let known = |at: &usize| own.picked.contains_key(&own.bench.all[*at].shape);
-    let block = |at: &usize| {
-        let name = &own.bench.all[*at].tensor.name;
-        name.strip_prefix("blk.").and_then(|rest| rest.split('.').next()).and_then(|number| number.parse::<usize>().ok())
-    };
-    let chunk: Vec<_> = (0..own.bench.all.len()).filter(known).filter(|at| block(at).is_some_and(|block| block < BLOCKS)).collect();
+    let chunk = own.chunk();
     let mut arms = vec![Arm::Own(Form::Sets(4)), Arm::Own(Form::Sets(4)), Arm::Picked];
     arms.extend(forms[1..].iter().chain(&peaks).map(|&form| Arm::Own(form)));
     own.compare(&format!("chunk-{BLOCKS}-blocks"), &chunk, &arms, rounds)?;

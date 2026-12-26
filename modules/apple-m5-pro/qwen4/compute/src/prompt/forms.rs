@@ -32,6 +32,9 @@ impl Forms {
     /// A block stores its streams once, at the second mix. The first one only reads
     /// them with the output of the block before. It needs `MIXES`.
     pub const MIX_ONCE: Self = Self(1 << 24);
+    /// The norm of a mix computes the weights of the streams, and the first product then has
+    /// 256 outputs, over weights that stay in the operands. It needs `MIXES`.
+    pub const MIX_INJECT: Self = Self(1 << 25);
     /// Every form with the name that `plain_step prompt --arms` takes. A name says
     /// what the form changes.
     pub const NAMES: &'static [(&'static str, Self)] = &[
@@ -41,7 +44,7 @@ impl Forms {
         ("state_rounded", Self::STATE_ROUNDED),
         ("near_blocks", Self::NEAR_BLOCKS), ("pair_lists", Self::PAIR_LISTS), ("four_lists", Self::FOUR_LISTS),
         ("attention_tiles", Self::ATTENTION_TILES),
-        ("mixes", Self::MIXES), ("mixonce", Self::MIX_ONCE),
+        ("mixes", Self::MIXES), ("mixonce", Self::MIX_ONCE), ("mixinject", Self::MIX_INJECT),
     ];
 
     /// Scores the blocks of tokens in the matrix units first, where rows choose among them.

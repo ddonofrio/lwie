@@ -32,4 +32,5 @@ pub mod qwen4;
 pub mod recurrent;
 pub mod reference;
 pub mod routing;
+pub mod speculation;
 pub mod stream_mix;
