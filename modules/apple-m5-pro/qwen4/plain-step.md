@@ -11,9 +11,9 @@ A plain step reads one token and gives the best ones to follow it. [The engine](
 | Start | The four streams of the token, and beside them its n-gram rows | 1 + 5 |
 | 30 recurrent blocks | [Mix](dense-products.md#the-mixes), two products, [recurrent step](recurrent-step.md), output product, mix, [experts](expert-store.md#the-expert-step) | 12 each |
 | 10 attention blocks | Mix, four products, [store and attend](attention.md), output product, mix, experts | 15 each, or 18 or 19 [past 2,051 tokens](attention.md#past-2051-tokens) |
-| End | The place of the kept index row, the output mix, [the head and its selection](head.md#the-head-of-the-engine) | 1 + 2 + 3 |
+| End | The place of the kept index row, the output mix, [the head and its selection](head.md#the-head-of-the-engine) | 1 + 2 + 7 |
 
-That is 522 dispatches when the kernels wait for the experts. The passes of a block take three of them, and the route leaves one or two empty: a block that misses no expert runs one chained pass, and another block runs two. So 442 to 482 have work. Splash counts 863 for its plain step ([its profile](splash-profile.md)). The output products and the experts add into the streams themselves, so no dispatch only adds. Where the mixes norm the streams first, `plain` lets that dispatch add the outputs.
+That is 526 dispatches when the kernels wait for the experts. The passes of a block take three of them, and the route leaves one or two empty: a block that misses no expert runs one chained pass, and another block runs two. So 446 to 486 have work. Splash counts 863 for its plain step ([its profile](splash-profile.md)). The output products and the experts add into the streams themselves, so no dispatch only adds. Where the mixes norm the streams first, `plain` lets that dispatch add the outputs.
 
 The [n-gram rows](ngram.md) come from the SSD while the host encodes. Their kernels run beside the embedding and block 0, which do not need them, and block 1 waits for them.
 

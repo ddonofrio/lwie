@@ -5,7 +5,7 @@ use lwie_qwen4_metal::engine::{self, Engine};
 use lwie_qwen4_metal::memory::{Limits, Parts, Plan, EXPERT_BYTES};
 use lwie_qwen4_metal::metal::{energy, footprint, Device};
 use lwie_qwen4_metal::model::Model;
-use lwie_qwen4_metal::output::sampler::Settings;
+use lwie_qwen4_metal::output::{sampler::Settings, Scored};
 use lwie_qwen4_metal::speculation::{
     read_prompt, Costs, Counts, Cycle as Recording, DFlash, Draws, Engine as Cycle, Generation, Guesser, Guesses, Joined, Nothing, Reply, Seeded,
     Shape, Share, Span, Spent, ROWS,
@@ -397,6 +397,7 @@ fn reply(
 /// scores are also those of the first plain steps.
 fn compare(engine: &mut Engine, text: &[u32], prompt: usize) -> Outcome<Value> {
     let form = engine.form;
+    engine.form.scored = Scored::All;
     let mut session = engine.session()?;
     let (mut plain, mut differing) = (Vec::with_capacity(text.len()), Vec::new());
     for (position, pair) in (1..).zip(text.windows(2)) {
