@@ -496,7 +496,9 @@ struct Chunk {
     streams: View,
     /// The output of the experts, until the next mix adds it with `weights`.
     output: View,
-    weights: View,
+    /// Those of the even and of the odd blocks. The norm of a mix reads the weights of the
+    /// block before and can write its own, so they never share memory.
+    weights: [View; 2],
     /// The rows that the experts read.
     input: View,
     chosen: View,
@@ -511,13 +513,13 @@ impl Chunk {
     fn new(device: &Device, options: &Options, rows: usize) -> io::Result<(Self, usize)> {
         let mut spans = Spans::new();
         spans.take(0, [
-            rows * ROW_BYTES, rows * ROW * FLOAT, rows * WEIGHTS, rows * ROW * ROUNDED,
+            rows * ROW_BYTES, rows * ROW * FLOAT, rows * WEIGHTS, rows * WEIGHTS, rows * ROW * ROUNDED,
             rows * USED * 2, rows * (USED + 1) * FLOAT, SCORES * 4, rows * USED * 2, PromptExperts::work_bytes(options.expert_form(), rows),
         ]);
         let mut views = spans.views(device)?.into_iter();
         let mut next = || views.next().expect("each span has a view");
         Ok((Self {
-            streams: next(), output: next(), weights: next(), input: next(),
+            streams: next(), output: next(), weights: [next(), next()], input: next(),
             chosen: next(), routed: next(), firsts: next(), routes: next(), work: next(),
         }, spans.most))
     }
@@ -526,7 +528,7 @@ impl Chunk {
     fn part(&self, first: usize, rows: usize) -> io::Result<Self> {
         let part = |view: &View, bytes: usize| view.part(first * bytes, rows * bytes);
         Ok(Self {
-            streams: part(&self.streams, ROW_BYTES)?, output: part(&self.output, ROW * FLOAT)?, weights: part(&self.weights, WEIGHTS)?,
+            streams: part(&self.streams, ROW_BYTES)?, output: part(&self.output, ROW * FLOAT)?, weights: [part(&self.weights[0], WEIGHTS)?, part(&self.weights[1], WEIGHTS)?],
             input: part(&self.input, ROW * ROUNDED)?, chosen: part(&self.chosen, USED * 2)?, routed: part(&self.routed, (USED + 1) * FLOAT)?,
             firsts: self.firsts.clone(), routes: self.routes.clone(), work: self.work.clone(),
         })
@@ -1499,13 +1501,14 @@ impl Pass<'_> {
         let scratch = &self.work.scratch;
         // The output of the block before waits in the chunk.
         let mut waiting = block > 0;
+        let [before, after] = [block + 1, block].map(|block| &chunk.weights[block % 2]);
         if block == 0 {
             self.own.embedding.encode(command, &self.own.embedding_matrix, &host.tokens, &chunk.streams, rows);
             command.barrier();
             self.ends(command, "embedding")?;
         }
         if block == NGRAM_BLOCK {
-            self.norm(command, None, chunk, &[(&chunk.output, &chunk.weights)], true, rows);
+            self.norm(command, None, chunk, &[(&chunk.output, before)], true, rows);
             command.barrier();
             waiting = false;
             self.ngram(command, chunk, host, rows)?;
@@ -1515,7 +1518,7 @@ impl Pass<'_> {
         let capture = self.settings.captures.iter().position(|&before| before + 1 == block);
         // The second mix of the block can add both outputs, unless there is none.
         let once = self.options.forms.has(Forms::MIXES | Forms::MIX_ONCE);
-        let outputs = [(&chunk.output, &chunk.weights), (&scratch.added, &scratch.weights)];
+        let outputs = [(&chunk.output, before), (&scratch.added, &scratch.weights)];
         let own_rows = MixRows {
             waiting: &outputs[..usize::from(waiting)], stores: !once, weights: &scratch.weights, mixed: &scratch.mixed, keeps: capture.is_some(),
             exact: false,
@@ -1572,7 +1575,7 @@ impl Pass<'_> {
         }
         // The shared expert writes over the first output only after this.
         let own_rows = MixRows {
-            waiting: &outputs[usize::from(!(once && waiting))..], stores: true, weights: &chunk.weights, mixed: &chunk.input, keeps: true,
+            waiting: &outputs[usize::from(!(once && waiting))..], stores: true, weights: after, mixed: &chunk.input, keeps: true,
             exact: true,
         };
         self.mix(command, &own.expert_mix, chunk, &own_rows, rows)?;
@@ -1599,7 +1602,7 @@ impl Pass<'_> {
     ) {
         assert!(waiting.len() <= 2);
         let scratch = &self.work.scratch;
-        let [first, second] = [0, 1].map(|index| waiting.get(index).copied().unwrap_or((&chunk.output, &chunk.weights)));
+        let [first, second] = [0, 1].map(|index| waiting.get(index).copied().unwrap_or((&chunk.output, &chunk.weights[0])));
         let views = [
             &chunk.streams, first.0, first.1, norm.unwrap_or(&chunk.streams), &scratch.normed, &scratch.scales, second.0, second.1,
         ];
@@ -1762,7 +1765,7 @@ impl Pass<'_> {
         let mut command = self.device.command()?;
         // The output mix has no weights for the streams, and writes none.
         let own_rows = MixRows {
-            waiting: &[(&chunk.output, &chunk.weights)], stores: true, weights: &scratch.weights, mixed: &scratch.mixed, keeps: true, exact: true,
+            waiting: &[(&chunk.output, &chunk.weights[(self.own.blocks.len() - 1) % 2])], stores: true, weights: &scratch.weights, mixed: &scratch.mixed, keeps: true, exact: true,
         };
         self.mix(&mut command, &self.own.output_mix, chunk, &own_rows, rows)?;
         command.commit().wait()?;

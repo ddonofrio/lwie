@@ -73,12 +73,18 @@ fn write_weights(directory: &Directory, model: &qwen4::ModelLayout<'_>, numbers:
     for block in BLOCKS {
         let experts = &model.trunk.layers[block].experts;
         let mut router = Vec::new();
+        let mut preferred = Vec::new();
         for expert in 0..256 {
             let size = if (expert * 37 + block) % 256 < PREFERRED { 0.05 } else { 0.0001 };
             router.extend((0..WIDTH).map(|_| numbers.value() * size));
             if size < 0.01 {
                 continue;
             }
+            // Every fourth one has the scores of the one before, and the lower number goes first.
+            if let Some(&twin) = preferred.last().filter(|_| preferred.len() % 4 == 3) {
+                router.copy_within(twin * WIDTH..(twin + 1) * WIDTH, expert * WIDTH);
+            }
+            preferred.push(expert);
             for (tensor, matrix) in [experts.gate, experts.up, experts.down].into_iter().zip(MATRICES) {
                 write(tensor, expert * matrix.bytes(), &numbers.blocks(matrix.format, matrix.inputs * matrix.rows));
             }
@@ -338,7 +344,8 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
                 bench.check(&step, &BLOCKS, case, &streams, &label);
                 let found = bits(case, &streams);
                 if let Some((_, before)) = last.replace((index, found.clone())).filter(|(before, _)| *before == index) {
-                    assert!(before == found, "{label}: other bits once the store has the experts");
+                    // `Later` computes a missing expert in the order of the file, which adds up in another order.
+                    assert!(conversion == Conversion::Later || before == found, "{label}: other bits once the store has the experts");
                 }
                 // `quiet` has the bits of `PLAIN`, and the shorter route those of the longer one.
                 if form == Form::PLAIN || form == longer {
