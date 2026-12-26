@@ -235,6 +235,22 @@ On the Mac mini, `305662c2`, medians of a chunk of 2,048 rows, two runs. The lib
 - Small losses of several forms could add up. When `rounded_blocks` joins the default, a run of both forms against neither is still owed
 - **Decision.** `state_joined` is the default. The maintainer approved that an improvement which only changes rounding stays on by default if it passes fidelity
 
+**`state_joined` in short prompts**, Mac mini, `589598a6`, fan at its maximum, High Power. First token in ms, two processes with the arms in opposite order, 16 visits each. The testbed accepted every run, and shows no clock for prompts under a second:
+
+| Tokens | Without | With it | Median of the paired differences | The same form twice |
+| --- | ---: | ---: | ---: | ---: |
+| 32 | 167.2 / 169.6 | 167.0 / 170.8 | -0.5 / +1.1 | -3.3 / +2.5 |
+| 64 | 204.8 / 205.0 | 204.2 / 203.4 | +1.1 / -2.3 | -1.1 / -2.6 |
+| 128 | 244.2 / 245.5 | 242.8 / 241.2 | -0.8 / -4.4 | -2.0 / -0.8 |
+| 256 | 307.2 / 306.7 | 301.7 / 299.7 | -6.6 / -6.4 | +0.8 / -1.6 |
+| 500 | 394.1 / 398.5 | 380.9 / 386.0 | -13.4 / -13.5 | -3.1 / -1.1 |
+| 1,000 | 404.8 / 404.6 | 375.2 / 374.5 | -29.7 / -29.7 | +0.4 / -0.6 |
+
+- It gains from 256 tokens on: about 2% at 256, 3% at 500 and 7% at 1,000. Up to 128 tokens the difference is inside the noise. No length shows a loss, so it is on at every length
+- The state alone gains at each size, 30 blocks: 3.76 to 2.65 ms at 64 rows, 6.31 to 3.91 at 128, 12.09 to 7.10 at 256 and 27.26 to 13.30 at 512
+- Each arm chose the same first token at every length. Two processes of each arm ran, where the guide asks for four between engines
+- At this commit the 13 library tests of the prompt, the 9 of `tests/prompt.rs`, `long` and `speculation_device` pass. One test of `long` that takes minutes is marked as ignored and did not run
+
 ## History
 
 - 2026-12-25 · Opened before the first run, with the kernels proved in the emulation.
@@ -249,6 +265,7 @@ On the Mac mini, `305662c2`, medians of a chunk of 2,048 rows, two runs. The lib
 - 2026-12-25 · `state_joined` won on the Mac mini, with a scan slower than predicted. Wrote two arms of the scan that keep its bits.
 - 2026-12-25 · `state_joined` passed the usual gate. Its lanes now pass the products of the values on, which won.
 - 2026-12-25 · `state_joined` passed after prompts of 8,000 and 32,000 tokens and became the default.
+- 2026-12-26 · Timed `state_joined` at 32 to 1,000 tokens. It gains from 256 on and loses nowhere.
 
 ## Next step
 
