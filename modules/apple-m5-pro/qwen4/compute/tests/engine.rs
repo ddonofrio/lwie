@@ -47,7 +47,7 @@ fn the_small_model_has_rows_of_a_usual_size() {
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
     use super::*;
-    use expected::{Expected, Found};
+    use expected::{blocks_agree, Expected, Found};
     use small::{CAPTURES, SLOTS};
     use lwie_qwen4_metal::dense::Layout;
     use lwie_qwen4_metal::dense_product::Choice;
@@ -61,6 +61,9 @@ mod device {
     use lwie_qwen4_metal::stream_mix::{Half, Norm, StreamMixes};
 
     const WIDTH: usize = 2048;
+    /// What the choice of blocks holds before a text is long: 520 places of 16 bits for
+    /// each of 512 rows of a prompt. From its part of the plan.
+    const CHOICE_LISTS: u64 = 532_480;
 
     fn engine(device: &Device, small: &Small, experts: Options) -> Engine {
         small::engine(device, small, Settings { experts, ..Settings::default() })
@@ -155,6 +158,7 @@ mod device {
         other[0] = 12;
         assert!(!agrees(&read_noting(&mut engine, &other)));
         a_plain_row_changes_no_bit(&mut engine, &agrees);
+        each_block_alone_agrees(&mut engine, &small);
         drop(engine);
 
         // With the default options the blocks share a scratch.
@@ -183,6 +187,33 @@ mod device {
         a_replay_leaves_the_steps_as_they_are(&device, &small, &resident.rows.hidden);
     }
 
+    /// The text in passes of several sizes. Last on its engine, which goes on to copy
+    /// its streams.
+    fn each_block_alone_agrees(engine: &mut Engine, small: &Small) {
+        engine.trace().unwrap();
+        let reference = small.reference();
+        for width in [1, 2, 4, 8, TEXT.len()] {
+            let mut session = engine.session().unwrap();
+            let (mut streams, mut experts, mut hidden) = (vec![Vec::new(); BLOCKS + 1], vec![Vec::new(); BLOCKS], Vec::new());
+            for tokens in TEXT.chunks(width) {
+                let parents: Vec<_> = (0..tokens.len()).map(|row| row.checked_sub(1)).collect();
+                engine.verify(&mut session, tokens, &parents).unwrap();
+                for row in 0..tokens.len() {
+                    streams.iter_mut().enumerate().for_each(|(blocks, all)| all.extend(engine.streams_at(blocks, row)));
+                    hidden.extend(engine.hidden_after(row));
+                }
+                // SAFETY: the pass has ended, and each block has a scratch of its own.
+                experts.iter_mut().enumerate().for_each(|(block, all)| all.extend(unsafe { engine.experts().routes(block, tokens.len()) }.0));
+                let mut command = engine.device().command().unwrap();
+                // SAFETY: the command ends here, before another pass.
+                unsafe { engine.keep(&mut command, &mut session, &(0..tokens.len()).collect::<Vec<_>>()).unwrap() };
+                command.commit().wait().unwrap();
+            }
+            println!("Passes of {width} rows");
+            assert!(blocks_agree(&reference, &TEXT, &streams, &experts, &hidden), "passes of {width} rows");
+        }
+    }
+
     /// Block `LOST_AT` looks only once for each expert that it misses. The blocks after it
     /// and the recurrent state must not keep what the lost pass left, also when
     /// rows of earlier tokens wait on the tape.
@@ -201,7 +232,7 @@ mod device {
         let weights = Layout::new(&small.trunk()).total();
         let store = SLOTS as u64 * EXPERT_BYTES + (STAGED * STAGE_BYTES) as u64;
         // The head of this model has fewer scores, so it takes less than its part.
-        let planned = state_bytes(3) + Parts::planned(0).head * u64::from(VOCABULARY) / 248_320;
+        let planned = state_bytes(3) + CHOICE_LISTS + Parts::planned(0).head * u64::from(VOCABULARY) / 248_320;
         let held = device.buffers() - weights - store - extent_bytes();
         println!("The buffers hold {held} bytes, and the plan {planned}");
         // Metal rounds them up to pages and also counts the kernels. The plan has these

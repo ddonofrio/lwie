@@ -53,7 +53,7 @@ Do not read or write `bfloat` in memory that is `coherent(device)`. The Mac that
 
 A command runs its dispatches at the same time unless `barrier` stands between them. Commands run in the order of their commits, so a chain of several can be committed before the host waits for the last. Metal orders them by whole buffers, so memory that two commands should use at the same time belongs in two buffers.
 
-Kernels compile in fast math. Compile a kernel that has to give the bits of another one with `safe_library`, and compare it with `Report::equal_bits`. If fast math gives equal bits on the M5 Pro, `library_alike` keeps it there and takes safe math on other chips: GitHub's M1 rounds the same formula apart in two kernels.
+Kernels compile in fast math. Compile a kernel that has to give the bits of another one with `safe_library`, and compare it with `Report::equal_bits`. If fast math gives equal bits on the M5 Pro, `library_alike` keeps it there and takes safe math on other chips: GitHub's M1 rounds the same formula apart in two kernels. So only the device tests on the M5 Pro check that fast math keeps those bits, among them the plain rows of `tests/engine.rs`: run them there after a change to such a kernel.
 
 ## Check a kernel on the real model
 
@@ -104,6 +104,23 @@ cargo run --release --locked --example attention_time -- 6 1000 2000 4000 8000 3
 
 [The tests of the choice](tests/choice.rs) leave out a full context, which allocates 1.5 GB. Run it on the Mac mini with `cargo test --release --locked --test choice -- --ignored`.
 
+## Time a long context
+
+[The program](examples/long_context/time.rs) reads a text of the real model in passes of 16 tokens and stops at each length of `--at`. There it times passes of 1 and 8 rows, whole and then part by part. Run the stage check of the attention first, and leave the machine idle.
+
+```sh
+cargo run --release --locked --example long_context -- MODEL-00001-of-00002.gguf SEQUENCES --at 1000,32000,100000 > long.tsv
+```
+
+| Line | Columns |
+| --- | --- |
+| `room` | The tokens of the text when the store changed its size, its slots before and after, the milliseconds of the change, then the missing experts and the mean milliseconds of a pass of 16 rows, in the 256 tokens before the change and in those after it |
+| `pass` | The tokens before the visit, the visit, the rows, the median milliseconds in all and on the device, and the mean missing experts and waits |
+| `part` | The same visit with every part in its own command. `Choice` is the scores and the choice of blocks, and `Attention` the store and the reads |
+| `memory` | The tokens, the slots and the footprint of the process |
+
+After the last length a new text starts, so the store grows back and its passes are timed again. Every timed pass keeps its rows, so the text needs 2,304 tokens past the last length. [The tests of long texts](tests/long.rs) compare the chosen blocks and the rows with the scalar reference only in a release build: `cargo test --release --locked --test long -- --ignored`.
+
 ## Time the dense products
 
 [The program](examples/dense_time/run.rs) reads the weights of the real model. Stop Splash and `lwied` first, and leave the machine idle.
@@ -119,11 +136,13 @@ cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf b
 cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf mantissa > mantissa.tsv
 cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf switches > switches.tsv
 cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf cold > cold.tsv
-cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf paired SPLASH/build/splash.metallib > paired.tsv
-cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf slim SPLASH/build/splash.metallib > slim.tsv
+cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf paired SPLASH/src/build/splash.metallib > paired.tsv
+cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf slim SPLASH/src/build/splash.metallib > slim.tsv
+cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf prompt SPLASH/src/build/splash.metallib > prompt.tsv
+cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf beside SPLASH/src/build/splash.metallib > beside.tsv
 ```
 
-`screen` runs every valid choice for each shape of matrix in two rounds, and holds the weights twice, 5 GB. `chain` does the same in four rounds for the choices over rows of f32, each product waiting for the one before, and the choices of the module come from it. `head` compares the head alone, twice, in parts and after other products. `head-after` compares kernels of the head behind the projections at 4, 8 and 16 rows. `time` runs the choices of the module in 12 rounds, for each shape, for the projections that Splash's profile counts and for the whole pass. In `free` the products of a command run at once. In `chain` each waits for the one before. `best` and `again` are the same kernels, so their difference is the noise, and `read` only reads the bytes. A number after the mode sets the rounds, and in `screen` and `chain` the start of a name after it, such as `Q5_K`, times only those matrices. `decode` compares ways to get the weights out of their codes for the matrix units, and one that multiplies the codes as they are (`late`), in a chain at 3, 4, 8 and 16 rows, for every family of coded weights, the ones whose time grows most with the rows first. Then it gives each way to all the matrices of a pass at once, over the choices of the module, in the arms that start with `all`. A start of a name after the rounds leaves out the other families. A winner goes into the tables of `Choice` in `src/dense_product.rs`. Its arms that end in `decode-only` multiply nothing, and those in `undecoded` multiply bytes as they are, so the two show which part binds. `between` times passes of three rows in a chain. The module runs them with the kernels of four (`best`), and the other arms are kernels compiled for three, in registers and in the matrix units. `picked` then takes the fastest of each family for the whole pass, and the module's choices run at 2, 3, 4, 8, 9 and 16 rows, which shows the steps. `mantissa` screens the choices that put a code into the bits of an FP16 number, over rows of f32 and of BF16. It times the best of each family again, and then the winners over all the matrices of a pass. `switches` runs the projections in the order of a pass and sorted by shape, with the kernels of the module and with one kernel for each format (`few`), and two kernels that do the same work in turn (`turns`). Its lines `cycles` run several kernels in turn over one family: `copies` are pipelines with the same code, and `cycle` kernels with other code. The mean of the kernels alone is what a cycle takes if a change costs nothing. In `warmed` each copy also runs on a few numbers beside the product before its own. `cold` runs other code before every product, so that no kernel finds its code loaded, as in a pass. Its times hold a constant for that code, which `read` shows. It ranks the kernels so for at most nine minutes, the largest families first, and then runs the winners in the order of a pass (`picked`). `paired` runs Splash's own kernels, from the library of its build at `4250b866`, in the same rounds as LWIE's over rows of f32 (`best`) and of BF16 (`bf16-rows`), after a check of Splash's products. It holds the weights in both orders, 5 GB. `slim` takes the same library. It times a shorter kernel with Splash's split of the work (`Choice::slim`) against the module's over BF16 and Splash's, gives the size of their code, and leaves out the matrices of the stream mixes, which the engine multiplies with other kernels. The columns are the median, least and most milliseconds, the same for the difference with `best` round by round, and the rate.
+`screen` runs every valid choice for each shape of matrix in two rounds, and holds the weights twice, 5 GB. `chain` does the same in four rounds for the choices over rows of f32, each product waiting for the one before, and the choices of the module come from it. `head` compares the head alone, twice, in parts and after other products. `head-after` compares kernels of the head behind the projections at 4, 8 and 16 rows. `time` runs the choices of the module in 12 rounds, for each shape, for the projections that Splash's profile counts and for the whole pass. In `free` the products of a command run at once. In `chain` each waits for the one before. `best` and `again` are the same kernels, so their difference is the noise, and `read` only reads the bytes. A number after the mode sets the rounds, and in `screen` and `chain` the start of a name after it, such as `Q5_K`, times only those matrices. `decode` compares ways to get the weights out of their codes for the matrix units, and one that multiplies the codes as they are (`late`), in a chain at 3, 4, 8 and 16 rows, for every family of coded weights, the ones whose time grows most with the rows first. Then it gives each way to all the matrices of a pass at once, over the choices of the module, in the arms that start with `all`. A start of a name after the rounds leaves out the other families. A winner goes into the tables of `Choice` in `src/dense_product.rs`. Its arms that end in `decode-only` multiply nothing, and those in `undecoded` multiply bytes as they are, so the two show which part binds. `between` times passes of three rows in a chain. The module runs them with the kernels of four (`best`), and the other arms are kernels compiled for three, in registers and in the matrix units. `picked` then takes the fastest of each family for the whole pass, and the module's choices run at 2, 3, 4, 8, 9 and 16 rows, which shows the steps. `mantissa` screens the choices that put a code into the bits of an FP16 number, over rows of f32 and of BF16. It times the best of each family again, and then the winners over all the matrices of a pass. `switches` runs the projections in the order of a pass and sorted by shape, with the kernels of the module and with one kernel for each format (`few`), and two kernels that do the same work in turn (`turns`). Its lines `cycles` run several kernels in turn over one family: `copies` are pipelines with the same code, and `cycle` kernels with other code. The mean of the kernels alone is what a cycle takes if a change costs nothing. In `warmed` each copy also runs on a few numbers beside the product before its own. `cold` runs other code before every product, so that no kernel finds its code loaded, as in a pass. Its times hold a constant for that code, which `read` shows. It ranks the kernels so for at most nine minutes, the largest families first, and then runs the winners in the order of a pass (`picked`). `paired` runs Splash's own kernels, from the library of its build at `4250b866`, in the same rounds as LWIE's over rows of f32 (`best`) and of BF16 (`bf16-rows`), after a check of Splash's products. It holds the weights in both orders, 5 GB. `slim` takes the same library. It times a shorter kernel with Splash's split of the work (`Choice::slim`) against the module's over BF16 and Splash's, gives the size of their code, and leaves out the matrices of the stream mixes, which the engine multiplies with other kernels. `prompt` takes it too, and times the products of a prompt chunk of 2,048 rows: today's form (`sets-4`), the staged ones, the peak of the matrix units and Splash's kernel, for each family and then for nine blocks in their order. It holds the weights three times, 7 GB, and prints the median, least and most milliseconds, the quotient with `sets-4` with its quartiles, and 1e12 products a second. `beside` compares only the form that a prompt runs with Splash's kernel, in 20 rounds and about a minute. Its first arm is there twice, to show the noise, and two more store the outputs in BF16 or use four SIMD groups. The columns of the other modes are the median, least and most milliseconds, the same for the difference with `best` round by round, and the rate.
 
 ## Time a change of kernel
 
@@ -198,7 +217,7 @@ An arm is the cut of the draft's odds and the children of a row, and the most ro
 
 ## Run the plain step
 
-[The engine tests](tests/engine.rs) write [a small model](tests/fixtures/small.rs) with four blocks of the real shapes and made weights. On Apple silicon they compare each captured row, the row of the head and the scores with the scalar reference, and every form of a step with the first one, bit by bit. A step whose pass was lost and ran again has to give the same bits too.
+[The engine tests](tests/engine.rs) write [a small model](tests/fixtures/small.rs) with four blocks of the real shapes and made weights. On Apple silicon they compare each captured row, the row of the head and the scores with the scalar reference, and every form of a step with the first one, bit by bit. A step whose pass was lost and ran again has to give the same bits too. They also start each block of the reference from the engine's own streams, which `Engine::trace` copies, so that an error of one block cannot hide in the limit of a whole pass.
 
 [The program](examples/plain_step/main.rs) runs the real model by plain steps. Run the stage checks of every kernel before it, because a wrong result here does not name its kernel. Stop Splash and `lwied` first.
 
@@ -277,9 +296,33 @@ cargo run --release --locked --example verify_pass -- MODEL-00001-of-00002.gguf 
 
 `kernels` runs each finished pass again in other orders, to tell [what a change of kernel costs](../../../../.agents/investigations/qwen4-65.md). Each line compares an arm with `as run` in the same pass, on the device's clock. The lines with a number and a name do so for one kernel: its dispatches run first, all together, and the others keep their order.
 
-`short-mixes` does the same with [the mixes](../dense-products.md#the-mixes). Its first arm, `long`, has the kernels before the short code, twice. `usual` has the engine's, and `up 8` and `up 16` change the split of the second half at 3 to 8 rows. [`core_groups`](examples/core_groups.rs) needs no model. It times 1 to 256 threadgroups of equal work. The time jumps where the cores hold no more of them.
+`experts` runs each pass once with every form of [the expert products](../expert-pass.md#what-may-close-the-gap), in a rotating order. Only passes with every expert in memory count. Each line has the medians of a form, and of what it saves against the first one: by device time with its quarters and both halves of the run, and by total time.
+
+`short-mixes` does the same as `experts` with [the mixes](../dense-products.md#the-mixes). Its first arm, `long`, has the kernels before the short code, twice. `usual` has the engine's, and `up 8` and `up 16` change the split of the second half at 3 to 8 rows. [`core_groups`](examples/core_groups.rs) needs no model. It times 1 to 256 threadgroups of equal work. The time jumps where the cores hold no more of them.
 
 The times are medians in milliseconds with the columns of the plain step. The commit runs between two passes. `commit` is the time that the host waits for it as a command of its own, and no other figure includes it. `experts` is the mean of the different experts of a block, `missing` those read from the SSD in a pass, and `n-gram reads` the reads of its fetch.
+
+## Run the prompt pass
+
+[The tests](tests/prompt.rs) need the matrix units of the M5 and pass without a check on another chip. The example of the plain step runs the real model. Its file of sequences needs a text as long as the longest prompt.
+
+```sh
+cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf score sequences.txt NEW-FOLDER --chunks --prompts 49,38,42,43 --against REFERENCE-FOLDER
+cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf prompt long.txt --tokens 1000,8000,32000,100000 > prompt.tsv
+cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf prompt long.txt --tokens 8000 --arms best,again,width-1024,width-4096 > arms.tsv
+cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf prime sequences.txt > prime.tsv
+cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf repeat long.txt --tokens 8192 --visits 20 > repeat.tsv
+```
+
+`score --chunks` writes the same folder as `score`, so [the fidelity protocol](../../../../benchmarks/qwen4-fidelity.md) can compare the two routes. `score --after-prompt --rows 8` takes the route of a reply: the prompt pass reads each prompt, and passes of 8 rows read the rest. `prompt` prints a line for each prompt and arm. `span` goes from the first command to the end of the last, `busy` is the part of it with a command, and `waiting` is the time in which the host had nothing to encode until experts, routes or n-gram rows came. `GB read` counts experts and n-gram blocks.
+
+`prime` compares how many of the last tokens leave their experts in the store. `64-apart` reads them after the prompt instead of taking them from the pass. Every arm goes on over the text itself, so all of them run the same tokens.
+
+The arm `steps` of `prompt` reads the prompt by plain steps, and `no-borrow` leaves the store its slots. The second is for short prompts, because its memory has to fit beside the plan.
+
+`repeat` reads the same prompt many times, ahead of the routes and after them, and counts those of the last 2,048 rows whose bits change. Metal does not see the memory that a kernel reaches by address, so this is the check on the device that commands do not overlap there.
+
+`ngram_times reads` times the fetch of 2,048 and of 8,192 tokens with the rows in the order of the file and in that of the text, and `reads-busy` does it beside reads of experts.
 
 ## Check the draft
 

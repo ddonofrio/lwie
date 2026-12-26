@@ -59,7 +59,7 @@ On 2026-12-25 on the same machine, commit `11dffa66`, 9,348 experts, three round
 - **The repeated request shortens the first step after a pause of 60 s from 127 to 141 ms to 26 to 47 ms.** The estimate was 15. One pause of 1 s with the request still took 128 ms, for no known cause.
 - **It keeps the model in memory under pressure.** Without it the system took the memory back: 2.6 GB stayed wired instead of 19.6 to 21.2, and the first step took seconds.
 - **The usual step and the pass of eight rows are level with it.**
-- **It costs 3.6 to 4.1 s of processor time in a pause of 60 s**, 6% to 7% of one core, against 0.01. So the thread stops 10 minutes after the last command, and then the system can also take the memory back.
+- **It costs 3.6 to 4.1 s of processor time in a pause of 60 s**, 6% to 7% of one core, against 0.01. So the thread stops 10 minutes after the last command, and then the system can also take the memory back. The served engine agrees: `lwied` took 4.42 s in a minute without requests, right after four replies (one measurement, at c35bbf1d).
 - **It does not repair the step served by the host** while the queue has the set. That step still needs the set off the queue.
 - **Splash asks as often and as long**: every 500 ms, for a set of all its buffers, until 600 s after the last command (`runtime/metal/Residency.hpp:16-24` and `106-120`, `MetalBackend.hpp:401` at `4250b866`). So the same kind of cost is likely there, but its processor time in a pause is not measured.
 - Swap stood still at 1,198 MB through the rounds and the pauses. It rose only while the other program ran, to 3,376 MB, and was 1,750 at the end. The memory of the process was 18.73 GB.
