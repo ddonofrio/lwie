@@ -145,6 +145,8 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-38](qwen4-38.md) | Do the head, the best 20 and the sampler fit in the time Splash's head takes? | Open | Qwen4-35B-A3B UD-IQ4_XS, isolated kernels |
 | [QWEN4-40](qwen4-40.md) | What does a checked row cost in a pass of Qwen4? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, passes of 1 to 16 rows |
 | [QWEN4-69](qwen4-69.md) | What does the model lose if a block leaves out its weakest routed experts? | Open | Scalar reference of Qwen4-35B-A3B against Splash |
+| [QWEN4-58](qwen4-58.md) | Does the residency set on the queue delay every command? | Confirmed | Qwen4-35B-A3B on Apple M5 Pro, commands of a plain step |
+| [QWEN4-57](qwen4-57.md) | What makes a missing Qwen4 expert cost 0.36 to 0.47 ms in a pass, and how much of it can go? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, the expert step with the store |
 | [QWEN4-43](qwen4-43.md) | Can LWIE read a prompt as fast as Splash? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, one prompt |
 | [QWEN4-75](qwen4-75.md) | What does the long history cost a Qwen4 prompt, and how much of it can go? | Open | Prompt pass of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, rows that see more than 2,051 tokens |
 | [QWEN4-79](qwen4-79.md) | Can the routed experts of a prompt chunk run at the rate of the matrix units? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows |
@@ -153,7 +155,6 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-77](qwen4-77.md) | What do the router and the sort of the routes cost a Qwen4 prompt? | Confirmed | Prompt pass of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows |
 | [QWEN4-78](qwen4-78.md) | Can the mixes of a Qwen4 prompt take half their time? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, prompts of 4,000 and 32,000 tokens |
 | [QWEN4-44](qwen4-44.md) | What does a pass pay to choose 512 blocks in a long context? | Open | Qwen4-35B-A3B on Apple M5 Pro, 2,052 to 131,072 tokens |
-| [QWEN4-58](qwen4-58.md) | Does the residency set on the queue delay every command? | Confirmed | Qwen4-35B-A3B on Apple M5 Pro, commands of a plain step |
 | [QWEN4-46](qwen4-46.md) | What does reusing the start of a Qwen4 prompt save, and what do its copies cost? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, one conversation |
 | [QWEN4-41](qwen4-41.md) | Does LWIE's DFlash2 run guess as the scalar reference, and in less time than Splash's? | Open | DFlash2 for Qwen4-35B-A3B, eight rows, one sequence |
 | [QWEN4-53](qwen4-53.md) | Do guesses copied from the request's own text make generation faster? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, replies that repeat their text |
@@ -165,7 +166,6 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-51](qwen4-51.md) | Do LWIE's dense products lose to Splash's from 4 rows, and would BF16 rows close the gap? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS, isolated kernels and whole passes |
 | [QWEN4-62](qwen4-62.md) | Does the draft guess faster from a short list of tokens? | Open | DFlash2 for Qwen4-35B-A3B on Apple M5 Pro, one sequence |
 | [QWEN4-72](qwen4-72.md) | Can the draft's run lose the time that it spends beyond its reads, outside the head? | Confirmed | DFlash2 for Qwen4-35B-A3B on Apple M5 Pro, eight rows, one sequence |
-| [QWEN4-57](qwen4-57.md) | What makes a missing Qwen4 expert cost 0.36 to 0.47 ms in a pass, and how much of it can go? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, the expert step with the store |
 | [QWEN4-74](qwen4-74.md) | How far are the dense products of a prompt from the matrix units' peak? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows |
 | [QWEN4-80](qwen4-80.md) | Do rows of 8 bits make the routed experts of a prompt faster than BF16 allows? | Rejected | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows |
 | [QWEN4-81](qwen4-81.md) | Which form of the routed experts suits a prompt chunk of 32 to 512 rows? | Rejected | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 32 to 2,048 rows |
