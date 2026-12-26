@@ -30,6 +30,7 @@ FIGURES = {
     10: ("MTP acceptance", "At most four drafts per verification. The two conversations part at token 770, so both count up to there."),
 }
 SERVICE = "Several requests at once run in the benchmark driver. The LWIE service still answers one request at a time."
+DRAFTING = "With MTP on, the joint pass of LWIE chooses its drafts from the head and from repeated text, up to eight tokens per pass. llama.cpp proposes four per request."
 FRONT = (("Prefill speed", "04-single-request-prefill", "prefill_tps", "single-request-prefill"),
          ("Generation speed", "01-single-request-generation", "generation_tps", "single-request-generation"),
          ("Full-request speedup", "03-full-request-speedup", "speedup", "full-request-speedup"))
@@ -279,6 +280,8 @@ def report(root):
     for suffix, name in (("", "off"), ("-mtp", "on")):
         lines += [f"**MTP {name}, first request.** Request time favours LWIE when the change is negative, and the rates when it is positive.", ""]
         lines += comparison(index, suffix)
+        if suffix:
+            lines += [f"The single requests use four drafts in both engines. {DRAFTING}", ""]
     lines += ["## Repeatability", "",
               "The distance between the two rounds of each point, on the first request.", ""]
     rows = []
@@ -339,7 +342,7 @@ def report(root):
     for n, (title, text) in FIGURES.items():
         lines += [f"## {title}", ""] + ([text, ""] if text else [])
         if n in (2, 7):
-            lines += [SERVICE, ""]
+            lines += [f"{SERVICE} {DRAFTING}", ""]
         lines += folded(root, [s for s in specs if s["number"] == n], title)
         if n == 10:
             lines += acceptance(summary)

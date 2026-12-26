@@ -329,7 +329,9 @@ def sample_note(summary, records):
     fewer = sorted({(r["label"].split(" ")[0], r["x"], r["n"]) for r in records if r["n"] < most})
     note = f"n = {most}, " + " to ".join(dict.fromkeys(summary["dates"][:1] + summary["dates"][-1:]))
     if fewer:
-        note += " · n = 1: " + ", ".join(f"{name} at {x}" for name, x, _ in fewer)
+        names = {name for name, _, _ in fewer}
+        whole = all(r["n"] < most for r in records if r["label"].split(" ")[0] in names)
+        note += " · n = 1: " + ", ".join(sorted(names) if whole else [f"{name} at {x}" for name, x, _ in fewer])
     return note
 
 

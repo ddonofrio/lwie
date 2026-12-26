@@ -17,3 +17,4 @@ The memory efficiency charts are gone: they divided by the resident memory, whic
 The report now opens with the charts and leaves out the paragraphs around them. [memory.py](../../benchmarks/results/omnicoder-m5-pro-v4/protocol/memory.py) reads the wired memory of the whole Mac, the same measure for both engines.
 The scalability charts show completed requests per hour beside the generation rate.
 The report draws the memory of every arm at 10K and 50K once its records arrive.
+The first round of the joint passes is in the report. Its points carry one round and say so.
