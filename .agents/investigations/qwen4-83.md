@@ -66,11 +66,26 @@ A second run at `2e3734e5` has the sizes of few tokens (`Few::BEST`) up to 511 t
 - **From a cold store the choice takes 72 to 87 ms off at 449 to 511 tokens.** Up to 129 tokens it waits for the routes, as intended. Nothing is lost from a warm store: the medians differ by less than 1 ms.
 - The choice changed no token: `best` and `probe-0` chose the same one at every length.
 - **Open: once the pass reads ahead, the small rooms cost 3 to 6 ms**, at 449 to 511 tokens from a cold store. They are made before the choice, and from the warm store they gain 16 to 19. A pass that reads ahead with larger rooms than it began with is not written.
-- **A group, not a prompt, is probed.** A group has up to 8,192 rows, so a prompt of 2,497 rows is one group and reads ahead as before. Only a longer prompt whose last group has fewer than 512 rows is probed at its end.
-- The review of the change asks for three more cases: a store that holds the experts of another text (`plain_step MODEL prompt --after 1024`), 257 tokens with the sizes of few tokens, and the last group of a long prompt.
+- **A group, not a prompt, is probed.** A group has up to 8,192 rows and the chunks of a prompt are about equal, so the last group of a longer one is nearly always large too. The first prompt that ends in a group of fewer than 512 rows has 49,601 of them, and 3.6% of the lengths up to 131,072 do. That case is not timed.
+
+The three cases that the review asked for, at `b933f9e5` on the [steady testbed](../../benchmarks/steady.md), with the fan at its maximum and High Power. Every run was accepted. The testbed cannot show the GPU clock of prompts under a second. Medians of six visits in ms until the first token. Another text means 1,024 tokens of one before each prompt, whose last 256 left their experts in the store (`--after 1024`):
+
+| Tokens, store | Waits (`probe-0`) | Default | `ahead` | Blocks read ahead by the default |
+| --- | ---: | ---: | ---: | ---: |
+| 257, another text | 281.7 | 284.1 | 333.3 | 0 |
+| 449, another text | 362.8 | 344.3 | 340.0 | 37 |
+| 511, another text | 387.1 | 352.8 | 349.4 | 37 |
+| 257, cold | 311.3 | 297.2 | 293.7 | 37 |
+| 257, warm | 241.8 | 243.8 | 293.7 | 0 |
+
+- **After another text the default chooses the faster way in every visit**: the medians are 19 and 34 ms sooner at 449 and 511 tokens. Its probe costs 3 to 4 ms against reading ahead from the start.
+- At 257 tokens it gains 14 ms from a cold store. The 2 ms that it loses elsewhere are inside the range of its visits, 11 to 31 ms.
+- At 2,498 and 8,642 tokens nothing changes: 948.6 and 943.0 ms, 3,295 and 3,297 ms (three visits), with the same blocks read ahead.
+- No arm changed a token, and all 14 device tests of `prompt` and `prompt_product` pass. The largest footprint is 18.83 GB.
 
 ## History
 
 - 2026-12-25 · Opened with the choice written and tested in the emulator, before its first run on the Mac.
 - 2026-12-25 · Timed from 257 to 1,025 tokens. On below 512 tokens with two blocks.
 - 2026-12-25 · Timed at 65 to 511 tokens together with the sizes of few tokens. The gain holds.
+- 2026-12-26 · Timed after another text, at 257 tokens and in long prompts. The default holds in each.
