@@ -18,6 +18,7 @@ pub fn profiles() -> Vec<Profile> {
     [
         include_str!("../../profiles/omnicoder-9b.json"),
         include_str!("../../profiles/qwen3.5-9b.json"),
+        include_str!("../../profiles/qwen4-35b-a3b.json"),
     ]
     .map(|s| serde_json::from_str(s).expect("bundled model profile"))
     .into()
@@ -34,7 +35,7 @@ fn generation_help(name: &str) -> Result<&'static str> {
         "frequency_penalty" => "Nonnegative penalty per prior occurrence",
         "repeat_penalty" => "Repetition factor, 1 or greater",
         "penalty_last_n" => "Penalty window, 0 to 64 tokens",
-        "seed" => "Unsigned sampling seed",
+        "seed" => "Unsigned sampling seed. Without one each request draws its own, where the profile sets none",
         "max_tokens" => "Maximum output length in tokens",
         _ => return Err(format!("Unknown generation setting {name}")),
     })
@@ -66,11 +67,14 @@ pub(crate) fn configuration(manifest: &Value, profile: &Profile) -> Result<Value
         values[name] = def["default"].clone();
         sources[name] = json!("module");
     }
-    for (name, value) in profile
+    let mut own = profile
         .settings
         .as_object()
         .ok_or("Expected profile options")?
-    {
+        .clone();
+    // A profile that names no seed leaves the choice to the module, for each request.
+    own.entry("seed").or_insert(Value::Null);
+    for (name, value) in &own {
         if options.get(name).is_some() {
             return Err(format!("Duplicate setting {name}"));
         }
@@ -91,7 +95,7 @@ pub(crate) fn configuration(manifest: &Value, profile: &Profile) -> Result<Value
         values[name] = value.clone();
         sources[name] = json!("profile");
     }
-    validate(&values)?;
+    validate(&values, own["seed"].is_null())?;
     Ok(
         json!({"settings":values,"options":options,"sources":sources,
         "profile":profile.id,"model":profile.model,"template":profile.template,"documentation":profile.source,
@@ -114,10 +118,12 @@ pub(crate) fn apply(config: &mut Value, changes: &Value, scope: &str) -> Result<
         config["settings"][name] = value.clone();
         config["sources"][name] = json!(scope);
     }
-    validate(&config["settings"])
+    let open = config["options"]["seed"]["default"].is_null();
+    validate(&config["settings"], open)
 }
 
-fn validate(v: &Value) -> Result<()> {
+/// `open` allows settings without a seed.
+fn validate(v: &Value, open: bool) -> Result<()> {
     for name in [
         "temperature",
         "top_p",
@@ -143,6 +149,9 @@ fn validate(v: &Value) -> Result<()> {
         ("top_k", 1, 128),
         ("penalty_last_n", 0, 64),
     ] {
+        if k == "seed" && open && v[k].is_null() {
+            continue;
+        }
         if !v[k].as_u64().is_some_and(|n| (min..=max).contains(&n)) {
             return Err(format!("Set {k} between {min} and {max}"));
         }

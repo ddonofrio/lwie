@@ -70,6 +70,13 @@ class Reduction(unittest.TestCase):
         good["usage"]["completion_tokens"] = 1000
         self.assertIn("1000 output tokens", splash.problems(good, 1024))
 
+    def test_lwied_reports_cached_tokens_in_its_usage_only(self):
+        visit = {"error": None, "usage": {"prompt_tokens_details": {"cached_tokens": 0}, "completion_tokens": 9}, "timings": {}, "metrics": {}}
+        self.assertEqual(splash.problems(visit, 9, splash=False), [])
+        self.assertEqual(splash.problems(visit, 9), ["cached prompt tokens"])
+        visit["usage"]["prompt_tokens_details"]["cached_tokens"] = 1
+        self.assertEqual(splash.problems(visit, 9, splash=False), ["cached prompt tokens"])
+
     def test_rounds_rotate_every_cell_through_every_place(self):
         cells = ["a", "b", "c", "d"]
         rounds = [splash.rotated(cells, number) for number in range(4)]
@@ -98,6 +105,16 @@ class Sampling(unittest.TestCase):
         self.assertEqual((made, record["sampler"], record["footprints"], record["slow"]), (0, False, [], []))
         self.assertEqual((record["peak_footprint_bytes"], record["peak_metal_bytes"]), (None, None))
         self.assertEqual(record["text"], "a")
+
+    def test_the_sampler_asks_lwied_for_no_status(self):
+        sampler = splash.Sampler([1, 2], splash=False)
+        with (
+            mock.patch.object(splash, "usage", side_effect=lambda pid: sampler.done.set() or {"phys_footprint": pid}),
+            mock.patch.object(splash, "call") as called,
+            mock.patch.object(splash, "shell", return_value="used = 0"),
+        ):
+            sampler.run()
+        self.assertEqual((sampler.rows[0][1:], sampler.slow[0]["swap"], called.call_count), ([1, 2], "used = 0", 0))
 
     def test_alternation_is_balanced_for_order(self):
         turns = [splash.sampled("alternate", number) for number in range(16)]

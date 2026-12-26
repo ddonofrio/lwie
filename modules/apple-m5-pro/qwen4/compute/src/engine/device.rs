@@ -7,7 +7,7 @@ use crate::dense::Weights;
 use crate::dense_product::{prepare, DenseProducts, Rows, Shape, MOST_ROWS};
 use crate::embedding::{Embedding, ROW_BYTES};
 use crate::expert_step::{Chain, Conversion, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Output, Pass};
-use crate::expert_store::{Counters, ExpertFiles, Reading, Recent, Slots, CHUNK};
+use crate::expert_store::{model_mark, Counters, ExpertFiles, KeepAwake, Reading, Recent, Slots, UsesAtStart, UsesFile, CHUNK};
 use crate::gguf::Tensor;
 use crate::memory;
 use crate::metal::{now, Command, Device, Kernel, Pipeline, Played, Times, View, HARDWARE};
@@ -15,12 +15,13 @@ use crate::ngram::kernels::{Kernels as NgramKernels, State as NgramState, Tensor
 use crate::model::Model;
 use crate::order::Order;
 use crate::ngram::store::{Reads, RowStore, Window, TOKEN_BYTES};
-use crate::output::{Candidate, Head, Selection};
+use crate::output::{Candidate, Head, Selection, MOST_KEPT};
 use crate::qwen4::{bind, Mixer, Trunk, NGRAM_BLOCK, WIDTH};
 use crate::recurrent::{self, Memory, Recurrent, Step, Tape};
 use crate::reference::DRAFT_BLOCKS;
 use crate::stream_mix::{MixWeights, Scratch, StreamMixes};
 use std::io;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -47,11 +48,20 @@ pub struct Settings {
     /// The same for these stages alone, to tell their share of a difference.
     pub register_stages: Vec<Stage>,
     pub experts: Options,
+    /// The file with the uses of earlier replies, which [`Engine::load`] fills the
+    /// store by and [`Engine::end_reply`] keeps. Without it, or if the file cannot
+    /// be read, the store starts with as many experts of each block.
+    pub uses: Option<PathBuf>,
+    /// While passes run, one page of the model is read each time this has gone by,
+    /// so that the SSD does not rest and a missing expert arrives sooner. A reply
+    /// takes about 1% less time and the process about 8% more energy. None reads
+    /// nothing but experts.
+    pub awake: Option<Duration>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { keep: 20, captures: DRAFT_BLOCKS.to_vec(), registers: false, register_stages: Vec::new(), experts: Options::default() }
+        Self { keep: 20, captures: DRAFT_BLOCKS.to_vec(), registers: false, register_stages: Vec::new(), experts: Options::default(), uses: None, awake: Some(Duration::from_micros(100)) }
     }
 }
 
@@ -319,6 +329,10 @@ pub struct Engine {
     /// Without a plan the store keeps its size.
     room: Option<Room>,
     rows: RowStore,
+    /// The uses of earlier replies, if the settings name a file for them.
+    saved: Option<UsesFile>,
+    /// Every pass holds it.
+    awake: Option<KeepAwake>,
     /// What reads prompts, from the first one on.
     reader: Option<prompt::Reader>,
     device: Device,
@@ -421,7 +435,9 @@ impl Engine {
             experts: ExpertStep::new(device, &experts)?,
             form: Form::default(),
             room: None,
+            awake: Self::keeper(&store, settings.awake)?,
             settings, store, rows,
+            saved: None,
             reader: None,
             device: device.clone(),
             head_rounded: false,
@@ -443,10 +459,16 @@ impl Engine {
         let slots = plan.slots(tokens) as usize;
         let files = ExpertFiles::open(&directory, &trunk, Reading::default())?;
         let mut store = Slots::new(&device, files, slots, Box::new(Recent::new(slots)))?;
-        store.fill()?;
+        // The file saves reads and is no part of a result, so a damaged one is as none.
+        let saved = settings.uses.as_ref().map(|path| {
+            let model = model_mark(&directory, &trunk)?;
+            UsesFile::open(path.clone(), model)
+        }).transpose()?;
+        store.fill(&saved.as_ref().map(|saved| saved.uses().best()).unwrap_or_default())?;
         let rows = RowStore::open(&directory, &trunk.ngram, plan.parts.ngram_cache, Reads::default())?;
         // SAFETY: the model was loaded for this engine and has run nothing.
-        unsafe { Ok(Self::new(&device, &dense, &trunk, store, rows, settings)?.with_plan(plan)) }
+        let engine = unsafe { Self::new(&device, &dense, &trunk, store, rows, settings)?.with_plan(plan) };
+        Ok(Self { saved, ..engine })
     }
 
     /// A session without tokens.
@@ -549,6 +571,7 @@ impl Engine {
         self.make_room(session, u64::from(session.tokens) + tree.rows() as u64)?;
         self.head_rounded = self.kernels.rounded.is_some() && tree.rows() >= self.form.rounded.head;
         session.broken = true;
+        let _held = self.awake.as_ref().map(KeepAwake::hold);
         let mechanism = if self.form.host_step { Mechanism::HostStep } else { self.experts.mechanism() };
         let (mut stepped, mut stalled) = self.run(session, tree, keeps, mechanism)?;
         if stalled {
@@ -754,6 +777,34 @@ impl Engine {
         unsafe { mixed.read(row * ROW, ROW) }
     }
 
+    fn keeper(store: &Slots, every: Option<Duration>) -> io::Result<Option<KeepAwake>> {
+        every.map(|every| store.keep_awake(every)).transpose()
+    }
+
+    /// Changes the setting `awake` for the next pass.
+    pub fn set_awake(&mut self, every: Option<Duration>) -> io::Result<()> {
+        self.awake = Self::keeper(&self.store, every)?;
+        self.settings.awake = every;
+        Ok(())
+    }
+
+    /// Adds what the steps since the last call used to the file of the settings,
+    /// for the next process. Without such a file it only forgets it. The text of a
+    /// reply is not in the file, but which experts it used is.
+    ///
+    /// It returns before the file is written, and dropping the engine finishes the
+    /// last write. The reply is complete whatever this returns: an error is that of
+    /// an earlier write, comes once, and ends the writing.
+    pub fn end_reply(&mut self) -> io::Result<()> {
+        let reply = self.store.take_uses();
+        self.saved.as_mut().map_or(Ok(()), |saved| saved.add(&reply))
+    }
+
+    /// What the file of uses held at the load, if the settings name one.
+    pub fn uses_at_start(&self) -> Option<&UsesAtStart> {
+        self.saved.as_ref().map(UsesFile::start)
+    }
+
     /// The complete blocks of four tokens that a row of the last `verify` chose in the
     /// last attention block, for comparisons. None if every row saw the whole text, or
     /// after `keep`.
@@ -772,6 +823,15 @@ impl Engine {
         &self.device
     }
 
+    /// Changes how many of the best tokens the next passes give, from 1 to `MOST_KEPT`.
+    pub fn set_keep(&mut self, keep: usize) -> io::Result<()> {
+        if !(1..=MOST_KEPT).contains(&keep) {
+            return Err(invalid(format!("A pass gives 1 to {MOST_KEPT} tokens, not {keep}")));
+        }
+        self.settings.keep = keep;
+        Ok(())
+    }
+
     pub fn slots(&self) -> usize {
         self.store.slots()
     }
@@ -788,6 +848,11 @@ impl Engine {
 
     pub fn experts(&self) -> &ExpertStep {
         &self.experts
+    }
+
+    /// To repeat the probe of a step that waits on the host, between two passes.
+    pub fn experts_mut(&mut self) -> &mut ExpertStep {
+        &mut self.experts
     }
 }
 
@@ -972,7 +1037,7 @@ impl Kernels {
                 queries: rows(OUTPUT_WIDTH * FLOAT)?,
                 gated: rows(OUTPUT_WIDTH * FLOAT)?,
                 scratch: Scratch::new(device)?,
-                best: rows(Selection::bytes(settings.keep, 1))?,
+                best: rows(Selection::bytes(MOST_KEPT, 1))?,
             },
             mixers: None,
             trace: None,

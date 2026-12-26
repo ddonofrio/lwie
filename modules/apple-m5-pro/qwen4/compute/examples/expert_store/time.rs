@@ -55,7 +55,7 @@ pub fn main(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error
     let files = ExpertFiles::open(&directory, &bound.trunk, Reading::default())?;
     let before = footprint()?;
     let mut store = Slots::new(&device, files, slots, Box::new(Recent::new(slots)))?;
-    let filled = store.fill()?;
+    let filled = store.fill(&[])?;
     let (seconds, bytes) = (filled.total.as_secs_f64(), filled.experts as u64 * EXPERT_BYTES);
     println!("First fill: {} experts, {bytes} bytes in {seconds:.2} s, {:.2} GB/s", filled.experts, bytes as f64 / seconds / 1e9);
     println!("Conversion on the device: {:.3} ms for each expert, 32 to a command, beside the reads",
