@@ -217,6 +217,7 @@ fn every_form_gives_the_scalar_products() {
     report.compare_rounded("copied, outputs", OUTPUT_LIMIT, &expected, &control.0);
     report.compare_rounded("copied, sums", OUTPUT_LIMIT, &summed, &control.1);
     let rounded: Vec<f32> = control.0.iter().map(|&value| from_bf16(to_bf16(value))).collect();
+    // Every form runs experts of the store and of a room, which lie in the order of the file.
     let pair = ExpertForm::PAIR;
     let forms = [
         ("copied, two sets", ExpertForm { sets: 2, ..ExpertForm::COPIED }),

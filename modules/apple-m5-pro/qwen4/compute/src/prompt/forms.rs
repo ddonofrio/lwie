@@ -18,9 +18,9 @@ impl Forms {
     /// where a group has up to 8,192 rows.
     pub const GROUPED: Self = Self(1 << 6);
     /// A block adds its routed experts once, after the last part, and not after each one.
-    /// It needs the outputs of all of them at once, so it works where the experts of a
-    /// group run together: with `GROUPED`, or in a group of one chunk.
-    pub const ONE_SUM: Self = Self(1 << 25);
+    /// It needs the outputs of all of them at once, so it works with
+    /// `GROUPED`, or in a group whose rows fit those of one chunk.
+    pub const ONE_SUM: Self = Self(1 << 26);
     /// The attention takes tiles of neighboring rows in one kernel that stores no scores
     /// (`attention_tile.metal`), over the whole history and over lists of blocks.
     pub const ATTENTION_TILES: Self = Self(1 << 7);

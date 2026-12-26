@@ -1294,7 +1294,7 @@ impl Pass<'_> {
                 let routed = commands.split_off(first);
                 // The residents run while the host waits for the routes and reads. The
                 // outputs of every expert then need memory until the last one is there.
-                let together = self.work.whole.is_some() || group.iter().map(|span| span.rows.len()).sum::<usize>() <= self.work.rows;
+                let together = self.keeps_outputs(group);
                 if together {
                     self.part(block, group, 0..EXPERTS as usize, None, false, commands)?;
                 }
@@ -1368,7 +1368,7 @@ impl Pass<'_> {
     ) -> io::Result<()> {
         // The experts before this one have run.
         let mut next = 0;
-        let each = !self.sums_once(group);
+        let each = !(self.options.forms.has(Forms::ONE_SUM) && self.keeps_outputs(group));
         for keys in &self.absent(block, used) {
             let number = |key: &u32| *key as usize % EXPERTS as usize;
             let [first, last] = [keys.first(), keys.last()].map(|key| number(key.expect("a room has an expert")));
@@ -1396,10 +1396,9 @@ impl Pass<'_> {
         Ok(())
     }
 
-    /// Whether the outputs of all the experts of a block have memory until the last one is
-    /// there, and `Forms::ONE_SUM` adds them then.
-    fn sums_once(&self, group: &[Span]) -> bool {
-        self.options.forms.has(Forms::ONE_SUM) && (self.work.whole.is_some() || group.len() == 1)
+    /// Whether the outputs of all the experts of a block have memory until the last one is there.
+    fn keeps_outputs(&self, group: &[Span]) -> bool {
+        self.work.whole.is_some() || group.iter().map(|span| span.rows.len()).sum::<usize>() <= self.work.rows
     }
 
     /// Adds all the experts of a block. Every part has written its outputs.

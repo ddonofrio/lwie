@@ -136,6 +136,7 @@ template <uint F>
 struct Lane {
     static constant constexpr bool BYTES = (F & 3) == Q4_K, FILE = (F & STORED) != 0;
     static constant constexpr uint HEADER = BYTES ? 16 : 8, BLOCK = HEADER + 128;
+    static_assert(FILE || (BYTES ? NIBBLES : COLUMNS), "The distances are those of the tiles of the store or of the file");
     device const uchar *codes, *header, *headers;
     uint output;  // bytes from an output to the next
 
