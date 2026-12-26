@@ -414,6 +414,51 @@ fn each_row_pays_for_what_it_adds() {
     assert!((pace.factor() - 2.0).abs() < 0.05, "{}", pace.factor());
 }
 
+/// A row chooses its blocks in a long text, and the first row does not count.
+#[test]
+fn a_row_costs_more_in_a_longer_text() {
+    let longer = [(2_000, 0.0), (8_000, 0.3), (32_000, 0.4), (97_000, 0.5)];
+    let costs = Costs { longer, ..Costs::line(1.0, 0.1) };
+    for (tokens, row) in [(1, 1.0), (2_000, 1.0), (5_000, 1.15), (8_000, 1.3), (20_000, 1.35), (97_000, 1.5), (131_072, 1.5)] {
+        let own = costs.at(tokens);
+        assert_eq!(own.pass[0], costs.pass[0]);
+        assert!(own.pass.windows(2).all(|pair| (pair[1] - pair[0] - row).abs() < 1e-9), "{tokens}: {:?}", own.pass);
+        // A seed chooses its rows with the same prices.
+        assert!((Pace::new(own, true).floors()[5] - 0.1 * row).abs() < 1e-9);
+    }
+    assert_eq!(Costs::line(1.0, 0.1).at(97_000), Costs::line(1.0, 0.1));
+
+    assert_eq!(Costs::MEASURED.at(1_000), Costs::MEASURED);
+    let prices: Vec<_> = (0..131_072).step_by(500).map(|tokens| Costs::MEASURED.at(tokens).pass[15]).collect();
+    assert!(prices.windows(2).all(|pair| pair[0] <= pair[1]));
+}
+
+/// The table holds whole cycles, whose first row is most of the time. Only the rows
+/// after it may cost no more than the cycle.
+#[test]
+fn dear_rows_raise_the_floors_beside_a_long_first_row() {
+    let mut pace = Pace::new(Costs::MEASURED, false);
+    for index in 0..200 {
+        let tree = cycle([2, 12, 3, 16][index % 4]);
+        // The first row takes the table's time, and each further row twice its own.
+        let time = 2.0 * Costs::MEASURED.of(&tree) - Costs::MEASURED.pass[0];
+        pace.observe(&tree, 16, 3, time);
+    }
+    assert!((pace.factor() - 2.0).abs() < 0.05, "{}", pace.factor());
+}
+
+#[test]
+fn slow_large_cycles_raise_the_factor_to_three_at_most() {
+    let mut pace = Pace::new(Costs::MEASURED, false);
+    for index in 0..200 {
+        let tree = cycle([2, 12, 3, 16][index % 4]);
+        // Each further row takes six times its own.
+        let time = 6.0 * Costs::MEASURED.of(&tree) - 5.0 * Costs::MEASURED.pass[0];
+        pace.observe(&tree, 16, 3, time);
+    }
+    assert_eq!(pace.factor(), 3.0);
+}
+
 #[test]
 fn equal_cycles_lead_to_one_with_other_rows() {
     let mut pace = Pace::new(costs(), false);

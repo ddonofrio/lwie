@@ -21,7 +21,14 @@ pub struct Costs {
     /// Milliseconds that a pass of each of `SIZES` takes more than the smallest
     /// one that holds the same rows.
     pub sizes: [f64; SIZES.len()],
+    /// Milliseconds that each row after the first takes more in a longer text: from
+    /// which tokens, in rising order, and how many. Between two lengths it rises in a
+    /// line, and past the last one it stays.
+    pub longer: [(u32, f64); LENGTHS],
 }
+
+/// The lengths of a text with a price of their own.
+pub const LENGTHS: usize = 4;
 
 impl Costs {
     /// Whole cycles on the Mac mini with the experts that they missed: medians by their
@@ -35,14 +42,33 @@ impl Costs {
         beside: [0.0, 0.0, -0.151, 0.0, 0.0, -0.22, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         rate: 0.14,
         sizes: [0.0; SIZES.len()],
+        // PROVISIONAL, issue #189: from passes of 1 and 8 rows over one text, less
+        // 0.35 ms for each expert that they missed. Past 2,051 tokens a row also
+        // chooses its blocks.
+        longer: [(2_051, 0.0), (8_000, 0.26), (32_000, 0.38), (97_000, 0.48)],
     };
 
     /// Every row takes the same time.
     pub fn line(row: f64, rate: f64) -> Self {
         Self {
             pass: std::array::from_fn(|index| row * index as f64), alone: [0.0; ROWS], beside: [0.0; ROWS], rate,
-            sizes: [0.0; SIZES.len()],
+            sizes: [0.0; SIZES.len()], longer: [(0, 0.0); LENGTHS],
         }
+    }
+
+    /// The costs of a reply to a text of `tokens`. They read no clock, so a seed
+    /// repeats its reply. Missing experts are left out, because they depend on the
+    /// text and on the store: `Pace` learns them from the cycles.
+    pub fn at(mut self, tokens: usize) -> Self {
+        let tokens = tokens as f64;
+        let mut more = self.longer[LENGTHS - 1].1;
+        if let Some(next) = self.longer.iter().position(|&(from, _)| tokens < f64::from(from)) {
+            let (end, high) = self.longer[next];
+            let (start, low) = if next == 0 { (0, high) } else { self.longer[next - 1] };
+            more = low + (high - low) * (tokens - f64::from(start)) / f64::from(end - start);
+        }
+        self.pass.iter_mut().enumerate().for_each(|(row, time)| *time += more * row as f64);
+        self
     }
 
     /// Milliseconds of the pass of a tree.
@@ -60,6 +86,9 @@ const DECAY: f64 = 0.97;
 const RATE_SHARE: f64 = 0.9;
 /// Cycles that the starting factor is worth, if their passes differ by a millisecond.
 const START: f64 = 10.0;
+/// The highest factor. By the replay of issue #121, experts missing in bursts take it
+/// above 3 in under 0.01% of the cycles, and this limit costs no speed.
+const HIGHEST: f64 = 3.0;
 /// The most that a cycle counts, as a multiple of what the line expects.
 const STALL: f64 = 2.0;
 /// Every so many cycles, one takes another number of rows if all took the same.
@@ -111,8 +140,11 @@ impl Pace {
         }
         let shared = sums.products / sums.cycles - sums.pass / sums.cycles * sums.time / sums.cycles;
         let slope = (sums.cycles * shared + START) / (sums.cycles * self.spread() + START);
-        // A cycle without rows takes no less than no time.
-        if sums.pass > 0.0 { slope.clamp(0.0, sums.time / sums.pass) } else { slope.max(0.0) }
+        // A cycle of one row takes no less than no time. The table's own time for it
+        // stays out: with it the limit would hold every factor near 1.
+        let further = sums.pass - self.costs.pass[0] * sums.cycles;
+        let most = if further > 0.0 { HIGHEST.min(sums.time / further) } else { HIGHEST };
+        slope.clamp(0.0, most)
     }
 
     /// Tokens per millisecond.

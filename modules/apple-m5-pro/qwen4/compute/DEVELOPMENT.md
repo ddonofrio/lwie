@@ -106,7 +106,7 @@ cargo run --release --locked --example attention_time -- 6 1000 2000 4000 8000 3
 
 ## Time a long context
 
-[The program](examples/long_context/time.rs) reads a text of the real model in passes of 16 tokens and stops at each length of `--at`. There it times passes of 1 and 8 rows, whole and then part by part. Run the stage check of the attention first, and leave the machine idle.
+[The program](examples/long_context/time.rs) reads a text of the real model in passes of 16 tokens and stops at each length of `--at`. There it times passes of 1 and 8 rows, whole and then part by part. With `--rows 1,2,4,8` it times passes of those sizes in turns instead, each first with the experts that it misses and again over the same tokens with them in memory. The difference between the lengths in the second reading is what the loop adds to its price of a row. Run the stage check of the attention first, and leave the machine idle.
 
 ```sh
 cargo run --release --locked --example long_context -- MODEL-00001-of-00002.gguf SEQUENCES --at 1000,32000,100000 > long.tsv
