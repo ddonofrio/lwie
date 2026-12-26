@@ -1,5 +1,7 @@
 # The dense products of a pass
 
+> **Speeds on this page are provisional.** [Why](../../../benchmarks/results/README.md#speed-is-being-measured-again)
+
 [Back to the module](README.md) · Journal entry [QWEN4-31](../../../.agents/investigations/qwen4-31.md) · [Issue #79](https://github.com/ddonofrio/lwie/issues/79)
 
 [The kernels](compute/src/dense_product.metal) multiply a stored matrix by the 1 to 16 rows of a pass. On the Mac mini they pass their check on the real model at every number of rows.

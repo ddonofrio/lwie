@@ -41,7 +41,6 @@ struct Variant {
     var downGroups: Int { width / 32 / simds }
     /// The output rows are BF16.
     var narrow: Bool { macros["OUTPUT_BF16"] == 1 }
-    var sharedTiles: Bool { macros["SHARED_TILES"] == 1 }
     /// Both products in one dispatch.
     var chained: Bool { (macros["CHAINED"] ?? 0) > 0 }
     /// The largest error, over the root mean square of the scalar result.
@@ -120,10 +119,9 @@ func variants() -> [Variant] {
     let once = joined.merging(["CHAINED": 2, "PIECES": 2, "SIMDS": 2, "METHOD": 1, "SHARED": 1, "STAGED": 1, "ROW_ONCE": 1]) { $1 }
     let usual = ["NARROW": 1, "STEP": 32, "AHEAD": 1]
     let forms: [(String, [String: Int])] = [
-        ("narrow", ["NARROW": 1]), ("shared-tiles", ["SHARED_TILES": 1]), ("ahead", ["AHEAD": 1]),
+        ("narrow", ["NARROW": 1]), ("ahead", ["AHEAD": 1]),
         ("step32", ["STEP": 32]), ("output16", ["OUTPUT_BF16": 1]), ("narrow-step32", ["NARROW": 1, "STEP": 32]), ("usual", usual),
         ("usual-output16", usual.merging(["OUTPUT_BF16": 1]) { $1 }),
-        ("every", usual.merging(["OUTPUT_BF16": 1, "SHARED_TILES": 1]) { $1 }),
     ]
     for (name, more) in forms {
         result.append(Variant(name: "tiles-once-\(name)-shared", layout: 4, macros: once.merging(more) { $1 }))
@@ -342,7 +340,6 @@ func step(_ item: Case, _ slots: Int, _ seed: UInt64) throws -> Step {
 struct Inputs {
     let stores: [MTLBuffer?]
     let shared: MTLBuffer
-    let sharedTiles: MTLBuffer
     let input: MTLBuffer
     let pairs: MTLBuffer
     let hidden: MTLBuffer
@@ -389,7 +386,7 @@ func dispatch(_ encoder: MTLComputeCommandEncoder, gateUp: Bool, _ kernels: Kern
               _ inputs: Inputs, _ routes: MTLBuffer, _ tiles: MTLBuffer, _ first: Int, _ count: Int) {
     encoder.setComputePipelineState(gateUp ? kernels.gateUp : kernels.down)
     encoder.setBuffer(store, offset: 0, index: 0)
-    encoder.setBuffer(variant.sharedTiles ? inputs.sharedTiles : inputs.shared, offset: 0, index: 1)
+    encoder.setBuffer(inputs.shared, offset: 0, index: 1)
     encoder.setBuffer(tiles, offset: first * MemoryLayout<Tile>.stride, index: 2)
     if gateUp {
         encoder.setBuffer(routes, offset: 0, index: 3)
@@ -414,7 +411,7 @@ func pass(_ kernels: Kernels, _ variant: Variant, _ step: Step, _ inputs: Inputs
         memset(inputs.states.contents(), 0, step.first[blocks] * words * 4)
         return try run { encoder in
             encoder.setComputePipelineState(kernels.gateUp)
-            for (index, item) in [store, variant.sharedTiles ? inputs.sharedTiles : inputs.shared, step.tiles, step.routes, inputs.input, inputs.hidden, inputs.pairs,
+            for (index, item) in [store, inputs.shared, step.tiles, step.routes, inputs.input, inputs.hidden, inputs.pairs,
                                   inputs.output, inputs.states].enumerated() {
                 encoder.setBuffer(item, offset: 0, index: index)
             }
@@ -1207,7 +1204,6 @@ func main() throws {
             all.contains { $0.layout == index } ? try store(read(folder, "experts." + name), slots) : nil
         },
         shared: try upload(read(folder, "shared.file")),
-        sharedTiles: try upload(read(folder, "shared.tiles")),
         input: try upload(read(folder, "input.bf16")),
         pairs: try buffer((0..<256).flatMap { [values[$0 & 15], values[$0 >> 4]] }),
         // The largest step has 72 routes a block. Hidden rows can be FP32, and

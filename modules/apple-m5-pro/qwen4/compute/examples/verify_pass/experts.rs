@@ -7,6 +7,7 @@ use lwie_qwen4_metal::expert_step::{ExpertStep, Form, Options};
 use std::error::Error;
 
 /// Every form runs the same passes, one after the other, with every expert in memory.
+/// The first of `--forms` is the one that the others are compared with.
 pub fn run(engine: &mut Engine, text: &Text, arguments: &[String]) -> Result<(), Box<dyn Error>> {
     let (plain, usual) = (Form::PLAIN, Form::default());
     let forms = [
@@ -16,17 +17,18 @@ pub fn run(engine: &mut Engine, text: &Text, arguments: &[String]) -> Result<(),
         ("narrow-wide", Form { ahead: false, rounded: false, ..usual }),
         ("unrounded", Form { rounded: false, ..usual }),
         ("usual", usual),
-        ("shared tiles", Form { tiled_shared: true, ..usual }),
+        ("usual-again", usual),
+        ("long-route", Form { short_route: false, ..usual }),
     ];
-    let mut arms = forms.into_iter()
+    let chosen = match arguments.iter().position(|argument| argument == "--forms") {
+        Some(at) => arguments.get(at + 1).ok_or("--forms needs names")?.split(',')
+            .map(|name| forms.into_iter().find(|form| form.0 == name).ok_or(format!("Unknown form {name}"))).collect::<Result<_, _>>()?,
+        None => forms.to_vec(),
+    };
+    let mut arms = chosen.into_iter()
         .map(|(name, form)| Ok((name, ExpertStep::new(engine.device(), &Options { form, ..Options::default() })?)))
         .collect::<Result<Vec<(&str, ExpertStep)>, std::io::Error>>()?;
-    let mut tiled = engine.tiled_shared()?;
-    compare(engine, text, &sizes(arguments)?, &mut arms, |engine, experts, turned| {
-        let apart = if turned { experts.form() } else { engine.experts().form() }.tiled_shared;
-        if apart {
-            engine.exchange_matrices(&mut tiled);
-        }
+    compare(engine, text, &sizes(arguments)?, &mut arms, |engine, experts, _| {
         engine.exchange_experts(experts);
     })
 }

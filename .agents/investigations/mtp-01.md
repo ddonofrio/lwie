@@ -14,7 +14,7 @@ The report's figure 10 gives acceptance per workload. The headline results of ST
 
 ## Evidence
 
-- [Protocol and identity](../../benchmarks/omnicoder-mtp.md), [report, MTP acceptance](../../benchmarks/results/omnicoder-m5-pro-v2/report.md#mtp-acceptance)
+- [Protocol and identity](../../benchmarks/omnicoder-mtp.md), [report, MTP acceptance](../../benchmarks/results/omnicoder-m5-pro-v2/README.md)
 - Code: [fixed_mtp.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/fixed_mtp.rs), [mtp.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/mtp.rs)
 - Development notes: [identity](../notes/2026-12-21-omnicoder-mtp-identity.md), [measurement](../notes/2026-12-21-head-measurement.md), [draft tail](../notes/2026-12-21-draft-tail.md)
 - **Missing.** A paired MTP-on against MTP-off comparison in LWIE with the precision check, and a decision for the service.

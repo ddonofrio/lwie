@@ -1,5 +1,7 @@
 # SPLASH-04 and SPLASH-06 · Several tokens per pass
 
+> **Speeds on this page are provisional.** [Why](../../benchmarks/results/README.md#speed-is-being-measured-again)
+
 [Back to the Splash study](README.md)
 
 **SPLASH-04, serve multi-token prediction: adopt first.** It is the largest measured gain in the repository and the standard build leaves it unused.
@@ -10,7 +12,7 @@
 
 The [baseline](baseline.md#generation) shows plain decode at about 84% of the memory limit. One pass over the weights can verify several positions for little more than one: the [pass costs](../apple-m5-pro/qwen3.5/compute/src/speculate.rs) are 1.00, 1.09, 1.13 and 1.60 plain steps for 1, 2, 4 and 8 positions.
 
-The [v0.0.1 report](../../benchmarks/results/omnicoder-m5-pro-v2/report.md#mtp-acceptance) measured this with the model's own prediction head at a fixed depth of four:
+The [v0.0.1 study](../../benchmarks/results/omnicoder-m5-pro-v2/README.md) measured this with the model's own prediction head at a fixed depth of four:
 
 | Workload, first use | Plain | MTP | Ratio |
 | --- | ---: | ---: | ---: |

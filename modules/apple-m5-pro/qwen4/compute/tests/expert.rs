@@ -1,5 +1,5 @@
 use lwie_qwen4_metal::decode::Format;
-use lwie_qwen4_metal::expert::{arrange, arrange_shared, Layout, Matrix, BYTES, MATRICES};
+use lwie_qwen4_metal::expert::{arrange, Layout, BYTES, MATRICES};
 
 /// Bytes that repeat only after a length that shares no factor with a block.
 fn expert() -> Vec<u8> {
@@ -91,24 +91,4 @@ fn tiles_join_columns_and_nibbles() {
 #[test]
 fn another_size_is_refused() {
     assert!(arrange(Layout::Planes, &[0; 8]).is_err());
-}
-
-#[test]
-fn the_shared_expert_keeps_the_words_of_two_steps_together() {
-    let matrix = Matrix { format: Format::Q8_0, inputs: 512, rows: 64 };
-    let source = &expert()[..matrix.bytes()];
-    let arranged = arrange_shared(matrix, source).unwrap();
-    let groups = 16;
-    for row in 0..64 {
-        for group in 0..groups {
-            let stored = &source[(row * groups + group) * 34..][..34];
-            let at = (row / 32 * groups + group) * 32 + row % 32;
-            assert_eq!(arranged[64 * groups * 32 + at * 2..][..2], stored[..2]);
-            for input in 0..32 {
-                let place = input % 16 / 4 * 8 + input / 16 * 4 + input % 4;
-                assert_eq!(arranged[at * 32 + place], stored[2 + input], "row {row} group {group} input {input}");
-            }
-        }
-    }
-    assert!(arrange_shared(matrix, &source[1..]).is_err());
 }

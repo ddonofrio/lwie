@@ -83,11 +83,16 @@ def restore_records(src, dest):
         shutil.copyfileobj(stream, out)
 
 
+RENDERED = (".png", ".svg", ".md")
+
+
 def inventory(root):
+    """Digests of the data. Charts and written tables are generated from it and stay out of the release."""
     return {
         p.relative_to(root).as_posix(): digest(p)
         for p in sorted(root.rglob("*"))
         if p.is_file() and not p.name.startswith(".") and p.name != "SHA256SUMS"
+        and p.suffix not in RENDERED
     }
 
 
@@ -215,14 +220,10 @@ def reproduce(release, destination):
         generate(work, destination)
     expected = inventory(release / "results")
     actual = inventory(destination)
-    require(expected.keys() == actual.keys(), "Matching figure and report paths")
-    data = [p for p in expected if p.endswith((".json", ".csv", ".md"))]
-    for path in data:
+    require(expected.keys() == actual.keys(), "Matching data paths")
+    for path in expected:
         require(expected[path] == actual[path], "Numerical reproduction " + path)
-    print(
-        f"Verified {len(data)} data files and {len(expected) - len(data)} renderings. "
-        f"{sum(expected[k] == actual[k] for k in expected)} of {len(expected)} byte-identical."
-    )
+    print(f"All {len(expected)} data files are byte-identical.")
 
 
 if __name__ == "__main__":

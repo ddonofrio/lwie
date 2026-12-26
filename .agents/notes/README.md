@@ -1,5 +1,7 @@
 # Development log
 
+> **Speeds in these notes are provisional.** [Why](../../benchmarks/results/README.md#speed-is-being-measured-again) A link to a withdrawn report now leads to the data of its study.
+
 Each substantive change has one dated note in this folder. Use `YYYY-MM-DD-short-topic.md` and a descriptive heading. Write in English and in the past tense. Record the motivation, outcome, validation and open work. Link to the implementation, tests, decisions and relevant experiment. Use the commit containing the note as its revision and add the pull request link when available.
 
 Add the note and its index entry with the change. Preserve previous decisions and correct factual errors explicitly. Put current behavior in the relevant guide.
@@ -100,6 +102,7 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Measure the layouts and kernels of Qwen4's expert pass, time them beside SSD reads and Splash's kernels, and choose one that runs both products in one dispatch](2026-12-24-qwen4-expert-pass.md)
 - [Score the Qwen4 reference against Splash on the real file](2026-12-24-qwen4-reference-agreement.md)
 - [Add the replay of Qwen4 expert routes, with Splash's own recycler as the control](2026-12-24-qwen4-routing.md)
+- [Measure the drafts of Qwen4: incoai's DFlash2 keeps the most guesses](2026-12-24-qwen4-draft-results.md)
 - [Bound the rows of the Qwen4 head offline, with tests against full scoring, and record how Splash selects tokens](2026-12-24-qwen4-head-bounds.md)
 - [Count what the bounds read on the real Qwen4 head](2026-12-24-qwen4-head-counts.md)
 - [Check the cost of the sampler in the Splash baseline, correct its per-cycle figures, and tie its expert store to free disk](2026-12-24-splash-sampler-check.md)
@@ -118,8 +121,7 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Choose 512 blocks of tokens in long Qwen4 contexts](2026-12-24-qwen4-block-choice.md)
 - [Report the expert routes of Qwen4: wide use, recency, and 36% fewer reads for one more GiB](2026-12-24-qwen4-routing-results.md)
 - [Build the n-gram stage of Qwen4](2026-12-24-qwen4-ngram.md)
-- [Run the DFlash2 draft of Qwen4 on the device and compile it in the CI](2026-12-24-qwen4-draft.md)
-- [Build the Qwen4 expert store](2026-12-24-qwen4-expert-store.md)
+- [Build the Qwen4 expert store, with the replacement policies of the offline replay and a fast search for the switching one](2026-12-24-qwen4-expert-store.md)
 - [Multiply the dense matrices of Qwen4](2026-12-24-qwen4-dense-products.md)
 - [Build the Qwen4 expert step](2026-12-24-qwen4-expert-step.md)
 - [Check a tree of guesses in one pass of Qwen4](2026-12-24-qwen4-verify-pass.md)
@@ -129,8 +131,31 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Read the rows of Qwen4's dense products in BF16](2026-12-24-qwen4-bf16-rows.md)
 - [Share the rows of a pass among the threadgroups of the Qwen4 expert step](2026-12-25-qwen4-rows-shared.md)
 - [Lift the cap on the Qwen4 expert store: the device has to write it as it fills](2026-12-25-qwen4-store-fill.md)
-- [Shorten the Qwen4 draft's attention and products](2026-12-25-qwen4-draft-forms.md)
+- [Start the router of the Qwen4 experts beside the mix](2026-12-24-qwen4-tails.md)
 - [Keep the memory of Qwen4 resident through pauses](2026-12-25-qwen4-resident.md)
 - [Let the Qwen4 draft guess from a short list of tokens](2026-12-24-qwen4-draft-list.md)
 - [Write forms that may bring the Qwen4 expert products closer to the bandwidth](2026-12-24-qwen4-expert-forms.md)
+- [Build the prompt pass of Qwen4](2026-12-24-qwen4-prompt-pass.md)
+- [Let the engine of Qwen4 read long contexts](2026-12-24-qwen4-long-context.md)
 - [Score the blocks of a long Qwen4 context faster, with the same blocks chosen](2026-12-25-qwen4-block-choice.md)
+- [Time the prompt pass of Qwen4, and collect its faster kernels](2026-12-25-qwen4-prompt-times.md)
+- [Bring the dense products of a Qwen4 prompt to the rate of the matrix units](2026-12-25-qwen4-prompt-products.md)
+- [Attend from tiles of rows in a Qwen4 prompt, without stored scores](2026-12-25-qwen4-prompt-attention.md)
+- [Join the steps of a mix with its products in a Qwen4 prompt](2026-12-25-qwen4-prompt-mixes.md)
+- [Read Qwen4 prompts with faster kernels](2026-12-25-qwen4-prompt-forms.md)
+- [Measure Qwen4 after long prompts](2026-12-25-qwen4-long-fidelity.md)
+- [Keep the weights of a prompt's router in the matrix units](2026-12-25-qwen4-prompt-router-operands.md)
+- [Hold each block of the Qwen4 engine to a limit of its own](2026-12-25-qwen4-blocks-alone.md)
+- [Leave expert rows of 8 bits out of the Qwen4 prompt](2026-12-25-qwen4-expert-codes.md)
+- [Keep one form of the experts for every length of a Qwen4 prompt](2026-12-25-qwen4-short-experts.md)
+- [Take the early router of the Qwen4 experts out](2026-12-25-qwen4-early-router.md)
+- [Shorten the choice of blocks in long Qwen4 texts](2026-12-25-qwen4-shorter-choice.md)
+- [Read the recurrent state of a Qwen4 prompt in BF16](2026-12-25-qwen4-prompt-state.md)
+- [Time Qwen4 prompts beside Splash](2026-12-25-qwen4-prompt-beside-splash.md)
+- [Read Qwen4 prompts of up to 511 tokens with their own sizes](2026-12-25-qwen4-short-prompts.md)
+- [Read the draft counts of the 0.5.0-alpha report by name](2026-12-25-draft-acceptance-columns.md)
+- [Withdraw the speed reports of Qwen3.5](2026-12-25-withdraw-speed-reports.md)
+- [Time engines on a Mac that keeps its speed](2026-12-25-steady-testbed.md)
+- [Run the DFlash2 draft of Qwen4 on the device and compile it in the CI](2026-12-24-qwen4-draft.md)
+- [Shorten the Qwen4 draft's attention and products](2026-12-25-qwen4-draft-forms.md)
+- [Choose the experts of small Qwen4 passes with less code](2026-12-25-qwen4-short-route.md)

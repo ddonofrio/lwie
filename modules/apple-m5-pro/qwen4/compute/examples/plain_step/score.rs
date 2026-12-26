@@ -1,8 +1,10 @@
 use super::replay::{chains, choices, replay, Pass, Shape};
+use super::prompt::arm;
 use super::run::{number, option};
 use lwie_qwen4_metal::check::difference;
 use lwie_qwen4_metal::dense_product::MOST_ROWS;
 use lwie_qwen4_metal::engine::{Engine, Session};
+use lwie_qwen4_metal::prompt::Options;
 use lwie_qwen4_metal::reference::DRAFT_BLOCKS;
 use std::error::Error;
 use std::fs::{self, File};
@@ -38,7 +40,15 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
         let likely = option(arguments, "--choices")?.ok_or("Pass --choices, which `fidelity.py choices` writes")?;
         Ok((Shape::read_all(&fs::read_to_string(path)?, texts.len())?, fs::read_to_string(likely)?))
     }).transpose()?;
+    let chunks = arguments.iter().any(|argument| argument == "--chunks");
+    let after = arguments.iter().any(|argument| argument == "--after-prompt");
+    if after && (chunks || recorded.is_some() || arguments.iter().any(|argument| argument == "--against")) {
+        return Err("--after-prompt goes without --chunks, --passes and --against".into());
+    }
     let plans = texts.iter().zip(&prompts).enumerate().map(|(index, (text, &prompt))| match &recorded {
+        None if after && prompt >= text.len() => Err(format!("Text {index} has no reply")),
+        // The first pass reads the last token of the prompt, as a reply does.
+        None if after => Ok(chains(&text[prompt - 1..], size)),
         None => Ok(chains(text, size)),
         Some(_) if prompt >= text.len() => Err(format!("Text {index} has no reply")),
         Some((shapes, likely)) => Ok(replay(text, prompt, &shapes[index], &choices(likely, index, prompt, text.len())?)),
@@ -47,6 +57,11 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
     let file = |name: &str| File::create_new(folder.join(name)).map(BufWriter::new);
     let (mut sequences, mut records, mut logits) = (file("sequences.txt")?, file("records.txt")?, file("logits.f32")?);
     let mut rows = names().iter().map(|name| file(name)).collect::<io::Result<Vec<_>>>()?;
+    let options = arm(option(arguments, "--arm")?.unwrap_or("best"))?;
+    let options = match chunks {
+        true => Options { window: texts.iter().map(Vec::len).max().unwrap_or(1), ..options },
+        false => options,
+    };
     let mut repeated = 0;
     // Scored positions by the rows of their pass.
     let mut scored = [0; MOST_ROWS + 1];
@@ -54,7 +69,39 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
         writeln!(sequences, "{}", text.iter().map(u32::to_string).collect::<Vec<_>>().join(" "))?;
         let start = Instant::now();
         let mut session = engine.session()?;
+        if chunks {
+            let mut failed: io::Result<()> = Ok(());
+            let hidden = rows.len() - 1;
+            let mut see = |row: usize, values: &[f32], scores: &[f32]| {
+                let mut keep = || {
+                    write(&mut rows[hidden], values)?;
+                    if (prompt..text.len()).contains(&(row + 1)) {
+                        writeln!(records, "{index} {}", row + 1)?;
+                        write(&mut logits, scores)?;
+                    }
+                    Ok(())
+                };
+                if failed.is_ok() {
+                    failed = keep();
+                }
+            };
+            let read = engine.score_prompt(&mut session, text, &options, 0, &mut see)?;
+            failed?;
+            let window = read.window.ok_or("The engine captures no rows")?;
+            for (capture, file) in rows[..hidden].iter_mut().enumerate() {
+                for position in 0..text.len() {
+                    // SAFETY: the prompt has ended.
+                    write(file, &unsafe { window.read::<f32>((position * hidden + capture) * WIDTH, WIDTH) })?;
+                }
+            }
+            eprintln!("Text {index}: {} tokens in {:.1} s", text.len(), start.elapsed().as_secs_f64());
+            continue;
+        }
         let mut prefix = 0;
+        if after && prompt > 1 {
+            engine.prompt(&mut session, &text[..prompt - 1], &options)?;
+            prefix = prompt - 1;
+        }
         for Pass { tokens, parents, kept } in plan {
             // The place of the first captured row.
             let first = if tokens.len() == 1 {

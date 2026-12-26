@@ -11,7 +11,7 @@ use lwie_qwen4_metal::stream_mix::{Half, Norm, StreamMixes};
 use lwie_qwen4_metal::gguf;
 use std::{collections::BTreeMap, error::Error, fs, io, path::Path, time::Instant};
 
-/// Tokens that the store leaves room for.
+/// Tokens that the first store leaves room for. It shrinks for a longer text.
 const CONTEXT: u64 = 4096;
 /// Passes at the start of a visit that no figure counts.
 pub const FIRST: usize = 8;
@@ -251,40 +251,55 @@ fn parts(engine: &mut Engine, text: &Text) -> io::Result<()> {
 }
 
 /// The mixes that norm in a dispatch of their own, with and without outputs that they
-/// add, against those that norm as they multiply.
+/// add, against those that norm as they multiply. Every arm but the last is short code.
 fn mixes(engine: &mut Engine, text: &Text, rounds: usize, least: usize) -> io::Result<()> {
     let own = Form::default();
+    // The set of kernels of an arm, 0 for those of the engine.
     let arms = [
-        ("usual", false, Plain::None),
-        ("usual again", false, Plain::None),
-        ("before", true, Plain::None),
-        ("before, mixers plain", true, Plain::Mixers),
-        ("before, all plain", true, Plain::All),
+        ("usual", 0, Plain::None),
+        ("usual again", 0, Plain::None),
+        ("before", 1, Plain::None),
+        ("before, mixers plain", 1, Plain::Mixers),
+        ("before, all plain", 1, Plain::All),
+        ("before in 16 parts, all plain", 2, Plain::All),
+        ("before in long code, all plain", 3, Plain::All),
     ];
-    // The kernels that the engine does not use at the moment.
-    let before = |rounded| {
-        let choose = |half: Half, norm, rows| Choice { rounded: rounded && half == Half::Up, ..half.choice(norm, rows) };
-        StreamMixes::with(engine.device(), choose, |_| Norm::Before)
+    let before = |set: usize| {
+        let of = |rounded| {
+            let choose = |half: Half, norm, rows| {
+                let choice = match (set, half) {
+                    (3, _) => half.choice(norm, rows),
+                    (2, Half::Down) => half.slim(16, 16, norm, rows),
+                    _ => Choice { short: false, ..half.choice(Norm::Once, rows) },
+                };
+                Choice { rounded: rounded && half == Half::Up, ..choice }
+            };
+            StreamMixes::with(engine.device(), choose, |_| Norm::Before)
+        };
+        Ok::<_, io::Error>([of(false)?, of(true)?])
     };
-    let mut other = [before(false)?, before(true)?];
-    let mut norms_first = false;
+    // Set `n` waits at `n - 1`, or the kernels of the engine if it is in use.
+    let mut waiting = [before(1)?, before(2)?, before(3)?].map(Some);
+    let mut used = 0;
     println!("rows\tround\tarm\t{COLUMNS}");
     for rows in [1, 4, 8, 12, 16].into_iter().filter(|&rows| rows >= least) {
         for round in 0..rounds {
             for turn in 0..arms.len() {
                 // Odd rounds go the other way.
                 let place = if round % 2 == 0 { turn } else { arms.len() - 1 - turn };
-                let (name, first, plain) = arms[(round / 2 + place) % arms.len()];
-                if norms_first != first {
-                    other = engine.replace_mixes(other);
-                    norms_first = first;
+                let (name, set, plain) = arms[(round / 2 + place) % arms.len()];
+                for swap in [used, set].into_iter().filter(|&swap| used != set && swap > 0) {
+                    let place = &mut waiting[swap - 1];
+                    let other = place.take().expect("a set waits here");
+                    *place = Some(engine.replace_mixes(other));
                 }
+                used = set;
                 println!("{rows}\t{round}\t{name}\t{}", visit(engine, text, Kind::Tree, rows, Form { plain, ..own })?);
             }
         }
     }
-    if norms_first {
-        engine.replace_mixes(other);
+    if used > 0 {
+        engine.replace_mixes(waiting[used - 1].take().expect("a set waits here"));
     }
     engine.form = own;
     Ok(())
