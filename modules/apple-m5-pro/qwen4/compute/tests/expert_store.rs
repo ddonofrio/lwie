@@ -137,7 +137,7 @@ fn the_first_fill_takes_every_block_alike_and_leaves_first() {
         .map(|policy| replacement(&policy, 400, &replay));
     for rule in rules.into_iter().chain([Box::new(Recent::new(400)) as Box<dyn Replacement>]) {
         let mut store = Store::new(400, rule);
-        let placed = store.residency.fill();
+        let placed = store.residency.fill(&[]);
         assert_eq!(placed, first_fill(400));
         assert_eq!(store.held().len(), 0, "a slot counts once its bytes are there");
         store.write(&placed);
@@ -319,7 +319,7 @@ fn a_read_brings_the_three_spans_of_each_expert() {
         stored.push(expert);
     }
     let mut room = Pages::new(keys.len() * STAGE_BYTES);
-    for reading in [Reading::default(), Reading { threads: 0, piece: 1 << 20 }, Reading { threads: 3, piece: 100_000 }] {
+    for reading in [Reading::default(), Reading { threads: 0, ..Reading::default() }, Reading { threads: 3, piece: 100_000 }] {
         let experts = ExpertFiles::open(&directory, &bound.trunk, reading).unwrap();
         room.0.fill(0xAA);
         // SAFETY: the room has the bytes, and nothing else uses it.
@@ -343,4 +343,36 @@ fn a_read_brings_the_three_spans_of_each_expert() {
         assert!(experts.read(&keys[4..], room.pointer()).unwrap_err().to_string().contains("ends before"));
         experts.read(&keys[..4], room.pointer()).unwrap();
     }
+}
+
+#[test]
+fn small_reads_go_on_while_somebody_holds_them_and_end_after() {
+    let files = fixture::Files::new(&fixture::model());
+    let directory = gguf::open(&files.first()).unwrap();
+    let experts = ExpertFiles::open(&directory, &qwen4::bind(&directory).unwrap().trunk, Reading::default()).unwrap();
+    let awake = experts.keep_awake(std::time::Duration::from_micros(50)).unwrap();
+    let sleep = |milliseconds| std::thread::sleep(std::time::Duration::from_millis(milliseconds));
+    let wait_for = |reads: u64| {
+        let start = std::time::Instant::now();
+        while awake.reads() < reads {
+            assert!(start.elapsed().as_secs() < 10, "{} reads", awake.reads());
+            sleep(1);
+        }
+    };
+    sleep(30);
+    assert_eq!(awake.reads(), 0, "nobody holds it");
+    let (first, second) = (awake.hold(), awake.hold());
+    wait_for(50);
+    drop(first);
+    wait_for(awake.reads() + 50);
+    drop(second);
+    // They go on for a moment, and then they end.
+    sleep(200);
+    let after = awake.reads();
+    sleep(50);
+    assert_eq!(awake.reads(), after);
+    let _held = awake.hold();
+    wait_for(after + 50);
+    // The thread ends while it is held.
+    drop(awake);
 }
