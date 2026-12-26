@@ -1,6 +1,6 @@
 use super::pass::{invalid, Tree};
 use super::{Part, Room, Share};
-use crate::attention::choice::{chooses, Choice, Seen};
+use crate::attention::choice::{chooses, Choice, Scoring, Seen};
 use crate::attention::{self, Cache, INDEX_QUERY_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH};
 use crate::decode::from_bf16;
 use crate::dense::Weights;
@@ -148,6 +148,9 @@ pub struct Form {
     pub host_step: bool,
     pub plain: Plain,
     pub rounded: Rounded,
+    /// How a pass scores the blocks of a long text. Without one it takes the way that costs
+    /// it less. `Scoring::Near` panics on a GPU without the matrix units.
+    pub scoring: Option<Scoring>,
     /// Runs each part in a command of its own, to time it. A step then takes longer.
     pub apart: bool,
 }
@@ -158,7 +161,7 @@ impl Default for Form {
     fn default() -> Self {
         Self {
             early: true, blocks: 0, patience: recurrent::PATIENCE, host_step: false, plain: Plain::Mixers,
-            rounded: Rounded::FASTEST, apart: false,
+            rounded: Rounded::FASTEST, scoring: None, apart: false,
         }
     }
 }
@@ -555,6 +558,7 @@ impl Engine {
         let count = tree.rows();
         session.cache.prepare(device, &tree.attended)?;
         if chooses(&tree.attended) {
+            kernels.choice.set_scoring(form.scoring);
             kernels.choice.prepare(device, Seen::Pass(&tree.attended))?;
         }
         // SAFETY: every earlier pass has waited for its commands, and the one of

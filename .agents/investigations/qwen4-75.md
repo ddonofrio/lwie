@@ -101,7 +101,27 @@
   | 32,000 | 13,850, 13,622 | 13,972, 13,707 | +0.8% |
   | 99,000 | 42,632, 42,573 | 42,492, 41,520 | −1.4% |
 
-- **Missing.** Passes with near scores at 4 rows past 96,000 tokens on a real text, and `near_blocks` against the exact scores at 99,000 tokens and more
+- Values in fours only past the first 4,096 tokens, over the kernel of issue #177, against the same program with every value in pages. The store has the same slots in both. First token of `long.txt` in ms, mirrored visits, a process each:
+
+  | Tokens | Pages | Fours after the first extent | Means |
+  | ---: | ---: | ---: | ---: |
+  | 32,000 | 12,334, 13,101 | 13,078, 13,261 | +3.5% |
+  | 99,000 | 40,558, 40,315 | 41,151, 39,794 | +0.1% |
+
+- Passes of a real text, mean of the medians of 48 passes in four visits, in ms. *Exact* is the program in pages with exact scores in every pass. All three miss the same experts. At 24,000 tokens passes of 4 rows are the same program in pages and exact, so their difference shows the noise
+
+  | Tokens | Rows | Pages, near scores by the limits of `891e4baf` | Exact | Fours after the first extent |
+  | ---: | ---: | ---: | ---: | ---: |
+  | 24,000 | 4 | 18.83 | 18.82 | 18.80 |
+  | 24,000 | 6 | 22.26 | **22.08** | 22.30 |
+  | 97,000 | 4 | **20.54** | 20.91 | 20.29 |
+  | 97,000 | 6 | **25.91** | 26.58 | 25.84 |
+
+- **The GPU clock was not controlled** in any of these times. Later runs on the same machine showed that it falls under sustained work and recovers with rest: the same prompt of 32,000 tokens took 12.6 s after 180 s of rest and 14.2 to 15.0 right after another process. What that does to the last two tables:
+  - The first prompt in pages at 32,000 tokens, 12,334 ms, followed a rest and the other three followed a process. Without it the two orders are level, 13,101 against 13,078 and 13,261
+  - The processes of the passes ran without rests in the order pages, exact, fours, fours, exact, pages, so a steady drift falls on all arms alike. In the same processes the near scores lose at 24,000 tokens and win at 97,000, and a clock that scales every time cannot change the sign. At 24,000 tokens passes of 4 rows, the same program in both, differ by up to 0.11 ms in a visit. Of the four differences at 6 rows, 0.08 to 0.39 ms, two are no larger than that. The loss there is therefore small and weakly shown, and the gains at 97,000 tokens, 0.17 to 0.94 ms, are not explained by the order
+
+- **Missing.** Times with the clock controlled. Passes of 6 rows between 24,000 and 97,000 tokens and of 8 rows under 32,000 on a real text, and `near_blocks` against the exact scores at 99,000 tokens and more
 
 ## Conclusion so far
 
@@ -110,7 +130,8 @@
 - Made inputs show too large a gain for values stored in fours: 28% of the attention of a chunk at 32,000 tokens. On the real text the stage of the values takes 15% less there, 0.22 of 16 s. A likely cause, not measured, is that real rows choose blocks that lie side by side, so pages waste less of each cache line.
 - Values in fours with a second copy of the first ones lose at 4,000 and 32,000 tokens and win at 99,000, so they stay out. At 32,000 the slots of the second copy cost more experts, and the kernel of issue #177 reads fewer blocks twice, so the order gains nothing there. At 99,000 one of the two visits carries most of the gain.
 - The plan now counts for the choice of blocks only what a pass needs, 5.1 MB less, since a prompt borrows its own room from the store. That gives three expert slots more.
-- A pass takes near scores from 6 rows on past 24,000 tokens, and from 4 rows on past 96,000. Passes of 8 rows of a real text past 32,000 tokens take 2.1% less time, 0.5 of 24.8 ms, as the made inputs said. The second limit rests on made inputs alone.
+- A pass takes near scores from 8 rows on past 32,000 tokens, from 6 past 48,000 and from 4 past 96,000. On the real text they take 2.1% off passes of 8 rows past 32,000 tokens, 1.8% off 4 rows at 97,000 and 2.5% off 6 rows there. The first limit for 6 rows, 24,000 tokens, was probably too low: near scores cost 0.19 ms more there on average, more in all four visits, with the clock not controlled. A line between the two lengths crosses zero near 40,000 tokens (arithmetic), and the limit stands a little above it.
+- Values in fours after the first extent lose no slot and leave short texts alone, but whole prompts do not gain: they are level at 99,000 tokens, and at 32,000 once the visit after a rest is left out. Passes of 4 rows at 97,000 tokens gain 0.25 ms in all four visits, and those of 6 rows vary more than they gain. The order stays in pages.
 - `lwie_choice_settle` was 95 of the 140 ms of the near choice at 129,000 tokens with made inputs. It now passes over words of blocks that cannot be among the 512, which takes 9% off the stage at 32,000 tokens of the real text.
 
 ## History
@@ -120,7 +141,11 @@
 - 2026-12-25 · Each step alone. The values move to an order in fours.
 - 2026-12-25 · Whole prompts gain far less than the made inputs. They go back to pages. The plan is smaller, and passes choose their scores.
 - 2026-12-25 · Passes of 8 rows of a real text gain 2.1%. Values in fours lose up to 32,000 tokens under the kernel of issue #177.
+- 2026-12-25 · Values in fours after the first extent do not make prompts faster. Real passes confirm the limit for 4 rows and move the one for 6 rows up.
+- 2026-12-25 · The GPU clock turns out to depend on the work before a run. The order of the arms does not explain the limits, but it does explain most of the loss of the fours at 32,000 tokens.
 
 ## Next step
 
-Store in fours only the extents after the first 4,096 tokens. The rows that read whole pages never pass those, so no second copy is needed, no slots are lost, and short texts do not change. Time it at 32,000 and 99,000 tokens.
+Time near against exact scores again on the [steady testbed](../../benchmarks/steady.md), with [scorings.py](../../benchmarks/results/qwen4-long-context/scorings.py): both ways on the same tokens inside one process, 4, 6 and 8 rows at six lengths from 24,000 to 97,000 tokens. The limits of `scoring_for` follow from that run.
+
+Two more ideas are open. A form of `lwie_choice_near` for prompts alone could leave out the peaks, which cost a prompt 14 ms at 32,000 tokens and save it 18 in the choice. And the order in fours could be taken up again if both orders can take turns in one process, because separate processes differ by more than the gain looked for.

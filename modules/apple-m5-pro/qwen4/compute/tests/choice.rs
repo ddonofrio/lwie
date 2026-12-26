@@ -5,6 +5,7 @@ use lwie_qwen4_metal::attention::choice::{chooses, Choice, Scoring, Seen};
 use lwie_qwen4_metal::attention::{
     Cache, Form, Kernels, Products, Rows, Step, INDEX_QUERY_WIDTH, INDEX_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH, ROWS,
 };
+use lwie_qwen4_metal::memory::Parts;
 use lwie_qwen4_metal::metal::{Buffer, Device, HARDWARE};
 
 const BLOCK: usize = 7;
@@ -427,4 +428,18 @@ fn a_row_of_a_tree_has_the_bits_of_plain_steps_past_the_budget() {
             }
         }
     }
+}
+
+/// The plan gives the rest of the memory to the experts, so it has to know the most
+/// that a pass takes.
+#[test]
+fn the_plan_holds_the_memory_of_a_pass_at_the_full_context() {
+    let device = Device::open().unwrap();
+    let mut choice = Choice::new(&device).unwrap();
+    let rows = Rows::chain(131_072 - ROWS as u32, ROWS);
+    choice.prepare(&device, Seen::Pass(&rows)).unwrap();
+    let (held, planned) = (choice.bytes() as u64, Parts::planned(0).choice);
+    assert!(held <= planned, "{held} bytes, and the plan has {planned}");
+    // The plan counts a small buffer as a whole page.
+    assert!(device.name() != HARDWARE || planned - held < 1 << 16, "{held} bytes, and the plan has {planned}");
 }
