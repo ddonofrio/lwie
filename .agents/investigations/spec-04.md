@@ -14,7 +14,7 @@
 | Mechanism | In the matrix units sixteen rows cost little more than eight ([SPEC-03](spec-03.md)), so a second row for each request nearly doubles the tokens of a pass if its draft is right. Drafts made in one read of the head for all requests keep their cost low |
 | Prediction | About 230 tokens/s with one draft for each request |
 | Control | The same session with the matrix units off, and llama.cpp with its MTP at a depth of four, in mirrored order |
-| Invariants | Sessions of fewer than eight sequences keep their passes. The catch-up and drafts of a group equal, bit for bit, those of each sequence alone |
+| Invariants | Fewer than eight live requests keep their passes. With the exact products, the catch-up and drafts of a group equal, bit for bit, those of each sequence alone. In the matrix units the group rounds from five columns on, and only the guesses can change |
 | Falsifier | Generation at or under llama.cpp's in any pair, or a reply that leaves the reference |
 
 ## Evidence
@@ -36,7 +36,7 @@ Revision `25737f4b`, steady testbed, every process accepted, 2026-12-26.
 | 6 | LWIE, wide passes | 91.569 | 235.52 |
 
   LWIE generates 18% faster than llama.cpp and the whole request takes 26% less time.
-- **Limits.** The text is code, where most drafts are right. Prose with eight requests, and two and four requests, have no measurement. The revision allowed wide passes from three sequences on; the engine now asks for eight. The cut of FP16 positions at 65,504 came later too.
+- **Limits.** The text is code, where most drafts are right. Prose with eight requests, and two and four requests, have no measurement. The revision allowed wide passes from three sequences on. The engine now asks for eight live requests, so once one of them ends the others go back to the passes of eight columns. The cut of FP16 positions at 65,504 came later too.
 
 ## History
 
@@ -45,4 +45,4 @@ Revision `25737f4b`, steady testbed, every process accepted, 2026-12-26.
 
 ## Next step
 
-Time two and four requests with wide passes, and the plan with the costs that whole steps give: 1.31 and 1.42 plain steps for eight and sixteen columns, where the plan uses 1.18 and 1.35. Passes past sixteen rows would hold more drafts for each request. They aren't written.
+[Issue #232](https://github.com/ddonofrio/lwie/issues/232) times fewer requests and prose, and the plan with the costs that whole steps give: 1.31 and 1.42 plain steps for eight and sixteen columns, where the plan uses 1.18 and 1.35. [Issue #233](https://github.com/ddonofrio/lwie/issues/233) asks for passes past sixteen rows, which hold more drafts for each request.

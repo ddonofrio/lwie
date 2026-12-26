@@ -59,10 +59,12 @@ pub const PASS_COST: [(usize, f64); 4] = [(1, 1.0), (2, 1.09), (4, 1.13), (8, 1.
 /// The widest joint pass, in the matrix units only (`Scratch::matrix`).
 #[cfg(feature = "sequences")]
 pub(crate) const JOINT_WIDTH: usize = 16;
-/// Sessions of at least this many sequences run passes of `JOINT_WIDTH` and
-/// draft for all sequences together. Eight are measured, fewer are not (SPEC-04).
+/// Passes over at least this many requests may take `JOINT_WIDTH` columns, and
+/// their drafts are made together. Eight are measured, fewer are not (SPEC-04),
+/// so a session whose requests end at different times goes back to the passes
+/// of `MAX_WIDTH`.
 #[cfg(feature = "sequences")]
-const WIDE_SEQUENCES: usize = 8;
+pub(crate) const WIDE_SEQUENCES: usize = 8;
 
 /// `PASS_COST` of joint passes whose wide forms run in the matrix units.
 /// Eight and sixteen columns are the prediction that the measured runs of
@@ -557,9 +559,11 @@ impl Scratch {
     #[cfg(all(feature = "mtp", feature = "sequences"))]
     pub(crate) fn columns(&self) -> usize { self.rows }
 
-    /// The most columns of a joint pass that keeps no journal.
+    /// The most columns of a joint pass over `lanes` sequences that keeps no journal.
     #[cfg(feature = "sequences")]
-    pub(crate) fn joint_width(&self) -> usize { if self.matrix { self.rows } else { MAX_WIDTH } }
+    pub(crate) fn joint_width(&self, lanes: usize) -> usize {
+        if self.matrix && lanes >= WIDE_SEQUENCES { self.rows } else { MAX_WIDTH }
+    }
 
     /// Reuse these lanes only after both MTP catch-ups have consumed the trunk's final rows.
     #[cfg(all(feature = "mtp", feature = "sequences"))]
@@ -945,11 +949,11 @@ impl Scratch {
         #[cfg(not(all(feature = "sequences", feature = "attention-chunked", feature = "kv-fp16")))]
         let short_pair: Option<[u32; 2]> = None;
         // One sequence's pass keeps the bits of its plain steps, and so does a
-        // pass that verifies drafts, except in a session of wide passes.
+        // pass that verifies drafts, except over `WIDE_SEQUENCES`.
         let products = Products { width,
             #[cfg(feature = "sequences")]
             matrix: self.matrix && lanes.len() > 1 && width.positions() >= MAX_WIDTH
-                && (self.joint_width() > MAX_WIDTH || lanes.iter().all(|l| l.ids.len() == 1)) };
+                && (self.joint_width(lanes.len()) > MAX_WIDTH || lanes.iter().all(|l| l.ids.len() == 1)) };
         // Each lane's first column.
         let columns: Vec<usize> = lanes.iter().scan(0, |next, l| { let c = *next; *next += l.ids.len(); Some(c) }).collect();
         let first = b.layers().first().ok_or_else(|| io::Error::other("Empty model"))?;
@@ -1375,9 +1379,12 @@ mod tests {
     fn eight_sequences_get_the_columns_of_a_wide_pass() {
         let (seven, eight) = (Scratch::new(3, 7), Scratch::new(3, 8));
         assert_eq!((seven.rows, eight.rows), (MAX_WIDTH, 16));
-        assert_eq!((seven.joint_width(), eight.joint_width()), (MAX_WIDTH, MAX_WIDTH));
-        assert_eq!(Scratch { matrix: true, ..seven }.joint_width(), MAX_WIDTH);
-        assert_eq!(Scratch { matrix: true, ..eight }.joint_width(), 16);
+        assert_eq!((seven.joint_width(7), eight.joint_width(8)), (MAX_WIDTH, MAX_WIDTH));
+        assert_eq!(Scratch { matrix: true, ..seven }.joint_width(7), MAX_WIDTH);
+        let eight = Scratch { matrix: true, ..eight };
+        assert_eq!(eight.joint_width(8), 16);
+        // Requests that ended leave the others the passes of before.
+        assert!((1..8).all(|live| eight.joint_width(live) == MAX_WIDTH));
         let snapshots = 6 * (STATE_BYTES + HISTORY_BYTES) * RECURRENT_LAYERS;
         let columns = Scratch::new(3, 8).len - Scratch::new(3, 2).len - snapshots;
         assert!(columns < 24 << 20, "{columns}");
