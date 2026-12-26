@@ -278,6 +278,9 @@ def panels(definition):
     for spec in definition["figures"]:
         if spec["number"] in LEFT_OUT:
             continue
+        if spec["subset"] == "scaling":
+            # Generation alone hides the prompts, which are most of the time that a caller waits.
+            spec = dict(spec, metrics=["generation_tps", "requests_hour"])
         if spec["subset"] == "mtp":
             out.append(dict(spec, mode=None, arms=(STOCK + "-mtp", CANDIDATE + "-mtp")))
             continue

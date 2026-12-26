@@ -100,6 +100,7 @@ def once(work, bed, base, key):
         mtp=True, draft_depth=4, draft_model=engine["draft_model"]))
     room(work, study, width)
     label = f"joint/{folder.name}"
+    (work / "conditions/joint").mkdir(parents=True, exist_ok=True)
     bed.before(label)
     before = snapshot(base)
     with bed.during(label) as run:

@@ -57,6 +57,7 @@ def once(work, bed, study, arm, size):
         context_capacity=capacity_of(study), input_tokens=size, output_tokens=1024,
         mtp=engine["mtp"], draft_depth=engine["draft_depth"], draft_model=engine["draft_model"]))
     room(work, study, 1)
+    (work / "conditions/memory").mkdir(parents=True, exist_ok=True)
     bed.before(f"memory/{folder.name}")
     time.sleep(3)
     before = [wired() for _ in range(5)]
