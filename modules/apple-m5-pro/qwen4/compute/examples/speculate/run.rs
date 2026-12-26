@@ -3,7 +3,7 @@ use lwie_qwen4_metal::dense::Layout;
 use lwie_qwen4_metal::draft::{Draft, Folder, Sizes};
 use lwie_qwen4_metal::engine::{self, Engine};
 use lwie_qwen4_metal::memory::{Limits, Parts, Plan, EXPERT_BYTES};
-use lwie_qwen4_metal::metal::{footprint, Device};
+use lwie_qwen4_metal::metal::{energy, footprint, Device};
 use lwie_qwen4_metal::model::Model;
 use lwie_qwen4_metal::output::{sampler::Settings, Scored};
 use lwie_qwen4_metal::speculation::{
@@ -13,7 +13,7 @@ use lwie_qwen4_metal::speculation::{
 use lwie_qwen4_metal::{gguf, qwen4};
 use serde_json::{json, Value};
 use std::hash::{BuildHasher, Hasher, RandomState};
-use std::{error::Error, fs, io, path::Path, time::Instant};
+use std::{error::Error, fs, io, path::{Path, PathBuf}, time::{Duration, Instant, SystemTime}};
 
 type Outcome<T> = Result<T, Box<dyn Error>>;
 
@@ -38,6 +38,8 @@ struct Arm {
     /// Checks every row that a tree has.
     wide: bool,
     profiled: bool,
+    /// Leaves out the small reads of `--awake`.
+    quiet: bool,
     /// The draft guesses from a leading range of the head and a list.
     listing: bool,
     /// It guesses from Splash's ranges. Without either, the temperature decides.
@@ -46,13 +48,14 @@ struct Arm {
 
 impl Arm {
     fn read(name: &str) -> Outcome<Self> {
-        let plain = name.trim_end_matches(['k', 'l', 'p', 'r', 's', 'w', 'z']);
+        let plain = name.trim_end_matches(['k', 'l', 'p', 'q', 'r', 's', 'w', 'z']);
         let has = |mark| name[plain.len()..].contains(mark);
         let (cut, children) = plain.split_once('x').ok_or_else(|| format!("{name} is no arm such as 0.95x4"))?;
         let (children, rows) = children.split_once('x').map_or((children, None), |(children, rows)| (children, Some(rows)));
         let arm = Self {
             name: name.into(), cut: cut.parse()?, children: children.parse()?, rows: rows.map_or(Ok(ROWS), str::parse)?,
             repeatable: has('r'), unplaced: has('z'), sharp: has('s'), wide: has('w'), profiled: has('p'), listing: has('l'), ranging: has('k'),
+            quiet: has('q'),
         };
         if !(arm.cut > 0.0 && arm.cut <= 1.0) || arm.children == 0 || !(1..=ROWS).contains(&arm.rows) {
             return Err(format!("{name} needs a cut above 0 and up to 1, a child, and 1 to {ROWS} rows").into());
@@ -81,16 +84,16 @@ impl Options {
 
     /// Refuses a misspelled option, which would otherwise measure the default.
     fn validate(&self) -> Outcome<()> {
-        const NAMES: [&str; 13] = [
+        const NAMES: [&str; 16] = [
             "--temperature", "--seed", "--arms", "--visits", "--slots", "--image-reserve", "--row", "--rate", "--stops", "--prompts",
-            "--check", "--registers", "--replays",
+            "--check", "--registers", "--replays", "--uses", "--learn", "--awake",
         ];
         let mut place = 0;
         while let Some(name) = self.0.get(place) {
             if !NAMES.contains(&name.as_str()) {
                 return Err(format!("Unknown option {name}").into());
             }
-            place += if ["--check", "--registers"].contains(&name.as_str()) { 1 } else { 2 };
+            place += if ["--check", "--registers", "--learn"].contains(&name.as_str()) { 1 } else { 2 };
         }
         Ok(())
     }
@@ -224,6 +227,9 @@ pub fn main() -> Outcome<()> {
     if check && setting.sampler.temperature != 0.0 {
         return Err("--check needs --temperature 0".into());
     }
+    if named("--learn") && options.text("--uses")?.is_none() {
+        return Err("--learn needs --uses, the file that it writes".into());
+    }
     let arms = options.text("--arms")?.unwrap_or("1x4").split(',').map(Arm::read).collect::<Outcome<Vec<_>>>()?;
     let visits: usize = options.number("--visits")?.unwrap_or(1);
     let measured = FIRST..FIRST + options.number("--replays")?.unwrap_or(128);
@@ -239,11 +245,20 @@ pub fn main() -> Outcome<()> {
         model.add_draft(folder)?;
     }
     let (device, mut draft) = (model.device.clone(), model.draft.take());
-    let mut engine = Engine::load(model, CONTEXT, engine::Settings { registers, ..Default::default() })?;
+    let mut settings = engine::Settings { registers, uses: options.text("--uses")?.map(PathBuf::from), ..Default::default() };
+    if let Some(every) = options.number("--awake")? {
+        settings.awake = (every > 0).then(|| Duration::from_micros(every));
+    }
+    let awake = settings.awake;
+    let mut engine = Engine::load(model, CONTEXT, settings)?;
     eprintln!(
         "Loaded in {:.1} s: {} expert slots, {:?}, {} bytes left for images",
         start.elapsed().as_secs_f64(), engine.slots(), engine.experts().mechanism(), plan.limits.image_reserve,
     );
+
+    if let Some(start) = engine.uses_at_start() {
+        eprintln!("The file of uses named {} experts{}", start.experts, start.refused.as_ref().map_or(String::new(), |why| format!(": {why}")));
+    }
 
     for (index, prompt) in prompts.iter().enumerate() {
         let mut profiles = Vec::new();
@@ -253,13 +268,23 @@ pub fn main() -> Outcome<()> {
             let seed = setting.seed.wrapping_add(visit as u64);
             for arm in order {
                 let before = engine.counters();
+                engine.set_awake(awake.filter(|_| !arm.quiet))?;
+                let (began, joules) = (SystemTime::now(), energy()?);
                 let done = match &mut draft {
                     Some(draft) => reply(&device, &mut engine, guesser(draft, arm, setting.sampler.temperature), prompt, arm, &setting, seed)?,
                     None => reply(&device, &mut engine, Nothing, prompt, arm, &setting, seed)?,
                 };
+                let (joules, ended) = (energy()? - joules, SystemTime::now());
+                eprintln!("The process took {joules:.3} J for the reply");
                 let experts = format!("{before:?} to {:?}", engine.counters());
+                if named("--learn") {
+                    let start = Instant::now();
+                    engine.end_reply()?;
+                    eprintln!("Gave the uses of the reply away in {:.3} ms", start.elapsed().as_secs_f64() * 1e3);
+                }
                 let checked = if check { Some(compare(&mut engine, &done.text, prompt.len())?) } else { None };
-                let own = json!({ "prompt": index, "visit": visit, "seed": seed, "arm": arm.name, "registers": registers, "experts": experts, "footprint": footprint()? });
+                let own = json!({ "prompt": index, "visit": visit, "seed": seed, "arm": arm.name, "registers": registers, "experts": experts, "footprint": footprint()?,
+                    "joules": joules, "began": epoch(began)?, "ended": epoch(ended)? });
                 println!("{}", line(own, &done, prompt.len(), checked));
                 eprintln!(
                     "prompt {index}, visit {visit}, {}: {:.1} tokens/s, {:.2} tokens and {:.2} ms a cycle", arm.name,
@@ -282,6 +307,11 @@ pub fn main() -> Outcome<()> {
     }
     eprintln!("Footprint {} bytes, buffers {} bytes", footprint()?, device.buffers());
     Ok(())
+}
+
+/// Seconds since 1970, to find a reply in the log of `system_power.py`.
+fn epoch(time: SystemTime) -> Outcome<f64> {
+    Ok(time.duration_since(SystemTime::UNIX_EPOCH)?.as_secs_f64())
 }
 
 /// A number that no other run has: the standard library keys each hasher at random.
