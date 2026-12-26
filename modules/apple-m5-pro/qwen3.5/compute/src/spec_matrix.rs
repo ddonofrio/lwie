@@ -96,11 +96,12 @@ pub(crate) const PROBE_ENTRY: &str = "lwie_matrix_probe";
 pub(crate) const ROUND_ENTRY: &str = "lwie_matrix_round";
 
 /// The kernels of a joint pass eight columns wide, by layout, with their shapes.
-/// The shapes are a first choice from the products of Qwen4 on the same chip.
+/// FP16 takes the time of BF16 and rounds eight times finer. Sixteen parts were
+/// ahead in the wide matrices and not in the row blocks (SPEC-03).
 pub(crate) const EIGHT: [(&str, Shape); 4] = {
-    const SHAPE: Shape = Shape::new(8, Hold::Bf16, 8, 1);
-    [("lwie_matrix_rows_8", SHAPE), ("lwie_matrix_gate_up_8", SHAPE), ("lwie_matrix_down_8", SHAPE),
-        ("lwie_matrix_vocab_8", SHAPE)]
+    const fn shape(parts: u32) -> Shape { Shape::new(8, Hold::Fp16, parts, 1) }
+    [("lwie_matrix_rows_8", shape(8)), ("lwie_matrix_gate_up_8", shape(16)), ("lwie_matrix_down_8", shape(16)),
+        ("lwie_matrix_vocab_8", shape(16))]
 };
 
 /// The kernels of a joint pass sixteen columns wide.

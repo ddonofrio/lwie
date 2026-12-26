@@ -32,14 +32,26 @@
 - [The kernels](../../modules/apple-m5-pro/qwen3.5/compute/src/spec_matrix.metal), [their shapes](../../modules/apple-m5-pro/qwen3.5/compute/src/spec_matrix.rs) and [the checks](../../modules/apple-m5-pro/qwen3.5/compute/src/spec_matrix_check.rs)
 - **Emulated on Linux, 2026-12-26.** 142 kernels, every layout with 2 to 48 rows, against sums in FP64 over made matrices of 32 by 512 and 96 by 1,024. The root mean square of the error is at most 4.6e-3 of the size of a row with BF16 and 5.9e-4 with FP16, both for gate times up. With FP32 positions it is at most 4.1e-4 in the units and 3.1e-4 in SIMD-group matrices, which comes from the weights. The emulator places the operands as earlier runs found them on the M5 Pro and says nothing about speed.
 - **The exact products on the Mac, 2026-12-26**, `measure_multi_position_projections_in_place`, one process, without the steady testbed, so provisional: 29.8, 29.8, 30.7, 45.5 and 89.2 ms at 1, 2, 4, 8 and 16 rows. From 4 to 8 rows they add 14.7 ms, as the constants said, of the 21 that a step adds.
-- **Missing.** Everything about the new kernels on the device: the compiler, the places of the operands, the distance on the real weights, every time and the first choices.
+- **Distance on the Mac, 2026-12-26**, revision `dc544b0b`, every projection of the model. The largest root mean square of any matrix is 3.98e-3 of the size of a row with BF16, 6.2e-4 with FP16 and 4.1e-4 with SIMD-group matrices. The units accept FP32 positions and give wrong sums with the operands in these places, so that form is out.
+- **Products of a pass on the Mac, 2026-12-26**, the same revision, steady testbed, every run accepted. Medians in ms, four processes at 8 rows and two at 16:
+
+| Rows | Exact | `bf16`, 8 parts | `bf16`, 16 parts | `fp16`, 8 parts | `stored`, 16 parts | `simd`, 8 parts |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 29.8 to 29.9 | | | | | |
+| 4 | 30.8 to 30.9 | | | | | |
+| 8 | 45.3 to 45.5 | 33.6 to 35.0 | 33.2 to 33.6 | 33.7 to 35.0 | 32.6 to 32.8 | 41.4 to 41.5 |
+| 16 | 88.9 to 89.0 | 35.6 | | 35.5 to 35.7 | | |
+
+  At 16 rows, `stored` with 8 parts takes 33.4 to 33.5 and `simd` with 4 parts 84.2. FP16 saves about 11 ms at 8 rows, past the 9.3 that a tie needs. SIMD-group matrices save 3.9 and don't reach it.
+- **Missing.** Whole steps, the first choices and the replies of eight requests.
 
 ## History
 
+- 2026-12-26 · First times on the Mac. FP16 positions become the engine's form: they take the time of BF16 and round eight times finer. The sixteen parts of three layouts were timed with BF16 only.
 - 2026-12-26 · Opened with the kernels, off by default. No device has run them.
 - 2026-12-26 · The review of pull request #225 asked for the forms that round less, and that a pass which verifies drafts keep the exact products until its accepted drafts are measured. Both are in.
 - 2026-12-26 · The exact products take 14.7 ms more at 8 rows than at 4, so they are the main cause of the slow step.
 
 ## Next step
 
-Run on the Mac, about 25 minutes: the distance, the times of the shapes, whole steps and the first choices ([commands](../../modules/apple-m5-pro/qwen3.5/compute/README.md#matrix-products-of-joint-passes)). Put in `spec_matrix::EIGHT` the shape of each layout that is fastest among the forms that keep 98% of the first choices.
+Run on the Mac whole steps, the first choices and the replies ([commands](../../modules/apple-m5-pro/qwen3.5/compute/README.md#matrix-products-of-joint-passes)). `stored` with FP16 values in place of BF16 would join the finer rounding to the fastest form. It isn't written.
