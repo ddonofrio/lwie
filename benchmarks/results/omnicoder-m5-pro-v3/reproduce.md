@@ -52,7 +52,7 @@ The report and the README section of this study were [withdrawn](../README.md#sp
 "$BENCHPY" -B "$PROTO/publish.py" readme "$SERIES" README.md
 ```
 
-The last command replaces the Performance section of the repository README. When the machine processed prompts faster at the control points, the section states the shift beside its values. The command stops at any other failed control point.
+The last command replaced the Performance section of the repository README. It now stops, because the report and charts that the section links to are gone. When the machine processed prompts faster at the control points, the section states the shift beside its values. The command stops at any other failed control point.
 
 ## Rebuild the figures offline
 

@@ -58,6 +58,7 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [TESTBED-01](testbed-01.md) | Why does the same Mac give different times, and what holds its speed? | Confirmed | Mac mini with M5 Pro, LWIE and Splash |
 | [STOCK-01](stock-01.md) | How does loaded LWIE 0.0.1 compare with stock llama.cpp across context sizes? | Inconclusive | OmniCoder-9B Q8_0, M5 Pro, SDK |
 | [STOCK-02](stock-02.md) | How does the current LWIE compare with 0.0.1 and stock llama.cpp? | Open | OmniCoder-9B Q8_0, M5 Pro, SDK |
+| [STOCK-03](stock-03.md) | How does LWIE compare with stock llama.cpp when every process starts from the same condition? | Confirmed | OmniCoder-9B Q8_0, M5 Pro, SDK |
 | [PARALLEL-01](parallel-01.md) | Does aggregate generation scale with concurrent native sequences? | Inconclusive | 1 to 8 lanes, 10K and 50K |
 | [PARITY-01](parity-01.md) | Why does the 10K conversation diverge from stock at output token 770? | Inconclusive | Greedy, 131,072 positions |
 | [ENERGY-01](energy-01.md) | Can the benchmark report energy per token? | Inconclusive | Benchmark instruments |
