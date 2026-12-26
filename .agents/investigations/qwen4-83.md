@@ -66,6 +66,8 @@ A second run at `2e3734e5` has the sizes of few tokens (`Few::BEST`) up to 511 t
 - **From a cold store the choice takes 72 to 87 ms off at 449 to 511 tokens.** Up to 129 tokens it waits for the routes, as intended. Nothing is lost from a warm store: the medians differ by less than 1 ms.
 - The choice changed no token: `best` and `probe-0` chose the same one at every length.
 - **Open: once the pass reads ahead, the small rooms cost 3 to 6 ms**, at 449 to 511 tokens from a cold store. They are made before the choice, and from the warm store they gain 16 to 19. A pass that reads ahead with larger rooms than it began with is not written.
+- **A group, not a prompt, is probed.** A group has up to 8,192 rows, so a prompt of 2,497 rows is one group and reads ahead as before. Only a longer prompt whose last group has fewer than 512 rows is probed at its end.
+- The review of the change asks for three more cases: a store that holds the experts of another text (`plain_step MODEL prompt --after 1024`), 257 tokens with the sizes of few tokens, and the last group of a long prompt.
 
 ## History
 
