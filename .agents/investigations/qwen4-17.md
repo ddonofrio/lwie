@@ -40,6 +40,8 @@ A second copy of the head beside the whole one takes about 190 expert slots, whi
 
 Whole passes confirm it: 0.41 ms less at one row, 0.33 at 4 and 0.28 at 8, against 0.04 to 0.22 ms more at 9 to 16 rows and 0.02 to 0.04 in the draft. The replay gives 1.7% to 1.8% less time a token, modeled. **So one copy in two parts stays, and it skips up to 8 rows.**
 
+Every time in this entry is provisional: it came before the [rule for steady measurements](../../benchmarks/steady.md). In the whole passes each arm had two processes in the order base, new, new, base. The head alone had both arms in one process, in mirrored orders with 64 visits each.
+
 ## History
 
 - 2026-12-24 · Opened with the reading of Splash, the bounds and their tests. No result yet.
@@ -49,5 +51,7 @@ Whole passes confirm it: 0.41 ms less at one row, 0.33 at 4 and 0.28 at 8, again
 - 2026-12-25 · The fidelity gate passes at 1 and 8 rows, the footprint is back, and no other kernel is faster at 16 rows. Passes that select more than 240 tokens in all score the whole head.
 
 ## Next step
+
+Time whole passes again on the steady testbed, with four processes of each arm, and then the draft's run.
 
 A tighter bound is the only way to a larger gain, because ideal seeds save less than one point more in the long texts. Not tried: a separate three-bit copy of the head whose codes are chosen to make the remainder small. Its codes alone would take 191 MB beside the head, so its gain has to be weighed against that memory.

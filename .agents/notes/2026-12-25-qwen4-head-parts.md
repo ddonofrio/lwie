@@ -14,9 +14,11 @@
 
 ## Validation and open work
 
+The times below came before the [rule for steady measurements](../../benchmarks/steady.md) and are provisional. Each arm had two processes, and nothing held the clock. The whole passes are timed again with four processes an arm before this merges, and the draft's run after that.
+
 - On the Mac mini whole passes of 1 to 8 rows are 0.24 to 0.41 ms shorter, passes of 9 to 16 rows 0.04 to 0.22 ms longer, and the draft's run 0.02 to 0.04 ms longer. [The table](../../modules/apple-m5-pro/qwen4/head.md#skipping-tokens) has the times.
 - The device tests of the head, the engine, the draft, the prompt, the reuse of a prompt, the verify pass and the loop pass there at f451b2c4. `engine` needed its count of dispatches changed first, because the head has four more.
 - The fidelity gate passes: 95.95% of first choices at 1 row and 95.51% at 8, with a mark of 94.51%.
 - The first run ended with 150 MB more in the footprint, which the allocator kept after the split. The memory for the split is a Metal buffer since then, and the footprint is back at 18.68 GB.
 - No other kernel removed the loss at 16 rows.
-- With 128 tokens a row, skipping lost from 2 rows on. So a pass whose rows select more than 240 tokens in all scores the whole head. That limit is interpolated, and its code has run only in the emulation.
+- With 128 tokens a row, skipping lost from 2 rows on. So a pass whose rows select more than 240 tokens in all scores the whole head. That limit is interpolated. All 363 device tests pass with it on the Mac mini, in the joined engine at 283ae761.
