@@ -20,7 +20,6 @@ use crate::metal::{Buffer, Command, Device, Library, Pipeline, Running, Times, V
 use crate::ngram::history::REACH;
 use crate::ngram::kernels::{State as NgramState, FACTORS};
 use crate::ngram::store::{Window, TOKEN_BYTES};
-use crate::prefix;
 use crate::prompt::experts::{Operands as ExpertOperands, PromptExperts, Stage};
 use crate::prompt::attention::{self as prompt_attention, ring, Attention, Memory};
 use crate::prompt::product::{Form, Operand, Products, Staged, Stored};
@@ -727,7 +726,7 @@ impl Engine {
     }
 
     /// As `prompt`, and fills `copies` with the state at their positions, which are
-    /// ascending, within these tokens and multiples of four. The rows of a chunk
+    /// ascending, within these tokens and multiples of `Options::copy_step`. The rows of a chunk
     /// keep the bits that they have without copies.
     pub fn prompt_with_copies(
         &mut self, session: &mut Session, tokens: &[u32], options: &Options, copies: &[Copy],
@@ -776,7 +775,7 @@ impl Engine {
         let end = session.tokens as usize + tokens.len();
         let mut before = session.tokens as usize;
         for copy in copies {
-            if copy.position <= before || copy.position > end || !copy.position.is_multiple_of(prefix::BLOCK) {
+            if copy.position <= before || copy.position > end || !copy.position.is_multiple_of(options.copy_step()) {
                 return Err(invalid(format!("A prompt up to token {end} has no copy at {} after {before}", copy.position)));
             }
             before = copy.position;
