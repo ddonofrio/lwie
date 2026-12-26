@@ -38,7 +38,7 @@ Each process serves two requests. The first one follows the load of the model, s
 
 ## Memory
 
-The resident size of a process omits most of the GPU memory of LWIE. The [memory program](protocol/memory.py) therefore reads the wired memory of the whole Mac before each process and twice a second while it generates, and reports the difference. It runs one process per arm at 10K and 50K, with the capacity of the single requests. A change in the memory of another program would enter the value.
+The resident size of a process omits most of the GPU memory of LWIE. The [memory program](protocol/memory.py) therefore reads the wired memory of the whole Mac before each process and twice a second while it generates, and reports the difference. Two rounds in opposite orders run one process per arm at 10K and 50K, with the capacity of the single requests. File cache that macOS can release, such as a mapped file, stays outside this measure. A change in the memory of another program would enter the value.
 
 ## Schedule
 

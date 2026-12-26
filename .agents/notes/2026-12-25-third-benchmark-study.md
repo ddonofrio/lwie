@@ -26,3 +26,4 @@ The table compares the conversation nowhere, because the two texts part at token
 The memory of both engines is measured and drawn.
 memory.py takes a second round in the reverse order.
 Review of 26 December: level points, joint session, draft policies and the joint rows of the machine table.
+The memory figures now hold two rounds in opposite orders.

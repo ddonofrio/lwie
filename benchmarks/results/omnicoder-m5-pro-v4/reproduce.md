@@ -47,7 +47,8 @@ Then run the [joint passes](protocol/joint.py) of several requests with MTP on, 
 ```sh
 alone "$BENCHPY" -B "$PROTO/joint.py" "$WORK" build
 alone "$BENCHPY" -B "$PROTO/joint.py" "$WORK" measure
-alone "$BENCHPY" -B "$PROTO/memory.py" "$WORK" measure
+alone "$BENCHPY" -B "$PROTO/memory.py" "$WORK" measure --round 1
+alone "$BENCHPY" -B "$PROTO/memory.py" "$WORK" measure --round 2
 ```
 
 ## Publish
