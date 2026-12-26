@@ -86,6 +86,9 @@ const DECAY: f64 = 0.97;
 const RATE_SHARE: f64 = 0.9;
 /// Cycles that the starting factor is worth, if their passes differ by a millisecond.
 const START: f64 = 10.0;
+/// The highest factor. By the replay of issue #121, experts missing in bursts take it
+/// above 3 in under 0.01% of the cycles, and this limit costs no speed.
+const HIGHEST: f64 = 3.0;
 /// The most that a cycle counts, as a multiple of what the line expects.
 const STALL: f64 = 2.0;
 /// Every so many cycles, one takes another number of rows if all took the same.
@@ -140,7 +143,8 @@ impl Pace {
         // A cycle of one row takes no less than no time. The table's own time for it
         // stays out: with it the limit would hold every factor near 1.
         let further = sums.pass - self.costs.pass[0] * sums.cycles;
-        if further > 0.0 { slope.clamp(0.0, sums.time / further) } else { slope.max(0.0) }
+        let most = if further > 0.0 { HIGHEST.min(sums.time / further) } else { HIGHEST };
+        slope.clamp(0.0, most)
     }
 
     /// Tokens per millisecond.

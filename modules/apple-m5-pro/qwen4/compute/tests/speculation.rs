@@ -448,6 +448,18 @@ fn dear_rows_raise_the_floors_beside_a_long_first_row() {
 }
 
 #[test]
+fn slow_large_cycles_raise_the_factor_to_three_at_most() {
+    let mut pace = Pace::new(Costs::MEASURED, false);
+    for index in 0..200 {
+        let tree = cycle([2, 12, 3, 16][index % 4]);
+        // Each further row takes six times its own.
+        let time = 6.0 * Costs::MEASURED.of(&tree) - 5.0 * Costs::MEASURED.pass[0];
+        pace.observe(&tree, 16, 3, time);
+    }
+    assert_eq!(pace.factor(), 3.0);
+}
+
+#[test]
 fn equal_cycles_lead_to_one_with_other_rows() {
     let mut pace = Pace::new(costs(), false);
     let cuts: Vec<_> = (0..64).map(|_| {
