@@ -144,13 +144,12 @@ fn sequences_speculative_joint_returns_each_sequence_alone_ids_on_the_dumps() {
 }
 
 /// Eight requests over the two fixtures that end one after another, so the
-/// passes go from sixteen columns for eight to those of fewer requests. The
-/// wide passes round, so a reply may leave the one its request gets alone:
+/// wide passes go on with fewer and fewer. They round, so a reply may leave the one its request gets alone:
 /// the check prints where, and asks for most replies whole.
 #[cfg(feature = "mtp")]
 #[test]
 #[ignore = "loads OmniCoder and its head and generates on the GPU; requires exclusive machine access"]
-fn eight_requests_that_end_at_different_times_leave_the_wide_passes() {
+fn eight_requests_that_end_at_different_times_keep_their_replies() {
     let texts = [PYTHON, QUIJOTE_TEXT].map(|text| crate::text::encode(&tokenizer(), text).unwrap());
     let prompts: Vec<&[u32]> = (0..8).map(|s| &texts[s % 2][s / 2 * 200..][..400]).collect();
     let max: Vec<usize> = (0..8).map(|s| 40 + 24 * s).collect();

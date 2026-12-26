@@ -97,10 +97,8 @@ impl NativeModel {
         Ok(())
     }
 
-    /// The most columns of a joint pass over `lanes` sequences with the eager rollback.
-    fn joint_width(&self, lanes: usize) -> usize {
-        self.speculation.as_ref().map_or(MAX_WIDTH, |s| s.scratch.joint_width(lanes))
-    }
+    /// The most columns of a joint pass with the eager rollback.
+    fn joint_width(&self) -> usize { self.speculation.as_ref().map_or(MAX_WIDTH, |s| s.scratch.joint_width()) }
 
     /// Whether joint passes of five columns or more run in the matrix units.
     pub fn matrix_products(&self) -> bool { self.speculation.as_ref().is_some_and(|spec| spec.scratch.matrix) }
@@ -296,7 +294,7 @@ impl NativeModel {
         let n: usize = lanes.iter().map(|l| l.1.len()).sum();
         // Wider passes than one sequence's exist in the matrix units, for the
         // eager rollback.
-        let most = if journal.is_none() { self.joint_width(lanes.len()) } else { MAX_WIDTH };
+        let most = if lanes.len() > 1 && journal.is_none() { self.joint_width() } else { MAX_WIDTH };
         let width = SpecWidth::ALL.into_iter().find(|w| w.positions() >= n && w.positions() <= most)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Pass wider than the widest instance"))?;
         let mut passes = Vec::with_capacity(lanes.len());
@@ -615,7 +613,7 @@ fn speculate_from_inner(model: &mut NativeModel, prompts: &[&[u32]], firsts: &[u
         // The matrix units take a wide pass for little more than a narrow one,
         // so there each lane's offer is all it can draft and the plan weighs
         // what the drafts cost.
-        let wide = model.joint_width(live.len()) > MAX_WIDTH;
+        let matrix = live.len() > 1 && model.joint_width() > MAX_WIDTH;
         #[cfg(feature = "mtp")]
         let per_grouped = head.as_deref_mut().map_or(0.0, |h| {
             if live.len() > 2 { h.group_draft_cost(live.len()) } else { h.draft_cost() }
@@ -632,13 +630,13 @@ fn speculate_from_inner(model: &mut NativeModel, prompts: &[&[u32]], firsts: &[u
             guesses[s].clear();
             lookups[s].propose(MAX_WIDTH - 1, &mut guesses[s]);
             (use_lookup[s], intended[s]) = choose(&guesses[s], from_lookup[s].0, from_head[s].0, room, position);
-            if wide && !use_lookup[s] { intended[s] = DRAFT_MAX.min(MAX_WIDTH - 1).min(room); }
+            if matrix && !use_lookup[s] { intended[s] = DRAFT_MAX.min(MAX_WIDTH - 1).min(room); }
             let (available, p) = if use_lookup[s] { (guesses[s].len(), from_lookup[s].0) }
                 else { (intended[s], from_head[s].0) };
             LaneDraft { context: position, available: available.min(space), p,
-                per_proposal: if wide && !use_lookup[s] { per_grouped } else { 0.0 } }
+                per_proposal: if matrix && !use_lookup[s] { per_grouped } else { 0.0 } }
         }).collect();
-        let plan = if wide { plan_wide(&lanes, if defer { MAX_WIDTH } else { model.joint_width(live.len()) }) }
+        let plan = if matrix { plan_wide(&lanes, if defer { MAX_WIDTH } else { model.joint_width() }) }
             else { plan_lanes(&lanes) };
         #[cfg(all(test, feature = "mtp", feature = "prefill-fp16", feature = "kv-fp16"))]
         let plan = paired_catch_up_check::plan(&live, &lanes, &mut use_lookup, &guesses, plan, &outputs, max);
@@ -676,7 +674,7 @@ fn speculate_from_inner(model: &mut NativeModel, prompts: &[&[u32]], firsts: &[u
                     result.drafted[tail.lane] += ids.len();
                     drafts[tail.lane] = ids;
                 } else {
-                    for (s, ids) in head_tails(model, h, &tails, wide, &mut head_anchors)? {
+                    for (s, ids) in head_tails(model, h, &tails, &mut head_anchors)? {
                         result.drafted[s] += ids.len();
                         drafts[s] = ids;
                     }
@@ -877,7 +875,7 @@ impl HeadTail<'_> {
 
 /// Catch the selected lanes up from real trunk rows and draft in one command.
 #[cfg(feature = "mtp")]
-fn head_tails(model: &mut NativeModel, head: &mut Head, tails: &[HeadTail<'_>], wide: bool,
+fn head_tails(model: &mut NativeModel, head: &mut Head, tails: &[HeadTail<'_>],
     completed: &mut [Option<HeadAnchor>; MAX_WIDTH],
 ) -> io::Result<Vec<(usize, Vec<u32>)>> {
     if tails.is_empty() { return Ok(Vec::new()); }
@@ -901,8 +899,8 @@ fn head_tails(model: &mut NativeModel, head: &mut Head, tails: &[HeadTail<'_>], 
             }
             _ => None,
         };
-        // The requests of wide passes share every read of the head's weights.
-        let grouped = crate::attention_inputs::KV_FP16_ENABLED && tails.len() > 2 && wide;
+        // Sessions of wide passes share every read of the head's weights.
+        let grouped = crate::attention_inputs::KV_FP16_ENABLED && tails.len() > 2 && spec.joint_width() > MAX_WIDTH;
         #[cfg(feature = "kv-fp16")]
         if grouped {
             let group: Vec<_> = tails.iter().map(|t| super::mtp::GroupTail { sequence: t.lane, start: t.start,

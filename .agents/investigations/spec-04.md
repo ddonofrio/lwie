@@ -14,7 +14,7 @@
 | Mechanism | In the matrix units sixteen rows cost little more than eight ([SPEC-03](spec-03.md)), so a second row for each request nearly doubles the tokens of a pass if its draft is right. Drafts made in one read of the head for all requests keep their cost low |
 | Prediction | About 230 tokens/s with one draft for each request |
 | Control | The same session with the matrix units off, and llama.cpp with its MTP at a depth of four, in mirrored order |
-| Invariants | Fewer than eight live requests keep their passes. With the exact products, the catch-up and drafts of a group equal, bit for bit, those of each sequence alone. In the matrix units the group rounds from five columns on, and only the guesses can change |
+| Invariants | Sessions of fewer than eight sequences keep their passes. With the exact products, the catch-up and drafts of a group equal, bit for bit, those of each sequence alone. In the matrix units the group rounds from five columns on, and only the guesses can change |
 | Falsifier | Generation at or under llama.cpp's in any pair, or a reply that leaves the reference |
 
 ## Evidence
@@ -36,7 +36,9 @@ Revision `25737f4b`, steady testbed, every process accepted, 2026-12-26.
 | 6 | LWIE, wide passes | 91.569 | 235.52 |
 
   LWIE generates 18% faster than llama.cpp and the whole request takes 26% less time.
-- **Limits.** The text is code, where most drafts are right. Prose with eight requests, and two and four requests, have no measurement. The revision allowed wide passes from three sequences on. The engine now asks for eight live requests, so once one of them ends the others go back to the passes of eight columns. The cut of FP16 positions at 65,504 came later too.
+- **Fewer live requests.** The eight requests do not end together. In the runs above one takes 143 passes, two 306, two about 420 and three 527, because the plan gives it most drafts. The rates include that stretch of seven and fewer. A gate that counted live requests, at `0ff14e7d`, went back to passes of eight columns there: one accepted process fell to 143.1 tokens/s, with equal replies. So the gate counts the session's sequences.
+- **Short replies that end one after another**, `0ff14e7d`: eight requests over both texts, of 40 to 208 tokens, give the replies of each request alone. That check ran with the gate on live requests.
+- **Limits.** The text is code, where most drafts are right. Prose with eight requests, and two and four requests, have no measurement. The revision allowed wide passes from three sequences on. The engine now asks for a session of eight. The cut of FP16 positions at 65,504 came later too.
 
 ## History
 
