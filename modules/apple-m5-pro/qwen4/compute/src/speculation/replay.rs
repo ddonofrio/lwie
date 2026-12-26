@@ -212,7 +212,8 @@ const LEAST: f64 = 1e-6;
 
 /// Whether the recorded odds can have given the text. Those of another run may not.
 fn possible(text: &Text) -> io::Result<()> {
-    for start in text.starts.clone() {
+    // A cycle from the last start reads to the end of the text.
+    for start in *text.starts.start()..text.tokens.len() {
         let (token, odds) = (text.tokens[start], &text.odds[start]);
         let total: f64 = odds.iter().map(|share| share.1).sum();
         let own = odds.iter().find(|share| share.0 == token).map_or(0.0, |share| share.1 / total);

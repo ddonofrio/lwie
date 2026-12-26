@@ -197,4 +197,7 @@ fn a_text_that_its_odds_cannot_give_is_an_error() {
     assert!(error.contains("small") && error.contains("100"), "{error}");
     text.odds[100].retain(|share| share.0 != token);
     assert!(run(&text, 1.0).is_err());
+    // A cycle from the last start still reaches it.
+    text.starts = 1..=99;
+    assert!(run(&text, 1.0).is_err());
 }
