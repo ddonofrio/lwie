@@ -54,7 +54,8 @@ impl Arm {
         let (children, rows) = children.split_once('x').map_or((children, None), |(children, rows)| (children, Some(rows)));
         let arm = Self {
             name: name.into(), cut: cut.parse()?, children: children.parse()?, rows: rows.map_or(Ok(ROWS), str::parse)?,
-            repeatable: has('r'), unplaced: has('z'), sharp: has('s'), wide: has('w'), profiled: has('p'), listing: has('l'), ranging: has('k'), quiet: has('q'),
+            repeatable: has('r'), unplaced: has('z'), sharp: has('s'), wide: has('w'), profiled: has('p'), listing: has('l'), ranging: has('k'),
+            quiet: has('q'),
         };
         if !(arm.cut > 0.0 && arm.cut <= 1.0) || arm.children == 0 || !(1..=ROWS).contains(&arm.rows) {
             return Err(format!("{name} needs a cut above 0 and up to 1, a child, and 1 to {ROWS} rows").into());

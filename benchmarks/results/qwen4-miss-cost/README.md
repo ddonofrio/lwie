@@ -103,6 +103,33 @@ At `ec9f0903`, six processes, three for each of the two prompts, each with 12 vi
 - The second reply of each pair repeats the text of the first and finds all its experts in the store, so in each pair only one arm reads. The alternating order evens this out.
 - Memory reached 19.25 GB with 9,335 slots, and swap did not change.
 
+### Where the gain of the small reads arises
+
+From the same replies without the first visit of each process, 66 pairs, in milliseconds of a cycle of about 18.5. The first reply of a pair reads from the SSD. The second repeats its text and reads nothing.
+
+| Part | Without | With | Saved |
+| --- | ---: | ---: | ---: |
+| From the end of the device's work to the host's result, replies that read nothing | 0.229 ± 0.002 | 0.177 ± 0.003 | 0.052 |
+| Rows of the n-gram table, replies that read | 0.379 ± 0.019 | 0.330 ± 0.026 | 0.049 ± 0.032 |
+| Missing experts, 0.25 in a cycle | 0.090 ± 0.021 | 0.097 ± 0.020 | not visible |
+
+- **Half of the gain has nothing to do with the SSD.** The host hears sooner that a pass has ended while a thread is awake.
+- A miss costs 0.36 ± 0.08 ms of a pass without the small reads and 0.39 ± 0.08 with them. The reads of 0.06 ms less that the isolated test shows would save 0.015 ms in a cycle here, below what this can resolve.
+- In the first reply of a process with a file of uses the misses are 1.05 in a cycle, so there their share is about four times as large.
+
+**How much of a reply a hold after a miss would cover.** The reads would run from a pass that misses until N passes in a row miss none. "Later" are the replies after the first of a process.
+
+| Replies | Passes that miss | N | Time held | Misses in the held passes |
+| --- | ---: | ---: | ---: | ---: |
+| 256 tokens, first | 52.1% | 1 | 52% | 50% |
+| | | 4 | 92% | 92% |
+| 256 tokens, later | 17.5% | 1 | 18% | 30% |
+| | | 4 | 47% | 65% |
+| 1,024 tokens, first, [issue #90](https://github.com/ddonofrio/lwie/issues/90)'s | 53.9% | 1 | 55% | 75% |
+| | | 4 | 88% | 90% |
+| 1,024 tokens, later | 25.5% | 1 | 26% | 48% |
+| | | 4 | 61% | 79% |
+
 ## Reader threads that stay awake
 
 | Passes with 8,866 slots | 1 row, visits, ms | 4 rows, visits, ms |

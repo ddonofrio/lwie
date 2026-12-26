@@ -2,6 +2,8 @@
 
 **Status.** Open · **Stage.** Prototype · **Scope.** DFlash2 for Qwen4-35B-A3B on Apple M5 Pro, one sequence · **Opened.** 2026-12-24
 
+> **The times and speeds of this entry are provisional.** They were taken before [the rule for steady timing](../../benchmarks/steady.md), and no run has its verdict. The counts of tokens stand.
+
 ## Reason
 
 [Issue #141](https://github.com/ddonofrio/lwie/issues/141) asks to take the draft's read of the target's head out of the cycle, or most of it. The draft only ranks tokens there, and the target tests each guess.

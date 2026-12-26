@@ -3,6 +3,7 @@ mod cold;
 mod decoding;
 mod mantissa;
 mod paired;
+mod prompt;
 mod slim;
 mod splash;
 mod switches;
@@ -412,15 +413,15 @@ fn print(name: &str, bytes: f64, rows: usize, chain: bool, arms: &[Arm], times: 
 pub fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     let (path, mode, rounds, only) = match arguments.as_slice() {
-        [path, mode, library] if matches!(mode.as_str(), "paired" | "slim") => (path, mode.as_str(), None, library.as_str()),
-        [path, mode, library, rounds] if matches!(mode.as_str(), "paired" | "slim") => (path, mode.as_str(), Some(rounds.parse::<usize>()?), library.as_str()),
+        [path, mode, library] if matches!(mode.as_str(), "paired" | "slim" | "prompt" | "beside") => (path, mode.as_str(), None, library.as_str()),
+        [path, mode, library, rounds] if matches!(mode.as_str(), "paired" | "slim" | "prompt" | "beside") => (path, mode.as_str(), Some(rounds.parse::<usize>()?), library.as_str()),
         [path, mode] => (path, mode.as_str(), None, ""),
         [path, mode, rounds] => (path, mode.as_str(), Some(rounds.parse::<usize>()?), ""),
         [path, mode, rounds, only] => (path, mode.as_str(), Some(rounds.parse::<usize>()?), only.as_str()),
-        _ => return Err("Pass the first file of the model, a mode and optionally the rounds and the start of the names of the matrices. Modes: screen, chain, time, head, head-after, decode, between, mantissa, switches, cold, and paired and slim with the path of Splash's library before the rounds".into()),
+        _ => return Err("Pass the first file of the model, a mode and optionally the rounds and the start of the names of the matrices. Modes: screen, chain, time, head, head-after, decode, between, mantissa, switches, cold, and paired, slim, prompt and beside with the path of Splash's library before the rounds".into()),
     };
-    if !matches!(mode, "screen" | "chain" | "time" | "head" | "head-after" | "decode" | "between" | "mantissa" | "switches" | "cold" | "paired" | "slim") || rounds == Some(0) {
-        return Err("The modes are screen, chain, time, head, head-after, decode, between, mantissa, switches, cold, paired and slim, with at least one round".into());
+    if !matches!(mode, "screen" | "chain" | "time" | "head" | "head-after" | "decode" | "between" | "mantissa" | "switches" | "cold" | "paired" | "slim" | "prompt" | "beside") || rounds == Some(0) {
+        return Err("The modes are screen, chain, time, head, head-after, decode, between, mantissa, switches, cold, paired, slim, prompt and beside, with at least one round".into());
     }
     let directory = gguf::open(Path::new(path))?;
     let model = qwen4::bind(&directory)?;
@@ -431,12 +432,12 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     let tensors = matrices(&model.trunk);
     let arranged = Weights::load(&device, &files, &layout)?;
     // Splash's order comes from the order of the file, so before LWIE's.
-    let splash = if matches!(mode, "paired" | "slim") { Some(Splash::new(&device, only, &arranged, &tensors, model.trunk.output)?) } else { None };
+    let splash = if matches!(mode, "paired" | "slim" | "prompt" | "beside") { Some(Splash::new(&device, only, &arranged, &tensors, model.trunk.output)?) } else { None };
     let start = Instant::now();
     // SAFETY: nothing else uses the weights yet.
     unsafe { prepare(&arranged, &tensors)? };
     println!("# arranged {} matrices in {:.2} s", tensors.len(), start.elapsed().as_secs_f64());
-    let file = if mode == "screen" { Some(Weights::load(&device, &files, &layout)?) } else { None };
+    let file = if matches!(mode, "screen" | "prompt") { Some(Weights::load(&device, &files, &layout)?) } else { None };
 
     // Rows without order, so no value repeats. BF16 takes the high half of each.
     let mut state = 1_u64;
@@ -484,11 +485,21 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         .filter(|(_, matrix)| !matches!(matrix.shape.format, Format::F32 | Format::BF16) && matrix.tensor.name.starts_with("blk."))
         .map(|(at, _)| at).collect();
     println!("matrices\trows\torder\tarm\tms\tleast\tmost\tagainst_first\tleast\tmost\tgb_per_s");
-    if matches!(mode, "paired" | "decode" | "between" | "mantissa" | "switches" | "cold" | "slim") {
+    if matches!(mode, "paired" | "decode" | "between" | "mantissa" | "switches" | "cold" | "slim" | "prompt" | "beside") {
         let mut families: Vec<Family> = families.into_iter().map(|(shape, set)| (name(shape), shape, set)).collect();
         // First those whose time grows most with the rows of a pass.
         // Then the most bytes.
         families.sort_by_key(|(_, shape, set)| (RISING.iter().position(|rising| rising == shape).unwrap_or(RISING.len()), Reverse(set.len() * shape.bytes())));
+        if mode == "beside" {
+            prompt::beside(&mut bench, families, rounds.unwrap_or(20))?;
+            println!("# footprint {}", footprint()?);
+            return Ok(());
+        }
+        if mode == "prompt" {
+            prompt::run(&mut bench, families, rounds.unwrap_or(6))?;
+            println!("# footprint {}", footprint()?);
+            return Ok(());
+        }
         if mode == "slim" {
             slim::run(&mut bench, families, projections, rounds.unwrap_or(12))?;
             println!("# footprint {}", footprint()?);

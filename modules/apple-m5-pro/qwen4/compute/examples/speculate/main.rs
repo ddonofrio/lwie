@@ -15,7 +15,7 @@
 //!                      sampled guesses as at temperature 0, `w` to check every row that
 //!                      the tree has, `p` for a profile of the cycles, `l` to let the
 //!                      draft guess from a list and `k` from Splash's ranges, at every
-//!                      temperature, `q` without the small reads of `--awake`.
+//!                      temperature, and `q` to leave out the small reads of `--awake`.
 //!     --replays N      Cycles that a profile runs again, 128 by default.
 //!     --uses FILE      Fills the store by the uses of earlier replies.
 //!     --learn          Adds every reply to that file, or makes it.
