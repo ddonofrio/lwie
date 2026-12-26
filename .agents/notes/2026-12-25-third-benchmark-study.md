@@ -16,3 +16,4 @@ The maintainer found charts that misled. The parallel driver verified the drafts
 The memory efficiency charts are gone: they divided by the resident memory, which leaves out most of what LWIE holds on the GPU. The conversation now counts its drafts over the 770 tokens that both engines share, so its point is no longer missing.
 The report now opens with the charts and leaves out the paragraphs around them. [memory.py](../../benchmarks/results/omnicoder-m5-pro-v4/protocol/memory.py) reads the wired memory of the whole Mac, the same measure for both engines.
 The scalability charts show completed requests per hour beside the generation rate.
+The report draws the memory of every arm at 10K and 50K once its records arrive.

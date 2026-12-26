@@ -9,6 +9,7 @@ import argparse
 import fcntl
 import re
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -95,7 +96,26 @@ def measure(work):
                         once(work, bed, "served" if arm == SERVED else "individual", arm, size)
 
 
+def export(work, folder):
+    """Copy the evidence of these processes without the names of the programs that ran beside them."""
+    from archive import pack
+    from publish import staged
+
+    require(not folder.exists(), "Fresh output directory")
+    require(len(list((work / "memory").glob("*/record.json"))) == len(SIZES) * len(ARMS), "Every arm and size")
+    members = [p for part in ("memory", "conditions/memory") for p in (work / part).rglob("*") if p.is_file()]
+    with tempfile.TemporaryDirectory() as tmp:
+        stage = Path(tmp).resolve()
+        pack(stage, folder, staged(work, members, stage))
+
+
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("work", type=Path)
-    measure(cli.parse_args().work.resolve())
+    cli.add_argument("action", choices=("measure", "export"))
+    cli.add_argument("--to", type=Path, help="Folder of the exported evidence")
+    args = cli.parse_args()
+    if args.action == "export":
+        export(args.work.resolve(), args.to)
+    else:
+        measure(args.work.resolve())

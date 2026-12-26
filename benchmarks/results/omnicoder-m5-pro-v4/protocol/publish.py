@@ -96,7 +96,7 @@ def joint_records(work):
 
 
 def restored(evidence, tmp):
-    """The bundles and the joint passes of a published release."""
+    """The bundles, the joint passes and the memory records of a published release."""
     work = Path(tmp) / "work"
     unpack(evidence, work)
     for name in STUDIES.values():
@@ -107,18 +107,23 @@ def restored(evidence, tmp):
     if (evidence / "joint").is_dir():
         unpack(evidence / "joint", Path(tmp) / "passes")
         joint = joint_records(Path(tmp) / "passes")
-    return {k: Study(work / "experiments" / v) for k, v in STUDIES.items()}, joint
+    memory = []
+    if (evidence / "memory").is_dir():
+        unpack(evidence / "memory", Path(tmp) / "held")
+        memory = [read(p) for p in sorted((Path(tmp) / "held/memory").glob("*/record.json"))]
+    return {k: Study(work / "experiments" / v) for k, v in STUDIES.items()}, joint, memory
 
 
-def refresh(release, exported=None):
-    """Generate the results again, with the exported joint passes in place of earlier ones."""
-    if exported:
-        shutil.rmtree(release / "evidence/joint", ignore_errors=True)
-        shutil.copytree(exported, release / "evidence/joint")
+def refresh(release, joint=None, memory=None):
+    """Generate the results again, with exported joint passes or memory records in place of earlier ones."""
+    for name, exported in (("joint", joint), ("memory", memory)):
+        if exported:
+            shutil.rmtree(release / "evidence" / name, ignore_errors=True)
+            shutil.copytree(exported, release / "evidence" / name)
     shutil.rmtree(release / "results")
     with tempfile.TemporaryDirectory() as tmp:
-        bundles, joint = restored(release / "evidence", tmp)
-        generate(bundles, release / "results", joint)
+        bundles, joint, memory = restored(release / "evidence", tmp)
+        generate(bundles, release / "results", joint, memory)
     (release / "SHA256SUMS").write_text(checksums(release))
 
 
@@ -128,8 +133,8 @@ def reproduce(release, destination):
     require(read(evidence / "release.json") == dict(version=1, study=ID, experiments=list(STUDIES.values())),
             "Supported release")
     with tempfile.TemporaryDirectory() as tmp:
-        bundles, joint = restored(evidence, tmp)
-        generate(bundles, destination, joint)
+        bundles, joint, memory = restored(evidence, tmp)
+        generate(bundles, destination, joint, memory)
     compare(release / "results", destination)
 
 
@@ -218,6 +223,18 @@ def acceptance(summary):
             rows.append([size(r["case_id"]), label(summary, r["arm"]), VISIT_NAMES[r["visit"]], str(len(r["runs"])),
                          *(f"{d[field]:,}" for field in columns.values()), f"{accepted / proposed:.1%}"])
     return table(["Input", "Arm", "Visit", "Rounds", *columns, "Accepted / proposed"], rows, 3)
+
+
+def memory_section(summary):
+    lines = ["## Memory", ""]
+    held = summary["memory"]
+    if not held:
+        return lines + ["Still to be measured in the same way for both engines.", ""]
+    lines += ["The memory of the Mac that is wired while an engine generates, above what was wired before its process. One process per bar.", "",
+              "![Memory while generating](data/results/figures/memory.png)", ""]
+    rows = [[f"{r['input_tokens']:,}", label(summary, r["arm"]),
+             *(number(r["visits"][v]["peak"] / 2**30) for v in VISITS)] for r in held]
+    return lines + table(["Input", "Arm", "First request (GiB)", "Second request (GiB)"], rows, 2)
 
 
 def widest(summary, metric):
@@ -334,7 +351,7 @@ def report(root):
                      *(number(index.value("individual", case, arm, "generation_tps")) for arm in (STOCK + "-mtp", SERVED))])
     lines += table(["Input", "llama.cpp (s)", "llama.cpp · MTP (s)", "LWIE ordinary load (s)", "llama.cpp · MTP (tokens/s)", "LWIE ordinary load (tokens/s)"], rows)
     lines += folded(root, [s for s in specs if s["output"].startswith("default-")], "Ordinary load")
-    lines += ["## Memory", "", "Still to be measured in the same way for both engines.", ""]
+    lines += memory_section(summary)
 
     lines += ["## Evidence", ""]
     rows = [[TITLES[k], f"[Manifest](data/evidence/{v}/experiment.json)", f"[Ledger](data/evidence/{v}/runs.jsonl.gz)"] for k, v in STUDIES.items()]
@@ -414,16 +431,17 @@ if __name__ == "__main__":
         p = sub.add_parser(name, help=help_text)
         p.add_argument("source", type=Path)
         p.add_argument("target", type=Path)
-    p = sub.add_parser("refresh", help="RELEASE [JOINT EVIDENCE]")
+    p = sub.add_parser("refresh", help="RELEASE [--joint EVIDENCE] [--memory EVIDENCE]")
     p.add_argument("source", type=Path)
-    p.add_argument("target", type=Path, nargs="?")
+    p.add_argument("--joint", type=Path)
+    p.add_argument("--memory", type=Path)
     args = cli.parse_args()
     if args.action == "package":
         package(args.source, args.target)
     elif args.action == "reproduce":
         reproduce(args.source, args.target)
     elif args.action == "refresh":
-        refresh(args.source, args.target)
+        refresh(args.source, args.joint, args.memory)
     elif args.action == "report":
         args.target.write_text(report(args.source), encoding="utf-8")
     else:

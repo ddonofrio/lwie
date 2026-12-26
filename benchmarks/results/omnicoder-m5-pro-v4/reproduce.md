@@ -42,10 +42,21 @@ The [build](protocol/build.sh) records every hash. The pilot runs both engines a
 
 To pause, create the file `$WORK/stop`. The run ends before the next process. Remove the file and start `measure` again to continue after the last finished process.
 
+Then run the [joint passes](protocol/joint.py) of several requests with MTP on, and the [memory](protocol/memory.py) of both engines:
+
+```sh
+alone "$BENCHPY" -B "$PROTO/joint.py" "$WORK" build
+alone "$BENCHPY" -B "$PROTO/joint.py" "$WORK" measure
+alone "$BENCHPY" -B "$PROTO/memory.py" "$WORK" measure
+```
+
 ## Publish
 
 ```sh
 "$BENCHPY" -B "$PROTO/publish.py" package "$WORK" "$SERIES/data"
+"$BENCHPY" -B "$PROTO/joint.py" "$WORK" export --to "$WORK/joint-evidence"
+"$BENCHPY" -B "$PROTO/memory.py" "$WORK" export --to "$WORK/memory-evidence"
+"$BENCHPY" -B "$PROTO/publish.py" refresh "$SERIES/data" --joint "$WORK/joint-evidence" --memory "$WORK/memory-evidence"
 "$BENCHPY" -B "$PROTO/publish.py" report "$SERIES" "$SERIES/report.md"
 "$BENCHPY" -B "$PROTO/publish.py" readme "$SERIES" README.md
 ```

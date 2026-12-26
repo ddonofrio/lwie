@@ -7,7 +7,7 @@ from statistics import median
 from study import CANDIDATE, ROUNDS, SERVED, STOCK, STUDIES, VISITS, groups
 from tools.aggregate import source_key, summarize
 from tools.metrics import require
-from tools.plot import AXES, axis, point, render
+from tools.plot import AXES, axis, plt, point, render
 from tools.validate import HOME, digest, read, validate, write
 
 FIGURE_STUDY = {"sweep": "individual", "mtp": "individual",
@@ -26,6 +26,7 @@ DEFAULT = (
     ("generation", "Generation", "generation_tps"),
     ("request", "Completed requests per hour", "requests_hour"),
 )
+ORDER = [STOCK, STOCK + "-mtp", CANDIDATE, CANDIDATE + "-mtp", SERVED]
 UNITS = {"metal_gib": ["Metal allocation / 2^30", "Metal allocation (GiB)"]}
 
 
@@ -336,7 +337,6 @@ def figures(bundles, summary, out):
     definition = read(HOME / "schemas/figures-v1.json")
     index = Index(summary)
     units = dict(definition["definitions"], **UNITS)
-    order = [STOCK, STOCK + "-mtp", CANDIDATE, CANDIDATE + "-mtp", SERVED]
     for visit in VISITS:
         for spec in panels(definition):
             records, gaps = panel_records(bundles, index, spec, visit)
@@ -350,7 +350,7 @@ def figures(bundles, summary, out):
                     if r["case_id"] in shared:
                         r["x"] = f"{r['x']}\n(first {shared[r['case_id']]} tokens)"
                 labels = list(dict.fromkeys(r["x"] for x in labels for r in records if r["x"].split("\n")[0] == x))
-            render(dict(spec, axis=f"{spec['axis']}\n{note}"), units, order, out / visit, records, gaps, labels,
+            render(dict(spec, axis=f"{spec['axis']}\n{note}"), units, ORDER, out / visit, records, gaps, labels,
                    summary["synthetic"], "standard")
             write(out / visit / (spec["output"] + ".missing.json"),
                   dict(status="incomplete" if gaps else "observed", gaps=gaps, synthetic=summary["synthetic"],
@@ -371,10 +371,46 @@ def cells(summary, path):
                              r["experiment_id"], " ".join(x["run"] for x in r["runs"])])
 
 
-def generate(bundles, out, joint=()):
+def held(memory):
+    """The memory records in the order of the arms, checked against the reference outputs."""
+    require(all(v["same"] for r in memory for v in r["visits"].values()), "Outputs of the memory processes")
+    keep = ("arm", "input_tokens", "visits")
+    return sorted(({k: r[k] for k in keep} for r in memory), key=lambda r: (r["input_tokens"], ORDER.index(r["arm"])))
+
+
+def memory_figure(summary, out):
+    """Wired memory of both engines, one bar for each arm and prompt size."""
+    rows = summary["memory"]
+    sizes = sorted({r["input_tokens"] for r in rows})
+    fig, axs = plt.subplots(1, len(sizes), figsize=(12, 5.0), squeeze=False, sharex=True)
+    fig.subplots_adjust(left=0.2, right=0.965, top=0.78, bottom=0.14, wspace=0.08)
+    fig.text(0.035, 0.92, "Memory while generating", weight="bold", fontsize=17, color="#182738")
+    fig.text(0.035, 0.85, "OmniCoder-9B · Q8_0  /  M5 Pro  /  one request, first visit  /  n = 1", fontsize=10, color="#344d63")
+    for size, ax in zip(sizes, axs[0]):
+        members = [r for r in rows if r["input_tokens"] == size]
+        values = [r["visits"]["first"]["peak"] / 2**30 for r in members]
+        bars = ax.barh(range(len(members)), values, height=0.6,
+                       color=["#006a96" if r["arm"].removesuffix("-mtp") == STOCK else "#b74b09" for r in members])
+        ax.bar_label(bars, [f"{v:.2f}" for v in values], padding=4, fontsize=10)
+        ax.set_yticks(range(len(members)), [label(summary, r["arm"]) for r in members] if ax is axs[0][0] else [""] * len(members))
+        ax.invert_yaxis()
+        ax.set_title(f"{size // 1000}K prompt", fontsize=11, loc="left")
+        ax.set_xlabel("Wired memory above the idle Mac (GiB)")
+        ax.grid(axis="x", color="#dce4ec", lw=0.8)
+        ax.set_axisbelow(True)
+        ax.margins(x=0.15)
+    for ext in ("svg", "png"):
+        fig.savefig(out / f"memory.{ext}", dpi=155, facecolor="white", metadata={"Date": None} if ext == "svg" else None)
+    plt.close(fig)
+
+
+def generate(bundles, out, joint=(), memory=()):
     out.mkdir(parents=True)
     summary = summarize_all(bundles, joint)
+    summary["memory"] = held(memory)
     write(out / "summary.json", summary)
     cells(summary, out / "cells.csv")
     figures(bundles, summary, out / "figures")
+    if memory:
+        memory_figure(summary, out / "figures")
     return summary
