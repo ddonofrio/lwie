@@ -1,0 +1,63 @@
+# 32,000 tokens	scores-more-1	scores-more-2	scores-more-3
+
+GATE: points over the mark, 95%
+arm	route	count	agreement %	mark %	margin	low	high
+neither	replies	first	95.50	94.59	+0.91	+0.33	+1.43
+neither	replies	odds	95.95	95.05	+0.90	+0.54	+1.23
+neither	replies	passes
+joined	replies	first	95.32	94.59	+0.73	+0.11	+1.30
+joined	replies	odds	95.90	95.05	+0.85	+0.50	+1.17
+joined	replies	passes
+neither	prompt rows	first	95.48	94.59	+0.90	+0.37	+1.37
+neither	prompt rows	odds	95.92	95.05	+0.88	+0.51	+1.20
+neither	prompt rows	passes
+joined	prompt rows	first	95.51	94.59	+0.92	+0.34	+1.45
+joined	prompt rows	odds	95.95	95.05	+0.91	+0.56	+1.22
+joined	prompt rows	passes
+
+FIRST CHOICES that differ from those of neither form
+arm	route	positions	differ
+joined	replies	12288	521
+joined	prompt rows	12288	482
+
+EFFECTS: points, 97.5% over both routes and 98.75% for one
+form	route	count	effect	low	high
+state_joined	both	first	-0.08	-0.46	+0.32
+state_joined	both	odds	-0.01	-0.11	+0.10
+state_joined	replies	first	-0.18	-0.79	+0.39
+state_joined	replies	odds	-0.05	-0.22	+0.13
+state_joined	prompt rows	first	+0.02	-0.60	+0.67
+state_joined	prompt rows	odds	+0.03	-0.17	+0.24
+state_joined	no harm	no miss of its own	may be on
+
+# 8k	scores-8k
+
+GATE: points over the mark, 95%
+arm	route	count	agreement %	mark %	margin	low	high
+neither	replies	first	95.53	95.25	+0.28	-0.82	+1.18
+neither	replies	odds	95.98	95.36	+0.62	-0.37	+1.30
+neither	replies	passes
+joined	replies	first	95.68	95.25	+0.43	-0.54	+1.32
+joined	replies	odds	96.02	95.36	+0.66	-0.26	+1.28
+joined	replies	passes
+neither	prompt rows	first	96.14	95.25	+0.89	-0.26	+1.80
+neither	prompt rows	odds	96.11	95.36	+0.75	-0.02	+1.34
+neither	prompt rows	passes
+joined	prompt rows	first	95.63	95.25	+0.38	-0.43	+1.10
+joined	prompt rows	odds	96.15	95.36	+0.80	+0.07	+1.34
+joined	prompt rows	passes
+
+FIRST CHOICES that differ from those of neither form
+arm	route	positions	differ
+joined	replies	4096	171
+joined	prompt rows	4096	144
+
+EFFECTS: points, 97.5% over both routes and 98.75% for one
+form	route	count	effect	low	high
+state_joined	both	first	-0.18	-0.96	+0.67
+state_joined	both	odds	+0.04	-0.11	+0.21
+state_joined	replies	first	+0.15	-0.85	+1.25
+state_joined	replies	odds	+0.04	-0.17	+0.29
+state_joined	prompt rows	first	-0.51	-1.51	+0.54
+state_joined	prompt rows	odds	+0.04	-0.16	+0.27
+state_joined	open, a ticket	no miss of its own	may be on

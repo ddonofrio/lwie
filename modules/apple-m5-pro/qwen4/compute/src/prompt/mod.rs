@@ -25,7 +25,9 @@ pub use forms::Forms;
 pub use plan::{chunks, places, Part, ATTENTION_BATCH, NOT_NOW, ROOM};
 
 /// The kernels, in the order in which `engine` compiles them.
-pub const ROWS_SOURCE: &str = include_str!("rows.metal");
+pub const ROWS_SOURCE: &str = concat!(include_str!("waiting.metal"), include_str!("rows.metal"));
+/// They go after `dense_product::SOURCE`.
+pub const MIX_NORM_SOURCE: &str = concat!(include_str!("waiting.metal"), include_str!("mix_norm.metal"));
 pub const PRODUCT_SOURCE: &str = include_str!("product.metal");
 pub const STAGED_SOURCE: &str = include_str!("staged.metal");
 /// `lwie_prompt_product` with weights in the operands of the matrix units.

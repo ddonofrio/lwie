@@ -12,10 +12,15 @@
 //   SCALES_ONCE  1 a lane decodes the scales of one output for the four lanes that use
 //            them, 0 each lane decodes those of its four outputs. Only over arranged codes
 //   WALK, RESULT  as in staged.metal
+//   MIX      1 gives the 256 low rows of a mix, silu(sum / 4), and leaves out the outputs
+//            after them, which mix_norm.metal computes
 //   DECODE   0, 8 or 9, as in dense_product.metal
 //
 // Whole tiles read rows past the last one, up to the next multiple of 64. That memory
 // has to exist.
+#ifndef MIX
+#define MIX 0
+#endif
 #if !MATRIX || !ROUNDED
 #error "A prompt multiplies BF16 rows in the matrix units"
 #endif
@@ -49,9 +54,22 @@ inline void stage_scales(Place at, threadgroup StagedScales &to, uint lane) {
 }
 #endif
 
+// The outputs that the kernel gives.
+inline uint outputs_of(constant Shape &shape) { return MIX ? 256 : shape.outputs; }
+
+// What it stores of a sum.
+inline Result kept(float sum) {
+#if MIX
+    const float mean = sum / STREAMS;
+    return Result(mean * (1.0f / (1.0f + exp(-mean))));
+#else
+    return Result(sum);
+#endif
+}
+
 // Which outputs and which rows a threadgroup takes.
 inline uint2 walk(uint group, constant Shape &shape) {
-    const uint blocks = (shape.outputs + COLUMNS - 1) / COLUMNS, tiles = (shape.rows + TILE - 1) / TILE;
+    const uint blocks = (outputs_of(shape) + COLUMNS - 1) / COLUMNS, tiles = (shape.rows + TILE - 1) / TILE;
     const uint beside = WALK == 0 ? tiles : min(uint(WALK), tiles);
     const uint band = group / (beside * blocks), within = group % (beside * blocks);
     const uint across = min(beside, tiles - band * beside);
@@ -93,7 +111,7 @@ kernel void lwie_prompt_product(device const uchar *matrix [[buffer(0)]],
     const uint2 place_of = walk(group, shape), at = matrix_place(lane);
     const uint first = place_of.x * COLUMNS + simd * 32, first_row = place_of.y * TILE;
     // Outputs that do not exist need no product, and no SIMD group waits for another.
-    if (first >= shape.outputs) return;
+    if (first >= outputs_of(shape)) return;
     // The last tile takes rows of the one before it, to end where the memory does.
     const uint whole = (shape.rows + 63) / 64 * 64, from = min(first_row, whole - TILE);
     device bfloat *rows = (device bfloat *)const_cast<device Value *>(input) + from * shape.input_stride;
@@ -169,8 +187,8 @@ kernel void lwie_prompt_product(device const uchar *matrix [[buffer(0)]],
 #pragma unroll
         for (uint e = 0; e < HELD; ++e) {
             const uint row = from + t * SET + at.y + e / 4 % 2 * 8, column = first + at.x + e / 8 * 16 + e % 4;
-            if (row >= first_row && row < shape.rows && column < shape.outputs)
-                output[row * shape.output_stride + column] = Result(float(sums[ushort(e)]));
+            if (row >= first_row && row < shape.rows && column < outputs_of(shape))
+                output[row * shape.output_stride + column] = kept(float(sums[ushort(e)]));
         }
     });
 }
