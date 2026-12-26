@@ -36,6 +36,10 @@ This study applies one measuring rule to every process of both engines, with [st
 
 Each process serves two requests. The first one follows the load of the model, so it can include work that an engine does once per process. It gives the main values, as in the earlier studies. The second one follows without a pause and is reported apart. Compare first with first and second with second.
 
+## Memory
+
+The resident size of a process omits most of the GPU memory of LWIE. The [memory program](protocol/memory.py) therefore reads the wired memory of the whole Mac before each process and twice a second while it generates, and reports the difference. It runs one process per arm at 10K and 50K, with the capacity of the single requests. A change in the memory of another program would enter the value.
+
 ## Schedule
 
 One round launches 83 processes. Each process loads the model once and serves both requests. All arms of a case run one after another. The arm that starts rotates from case to case, and round 2 runs each case in the reverse order of round 1.

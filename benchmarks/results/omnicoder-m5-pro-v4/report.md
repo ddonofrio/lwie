@@ -299,7 +299,22 @@ LWIE as an application loads it, without options. llama.cpp with MTP proposes fo
 
 ## Memory
 
-Still to be measured in the same way for both engines.
+The memory of the Mac that is wired while an engine generates, above what was wired before its process. One process per bar.
+
+![Memory while generating](data/results/figures/memory.png)
+
+| Input | Arm | First request, lowest (GiB) | Peak (GiB) | Second request, lowest (GiB) | Peak (GiB) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 10,000 | llama.cpp | 12.54 | 12.64 | 12.51 | 12.62 |
+| 10,000 | llama.cpp · MTP | 13.60 | 13.72 | 13.61 | 13.64 |
+| 10,000 | LWIE 0.41.0-alpha | 13.25 | 13.36 | 13.25 | 13.27 |
+| 10,000 | LWIE 0.41.0-alpha · MTP | 14.28 | 14.28 | 14.28 | 14.61 |
+| 10,000 | LWIE 0.41.0-alpha · default load | 14.17 | 14.50 | 14.13 | 14.48 |
+| 50,000 | llama.cpp | 12.62 | 12.72 | 12.62 | 12.72 |
+| 50,000 | llama.cpp · MTP | 13.74 | 13.86 | 13.76 | 13.77 |
+| 50,000 | LWIE 0.41.0-alpha | 13.27 | 13.61 | 13.27 | 13.27 |
+| 50,000 | LWIE 0.41.0-alpha · MTP | 14.16 | 14.50 | 14.16 | 14.16 |
+| 50,000 | LWIE 0.41.0-alpha · default load | 14.17 | 14.50 | 14.16 | 14.17 |
 
 ## Side by side
 

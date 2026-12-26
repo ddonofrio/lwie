@@ -428,20 +428,21 @@ def memory_figure(summary, out):
     fig, axs = plt.subplots(1, len(sizes), figsize=(12, 5.0), squeeze=False, sharex=True)
     fig.subplots_adjust(left=0.2, right=0.965, top=0.78, bottom=0.14, wspace=0.08)
     fig.text(0.035, 0.92, "Memory while generating", weight="bold", fontsize=17, color="#182738")
-    fig.text(0.035, 0.85, "OmniCoder-9B · Q8_0  /  M5 Pro  /  one request, first visit  /  n = 1", fontsize=10, color="#344d63")
+    fig.text(0.035, 0.85, "OmniCoder-9B · Q8_0  /  M5 Pro  /  one request, first visit  /  solid: held throughout, light: peak  /  n = 1", fontsize=10, color="#344d63")
     for size, ax in zip(sizes, axs[0]):
         members = [r for r in rows if r["input_tokens"] == size]
-        values = [r["visits"]["first"]["peak"] / 2**30 for r in members]
-        bars = ax.barh(range(len(members)), values, height=0.6,
-                       color=["#006a96" if r["arm"].removesuffix("-mtp") == STOCK else "#b74b09" for r in members])
-        ax.bar_label(bars, [f"{v:.2f}" for v in values], padding=4, fontsize=10)
+        low, high = ([r["visits"]["first"][k] / 2**30 for r in members] for k in ("lowest", "peak"))
+        colors = ["#006a96" if r["arm"].removesuffix("-mtp") == STOCK else "#b74b09" for r in members]
+        bars = ax.barh(range(len(members)), high, height=0.6, color=colors, alpha=0.45)
+        ax.barh(range(len(members)), low, height=0.6, color=colors)
+        ax.bar_label(bars, [f"{a:.2f} to {b:.2f}" for a, b in zip(low, high)], padding=4, fontsize=10)
         ax.set_yticks(range(len(members)), [label(summary, r["arm"]) for r in members] if ax is axs[0][0] else [""] * len(members))
         ax.invert_yaxis()
         ax.set_title(f"{size // 1000}K prompt", fontsize=11, loc="left")
         ax.set_xlabel("Wired memory above the idle Mac (GiB)")
         ax.grid(axis="x", color="#dce4ec", lw=0.8)
         ax.set_axisbelow(True)
-        ax.margins(x=0.15)
+        ax.margins(x=0.3)
     for ext in ("svg", "png"):
         fig.savefig(out / f"memory.{ext}", dpi=155, facecolor="white", metadata={"Date": None} if ext == "svg" else None)
     plt.close(fig)

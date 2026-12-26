@@ -234,8 +234,8 @@ def memory_section(summary):
     lines += ["The memory of the Mac that is wired while an engine generates, above what was wired before its process. One process per bar.", "",
               "![Memory while generating](data/results/figures/memory.png)", ""]
     rows = [[f"{r['input_tokens']:,}", label(summary, r["arm"]),
-             *(number(r["visits"][v]["peak"] / 2**30) for v in VISITS)] for r in held]
-    return lines + table(["Input", "Arm", "First request (GiB)", "Second request (GiB)"], rows, 2)
+             *(number(r["visits"][v][k] / 2**30) for v in VISITS for k in ("lowest", "peak"))] for r in held]
+    return lines + table(["Input", "Arm", "First request, lowest (GiB)", "Peak (GiB)", "Second request, lowest (GiB)", "Peak (GiB)"], rows, 2)
 
 
 def widest(summary, metric):
