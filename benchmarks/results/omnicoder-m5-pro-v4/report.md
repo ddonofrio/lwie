@@ -340,6 +340,8 @@ Still to be measured in the same way for both engines.
 | Single request | 90K × 1 | 180.77 | 111.95 | -38.1% | +67.9% | +26.7% |
 | Single request | 100K × 1 | 208.92 | 128.55 | -38.5% | +68.1% | +28.3% |
 | Single request | 110K × 1 | 239.31 | 147.09 | -38.5% | +67.6% | +29.3% |
+| Single request | 10K × 1 prose | 35.79 | 34.69 | -3.1% | +43.8% | -7.5% |
+| Single request | 10K × 1 conversation | 37.73 | — | — | — | — |
 | 50K · 1 or 2 requests | 50K × 1 (LWIE: 1 round) | 86.83 | 51.12 | -41.1% | +71.6% | +63.1% |
 | 50K · 1 or 2 requests | 50K × 2 (LWIE: 1 round) | 165.67 | 102.99 | -37.8% | +71.8% | +21.2% |
 | 10K · 1 to 8 requests | 10K × 1 (LWIE: 1 round) | 23.49 | 15.38 | -34.5% | +46.1% | +58.3% |
@@ -347,7 +349,7 @@ Still to be measured in the same way for both engines.
 | 10K · 1 to 8 requests | 10K × 4 (LWIE: 1 round) | 74.56 | 61.17 | -18.0% | +44.7% | +2.1% |
 | 10K · 1 to 8 requests | 10K × 8 (LWIE: 1 round) | 123.04 | 120.87 | -1.8% | +44.4% | -35.9% |
 
-The single requests use four drafts in both engines. With MTP on, the joint pass of LWIE chooses its drafts from the head and from repeated text, up to eight tokens per pass. llama.cpp proposes four per request.
+The single requests use four drafts in both engines. With MTP on, the joint pass of LWIE chooses its drafts from the head and from repeated text, up to eight tokens per pass. llama.cpp proposes four per request. The conversation of LWIE has no times, because its text [parts from the reference](#output-parity) at token 770.
 
 ## Scope
 

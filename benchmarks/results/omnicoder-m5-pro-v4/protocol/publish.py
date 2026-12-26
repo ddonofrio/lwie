@@ -246,7 +246,8 @@ def widest(summary, metric):
 
 def comparison(index, suffix):
     rows = []
-    for study, case in ([("individual", c) for c in SWEEP] + [("pair", f"code-50000-1024-x{n}") for n in (1, 2)]
+    texts = [("individual", f"{kind}-10000-1024-x1") for kind in ("prose", "conversation")] if suffix else []
+    for study, case in ([("individual", c) for c in SWEEP] + texts + [("pair", f"code-50000-1024-x{n}") for n in (1, 2)]
                         + [("scale", f"code-10000-1024-x{n}") for n in (1, 2, 4, 8)]):
         times = [index.value(study, case, arm + suffix, "total_ns") for arm in (STOCK, CANDIDATE)]
         few = min((index.row(study, case, arm + suffix) or {}).get("stats", {}).get("total_ns", {}).get("n", ROUNDS) for arm in (STOCK, CANDIDATE))
@@ -281,7 +282,7 @@ def report(root):
         lines += [f"**MTP {name}, first request.** Request time favours LWIE when the change is negative, and the rates when it is positive.", ""]
         lines += comparison(index, suffix)
         if suffix:
-            lines += [f"The single requests use four drafts in both engines. {DRAFTING}", ""]
+            lines += [f"The single requests use four drafts in both engines. {DRAFTING} The conversation of LWIE has no times, because its text [parts from the reference](#output-parity) at token 770.", ""]
     lines += ["## Repeatability", "",
               "The distance between the two rounds of each point, on the first request.", ""]
     rows = []
