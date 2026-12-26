@@ -16,7 +16,7 @@ Every output matched the stock reference in all its token IDs and bytes, except 
 
 ## Memory
 
-Metal allocation after the first request, GB. The ordinary load allocates the same as MTP on.
+Metal allocation after the first request, GB. The ordinary load allocates the same as MTP on. Each value is `stats.gpu_allocated_bytes.median` of the first visit in the [summary](data/results/summary.json).
 
 | Workload | Capacity per lane | MTP off | MTP on |
 | --- | ---: | ---: | ---: |

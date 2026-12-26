@@ -27,7 +27,8 @@ All 48 parallel visits matched their per-lane reference IDs and bytes. The cause
 - 2026-12-21 · Measured as part of the v0.0.1 study.
 - 2026-12-23 · Backfilled into the journal as its own question.
 - 2026-12-24 · [STOCK-02](stock-02.md) measured 0.5.0-alpha. Eight 10K lanes with MTP generate 87.06 tokens/s against 197.51 published for stock, so the gap remains. [Report](../../benchmarks/results/omnicoder-m5-pro-v3/README.md)
-- 2026-12-26 · [SPEC-03](spec-03.md) follows the cost of the products at eight rows.
+- 2026-12-26 · [STOCK-03](stock-03.md) measured both engines with MTP off: a pass of LWIE takes 39.9 ms with four requests of 10K and 61.1 ms with eight, against 42.4 and 51.8 ms in stock. `measure_multi_position_projections_in_place` at `a79cfe8e` puts most of that step in the products of the weights: 29.8, 29.8, 30.7, 45.4 and 89.2 ms at 1, 2, 4, 8 and 16 positions. The test ran once, outside the measuring rule. The other 6.6 ms of the step have no separate measurement.
+- 2026-12-26 · [SPEC-03](spec-03.md) moves the products of eight rows to the matrix units. The step of eight requests of 10K falls to 49.7 ms, under stock's 51.8.
 
 ## Next step
 

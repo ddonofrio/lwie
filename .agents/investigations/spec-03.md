@@ -1,6 +1,6 @@
 # SPEC-03 · Do passes of eight rows cost about what one row does in the matrix units?
 
-**Status.** Open · **Stage.** Implementation · **Scope.** Joint passes of several requests, OmniCoder-9B Q8_0 on Apple M5 Pro · **Opened.** 2026-12-26
+**Status.** Confirmed · **Stage.** Device test · **Scope.** Joint passes of several requests, OmniCoder-9B Q8_0 on Apple M5 Pro · **Opened.** 2026-12-26
 
 ## Reason
 
@@ -55,10 +55,22 @@
   That is 131.8 and 161.0 tokens/s. The step misses the predicted 45 to 48 ms: the products save the 11 ms that they save alone.
 - **First choices, same revision.** Of 2,048 positions after 512 tokens, 99.85% are those of plain steps, and after 2,000 tokens all 2,048. The exact products give 100% with four and eight requests. BF16 gives 99.80% and 100%.
 - **Replies, same revision.** The eight replies of 1,024 tokens equal the stored reference token for token, in one accepted process.
-- **Missing.** The run beside llama.cpp.
+- **Beside llama.cpp, same revision.** Eight requests of 10,000 tokens and 1,024 more each, MTP off, steady testbed. Six processes in the order shown, all accepted, and every reply equals the reference:
+
+| Process | Engine | Request, s | Tokens/s | Step, ms |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | LWIE, matrix units | 107.774 | 159.66 | 50.107 |
+| 2 | llama.cpp `7b923e60` | 128.067 | 154.53 | 51.771 |
+| 3 | LWIE, exact | 119.352 | 130.86 | 61.134 |
+| 4 | LWIE, exact | 119.174 | 130.89 | 61.119 |
+| 5 | llama.cpp `7b923e60` | 128.026 | 154.61 | 51.743 |
+| 6 | LWIE, matrix units | 107.708 | 160.06 | 49.981 |
+
+  LWIE generates 3.4% faster than llama.cpp, where it was 15% slower, and the whole request takes 16% less time.
 
 ## History
 
+- 2026-12-26 · **Confirmed.** Eight requests without MTP pass llama.cpp in both pairs of processes. The predicted step of 45 to 48 ms was too low: it takes 49.6 to 50.1.
 - 2026-12-26 · On by default in sessions of five sequences or more on the M5 Pro: whole steps gain 11 ms in every process, and the choices pass the mark.
 - 2026-12-26 · The form with FP32 positions in the units is out of the source.
 - 2026-12-26 · First times on the Mac. FP16 positions become the engine's form: they take the time of BF16 and round eight times finer. The sixteen parts of three layouts were timed with BF16 only.
@@ -68,4 +80,4 @@
 
 ## Next step
 
-Run eight requests beside llama.cpp ([commands](../../modules/apple-m5-pro/qwen3.5/compute/README.md#matrix-products-of-joint-passes)). `stored` with FP16 values in place of BF16 would join the finer rounding to the fastest form. It isn't written.
+Eight requests with MTP stay behind llama.cpp, since a pass has no room for their drafts. [Issue #224](https://github.com/ddonofrio/lwie/issues/224) widens it. `stored` with FP16 values in place of BF16 would join the finer rounding to the fastest form. It isn't written.
