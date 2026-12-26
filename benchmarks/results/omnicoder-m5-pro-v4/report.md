@@ -36,7 +36,7 @@
 
 Two 50K requests at once.
 
-Several requests at once run in the benchmark driver. The LWIE service still answers one request at a time. With MTP on, every LWIE point here uses adaptive drafts, the policy of its ordinary load: from the head and from repeated text, up to eight tokens per pass. llama.cpp uses four per request.
+Several requests at once run in the benchmark driver, and with MTP on through the joint loop of LWIE 0.41.0-alpha, changed only to hand over the tokens of each pass. The LWIE service still answers one request at a time. With MTP on, every LWIE point here uses adaptive drafts, the policy of its ordinary load: from the head and from repeated text, up to eight tokens per pass. Its value at one request therefore differs from the single-request charts, which use four drafts. llama.cpp uses four per request, the only depth measured.
 
 <details open>
 <summary>First request</summary>
@@ -180,7 +180,7 @@ Several requests at once run in the benchmark driver. The LWIE service still ans
 
 ## Scalability
 
-Several requests at once run in the benchmark driver. The LWIE service still answers one request at a time. With MTP on, every LWIE point here uses adaptive drafts, the policy of its ordinary load: from the head and from repeated text, up to eight tokens per pass. llama.cpp uses four per request.
+Several requests at once run in the benchmark driver, and with MTP on through the joint loop of LWIE 0.41.0-alpha, changed only to hand over the tokens of each pass. The LWIE service still answers one request at a time. With MTP on, every LWIE point here uses adaptive drafts, the policy of its ordinary load: from the head and from repeated text, up to eight tokens per pass. Its value at one request therefore differs from the single-request charts, which use four drafts. llama.cpp uses four per request, the only depth measured.
 
 <details open>
 <summary>First request</summary>
@@ -363,7 +363,7 @@ The memory of the Mac that is wired while an engine generates, above what was wi
 | 10K · 1 to 8 requests | 10K × 4 | 74.56 | 61.09 | -18.1% | +44.8% | +2.2% |
 | 10K · 1 to 8 requests | 10K × 8 | 123.04 | 121.15 | -1.5% | +43.9% | -36.0% |
 
-The rows named single request use four drafts in both engines. In the rows with 1 to 8 requests LWIE uses adaptive drafts, the policy of its ordinary load, and llama.cpp four per request. The 10K conversation is left out, because the two texts [part at token 770](#output-parity).
+The rows named single request use four drafts in both engines. In the rows with 1 to 8 requests LWIE uses adaptive drafts, the policy of its ordinary load, and llama.cpp four per request, the only depth measured. Those LWIE rows come from a later session of the same day, tied to these values by one llama.cpp process per round, within 0.7%. The 10K conversation is left out, because the two texts [part at token 770](#output-parity).
 
 ## Scope
 
@@ -435,7 +435,7 @@ These outputs differ from the stock reference. Their timings stay out of the cha
 
 ## Repeatability
 
-The distance between the two rounds of each point, on the first request.
+The distance between the two rounds of each point, on the first request. Read a difference between the engines that is smaller than the largest distance of its metric as level.
 
 | Metric | Points | Median | Largest | Largest at |
 | --- | ---: | ---: | ---: | ---: |
@@ -445,20 +445,24 @@ The distance between the two rounds of each point, on the first request.
 
 ## The machine
 
-Lowest and highest value over the accepted processes of the main schedule.
+Lowest and highest value over the accepted processes. The joint rows are the later session of several requests with MTP on.
 
 | Engine | Request | Requests | GPU at the start (°C) | GPU clock (MHz) | Covered by the clock | Hottest GPU (°C) | Slowest fan (rpm) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | LWIE | First request | 94 | 30 to 65 | 1,619 to 1,620 | 93% to 99% | 83 to 96 | 4,890 to 4,896 |
 | LWIE | Second request, without a pause | 94 | 30 to 65 | 1,620 to 1,620 | 91% to 100% | 85 to 98 | 4,890 to 4,895 |
+| LWIE, joint | First request | 12 | 37 to 65 | 1,620 to 1,620 | 91% to 99% | 89 to 97 | 4,891 to 4,896 |
+| LWIE, joint | Second request, without a pause | 12 | 37 to 65 | 1,620 to 1,620 | 95% to 99% | 94 to 98 | 4,891 to 4,894 |
 | llama.cpp | First request | 72 | 36 to 65 | 1,619 to 1,620 | 74% to 100% | 77 to 89 | 4,889 to 4,894 |
 | llama.cpp | Second request, without a pause | 72 | 36 to 65 | 1,619 to 1,620 | 77% to 100% | 81 to 88 | 4,889 to 4,895 |
+| llama.cpp, joint | First request | 2 | 44 to 64 | 1,620 to 1,620 | 96% to 96% | 82 to 87 | 4,893 to 4,893 |
+| llama.cpp, joint | Second request, without a pause | 2 | 44 to 64 | 1,620 to 1,620 | 98% to 99% | 86 to 88 | 4,891 to 4,894 |
 
 ## Excluded requests
 
 No process of the main schedule broke a rule.
 
-These joint processes broke a rule, left the results with both of their requests and ran again.
+These joint processes broke a rule, left the results with both of their requests and ran again. Counting them would change no comparison.
 
 | Input × lanes | Arm | Round | Request | Reason | Request time (s) | Generation (tokens/s) |
 | --- | --- | --- | --- | --- | ---: | ---: |

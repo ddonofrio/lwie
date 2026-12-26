@@ -29,8 +29,8 @@ FIGURES = {
     7: ("Scalability", ""),
     10: ("MTP acceptance", "At most four drafts per verification. The two conversations part at token 770, so both count up to there."),
 }
-SERVICE = "Several requests at once run in the benchmark driver. The LWIE service still answers one request at a time."
-DRAFTING = "With MTP on, every LWIE point here uses adaptive drafts, the policy of its ordinary load: from the head and from repeated text, up to eight tokens per pass. llama.cpp uses four per request."
+SERVICE = "Several requests at once run in the benchmark driver, and with MTP on through the joint loop of LWIE 0.41.0-alpha, changed only to hand over the tokens of each pass. The LWIE service still answers one request at a time."
+DRAFTING = "With MTP on, every LWIE point here uses adaptive drafts, the policy of its ordinary load: from the head and from repeated text, up to eight tokens per pass. Its value at one request therefore differs from the single-request charts, which use four drafts. llama.cpp uses four per request, the only depth measured."
 FRONT = (("Prefill speed", "04-single-request-prefill", "prefill_tps", "single-request-prefill"),
          ("Generation speed", "01-single-request-generation", "generation_tps", "single-request-generation"),
          ("Full-request speedup", "03-full-request-speedup", "speedup", "full-request-speedup"))
@@ -93,7 +93,9 @@ def package(work, release):
 
 
 def joint_records(work):
-    return [read(p) for p in sorted((work / "joint").glob("*/record.json"))]
+    """Each joint process with the GPU temperature that it started from."""
+    return [dict(read(p), start_c=read(work / f"conditions/joint/{p.parent.name}.before.json")["gpu_c"])
+            for p in sorted((work / "joint").glob("*/record.json"))]
 
 
 def restored(evidence, tmp):
@@ -282,9 +284,9 @@ def report(root):
         lines += [f"**MTP {name}, first request.** Request time favours LWIE when the change is negative, and the rates when it is positive.", ""]
         lines += comparison(index, suffix)
         if suffix:
-            lines += [f"The rows named single request use four drafts in both engines. In the rows with 1 to 8 requests LWIE uses adaptive drafts, the policy of its ordinary load, and llama.cpp four per request. The 10K conversation is left out, because the two texts [part at token 770](#output-parity).", ""]
+            lines += [f"The rows named single request use four drafts in both engines. In the rows with 1 to 8 requests LWIE uses adaptive drafts, the policy of its ordinary load, and llama.cpp four per request, the only depth measured. Those LWIE rows come from a later session of the same day, tied to these values by one llama.cpp process per round, within 0.7%. The 10K conversation is left out, because the two texts [part at token 770](#output-parity).", ""]
     lines += ["## Repeatability", "",
-              "The distance between the two rounds of each point, on the first request.", ""]
+              "The distance between the two rounds of each point, on the first request. Read a difference between the engines that is smaller than the largest distance of its metric as level.", ""]
     rows = []
     for metric, name in METRIC_NAMES.items():
         spreads = sorted(r["spread"] for r in summary["repeatability"] if r["metric"] == metric and r["visit"] == "first")
@@ -293,7 +295,7 @@ def report(root):
                      f"{label(summary, top['arm'])}, {size(top['case_id'])}"])
     lines += table(["Metric", "Points", "Median", "Largest", "Largest at"], rows)
     lines += ["## The machine", "",
-              "Lowest and highest value over the accepted processes of the main schedule.", ""]
+              "Lowest and highest value over the accepted processes. The joint rows are the later session of several requests with MTP on.", ""]
     lines += table(["Engine", "Request", "Requests", "GPU at the start (°C)", "GPU clock (MHz)", "Covered by the clock", "Hottest GPU (°C)", "Slowest fan (rpm)"],
                    [[r["engine"], VISIT_NAMES[r["visit"]], str(r["requests"]),
                      *(" to ".join(form(v) for v in r[name]) for name, form in (
@@ -316,7 +318,7 @@ def report(root):
     else:
         lines += ["No process of the main schedule broke a rule.", ""]
     if summary["joint_refused"]:
-        lines += ["These joint processes broke a rule, left the results with both of their requests and ran again.", ""]
+        lines += ["These joint processes broke a rule, left the results with both of their requests and ran again. Counting them would change no comparison.", ""]
         lines += table(["Input × lanes", "Arm", "Round", "Request", "Reason", "Request time (s)", "Generation (tokens/s)"],
                        [[size(r["case_id"]), label(summary, r["arm"]), str(r["round"]), VISIT_NAMES[r["visit"]],
                          "; ".join(r["reasons"]) or "none in this request", number(r["values"]["total_ns"] / 1e9),

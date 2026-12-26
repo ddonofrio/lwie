@@ -25,3 +25,4 @@ Both rounds of the joint passes are in the report.
 The table compares the conversation nowhere, because the two texts part at token 770.
 The memory of both engines is measured and drawn.
 memory.py takes a second round in the reverse order.
+Review of 26 December: level points, joint session, draft policies and the joint rows of the machine table.

@@ -198,7 +198,7 @@ def judged(bundle, row):
     return bundle.root.parents[1] / "conditions" / bundle.m["experiment_id"] / row["trial_id"] / "judged.json"
 
 
-def machine(bundles, records):
+def machine(bundles, records, joint):
     """How the Mac ran during the accepted processes, as the lowest and highest value of each engine."""
     found = {}
     for key, b in bundles.items():
@@ -207,6 +207,11 @@ def machine(bundles, records):
                 state = read(judged(b, row))
                 engine = found.setdefault(("llama.cpp" if row["engine"].startswith(STOCK) else "LWIE", row["visit"]), [])
                 engine.append(dict(state["visits"][row["visit"]], start_c=state["start"]["gpu_c"]))
+    for r in joint:
+        if r["accepted"]:
+            for visit, v in r["visits"].items():
+                name = "llama.cpp, joint" if r["arm"].startswith(STOCK) else "LWIE, joint"
+                found.setdefault((name, visit), []).append(dict(v["verdict"], start_c=r["start_c"]))
     return [dict(engine=engine, visit=visit, requests=len(rows), **{
         name: [min(r[name] for r in rows if name in r), max(r[name] for r in rows if name in r)]
         for name in ("start_c", "mhz", "clock_share", "gpu_c_max", "rpm_min")})
@@ -240,7 +245,7 @@ def summarize_all(bundles, joint=()):
     return dict(
         schema_version=1, rounds=ROUNDS, synthetic=any(b.m["synthetic"] for b in bundles.values()),
         dates=sorted({r["started_at"][:10] for rs in records.values() for r in rs}),
-        repeatability=repeatability(rows), machine=machine(bundles, records),
+        repeatability=repeatability(rows), machine=machine(bundles, records, joint),
         excluded=left_out(bundles, records), control=control, joint_refused=refused(joint),
         studies={k: dict(experiment_id=b.m["experiment_id"], manifest_sha256=b.sha,
                          ledger_sha256=digest(b.root / "runs.jsonl"), visits=len(records[k]),
