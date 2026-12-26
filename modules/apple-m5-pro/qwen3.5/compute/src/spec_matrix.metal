@@ -19,10 +19,11 @@ using namespace mpp::tensor_ops;
 //
 // HOLD says how the units get the positions:
 //   2: lanes round FP32 values to BF16, in registers
-//   3: lanes round FP32 values to FP16, in registers
+//   3: lanes round FP32 values to FP16, in registers. A value past 65,504
+//      becomes 65,504 and not infinity
 //   4: the units read stored BF16 values from memory (lwie_matrix_round writes
 //      them). They read whole tiles of 8 or 16 positions, so that memory must exist
-//   5: the units take the FP32 values as they are, so only the weights round
+//   5: free. The units take FP32 values and place them in another way (SPEC-03)
 //   6: SIMD-group matrices of 8 by 8 in place of the units, as llama.cpp
 //      multiplies: FP32 values and FP16 weights
 struct LwieMatrixParams { uint rows; uint blocks; uint x_stride; uint y_stride; };
@@ -171,6 +172,7 @@ inline void lwie_matrix_held(L layout, device const float *x, threadgroup float 
                 float4 values = float4(0.0f);
                 if (position < POSITIONS)
                     values = *(device const float4 *)(x + ulong(position) * p.x_stride + b * 32 + s * STEP + at.x);
+                if (HOLD == 3) values = clamp(values, float4(-65504.0f), float4(65504.0f));
                 #pragma unroll
                 for (uint i = 0; i < 4; ++i) left[ushort(4 * t + i)] = Value(values[i]);
             }

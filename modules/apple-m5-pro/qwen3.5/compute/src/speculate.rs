@@ -61,10 +61,11 @@ pub const PASS_COST: [(usize, f64); 4] = [(1, 1.0), (2, 1.09), (4, 1.13), (8, 1.
 pub(crate) const JOINT_WIDTH: usize = 16;
 
 /// `PASS_COST` of joint passes whose wide forms run in the matrix units.
-/// Eight and sixteen columns are predicted from the products of Qwen4 on this
-/// chip (SPEC-03), not measured.
+/// Eight and sixteen columns come from whole steps of eight sequences of 10,000
+/// tokens, 50.0 ms with one row each and 54.0 with two (SPEC-03), less what
+/// `lane_cost` gives their attentions, plus the rollback.
 #[cfg(feature = "sequences")]
-pub(crate) const MATRIX_PASS_COST: [(usize, f64); 5] = [(1, 1.0), (2, 1.09), (4, 1.13), (8, 1.18), (JOINT_WIDTH, 1.35)];
+pub(crate) const MATRIX_PASS_COST: [(usize, f64); 5] = [(1, 1.0), (2, 1.09), (4, 1.13), (8, 1.31), (JOINT_WIDTH, 1.42)];
 
 /// Expected tokens a pass emits when it carries `carried` proposals, each
 /// accepted with probability `p` once the ones before it were: the model's
@@ -474,6 +475,11 @@ pub(crate) struct Scratch {
     /// the matrix units. The caller has compiled those kernels.
     #[cfg(feature = "sequences")]
     pub(crate) matrix: bool,
+    /// With `record_peaks`, joint passes keep here the largest input of each layout.
+    #[cfg(all(test, feature = "sequences"))]
+    peaks: Slice,
+    #[cfg(all(test, feature = "sequences"))]
+    pub(crate) record_peaks: bool,
     pub(crate) len: usize,
 }
 
@@ -526,6 +532,8 @@ impl Scratch {
         let archive_bytes = hidden.slice.byte_offset - qkv.slice.byte_offset;
         let archive = place(full * archive_bytes * RECURRENT_LAYERS);
         let snapshot = place((STATE_BYTES + HISTORY_BYTES) * RECURRENT_LAYERS * sequences.unwrap_or(0));
+        #[cfg(all(test, feature = "sequences"))]
+        let peaks = place(16);
         Self { hidden, norm, qkv, alpha, beta, z, gates, mixed, projected, activated, key, value, logits, tiles,
             #[cfg(feature = "sampling")]
             top_plane,
@@ -534,6 +542,10 @@ impl Scratch {
             tokens, archive, archive_bytes, snapshot, rows: positions,
             #[cfg(feature = "sequences")]
             matrix: false,
+            #[cfg(all(test, feature = "sequences"))]
+            peaks,
+            #[cfg(all(test, feature = "sequences"))]
+            record_peaks: false,
             len }
     }
 
@@ -555,6 +567,9 @@ impl Scratch {
     /// Position `i`'s final normalized hidden state (after `output_norm`),
     /// the row the vocabulary read; valid until the next pass.
     pub(crate) fn final_row(&self, i: usize) -> Slice { self.norm.at(i) }
+
+    #[cfg(all(test, feature = "sequences"))]
+    pub(crate) fn peak_area(&self) -> Slice { self.peaks }
 
     /// The query plane and the attention output plane, column 0.
     #[cfg(test)]
@@ -783,6 +798,12 @@ impl Scratch {
     {
         let projection = Projection { layout, width: products.width, rows: rows as u32, columns: columns as u32,
             x_stride: input.stride as u32, y_stride: output.stride as u32 };
+        #[cfg(all(test, feature = "sequences"))]
+        if self.record_peaks {
+            let positions = products.width.positions() as u32;
+            let p = params([columns as u32, positions, input.stride as u32, layout.index() as u32]);
+            e.dispatch(Kernel::SpecPeak, (columns as u32 * positions).div_ceil(128), 128, &[input.slice, self.peaks], Some((2, &p[..16])))?;
+        }
         #[cfg(feature = "sequences")]
         if products.matrix { return projection.encode_matrix(e, weights, input.slice, output.slice); }
         projection.encode(e, weights, input.slice, output.slice)

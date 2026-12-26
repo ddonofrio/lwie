@@ -86,8 +86,9 @@ impl NativeModel {
     /// Run the projections of joint passes over five to sixteen columns in the
     /// matrix units (`on`), or in the exact kernels, which end at eight. The matrix units round,
     /// so a sequence can then get other tokens than its plain steps alone
-    /// give. Off after a load. Call it after `enable_speculation`. An error
-    /// leaves the exact kernels in use.
+    /// give. On after `enable_speculation` in a session of five sequences or
+    /// more on the M5 Pro, unless `LWIE_SPEC_MATRIX=0`. An error leaves the
+    /// exact kernels in use.
     pub fn set_matrix_products(&mut self, on: bool) -> io::Result<()> {
         let spec = self.speculation.as_mut().ok_or_else(|| io::Error::other("Speculation is not enabled"))?;
         spec.scratch.matrix = false;
@@ -98,6 +99,9 @@ impl NativeModel {
 
     /// The most columns of a joint pass with the eager rollback.
     fn joint_width(&self) -> usize { self.speculation.as_ref().map_or(MAX_WIDTH, |s| s.scratch.joint_width()) }
+
+    /// Whether joint passes of five columns or more run in the matrix units.
+    pub fn matrix_products(&self) -> bool { self.speculation.as_ref().is_some_and(|spec| spec.scratch.matrix) }
 
     /// The matrix products with the positions in another form, to compare them.
     /// The next call of `set_matrix_products` keeps it.

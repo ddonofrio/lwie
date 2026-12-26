@@ -11,7 +11,7 @@ use super::{
 use crate::{
     metal::{Encoder, Slice, SpecLayout, SpecWidth},
     native_encoder::raw,
-    spec_matrix::{instance, Hold, Shape, ROUND_ENTRY, SOURCE},
+    spec_matrix::{instance, Hold, Shape, EIGHT, ROUND_ENTRY, SOURCE},
 };
 use std::{collections::HashMap, env, fs::File, io::BufReader, time::Instant};
 
@@ -46,9 +46,8 @@ fn hold(name: &str) -> Hold {
         "bf16" => Hold::Bf16,
         "fp16" => Hold::Fp16,
         "stored" => Hold::Stored,
-        "fp32" => Hold::Fp32,
         "simd" => Hold::Simd,
-        _ => panic!("bf16, fp16, stored, fp32 or simd, not {name}"),
+        _ => panic!("bf16, fp16, stored or simd, not {name}"),
     }
 }
 
@@ -59,18 +58,18 @@ fn shape(text: &str) -> Shape {
     Shape::new(positions.parse().unwrap(), hold(form), split.parse().unwrap(), lanes.parse().unwrap())
 }
 
-const FORMS: [Hold; 5] = [Hold::Bf16, Hold::Fp16, Hold::Stored, Hold::Fp32, Hold::Simd];
+const FORMS: [Hold; 4] = [Hold::Bf16, Hold::Fp16, Hold::Stored, Hold::Simd];
 
 const SWEEP: &str = "8:bf16:4:1,8:bf16:8:1,8:bf16:16:1,8:fp16:8:1,8:stored:4:1,8:stored:8:1,8:stored:16:1,\
-    8:fp32:8:1,8:simd:4:1,8:simd:8:1,16:fp32:8:1,16:simd:4:1,\
+    8:fp16:16:1,8:simd:4:1,8:simd:8:1,16:simd:4:1,\
     4:bf16:8:1,4:stored:8:1,16:bf16:4:1,16:bf16:8:1,16:fp16:8:1,16:stored:8:1,16:bf16:4:2,16:stored:4:2,16:stored:4:3";
 
 fn sweep() -> Vec<Shape> {
     env::var("LWIE_MATRIX_SWEEP").unwrap_or_else(|_| SWEEP.into()).split(',').map(shape).collect()
 }
 
-/// Every shape of the sweep, compiled for each layout it fits. The units may
-/// refuse FP32 positions, so each form has its own library.
+/// Every shape of the sweep, compiled for each layout it fits. Each form
+/// has its own library.
 struct Kernels {
     _libraries: Vec<OwnedMetal>,
     round: OwnedMetal,
@@ -91,7 +90,6 @@ impl Kernels {
                     found._libraries.push(library);
                     found.states.extend(keys.into_iter().zip(states).filter_map(|(key, state)| Some((key, state?))));
                 }
-                Err(error) if hold == Hold::Fp32 => println!("MATRIX_REFUSED {hold:?}: {error}"),
                 Err(error) => panic!("{hold:?}: {error}"),
             }
         }
@@ -171,7 +169,7 @@ fn matrix_products_compile_in_every_shape() {
     for (hold, source) in engine.into_iter().chain(forms) {
         if let Err(error) = unsafe { raw::library(device.0, &source, &[]) } {
             let message = error.to_string();
-            assert!(message.contains("metal_tensor") || hold == Some(Hold::Fp32), "{hold:?}: {message}");
+            assert!(message.contains("metal_tensor"), "{hold:?}: {message}");
             println!("Not compiled here, {hold:?}: {message}");
         }
     }
@@ -189,7 +187,7 @@ fn matrix_products_stay_near_the_single_position_kernel() {
     let kernels = Kernels::compile(&rig, &sweep);
     // Without a kernel nothing would be checked.
     for layout in SpecLayout::ALL {
-        for shape in sweep.iter().filter(|s| s.fits(layout) && s.hold != Hold::Fp32) {
+        for shape in sweep.iter().filter(|s| s.fits(layout)) {
             assert!(kernels.states.contains_key(&(layout.index(), *shape)), "{layout:?} {shape:?} has no kernel");
         }
     }
@@ -291,8 +289,9 @@ fn matrix_products_measured_in_place() {
     }
 }
 
-/// Eight sequences over the two texts of the fixtures, `context` positions
-/// each, and the IDs that follow in each text.
+/// Eight sequences over the two texts of the fixtures, Python for the even ones
+/// and Spanish prose for the odd, `context` positions each, and the IDs that
+/// follow in each text.
 fn eight(context: usize, following: usize) -> (NativeModel, Vec<Vec<u32>>) {
     let path = env::var_os("LWIE_TEST_GGUF").expect("point at OmniCoder Q8_0");
     let file = File::open(&path).unwrap();
@@ -330,7 +329,7 @@ fn eight(context: usize, following: usize) -> (NativeModel, Vec<Vec<u32>>) {
 fn matrix_products_keep_the_first_choices_of_plain_steps() {
     let (context, steps) = (number("LWIE_MATRIX_CONTEXT", 512), number("LWIE_MATRIX_STEPS", 256));
     let (mut model, ids) = eight(context, steps);
-    let holds = env::var("LWIE_MATRIX_HOLDS").unwrap_or_else(|_| "bf16,fp16,fp32,simd".into());
+    let holds = env::var("LWIE_MATRIX_HOLDS").unwrap_or_else(|_| "bf16,fp16,simd".into());
     let mut arms = vec![("plain", 1), ("exact", 4), ("exact", 8), ("matrix", 8), ("wide", 8)];
     arms.extend(holds.split(',').filter(|name| !name.is_empty()).map(|name| (name, 8)));
     let (mut plain, mut engine) = (Vec::new(), 1.0_f64);
@@ -385,12 +384,14 @@ fn matrix_products_keep_the_first_choices_of_plain_steps() {
 /// tokens for each sequence, whose rate is that of drafts that are all right
 /// and cost nothing. `LWIE_MATRIX_ROUNDS`
 /// (default 6) rounds of exact, matrix, matrix, exact with `LWIE_MATRIX_STEPS`
-/// (default 16) steps in each visit.
+/// (default 16) steps in each visit. `LWIE_MATRIX_LANES` (default 8) sequences share a step.
 #[test]
 #[ignore = "loads OmniCoder and generates on the GPU; requires exclusive machine access"]
 fn matrix_products_measured_in_whole_steps() {
     let context = number("LWIE_MATRIX_CONTEXT", 1000);
     let (rounds, steps) = (number("LWIE_MATRIX_ROUNDS", 6), number("LWIE_MATRIX_STEPS", 16));
+    let lanes = number("LWIE_MATRIX_LANES", 8);
+    assert!((5..=8).contains(&lanes), "the matrix products serve five to eight sequences");
     let (mut model, ids) = eight(context, (rounds + 1) * 8 * steps);
     let mut times: [Vec<f64>; 3] = Default::default();
     let timed = Timed::start();
@@ -401,8 +402,8 @@ fn matrix_products_measured_in_whole_steps() {
             let rows = arm.max(1);
             let started = Instant::now();
             for _ in 0..steps {
-                let lanes: Vec<(usize, &[u32])> = ids.iter().enumerate().map(|(s, ids)| (s, &ids[at..at + rows])).collect();
-                model.run_lanes(&lanes, crate::speculate::Pass::Tokens).unwrap();
+                let step: Vec<(usize, &[u32])> = ids[..lanes].iter().enumerate().map(|(s, ids)| (s, &ids[at..at + rows])).collect();
+                model.run_lanes(&step, crate::speculate::Pass::Tokens).unwrap();
                 at += rows;
             }
             // The first round warms up.
@@ -412,7 +413,56 @@ fn matrix_products_measured_in_whole_steps() {
     drop(timed);
     for ((name, rows), times) in [("exact", 1.0), ("matrix", 1.0), ("wide", 2.0)].into_iter().zip(&mut times) {
         let (median, min, max) = stats(times);
-        println!("MATRIX_STEP arm={name} context={context} median_ms={median:.3} min_ms={min:.3} max_ms={max:.3} \
-            tokens_s={:.1}", 8e3 * rows / median);
+        println!("MATRIX_STEP arm={name} requests={lanes} context={context} median_ms={median:.3} min_ms={min:.3} max_ms={max:.3} \
+            tokens_s={:.1}", lanes as f64 * 1e3 * rows / median);
+    }
+}
+
+/// The largest value at the input of each kind of product over the two texts,
+/// in joint passes with the exact products. FP16 holds 65,504, and the kernels
+/// cut what is larger, so the margin has to stay wide.
+#[test]
+#[ignore = "loads OmniCoder and runs thousands of positions; requires exclusive machine access"]
+fn matrix_inputs_stay_far_below_the_largest_fp16() {
+    // Each sequence starts a quarter of its text later, so these steps cover both.
+    let steps = number("LWIE_MATRIX_STEPS", 800);
+    let (mut model, ids) = eight(1, steps);
+    model.set_matrix_products(false).unwrap();
+    unsafe { model.pipelines.enable_spec_peak(model.device.0).unwrap(); }
+    model.speculation.as_mut().unwrap().scratch.record_peaks = true;
+    for step in 1..=steps {
+        let lanes: Vec<(usize, u32)> = ids.iter().enumerate().map(|(s, ids)| (s, ids[step])).collect();
+        model.step_sequences(&lanes).unwrap();
+    }
+    let area = model.speculation.as_ref().unwrap().scratch.peak_area();
+    let peaks: Vec<f32> = model.speculation_bytes(area, 16).unwrap().as_chunks::<4>().0.iter().map(|v| f32::from_le_bytes(*v)).collect();
+    for (layout, peak) in SpecLayout::ALL.into_iter().zip(&peaks) {
+        println!("MATRIX_PEAK layout={layout:?} positions={} largest={peak:.1} margin={:.1}", steps * 8, 65_504.0 / peak);
+    }
+    assert!(peaks.iter().all(|&peak| peak > 0.0 && peak < 65_504.0 / 8.0), "{peaks:?}");
+}
+
+/// A position past the largest FP16 gives the products of 65,504, bit for bit.
+#[test]
+#[ignore = "loads OmniCoder and runs its projections on the GPU; requires exclusive machine access"]
+fn a_position_past_the_largest_fp16_counts_as_that_value() {
+    let mut rig = Rig::load();
+    let items = std::mem::take(&mut rig.items);
+    let kernels = Kernels::compile(&rig, &[Shape::new(8, Hold::Fp16, 8, 1), Shape::new(8, Hold::Fp16, 16, 1)]);
+    for layout in SpecLayout::ALL {
+        let item = items.iter().find(|item| item.layout == layout).unwrap();
+        let shape = EIGHT[layout.index()].1;
+        let mut run = |value: f32| {
+            // One value of the third position, and its opposite in the sixth.
+            for (position, value) in [(2, value), (5, -value)] {
+                rig.bytes(X_AT + (position * X_STRIDE + 37) * 4, 4).copy_from_slice(&value.to_le_bytes());
+            }
+            rig.poison_output(item, 8);
+            rig.time(|e| { assert!(kernels.product(&rig, e, item, shape)?); Ok(()) });
+            (0..8).flat_map(|n| rig.bytes(Y_AT + n * Y_STRIDE * 4, item.rows as usize * 4).to_vec()).collect::<Vec<u8>>()
+        };
+        let (largest, past) = (run(65_504.0), run(1e6));
+        assert!(largest.as_chunks::<4>().0.iter().all(|v| f32::from_le_bytes(*v).is_finite()), "{layout:?}");
+        assert!(largest == past, "{layout:?}");
     }
 }
