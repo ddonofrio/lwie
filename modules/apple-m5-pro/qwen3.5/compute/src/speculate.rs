@@ -860,10 +860,11 @@ impl Scratch {
         };
         #[cfg(not(all(feature = "sequences", feature = "attention-chunked", feature = "kv-fp16")))]
         let short_pair: Option<[u32; 2]> = None;
-        // One sequence's pass keeps the bits of its plain steps.
+        // One sequence's pass keeps the bits of its plain steps, and so does a
+        // pass that verifies drafts.
         let products = Products { width,
             #[cfg(feature = "sequences")]
-            matrix: self.matrix && lanes.len() > 1 && width == SpecWidth::Eight };
+            matrix: self.matrix && lanes.len() > 1 && lanes.iter().all(|l| l.ids.len() == 1) && width == SpecWidth::Eight };
         // Each lane's first column.
         let columns: Vec<usize> = lanes.iter().scan(0, |next, l| { let c = *next; *next += l.ids.len(); Some(c) }).collect();
         let first = b.layers().first().ok_or_else(|| io::Error::other("Empty model"))?;

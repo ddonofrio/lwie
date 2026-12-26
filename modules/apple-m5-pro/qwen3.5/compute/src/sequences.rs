@@ -83,8 +83,8 @@ impl NativeModel {
         Ok(())
     }
 
-    /// Run the projections of joint passes over five to eight columns in the
-    /// matrix units (`on`), or in the exact kernels. The matrix units round,
+    /// Run the projections of joint passes over five to eight sequences, one
+    /// token each, in the matrix units (`on`), or in the exact kernels. The matrix units round,
     /// so a sequence can then get other tokens than its plain steps alone
     /// give. Off after a load. Call it after `enable_speculation`. An error
     /// leaves the exact kernels in use.
@@ -94,6 +94,15 @@ impl NativeModel {
         if on { unsafe { self.pipelines.enable_spec_matrix(self.device.0, self.queue.0)?; } }
         spec.scratch.matrix = on;
         Ok(())
+    }
+
+    /// The matrix products with the positions in another form, to compare them.
+    /// The next call of `set_matrix_products` keeps it.
+    #[cfg(test)]
+    pub(crate) fn set_matrix_hold(&mut self, hold: crate::spec_matrix::Hold) -> io::Result<()> {
+        self.set_matrix_products(false)?;
+        unsafe { self.pipelines.replace_spec_matrix(self.device.0, self.queue.0, hold)?; }
+        self.set_matrix_products(true)
     }
 
     /// Requested optimizations. Each dispatch also checks its runtime eligibility.

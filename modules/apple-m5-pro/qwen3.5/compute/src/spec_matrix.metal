@@ -22,6 +22,9 @@ using namespace mpp::tensor_ops;
 //   3: lanes round FP32 values to FP16, in registers
 //   4: the units read stored BF16 values from memory (lwie_matrix_round writes
 //      them). They read whole tiles of 8 or 16 positions, so that memory must exist
+//   5: the units take the FP32 values as they are, so only the weights round
+//   6: SIMD-group matrices of 8 by 8 in place of the units, as llama.cpp
+//      multiplies: FP32 values and FP16 weights
 struct LwieMatrixParams { uint rows; uint blocks; uint x_stride; uint y_stride; };
 
 constant constexpr uint OUTPUTS = 32, STEP = 16, HELD = 16;
@@ -122,6 +125,7 @@ struct LwieMatrixVocab {
 
 template<uint HOLD> struct LwieMatrixValue { typedef bfloat type; };
 template<> struct LwieMatrixValue<3> { typedef half type; };
+template<> struct LwieMatrixValue<5> { typedef float type; };
 
 constant constexpr auto LWIE_MATRIX_TILE_8 =
     matmul2d_descriptor(8, 32, 16, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
@@ -244,6 +248,58 @@ inline void lwie_matrix_stored(L layout, device const ushort *x, threadgroup flo
     }
 }
 
+// The same with SIMD-group matrices. `held` keeps 32 inputs of 32 outputs.
+template<uint POSITIONS, uint PLANES, uint PARTS, typename L>
+inline void lwie_matrix_simd(L layout, device const float *x, threadgroup float *partial, threadgroup half *held,
+    constant LwieMatrixParams &p, uint first, uint part, uint lane) {
+    constexpr uint ROWS = POSITIONS / 8;
+    simdgroup_float8x8 sums[PLANES][ROWS][4];
+    #pragma unroll
+    for (uint v = 0; v < PLANES; ++v)
+        #pragma unroll
+        for (uint t = 0; t < ROWS; ++t)
+            #pragma unroll
+            for (uint j = 0; j < 4; ++j) sums[v][t][j] = make_filled_simdgroup_matrix<float, 8>(0.0f);
+    // A lane decodes one output.
+    LwieMatrixLine lines[PLANES];
+    #pragma unroll
+    for (uint v = 0; v < PLANES; ++v) lines[v] = layout.line(v, first + lane, p);
+    for (uint b = part; b < p.blocks; b += PARTS) {
+        simdgroup_float8x8 left[ROWS][4];
+        #pragma unroll
+        for (uint t = 0; t < ROWS; ++t)
+            #pragma unroll
+            for (uint k = 0; k < 4; ++k)
+                simdgroup_load(left[t][k], x + ulong(t * 8) * p.x_stride + b * 32 + k * 8, ulong(p.x_stride));
+        #pragma unroll
+        for (uint v = 0; v < PLANES; ++v) {
+            const float scale = L::scale(lines[v], b);
+            #pragma unroll
+            for (uint word = 0; word < 8; ++word)
+                *(threadgroup half4 *)(held + lane * 32 + word * 4) = lwie_matrix_weights(L::codes(lines[v], b, word), scale);
+            simdgroup_barrier(mem_flags::mem_threadgroup);
+            #pragma unroll
+            for (uint j = 0; j < 4; ++j)
+                #pragma unroll
+                for (uint k = 0; k < 4; ++k) {
+                    simdgroup_half8x8 right;
+                    simdgroup_load(right, held + j * 8 * 32 + k * 8, 32, ulong2(0), true);
+                    #pragma unroll
+                    for (uint t = 0; t < ROWS; ++t)
+                        simdgroup_multiply_accumulate(sums[v][t][j], left[t][k], right, sums[v][t][j]);
+                }
+            simdgroup_barrier(mem_flags::mem_threadgroup);
+        }
+    }
+    #pragma unroll
+    for (uint v = 0; v < PLANES; ++v)
+        #pragma unroll
+        for (uint t = 0; t < ROWS; ++t)
+            #pragma unroll
+            for (uint j = 0; j < 4; ++j)
+                simdgroup_store(sums[v][t][j], partial + (v * POSITIONS + t * 8) * OUTPUTS + j * 8, ulong(OUTPUTS));
+}
+
 // One output of one position, from every part.
 template<uint PARTS, uint SHARE>
 inline float lwie_matrix_total(threadgroup const float *partial, uint at) {
@@ -254,12 +310,13 @@ inline float lwie_matrix_total(threadgroup const float *partial, uint at) {
 }
 
 // SIMD group sg is part sg % PARTS of position group sg / PARTS.
-#define LWIE_MATRIX_KERNEL(NAME, POSITIONS, PLANES, PARTS, LANES, ARGS, B, RUN, RESULT) \
+#define LWIE_MATRIX_KERNEL(NAME, POSITIONS, PLANES, PARTS, LANES, ARGS, B, HELD_WEIGHTS, RUN, RESULT) \
 kernel void NAME(ARGS, constant LwieMatrixParams &p [[buffer(B)]], uint group [[threadgroup_position_in_grid]], \
     uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) { \
     constexpr uint SHARE = PLANES * POSITIONS * OUTPUTS; \
     threadgroup float shared_sums[LANES * PARTS * SHARE]; \
     const uint first = group * OUTPUTS, part = sg % PARTS, own = sg / PARTS * POSITIONS; \
+    HELD_WEIGHTS(LANES * PARTS) \
     threadgroup float *sums = shared_sums + sg / PARTS * PARTS * SHARE; \
     RUN; \
     threadgroup_barrier(mem_flags::mem_threadgroup); \
@@ -277,6 +334,14 @@ kernel void NAME(ARGS, constant LwieMatrixParams &p [[buffer(B)]], uint group [[
 #define LWIE_MATRIX_STORED(LAYOUT, POSITIONS, PLANES, PARTS, HOLD) \
     lwie_matrix_stored<POSITIONS, PLANES, PARTS>(LAYOUT, x + ulong(own) * p.x_stride, sums + part * SHARE, p, first, part, lane)
 
+#define LWIE_MATRIX_SIMD(LAYOUT, POSITIONS, PLANES, PARTS, HOLD) \
+    lwie_matrix_simd<POSITIONS, PLANES, PARTS>(LAYOUT, x + ulong(own) * p.x_stride, sums + part * SHARE, held_weights + sg * 1024, \
+        p, first, part, lane)
+// Threadgroup memory of a form beside the sums.
+#define LWIE_MATRIX_BESIDE_HELD(GROUPS)
+#define LWIE_MATRIX_BESIDE_STORED(GROUPS)
+#define LWIE_MATRIX_BESIDE_SIMD(GROUPS) threadgroup half held_weights[(GROUPS) * 1024];
+
 // SiLU(gate) * up.
 inline float lwie_matrix_activate(float gate, float up) {
     const float t = exp(-abs(gate));
@@ -284,18 +349,18 @@ inline float lwie_matrix_activate(float gate, float up) {
 }
 
 // The host appends one line for each kernel: name, positions of a SIMD group,
-// parts, position groups, X (float or ushort), HELD or STORED, HOLD.
+// parts, position groups, X (float or ushort), HELD, STORED or SIMD, HOLD.
 #define LWIE_MATRIX_ROWS_KERNEL(NAME, N, PARTS, LANES, X, FORM, HOLD) \
-    LWIE_MATRIX_KERNEL(NAME, N, 1, PARTS, LANES, LWIE_MATRIX_ONE(X), 3, \
+    LWIE_MATRIX_KERNEL(NAME, N, 1, PARTS, LANES, LWIE_MATRIX_ONE(X), 3, LWIE_MATRIX_BESIDE_##FORM, \
         LWIE_MATRIX_##FORM(LwieMatrixRowBlocks{w}, N, 1, PARTS, HOLD), total)
 #define LWIE_MATRIX_DOWN_KERNEL(NAME, N, PARTS, LANES, X, FORM, HOLD) \
-    LWIE_MATRIX_KERNEL(NAME, N, 1, PARTS, LANES, LWIE_MATRIX_ONE(X), 3, \
+    LWIE_MATRIX_KERNEL(NAME, N, 1, PARTS, LANES, LWIE_MATRIX_ONE(X), 3, LWIE_MATRIX_BESIDE_##FORM, \
         LWIE_MATRIX_##FORM(LwieMatrixDown{w}, N, 1, PARTS, HOLD), total)
 #define LWIE_MATRIX_VOCAB_KERNEL(NAME, N, PARTS, LANES, X, FORM, HOLD) \
-    LWIE_MATRIX_KERNEL(NAME, N, 1, PARTS, LANES, LWIE_MATRIX_TWO(X), 4, \
+    LWIE_MATRIX_KERNEL(NAME, N, 1, PARTS, LANES, LWIE_MATRIX_TWO(X), 4, LWIE_MATRIX_BESIDE_##FORM, \
         LWIE_MATRIX_##FORM((LwieMatrixVocab{a, c}), N, 1, PARTS, HOLD), total)
 #define LWIE_MATRIX_GATE_UP_KERNEL(NAME, N, PARTS, LANES, X, FORM, HOLD) \
-    LWIE_MATRIX_KERNEL(NAME, N, 2, PARTS, LANES, LWIE_MATRIX_TWO(X), 4, \
+    LWIE_MATRIX_KERNEL(NAME, N, 2, PARTS, LANES, LWIE_MATRIX_TWO(X), 4, LWIE_MATRIX_BESIDE_##FORM, \
         LWIE_MATRIX_##FORM((LwieMatrixGateUp{a, c}), N, 2, PARTS, HOLD), \
         lwie_matrix_activate(total, lwie_matrix_total<PARTS, SHARE>(sums, N * OUTPUTS + i)))
 

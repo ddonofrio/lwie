@@ -41,50 +41,76 @@ impl Drop for Timed {
     fn drop(&mut self) { println!("MATRIX_INTERVAL {} {}", self.0, monotonic()); }
 }
 
-/// `POSITIONS:HOLD:PARTS:LANES`, for example `8:bf16:8:1`.
-fn shape(text: &str) -> Shape {
-    let parts: Vec<&str> = text.split(':').collect();
-    let [positions, hold, split, lanes] = parts[..] else { panic!("POSITIONS:HOLD:PARTS:LANES, not {text}") };
-    let hold = match hold {
+fn hold(name: &str) -> Hold {
+    match name {
         "bf16" => Hold::Bf16,
         "fp16" => Hold::Fp16,
         "stored" => Hold::Stored,
-        _ => panic!("bf16, fp16 or stored, not {hold}"),
-    };
-    Shape::new(positions.parse().unwrap(), hold, split.parse().unwrap(), lanes.parse().unwrap())
+        "fp32" => Hold::Fp32,
+        "simd" => Hold::Simd,
+        _ => panic!("bf16, fp16, stored, fp32 or simd, not {name}"),
+    }
 }
 
+/// `POSITIONS:HOLD:PARTS:LANES`, for example `8:bf16:8:1`.
+fn shape(text: &str) -> Shape {
+    let parts: Vec<&str> = text.split(':').collect();
+    let [positions, form, split, lanes] = parts[..] else { panic!("POSITIONS:HOLD:PARTS:LANES, not {text}") };
+    Shape::new(positions.parse().unwrap(), hold(form), split.parse().unwrap(), lanes.parse().unwrap())
+}
+
+const FORMS: [Hold; 5] = [Hold::Bf16, Hold::Fp16, Hold::Stored, Hold::Fp32, Hold::Simd];
+
 const SWEEP: &str = "8:bf16:4:1,8:bf16:8:1,8:bf16:16:1,8:fp16:8:1,8:stored:4:1,8:stored:8:1,8:stored:16:1,\
+    8:fp32:8:1,8:simd:4:1,8:simd:8:1,16:fp32:8:1,16:simd:4:1,\
     4:bf16:8:1,4:stored:8:1,16:bf16:4:1,16:bf16:8:1,16:fp16:8:1,16:stored:8:1,16:bf16:4:2,16:stored:4:2,16:stored:4:3";
 
 fn sweep() -> Vec<Shape> {
     env::var("LWIE_MATRIX_SWEEP").unwrap_or_else(|_| SWEEP.into()).split(',').map(shape).collect()
 }
 
-/// Every shape of the sweep, compiled for each layout it fits.
+/// Every shape of the sweep, compiled for each layout it fits. The units may
+/// refuse FP32 positions, so each form has its own library.
 struct Kernels {
-    _library: OwnedMetal,
+    _libraries: Vec<OwnedMetal>,
     round: OwnedMetal,
     states: HashMap<(usize, Shape), OwnedMetal>,
 }
 
 impl Kernels {
     fn compile(rig: &Rig, sweep: &[Shape]) -> Self {
-        let mut source = String::from(SOURCE);
-        let (mut names, mut keys) = (vec![(ROUND_ENTRY.to_string(), 128)], Vec::new());
-        for layout in SpecLayout::ALL {
-            for (i, &shape) in sweep.iter().enumerate().filter(|(_, s)| s.fits(layout)) {
+        let device = rig.model.device.0;
+        let (library, mut round) = unsafe { raw::library(device, SOURCE, &[(ROUND_ENTRY.to_string(), 128)]).unwrap() };
+        let round = round.remove(0).expect("the rounding kernel compiles");
+        let mut found = Self { _libraries: vec![library], round, states: HashMap::new() };
+        for hold in FORMS {
+            let (source, names, keys) = Self::source(sweep.iter().copied().filter(|s| s.hold == hold));
+            if names.is_empty() { continue; }
+            match unsafe { raw::library(device, &source, &names) } {
+                Ok((library, states)) => {
+                    found._libraries.push(library);
+                    found.states.extend(keys.into_iter().zip(states).filter_map(|(key, state)| Some((key, state?))));
+                }
+                Err(error) if hold == Hold::Fp32 => println!("MATRIX_REFUSED {hold:?}: {error}"),
+                Err(error) => panic!("{hold:?}: {error}"),
+            }
+        }
+        found
+    }
+
+    /// The source of some shapes, and the name, threads, layout and shape of each kernel.
+    #[allow(clippy::type_complexity)] // Two lists that go to two calls.
+    fn source(shapes: impl Iterator<Item = Shape>) -> (String, Vec<(String, u32)>, Vec<(usize, Shape)>) {
+        let (mut source, mut names, mut keys) = (String::from(SOURCE), Vec::new(), Vec::new());
+        for (i, shape) in shapes.enumerate() {
+            for layout in SpecLayout::ALL.into_iter().filter(|&l| shape.fits(l)) {
                 let name = format!("m_{}_{i}", layout.index());
                 source.push_str(&instance(&name, layout, shape));
                 names.push((name, shape.threads()));
                 keys.push((layout.index(), shape));
             }
         }
-        let (library, states) = unsafe { raw::library(rig.model.device.0, &source, &names).unwrap() };
-        let mut states = states.into_iter();
-        let round = states.next().unwrap().expect("the rounding kernel compiles");
-        Self { _library: library, round,
-            states: keys.into_iter().zip(states).filter_map(|(key, state)| Some((key, state?))).collect() }
+        (source, names, keys)
     }
 
     fn params(words: [u32; 4]) -> [u8; 16] {
@@ -140,22 +166,20 @@ fn distance(rig: &mut Rig, rows: usize, positions: usize) -> (f64, f64) {
 fn matrix_products_compile_in_every_shape() {
     let device = OwnedMetal(unsafe { lwie_metal_device() });
     if device.0.is_null() { println!("No Metal device: nothing compiled"); return; }
-    let mut source = crate::spec_matrix::library();
-    for layout in SpecLayout::ALL {
-        for (i, &shape) in sweep().iter().enumerate().filter(|(_, s)| s.fits(layout)) {
-            source.push_str(&instance(&format!("m_{}_{i}", layout.index()), layout, shape));
+    let engine = [(None, crate::spec_matrix::library())];
+    let forms = FORMS.map(|hold| (Some(hold), Kernels::source(sweep().into_iter().filter(|s| s.hold == hold)).0));
+    for (hold, source) in engine.into_iter().chain(forms) {
+        if let Err(error) = unsafe { raw::library(device.0, &source, &[]) } {
+            let message = error.to_string();
+            assert!(message.contains("metal_tensor") || hold == Some(Hold::Fp32), "{hold:?}: {message}");
+            println!("Not compiled here, {hold:?}: {message}");
         }
-    }
-    if let Err(error) = unsafe { raw::library(device.0, &source, &[]) } {
-        let message = error.to_string();
-        assert!(message.contains("metal_tensor"), "{message}");
-        println!("This system has no tensor headers: {message}");
     }
 }
 
-/// Every shape on every matrix. BF16 keeps 8 bits of a position and FP16 11,
-/// so the limits are 5e-3 and 1e-3 of the size of a column, and twice that for
-/// gate times up, whose two factors round.
+/// Every shape on every matrix. BF16 keeps 8 bits of a position and FP16 11, as
+/// the weights do in every form, so the limits are 5e-3 and 1e-3 of the size of
+/// a column, and twice that for gate times up, whose two factors round.
 #[test]
 #[ignore = "loads OmniCoder and runs every projection on the GPU; requires exclusive machine access"]
 fn matrix_products_stay_near_the_single_position_kernel() {
@@ -165,7 +189,7 @@ fn matrix_products_stay_near_the_single_position_kernel() {
     let kernels = Kernels::compile(&rig, &sweep);
     // Without a kernel nothing would be checked.
     for layout in SpecLayout::ALL {
-        for shape in sweep.iter().filter(|s| s.fits(layout)) {
+        for shape in sweep.iter().filter(|s| s.fits(layout) && s.hold != Hold::Fp32) {
             assert!(kernels.states.contains_key(&(layout.index(), *shape)), "{layout:?} {shape:?} has no kernel");
         }
     }
@@ -179,10 +203,12 @@ fn matrix_products_stay_near_the_single_position_kernel() {
             let compared = positions.min(MAX_N - 8);
             rig.poison_output(item, positions);
             if shape.hold == Hold::Stored { rig.time(|e| kernels.round(&rig, e, item.columns, shape.total())); }
-            rig.time(|e| kernels.product(&rig, e, item, shape).map(|_| ()));
+            let mut ran = false;
+            rig.time(|e| { ran = kernels.product(&rig, e, item, shape)?; Ok(()) });
+            if !ran { continue; } // A refused form.
             let found = distance(&mut rig, item.rows as usize, compared);
             let planes = if item.layout == SpecLayout::GateUp { 2.0 } else { 1.0 };
-            let limit = planes * if shape.hold == Hold::Fp16 { 1e-3 } else { 5e-3 };
+            let limit = planes * if matches!(shape.hold, Hold::Bf16 | Hold::Stored) { 5e-3 } else { 1e-3 };
             if found.0 > limit { failures.push(format!("{:?} {}x{} {shape:?}: {found:?}", item.layout, item.rows, item.columns)); }
             let entry = worst.entry((item.layout.index(), shape)).or_default();
             *entry = (entry.0.max(found.0), entry.1.max(found.1));
@@ -294,17 +320,28 @@ fn eight(context: usize, following: usize) -> (NativeModel, Vec<Vec<u32>>) {
 
 /// The model's first choice after each ID of eight texts, by the way the
 /// texts share the passes: alone in plain steps, four and eight at a time with
-/// the exact products, and eight with the matrix products. Prints the share of
-/// each that agrees with the plain steps, so the exact products give the noise
-/// that the number of requests brings by itself. Asks 98% of the matrix ones.
+/// the exact products, and eight with the matrix products in the engine's form
+/// and in those that `LWIE_MATRIX_HOLDS` names. Prints the share of each that
+/// agrees with the plain steps, so the exact products give the noise that the
+/// number of requests brings by itself. Asks 98% of the engine's form.
 #[test]
 #[ignore = "loads OmniCoder and runs thousands of positions; requires exclusive machine access"]
 fn matrix_products_keep_the_first_choices_of_plain_steps() {
     let (context, steps) = (number("LWIE_MATRIX_CONTEXT", 512), number("LWIE_MATRIX_STEPS", 256));
     let (mut model, ids) = eight(context, steps);
-    let mut plain = Vec::new();
-    for (name, group, on) in [("plain", 1, false), ("exact", 4, false), ("exact", 8, false), ("matrix", 8, true)] {
-        model.set_matrix_products(on).unwrap();
+    let holds = env::var("LWIE_MATRIX_HOLDS").unwrap_or_else(|_| "bf16,fp16,fp32,simd".into());
+    let mut arms = vec![("plain", 1), ("exact", 4), ("exact", 8), ("matrix", 8)];
+    arms.extend(holds.split(',').filter(|name| !name.is_empty()).map(|name| (name, 8)));
+    let (mut plain, mut engine) = (Vec::new(), 0.0);
+    for (name, group) in arms {
+        match name {
+            "plain" | "exact" => model.set_matrix_products(false).unwrap(),
+            "matrix" => model.set_matrix_products(true).unwrap(),
+            _ => if let Err(error) = model.set_matrix_hold(hold(name)) {
+                println!("MATRIX_REFUSED {name}: {error}");
+                continue;
+            },
+        }
         let mut run = vec![vec![0; steps]; 8];
         for (s, ids) in ids.iter().enumerate() {
             model.select(s).unwrap();
@@ -327,8 +364,9 @@ fn matrix_products_keep_the_first_choices_of_plain_steps() {
         let share = each.iter().sum::<usize>() as f64 / (steps * 8) as f64;
         println!("MATRIX_CHOICES arm={name} requests={group} context={context} positions={} same={share:.4} by_sequence={each:?}",
             steps * 8);
-        assert!(!on || share >= 0.98, "{share}");
+        if name == "matrix" { engine = share; }
     }
+    assert!(engine >= 0.98, "{engine}");
 }
 
 /// The time of a whole joint step of eight sequences, exact and with the
