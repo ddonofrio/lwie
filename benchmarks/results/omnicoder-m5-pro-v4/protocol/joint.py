@@ -84,23 +84,23 @@ def lanes_of(work, study, width):
     return case, work / "source" / study
 
 
-def once(work, bed, base, key):
+def once(work, bed, base, key, series="joint", engine=None, note=None):
     """Run one process, compare every token with the stock reference and judge both visits."""
     iteration, study, width, arm, attempt = key
-    folder = work / "joint" / f"{name_of(iteration, study, width, arm)}-{attempt}"
+    folder = work / series / f"{name_of(iteration, study, width, arm)}-{attempt}"
     folder.mkdir(parents=True)
     case, source = lanes_of(work, study, width)
-    engine = engine_of(work, arm, study)
+    engine, mtp = engine or engine_of(work, arm, study), arm.endswith("-mtp")
     write(folder / "job.json", dict(
         model=read(work / "builds.json")["models"]["plain"]["path"],
         input_files=[str(source / lane["tokens"]["path"]) for lane in case["lanes"]],
         libraries=[p["path"] for p in engine["libraries"]], configuration=CONFIG, generation=GEN,
         options=engine["options"], explicit=False, decoding="greedy", concurrency=width,
         context_capacity=capacity_of(study), input_tokens=case["input_tokens"], output_tokens=1024,
-        mtp=True, draft_depth=4, draft_model=engine["draft_model"]))
+        mtp=mtp, draft_depth=4 if mtp else 0, draft_model=engine["draft_model"] if mtp else None))
     room(work, study, width)
-    label = f"joint/{folder.name}"
-    (work / "conditions/joint").mkdir(parents=True, exist_ok=True)
+    label = f"{series}/{folder.name}"
+    (work / "conditions" / series).mkdir(parents=True, exist_ok=True)
     bed.before(label)
     before = snapshot(base)
     with bed.during(label) as run:
@@ -121,7 +121,7 @@ def once(work, bed, base, key):
                                          "last_token_ns", "delivery_end_ns", "actual_input", "actual_output")}
                       | dict(joint=r.get("joint")) for r in row["requests"]])
     record = dict(at=utc(), round=iteration, study=study, concurrency=width, case_id=case["case_id"], arm=arm,
-                  attempt=attempt, rule=rule, visits=visits)
+                  attempt=attempt, rule=rule, visits=visits, **(note or {}))
     record["accepted"] = not rule and all(not v["verdict"]["reasons"] for v in visits.values())
     write(folder / "record.json", record)
     first = visits["first"]
@@ -152,14 +152,14 @@ def measure(work, rounds):
                             break
 
 
-def export(work, folder):
+def export(work, folder, series="joint", build="joint-build.json"):
     """Copy the evidence of these processes without the names of the programs that ran beside them."""
     from archive import pack
     from publish import staged
 
     require(not folder.exists(), "Fresh output directory")
-    members = [work / "joint-build.json"]
-    members += [p for part in ("joint", "conditions/joint") for p in (work / part).rglob("*") if p.is_file()]
+    members = [work / build]
+    members += [p for part in (series, f"conditions/{series}") for p in (work / part).rglob("*") if p.is_file()]
     with tempfile.TemporaryDirectory() as tmp:
         stage = Path(tmp).resolve()
         pack(stage, folder, staged(work, members, stage))

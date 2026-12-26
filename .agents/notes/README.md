@@ -169,3 +169,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Measure Qwen3.5 beside llama.cpp again, on the steady testbed, and correct its charts, points, rates, two joint rounds, draft policies, prose row, both memory rounds, level points and refused passes](2026-12-25-third-benchmark-study.md)
 - [Publish the Qwen3.5 results in the README, with the cases where llama.cpp leads](2026-12-26-qwen35-readme.md)
 - [Let a short Qwen4 prompt decide by its first blocks how it reads its experts](2026-12-25-qwen4-prompt-probe.md)
+- [Measure eight Qwen3.5 requests again with LWIE 0.49.0-alpha and name the version of each point](2026-12-26-qwen35-eight-again.md)
