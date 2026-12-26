@@ -88,9 +88,9 @@ So the halves are not the cause. The cause is one FP32 sum over all 2,048 inputs
 
 **Four SIMD groups that share the weights**, `router_shared`. [The times of Splash's kernels](https://github.com/ddonofrio/lwie/issues/91#issuecomment-8073813073) for a prompt of 99,885 tokens, from another session, give its router at most 0.53 s, and LWIE's stage took 1.28 at 99,000. Splash's kernel gives 16 rows to each of four SIMD groups that share the weights in threadgroup memory. The prediction was a shorter stage with the same error, because each weight is then split once for 64 rows and not for 32.
 
-- The stage takes 0.92 s at 99,000 tokens, 28% less, one visit each.
-- The first token comes 2.1 ms earlier at 1,025 tokens and 10.3 at 4,000, medians of 12 pairs each. 19 of the 24 pairs are faster.
-- The unit test gives the mean error of `router_two`, 9.27e-9 of the sum of sizes, in the emulation. On the Mac mini the logits, hidden rows and captured blocks of the gate's texts have the same bits with both forms.
+- The stage took 0.92 s at 99,000 tokens, 28% less, one visit each with the fan automatic.
+- With the fan at its maximum the first token comes 7 to 11 ms earlier at 65 to 449 tokens and at 769, 1.4 at 1,025 and 3.2 at 4,000, medians of 12 or 8 pairs. At 513 tokens it is level. `router_staged` is no faster at any length.
+- The unit test on the M5 Pro gives the mean error of `router_two`: 9.27e-9 of the sum of sizes, and 1.93e-7 at most. On the Mac mini the logits, hidden rows and captured blocks of the gate's texts have the same bits with both forms.
 - The rest of the distance to Splash's kernel is not explained. LWIE's form also splits the rows, which Splash rounds to BF16.
 
 ## History
@@ -101,6 +101,8 @@ So the halves are not the cause. The cause is one FP32 sum over all 2,048 inputs
 - 2026-12-25 · `router_two` wins at 4,000 and 32,000 tokens and joins `Forms::BEST`. The earlier finding, that the way of the operands does not matter, was wrong: it compared two ways that both cost too much.
 - 2026-12-25 · `router_shared` wins at 1,025 and 4,000 tokens and joins `Forms::BEST`. `router_two` stays as its control.
 
+- 2026-12-26 · Timed again with the fan at its maximum, from 65 to 4,000 tokens. `router_shared` wins or is level at every length, so it stays on for all of them.
+
 ## Next step
 
-Time `router_shared` and `router_staged` for 65 to 513 tokens, where `router_staged` beat `router_two`. The slower one leaves the code.
+[Issue #211](https://github.com/ddonofrio/lwie/issues/211) brings the router closer to the rate of the matrix units. Its pull request takes `router_staged` out of the code.
