@@ -181,7 +181,7 @@ fn a_prompt_leaves_what_plain_steps_leave() {
         }),
         ("ahead after one block", 0, Options { width: 192, ahead_from: 1000, probe: Probe { blocks: 1, waited: 1_000_000_000, ahead: 0, ..Probe::BEST }, room: 4, ..OPTIONS }),
         ("weights of the streams from the norm", 1, Options { width: 192, forms: Forms::MIXES | Forms::MIX_ONCE | Forms::MIX_INJECT, ..OPTIONS }),
-        ("the same in four parts", 0, Options { mixes: product::Staged { parts: 4, ..product::Staged::BEST }, forms: Forms::BEST | Forms::MIX_INJECT, ..OPTIONS }),
+        ("the same in four parts", 0, Options { mixes: product::Staged { parts: 4, ..product::Staged::BEST }, forms: Forms::BEST, ..OPTIONS }),
         ("small rooms", 0, Options { width: 192, ahead_from: 1000, room: 4, ..OPTIONS }),
         ("mixes in four parts", 0, Options { mixes: product::Staged { parts: 4, ..product::Staged::BEST }, forms: Forms::BEST, ..OPTIONS }),
         ("the form of few tokens", 0, Options { few: Few { tokens: usize::MAX, ..Few::BEST }, forms: Forms::BEST, ..OPTIONS }),
@@ -348,7 +348,7 @@ fn every_form_of_the_kernels_gives_the_same_rows() {
         assert!(bits(&rows(forms).0) == bits(&first.0), "{forms:?}");
     }
     let routers = [Forms::ROUTER, Forms::ROUTER | Forms::ROUTER_TWO, Forms::ROUTER | Forms::ROUTER_STAGED];
-    for form in [Forms::EXPERTS, Forms::STATE_BLOCKS, Forms::STATE_ROUNDED, Forms::ATTENTION_TILES, Forms::BEST, Forms::BEST | Forms::MIX_INJECT].into_iter().chain(routers) {
+    for form in [Forms::EXPERTS, Forms::STATE_BLOCKS, Forms::STATE_ROUNDED, Forms::ATTENTION_TILES, Forms::BEST - Forms::MIX_INJECT, Forms::BEST].into_iter().chain(routers) {
         compare(form, &rows(form | Forms::SORT));
     }
     println!("{report}");

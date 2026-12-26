@@ -40,7 +40,9 @@ fn arms() -> Vec<(String, Options)> {
         ("group-2", Options { group: 2, ..best }),
         // Before the forms of issues 169 to 175 were the default.
         ("first", Options { products: Form::Sets(4).into(), forms: Forms::NONE, ..best }),
+        ("outputs-1", Options { products: Selection::WithOutputs(Form::BEST), ..best }),
         ("one-form", Options { products: Selection::One(Form::BEST), ..best }),
+        // Four SIMD groups in a threadgroup for the output matrices of the mixers.
         ("sets-4", Options { products: Form::Sets(4).into(), ..best }),
         ("sets-2", Options { products: Form::Sets(2).into(), ..best }),
         ("sets-8", Options { products: Form::Sets(8).into(), ..best }),

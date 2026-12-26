@@ -74,7 +74,7 @@ Milliseconds of eight matrices, and 1e12 products a second in brackets. The best
 - **Whole prompts take 1,658 against 1,856 ms at 4,000 tokens and 14.24 against 15.78 s at 32,000**, with one form for all matrices.
 - **Outputs in BF16 would take 3% off the products at most**, and the kernels after them would have to read them. They stay in FP32.
 
-`Selection::ByMatrix` is the default: `held-2-1-subnormal` for BF16 matrices and up to 256 outputs, `staged-48-1-batch-32-gather-subnormal` for the others.
+`Selection::ByMatrix` is the default: `held-2-1-subnormal` for BF16 matrices and up to 256 outputs, `staged-48-1-batch-32-gather-subnormal` for the others. Since `cb104b04` the output matrices have four SIMD groups, as the last run explains.
 
 ### Third run, at cffdf352
 
@@ -98,6 +98,31 @@ Milliseconds of eight matrices, and 1e12 products a second in brackets. The best
 
 [The table](https://github.com/ddonofrio/lwie/issues/91#issuecomment-8079031519) has every matrix.
 
+### Four SIMD groups in whole prompts, at cb104b04
+
+The products alone reach 100 °C even in runs of 19 s, so whole prompts decide. Fan at its maximum, High Power, two accepted processes of 8 visits, prompt ms less those of the default in the same visit:
+
+| Tokens | Default | Equal arm | Four SIMD groups | Visits that gain |
+| ---: | ---: | ---: | ---: | ---: |
+| 129 | 236 | +2.15, +0.30 | -0.15, -0.80 | 8 of 16 |
+| 257 | 300 | +1.70, -1.80 | +0.65, +2.75 | 5 of 16 |
+| 449 | 376 | +1.40, -2.80 | -0.45, -0.10 | 10 of 16 |
+| 1,025 | 400 | +0.10, +0.00 | +1.75, -0.25 | 7 of 16 |
+| 4,000 | 1,456 | +0.40, +0.40 | **-1.45, -0.45** | **14 of 16** |
+
+At `94887594`, four more accepted processes of 10 visits, two in each order of the arms, ask whether short prompts lose. One SIMD group, ms less the mean of the default and its equal arm in the same visit:
+
+| Tokens | Default | One SIMD group [quartiles] | Visits where one is slower |
+| ---: | ---: | ---: | ---: |
+| 257 | 278 | +0.40 [-0.30 +1.37] | 25 of 40 |
+| 449 | 286 | -0.27 [-0.65 +0.76] | 17 of 40 |
+| 1,025 | 400 | -0.08 [-1.00 +1.04] | 20 of 40 |
+
+- **The output matrices take four SIMD groups at every length** (`Form::OUTPUTS`). The gain is about 1 ms at 4,000 tokens, and prompts of 257 to 1,025 tokens are level with either.
+- These short prompts never keep the GPU busy for a whole sample, so the testbed judged their heat (87 °C at most) and the fan, but not the clock.
+- **Six refused processes with the products alone agree**: 0.3 to 0.5 ms less of 68 over nine blocks in each.
+- **The first token and its lead are the same** at every length.
+
 ## Next step
 
-Time the four SIMD groups again in shorter processes that stay cool.
+None for these matrices. The quantized products are level with Splash's.
