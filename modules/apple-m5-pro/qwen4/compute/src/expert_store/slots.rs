@@ -4,7 +4,7 @@
 //! and the device then waits for that load. So a kernel that reads the table for
 //! a later block sees every earlier change.
 
-use super::{Admission, Arrived, Counters, ExpertFiles, Place, Placed, Reading, Replacement, Residency, ABSENT, CHUNK, PAGE, STAGE_BYTES};
+use super::{Admission, Arrived, Counters, ExpertFiles, KeepAwake, Place, Placed, Reading, Replacement, ReplyUses, Residency, ABSENT, CHUNK, PAGE, STAGE_BYTES};
 use crate::memory::{EXPERT_BYTES, FEWEST_SLOTS};
 use crate::metal::{Buffer, Command, Device, Pipeline, Running, View};
 use crate::routing::store::{Load, Use};
@@ -148,6 +148,16 @@ impl Slots {
         self.residency.counters()
     }
 
+    /// See [`ExpertFiles::keep_awake`].
+    pub fn keep_awake(&self, every: Duration) -> io::Result<KeepAwake> {
+        self.files.keep_awake(every)
+    }
+
+    /// See [`Residency::take_uses`].
+    pub fn take_uses(&mut self) -> ReplyUses {
+        self.residency.take_uses()
+    }
+
     /// The reader of the experts, for one that keeps them outside the store.
     pub(crate) fn files(&self) -> Arc<ExpertFiles> {
         self.files.clone()
@@ -173,11 +183,14 @@ impl Slots {
         self.chunks[slot / CHUNK].view(slot % CHUNK * SLOT, SLOT).expect("the account names slots of the store")
     }
 
-    /// Fills an empty store from the file, with as many experts of each block.
-    /// It takes 112 MB more until it returns.
-    pub fn fill(&mut self) -> io::Result<Filled> {
+    /// Fills an empty store from the file, with the first experts of `best` as far
+    /// as they go and then with as many of each block. [`SavedUses::best`] gives
+    /// such a list. It takes 112 MB more until it returns.
+    ///
+    /// [`SavedUses::best`]: super::SavedUses::best
+    pub fn fill(&mut self, best: &[u32]) -> io::Result<Filled> {
         let start = Instant::now();
-        let placed = self.residency.fill();
+        let placed = self.residency.fill(best);
         let rooms = [0; 2].map(|_| self.device.buffer(FILL_STAGED * STAGE_BYTES));
         let [first, second] = rooms;
         let rooms = [first?, second?];

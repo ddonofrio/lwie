@@ -6,12 +6,15 @@ use crate::decode::IQ4_VALUES;
 use crate::dense::Weights;
 use crate::dense_product::{row_class, MOST_ROWS};
 use crate::expert_store::{Placed, Slots, SLOTS_SOURCE, STAGED, STAGE_BYTES};
-use crate::metal::{Buffer, Command, Device, Event, Library, Pipeline, Running, Times, View, HARDWARE};
+use crate::metal::{now, Buffer, Command, Device, Event, Library, Pipeline, Running, Times, View, HARDWARE};
 use crate::qwen4::{Experts, EXPERT_WIDTH, STREAMS, WIDTH};
 use crate::routing::store::Load;
 use crate::routing::{BLOCKS, EXPERTS, USED};
 use std::io;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::Duration;
 
 const PASS_SOURCE: &str = include_str!("../expert_pass.metal");
 const THREADS: usize = 128;
@@ -74,16 +77,19 @@ pub struct Form {
     /// The outputs of the experts are BF16 until their sum (`OUTPUT_BF16`).
     /// Passes of 1, 2, 4 and 8 rows stay within the fidelity marks with it.
     pub rounded: bool,
+    /// Less code chooses the experts and writes their lists, in passes of up to 4 rows
+    /// (`SHORT_ROUTE`). Larger passes gain nothing from it.
+    pub short_route: bool,
 }
 
 impl Form {
     /// Without any of these changes. For comparisons.
-    pub const PLAIN: Self = Self { narrow: false, ahead: false, wide: false, rounded: false };
+    pub const PLAIN: Self = Self { narrow: false, ahead: false, wide: false, rounded: false, short_route: false };
 }
 
 impl Default for Form {
     fn default() -> Self {
-        Self { narrow: true, ahead: true, wide: true, rounded: true }
+        Self { narrow: true, ahead: true, wide: true, rounded: true, short_route: true }
     }
 }
 
@@ -102,6 +108,8 @@ pub struct Options {
     /// A block whose kernels never look for a missing expert, so that the pass is
     /// lost there if the block misses one. For tests only.
     pub loses_at: Option<usize>,
+    /// For checks: the probe at the start fails, as on a device that is busy.
+    pub fails_probe: bool,
     /// What the route guesses for reading ahead. Nothing reads ahead yet.
     pub guesses: Guesses,
     pub conversion: Conversion,
@@ -167,7 +175,7 @@ impl Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            mechanism: None, joined: true, registers: false, scratches: 1, loses_at: None, guesses: Guesses::Off, conversion: Conversion::First,
+            mechanism: None, joined: true, registers: false, scratches: 1, loses_at: None, fails_probe: false, guesses: Guesses::Off, conversion: Conversion::First,
             chaining: Chaining::Resident, sharing: Sharing::default(), one_buffer: None,
             form: Form::default(),
         }
@@ -249,9 +257,16 @@ pub struct Chain {
     steps: Vec<(usize, u32)>,
     reads: usize,
     waits: usize,
+    /// When the host served each block that missed an expert, once asked for.
+    served: Option<Vec<(f64, f64)>>,
 }
 
 impl Chain {
+    /// Has the chain note when the host serves missing experts.
+    pub fn note(&mut self) {
+        self.served = Some(Vec::new());
+    }
+
     /// Where the caller encodes the rest of the pass.
     pub fn command(&mut self) -> &mut Command {
         &mut self.command
@@ -272,6 +287,9 @@ pub struct Finished {
     /// Experts read, and the blocks that waited for them.
     pub reads: usize,
     pub waits: usize,
+    /// After `Chain::note`, from when the host saw the route of each of these
+    /// blocks to when its experts were there, on the clock of `times`.
+    pub served: Vec<(f64, f64)>,
     /// Whether an expert came too late. The caller then runs the pass again with
     /// `Mechanism::HostStep`. Every other kernel of the chain has run, on wrong
     /// rows, so what they wrote is wrong too: the caller starts from the state
@@ -375,6 +393,9 @@ pub struct ExpertStep {
     unfinished: bool,
     mechanism: Mechanism,
     reason: Option<String>,
+    unproven: Option<Unproven>,
+    /// A probe that runs beside the caller. It holds what `unproven` had.
+    trial: Option<Trial>,
     chaining: Chaining,
     sharing: Sharing,
     /// The threadgroups for a slice of the router, for each of `CLASSES`.
@@ -397,6 +418,7 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize, chaine
         ("AHEAD", form.ahead.into()),
         ("STEP", if form.wide && alike { 32 } else { 16 }),
         ("OUTPUT_BF16", form.rounded.into()),
+        ("SHORT_ROUTE", (form.short_route && rows <= 4).into()),
         ("ROWS", rows as i64),
         ("SYSTEM", system.into()),
         ("JOINED", options.joined.into()),
@@ -463,11 +485,48 @@ impl Kernels {
         Ok((kernels, libraries.into_iter().next().expect("there are five")))
     }
 
-    /// The kernels that wait, if they do on this machine.
-    fn waiting(device: &Device, options: &Options) -> io::Result<Self> {
-        let (kernels, library) = Self::new(device, true, options)?;
-        probe::host_writes_reach_a_running_kernel(device, &library, POLLS)?;
-        Ok(kernels)
+}
+
+fn probe_start(device: &Device, library: &Library, options: &Options) -> io::Result<()> {
+    if options.fails_probe {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, "the options ask for a probe that fails"));
+    }
+    probe::host_writes_reach_a_running_kernel(device, library, POLLS, &AtomicBool::new(false))
+}
+
+/// The kernels that wait and the library of their probe, after a probe that failed.
+type Unproven = (Kernels, Library);
+
+#[derive(Default)]
+struct Signs {
+    stop: AtomicBool,
+    passed: AtomicBool,
+}
+
+struct Trial {
+    signs: Arc<Signs>,
+    /// None once it has ended.
+    thread: Option<JoinHandle<(Unproven, io::Result<()>)>>,
+}
+
+impl Trial {
+    fn runs(&self) -> bool {
+        self.thread.as_ref().is_some_and(|thread| !thread.is_finished())
+    }
+
+    /// None after a panic, which leaves the step as it was, for good.
+    fn end(mut self) -> Option<(Unproven, io::Result<()>)> {
+        self.signs.stop.store(true, Ordering::Relaxed);
+        self.thread.take()?.join().ok()
+    }
+}
+
+impl Drop for Trial {
+    fn drop(&mut self) {
+        if let Some(thread) = self.thread.take() {
+            self.signs.stop.store(true, Ordering::Relaxed);
+            let _ = thread.join();
+        }
     }
 }
 
@@ -513,16 +572,27 @@ impl ExpertStep {
             let kernels = Kernels::new(device, false, options)?.0;
             io::Result::Ok((kernels, Mechanism::HostStep, reason))
         };
+        let mut unproven = None;
         let (kernels, mechanism, reason) = match options.mechanism {
             Some(Mechanism::HostStep) => host_step(None)?,
-            Some(Mechanism::Spin) => (Kernels::waiting(device, options)?, Mechanism::Spin, None),
-            None => match Kernels::waiting(device, options) {
-                Ok(kernels) => (kernels, Mechanism::Spin, None),
+            Some(Mechanism::Spin) => {
+                let (kernels, library) = Kernels::new(device, true, options)?;
+                probe_start(device, &library, options)?;
+                (kernels, Mechanism::Spin, None)
+            }
+            None => match Kernels::new(device, true, options) {
+                Ok((kernels, library)) => match probe_start(device, &library, options) {
+                    Ok(()) => (kernels, Mechanism::Spin, None),
+                    Err(error) => {
+                        unproven = Some((kernels, library));
+                        host_step(Some(error.to_string()))?
+                    }
+                },
                 Err(error) => host_step(Some(error.to_string()))?,
             },
         };
         Ok(Self {
-            kernels, mechanism, reason,
+            kernels, mechanism, reason, unproven, trial: None,
             chaining: options.chaining,
             sharing: options.sharing,
             route_groups: CLASSES.map(|class| options.sharing.route_groups(options.compiled(class))),
@@ -551,9 +621,63 @@ impl ExpertStep {
         self.mechanism
     }
 
-    /// Why this machine does not run `Spin`, for the information of the engine.
+    /// Why the step does not run `Spin`, for the information of the engine.
     pub fn reason(&self) -> Option<&str> {
         self.reason.as_deref()
+    }
+
+    /// Whether a probe failed that can still pass. A device that was busy can fail it.
+    pub fn unproven(&self) -> bool {
+        self.unproven.is_some() || self.trial.is_some()
+    }
+
+    /// Repeats a probe that failed, on a thread of its own, so that nothing waits for it.
+    /// The step stays as it is until `end_probe`, and no pass may run before that.
+    pub fn start_probe(&mut self) {
+        let Some(unproven) = self.unproven.take() else {
+            return;
+        };
+        let signs = Arc::new(Signs::default());
+        let (device, shared) = (self.device.clone(), signs.clone());
+        let thread = std::thread::spawn(move || {
+            let result = probe::host_writes_reach_a_running_kernel(&device, &unproven.1, POLLS, &shared.stop);
+            shared.passed.store(result.is_ok(), Ordering::Release);
+            (unproven, result)
+        });
+        self.trial = Some(Trial { signs, thread: Some(thread) });
+    }
+
+    /// Whether the probe that `start_probe` began has passed. The step runs `Spin` from
+    /// `end_probe` on.
+    pub fn proven(&self) -> bool {
+        self.trial.as_ref().is_some_and(|trial| trial.signs.passed.load(Ordering::Acquire))
+    }
+
+    /// Ends the probe of `start_probe` and cuts its wait for a busy device short. The
+    /// step runs `Spin` from now on if it passed, and otherwise `reason` tells why not.
+    /// None if there was no probe or it was cut.
+    pub fn end_probe(&mut self) -> Option<io::Result<()>> {
+        let (unproven, result) = self.trial.take()?.end()?;
+        match &result {
+            Ok(()) => (self.kernels, self.mechanism, self.reason) = (unproven.0, Mechanism::Spin, None),
+            Err(error) => {
+                self.unproven = Some(unproven);
+                if error.kind() == io::ErrorKind::Interrupted {
+                    return None;
+                }
+                self.reason = Some(error.to_string());
+            }
+        }
+        Some(result)
+    }
+
+    /// `start_probe` and its whole wait, a second or two where it fails.
+    pub fn probe_again(&mut self) -> Option<io::Result<()>> {
+        self.start_probe();
+        while self.trial.as_ref().is_some_and(Trial::runs) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        self.end_probe()
     }
 
     /// Starts a pass. `mechanism` is that of the step, or `HostStep`.
@@ -572,7 +696,7 @@ impl ExpertStep {
                 unsafe { scratch.step.whole().bytes_mut().fill(0) };
             }
         }
-        Ok(Chain { command: self.device.command()?, running: Vec::new(), pass, mechanism, steps: Vec::new(), reads: 0, waits: 0 })
+        Ok(Chain { command: self.device.command()?, running: Vec::new(), pass, mechanism, steps: Vec::new(), reads: 0, waits: 0, served: None })
     }
 
     fn scratch(&self, block: usize) -> &Scratch {
@@ -762,6 +886,7 @@ impl ExpertStep {
         until(route, || (self.routed.value() >= ticket.into()).then_some(()));
         let record = Record::read(self.record(block).words(), ticket)
             .ok_or_else(|| io::Error::other(format!("The device did not route block {block}")))?;
+        let began = chain.served.is_some().then(now);
         // SAFETY: the caller's promise.
         let change = unsafe { store.begin(&Self::load(chain.pass, block, &record), &record.uses) };
         if change.reads.len() != record.missing {
@@ -795,6 +920,9 @@ impl ExpertStep {
                 arrival.write(self.arrival(first + index).words(), ticket);
             }
         }
+        if let (Some(served), Some(began)) = (&mut chain.served, began) {
+            served.push((began, now()));
+        }
         Ok(true)
     }
 
@@ -804,18 +932,18 @@ impl ExpertStep {
     /// # Safety
     /// As for `encode`.
     pub unsafe fn finish(&mut self, chain: Chain, store: &mut Slots) -> io::Result<Finished> {
-        let Chain { command, mut running, pass, mechanism, steps, mut reads, mut waits } = chain;
+        let Chain { command, mut running, pass, mechanism, steps, mut reads, mut waits, mut served } = chain;
         running.push(command.commit());
         let mut pending = None;
         let mut stalled = false;
-        let mut served = Ok(());
+        let mut outcome = Ok(());
         if mechanism == Mechanism::Spin {
             let mut steps = steps.into_iter().peekable();
             while let Some((block, ticket)) = steps.next() {
                 let last = running.last().expect("the last command is there");
                 let record = self.record(block);
                 let Some(record) = until(last, || Record::read(record.words(), ticket)) else {
-                    served = Err(io::Error::other(format!("The device did not route block {block}")));
+                    outcome = Err(io::Error::other(format!("The device did not route block {block}")));
                     break;
                 };
                 // The kernels of the block before have ended.
@@ -828,10 +956,14 @@ impl ExpertStep {
                 }
                 reads += record.missing;
                 waits += usize::from(record.missing > 0);
+                let began = (record.missing > 0 && served.is_some()).then(now);
                 // SAFETY: the caller's promise. The device waits for this load.
-                served = unsafe { self.serve(store, &Turn { running: last, ticket, next: steps.peek().copied() }, Self::load(pass, block, &record), &record, &mut pending) };
-                if served.is_err() {
+                outcome = unsafe { self.serve(store, &Turn { running: last, ticket, next: steps.peek().copied() }, Self::load(pass, block, &record), &record, &mut pending) };
+                if outcome.is_err() {
                     break;
+                }
+                if let (Some(served), Some(began)) = (&mut served, began) {
+                    served.push((began, now()));
                 }
             }
             // The pass is lost. Blocks with a scratch of their own do not see that, and
@@ -855,7 +987,7 @@ impl ExpertStep {
         }
         // An error of the device explains one of the wait.
         let times = times.into_iter().collect::<io::Result<_>>()?;
-        served?;
+        outcome?;
         // SAFETY: no command runs.
         let gave_up = |scratch: &Scratch| unsafe { scratch.step.whole().read::<u32>(Step::STALLED / 4, 1) }[0] != 0;
         if !stalled && self.scratches.iter().any(gave_up) {
@@ -867,7 +999,7 @@ impl ExpertStep {
             return Err(io::Error::other("The expert step did not add every row"));
         }
         self.unfinished = stalled;
-        Ok(Finished { times, reads, waits, stalled })
+        Ok(Finished { times, reads, waits, served: served.unwrap_or_default(), stalled })
     }
 
     /// Counts the experts that the device has converted as stored, and returns

@@ -23,7 +23,7 @@ out=$(mktemp -d)
 
 The [reader](protocol/release.py) checks every release file before unpacking. The [archive reader](protocol/archive.py) checks each volume and restores regular files in an empty directory. Each `traces-*.tar.xz` is a complete tar archive. Read an individual ledger with `gzip -dc`. The absolute paths in each manifest identify the original binaries. Reproduction reads the relative inputs and the archived evidence.
 
-The reader replays output validation, recomputes summaries and regenerates the data tables, charts and coverage files in the output folder. It requires the complete set of data paths and byte-identical JSON and CSV. The release holds no chart. The two visit directories keep first use and reset separate. Match CSV run IDs to ledger entries and then to `evidence/<run_id>/`. A reset directory links to the first visit for the shared process output, host samples and commands.
+The reader replays output validation, recomputes summaries and regenerates the data tables, charts and coverage files in the output folder. It requires the complete set of data paths and equal JSON and CSV. Only the digests of the tools that a summary names may differ. The release holds no chart. The two visit directories keep first use and reset separate. Match CSV run IDs to ledger entries and then to `evidence/<run_id>/`. A reset directory links to the first visit for the shared process output, host samples and commands.
 
 ## Build a new run on the Mac
 
