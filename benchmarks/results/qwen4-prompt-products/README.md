@@ -99,7 +99,7 @@ The same idea as in "held", for the scores of the experts. `router_two` writes t
 
 ### Four SIMD groups that share the weights
 
-`router_shared` against `router_two`, the default before, on the Mac mini at `0cdc4cdc`, 2026-12-26, under [the rule for timings](../../steady.md): the fan at its maximum, and every run accepted. All arms run in one process, in mirrored order. That tree holds the forms of [issue #211](https://github.com/ddonofrio/lwie/issues/211) too, off in these arms. The differences are `router_shared` minus `router_two`, visit by visit. [router-shared.tsv](router-shared.tsv) has every visit.
+`router_shared` against `router_two`, the default before, on the Mac mini at `0cdc4cdc`, 2026-12-26, under [the rule for timings](../../steady.md): the fan at its maximum, and every run accepted. All visits come from one process for the lengths up to 769 tokens and one for 1,025 and 4,000, with the arms in mirrored order. The rule asks for four processes of each arm, so the pairs carry the sign of a difference here, and a comparison over processes has to confirm its size. That tree holds the forms of [issue #211](https://github.com/ddonofrio/lwie/issues/211) too, off in these arms. The differences are `router_shared` minus `router_two`, visit by visit. [router-shared.tsv](router-shared.tsv) has every visit.
 
 | Tokens | Visits | First token, `router_two` | First token, median | Mean, 95% interval | Range | Faster visits | GPU time, median | Faster visits |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -112,7 +112,7 @@ The same idea as in "held", for the scores of the experts. `router_two` writes t
 | 1,025 | 8 | 417.6 ms | -1.4 ms | -1.8 (-3.7 to +0.1) | -5.2 to +1.1 | 7 | -1.8 ms | 8 |
 | 4,000 | 8 | 1,481.3 ms | -3.2 ms | -5.8 (-11.8 to +0.3) | -23.2 to -0.9 | 8 | -4.5 ms | 8 |
 
-- **It saves 2% to 5% of a prompt of 65 to 449 tokens and of 769, and 0.2% to 0.3% at 1,025 and 4,000.** At 513 tokens the first token is level, although the GPU works 6 ms less. The cause is not known.
+- **It saves 2% to 5% of a prompt of 65 to 449 tokens and of 769.** At 1,025 and 4,000 tokens the first token is level: the intervals hold zero, although the GPU works 1.8 and 4.3 ms less in the mean. At 513 tokens the first token is level, although the GPU works 6 ms less. The cause is not known.
 - **`router_staged` lies between the two.** It is slower than `router_shared` in the median at every length but 513, where the three are level: by 6.2 ms at 65 tokens, 9.1 at 129, 1.8 at 257, 1.2 at 449 and 3.7 at 769. The intervals at 257 and 449 tokens hold zero. So no length needs it.
 - **The unit test on the M5 Pro** gives `router_shared` a mean error of 9.27e-9 of the sum of sizes against sums in f64 and a largest one of 1.93e-7. `router_two` has 9.26e-9 and 1.93e-7, and its limit is 9.5e-7. In 4,992 rows of a prompt of 4,000 tokens no row has other experts than sums in f64.
 - **The first and the next token and their margin** are the same with the three forms at every length.
