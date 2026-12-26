@@ -162,12 +162,13 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-54](qwen4-54.md) | Is a cycle shorter when the device has its commands before their turn? | Open | Qwen4-35B-A3B UD-IQ4_XS, one sequence with the DFlash2 draft |
 | [QWEN4-60](qwen4-60.md) | Why do the third and the ninth row of a pass cost more than the others? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, passes of 1 to 16 rows |
 | [QWEN4-39](qwen4-39.md) | Does the plain step give Splash's predictions, and in what time? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, one token a pass |
+| [QWEN4-51](qwen4-51.md) | Do LWIE's dense products lose to Splash's from 4 rows, and would BF16 rows close the gap? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS, isolated kernels and whole passes |
 | [QWEN4-62](qwen4-62.md) | Does the draft guess faster from a short list of tokens? | Open | DFlash2 for Qwen4-35B-A3B on Apple M5 Pro, one sequence |
 | [QWEN4-72](qwen4-72.md) | Can the draft's run lose the time that it spends beyond its reads, outside the head? | Confirmed | DFlash2 for Qwen4-35B-A3B on Apple M5 Pro, eight rows, one sequence |
-| [QWEN4-51](qwen4-51.md) | Do LWIE's dense products lose to Splash's from 4 rows, and would BF16 rows close the gap? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS, isolated kernels and whole passes |
 | [QWEN4-57](qwen4-57.md) | What makes a missing Qwen4 expert cost 0.36 to 0.47 ms in a pass, and how much of it can go? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, the expert step with the store |
 | [QWEN4-74](qwen4-74.md) | How far are the dense products of a prompt from the matrix units' peak? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows |
 | [QWEN4-80](qwen4-80.md) | Do rows of 8 bits make the routed experts of a prompt faster than BF16 allows? | Rejected | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows |
 | [QWEN4-81](qwen4-81.md) | Which form of the routed experts suits a prompt chunk of 32 to 512 rows? | Rejected | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 32 to 2,048 rows |
 | [QWEN4-82](qwen4-82.md) | What makes a prompt chunk of 17 to 512 rows slow outside its routed experts? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 16 to 2,048 rows |
 | [QWEN4-83](qwen4-83.md) | Can a prompt tell by its first blocks how to read its experts? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, prompts of 65 to 1,025 tokens |
+| [QWEN4-86](qwen4-86.md) | Do the routed experts run faster from Splash's order of the codes? | Rejected | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, replies of 1 to 8 rows and prompt chunks |

@@ -90,7 +90,7 @@ Milliseconds of eight matrices, and 1e12 products a second in brackets. The best
 
 ### Beside Splash with the fan at its maximum, at 3d7f3ecb and e35dcb45
 
-`dense_time beside` times every quantized matrix of a prompt in both engines' kernels, in one process. One process met [the rule for steady runs](https://github.com/ddonofrio/lwie/pull/212). Four were refused at 99 to 101 °C, and their ratios agree.
+`dense_time beside` times every quantized matrix of a prompt in both engines' kernels, in one process. One process met [the rule for steady runs](../../benchmarks/steady.md). Four were refused at 99 to 101 °C, and their ratios agree.
 
 - **Nine blocks take 66.7 ms in LWIE and 66.2 in Splash.** An earlier gap of 5% to 9% in all Q8_0 matrices came from a clock that fell with the heat.
 - **One matrix trails, by 9%: the first of a mix**, Q8_0 8,192 to 260. [QWEN4-78](qwen4-78.md) goes on with it.

@@ -100,7 +100,7 @@ On 2026-12-25 at 19:09 UTC on the Mac mini, commit `c0aae0f9`, trees of three te
 - **The shorter products bring nothing.** `short units` loses 0.03 to 0.18 ms at 8 rows and 0.24 to 0.29 at 16, and is level below. `short lanes` is slower in most places, by 0.02 to 0.11. Both are out of the code. Commit `c0aae0f9` has them.
 - **`short route` may gain about 0.06 ms at 1, 2 and 4 rows.** All nine values are positive, against a mean of 0.01 for the usual form again. One run does not prove a difference of this size, so a longer one repeated it.
 
-**The longer run repeats the gain**, at 23:05 UTC and commit `3d7f3ecb`, with [the fan at its maximum](https://github.com/ddonofrio/lwie/pull/212) and High Power. The rule for steady runs accepted all three. 290 passes a cell, milliseconds saved, one value for each text, peak 18.73 GB:
+**The longer run repeats the gain**, at 23:05 UTC and commit `3d7f3ecb`, with [the fan at its maximum](../../benchmarks/steady.md) and High Power. The rule for steady runs accepted all three. 290 passes a cell, milliseconds saved, one value for each text, peak 18.73 GB:
 
 | Form | 1 row | 2 rows | 4 rows |
 | --- | ---: | ---: | ---: |

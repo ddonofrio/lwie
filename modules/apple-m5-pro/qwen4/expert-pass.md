@@ -37,6 +37,8 @@ A block routes each row to 8 of 256 experts and adds a shared one. A routed expe
 | `nibbles` | Gate and up as in the file. In down, each 32 rows keep the 32 codes of a group in 16 consecutive bytes, side by side, and then their headers | Of down, 35% of the bytes, inside the slot |
 | `tiles` | `columns` for gate and up, `nibbles` for down | Yes, from a staging buffer |
 
+**Gate and up in Splash's order, 64 rows side by side for each 32 inputs, are not in the code.** A prompt gains about 1 ms from it and a reply of one row loses 0.06 ms a pass ([QWEN4-86](../../../.agents/investigations/qwen4-86.md)).
+
 In both formats, 64 consecutive inputs of a row lie in 32 consecutive bytes of codes. That is why the file's order needs no preparation.
 
 ## Methods
