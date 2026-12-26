@@ -239,11 +239,9 @@ pub fn beside(bench: &mut Bench<'_>, families: Vec<Family>, rounds: usize) -> Re
     for (name, shape, set) in &families {
         let usual = Selection::ByMatrix.of(*shape);
         let mut arms = vec![Arm::Own(usual), Arm::Own(usual), Arm::Rounded(usual)];
-        arms.extend(match usual {
-            Form::NARROW => None,
-            Form::BEST => Some(Arm::Own(four)),
-            _ => Some(Arm::Own(Form::BEST)),
-        });
+        if usual == Form::BEST {
+            arms.push(Arm::Own(four));
+        }
         if own.splash.contains_key(&shape.format) {
             arms.push(Arm::Splash);
         }
@@ -253,19 +251,20 @@ pub fn beside(bench: &mut Bench<'_>, families: Vec<Family>, rounds: usize) -> Re
     // Splash's kernels take no BF16 matrix.
     let stored: Vec<_> = own.chunk().into_iter().filter(|&at| own.splash.contains_key(&own.bench.all[at].shape.format)).collect();
     own.compare("chunk-quantized", &stored, &[Arm::Picked, Arm::Picked, Arm::Splash], rounds)?;
-    let picked: Vec<_> = own.picked.iter().filter(|(_, arm)| **arm == Arm::Own(four)).map(|(&shape, _)| shape).collect();
+    // The same blocks with four SIMD groups for the output matrices of the mixers, which gain from them alone.
+    let outputs: Vec<_> = own.picked.keys().copied().filter(|shape| shape.format == Format::Q8_0 && shape.inputs == 4096).collect();
     let mut times = vec![Vec::new(); 3];
     for round in 0..3 * rounds {
         for turn in 0..3 {
             let arm = (if round % 2 == 0 { turn } else { 2 - turn } + round / 2) % 3;
-            for &shape in &picked {
-                own.picked.insert(shape, Arm::Own(if arm == 2 { Form::BEST } else { four }));
+            for &shape in &outputs {
+                own.picked.insert(shape, Arm::Own(if arm == 2 { four } else { Form::BEST }));
             }
             own.command(&stored, Arm::Picked)?;
             times[arm].push(own.command(&stored, Arm::Picked)?);
         }
     }
-    for (name, own) in ["four", "four again", "one"].into_iter().zip(&times) {
+    for (name, own) in ["usual", "usual again", "four SIMD groups"].into_iter().zip(&times) {
         let mut less: Vec<_> = times[0].iter().zip(own).map(|(first, own)| own - first).collect();
         let (middle, quarter) = (median(&mut less), less.len() / 4);
         println!("# chunk-quantized, {name}: {middle:+.3} ms [{:+.3} {:+.3}]", less[quarter], less[less.len() - 1 - quarter]);
