@@ -10,6 +10,6 @@ Replay the exact token IDs and decoded output bytes for every measured lane. Con
 
 ## Regenerate and verify the publication
 
-Use the [individual release tool](protocol/release.py) and [parallel evidence tool](parallel/evidence.py) to package the validated workspaces. Reproduce both packages offline from their checksums before generating the [report](report.md) with the [report generator](protocol/closing.py). Verify the report against the reproduced Markdown and trace each plotted row through its CSV, manifest and ledger. Check the figure number, visit, MTP mode, capacity, units and sample count before updating links.
+Use the [individual release tool](protocol/release.py) and [parallel evidence tool](parallel/evidence.py) to package the validated workspaces. Reproduce both packages offline from their checksums. Trace each plotted row through its CSV, manifest and ledger. Check the figure number, visit, MTP mode, capacity, units and sample count before updating links.
 
 Keep measured values in generated artifacts. Update [the method](method.md) for changes to interpretation, [the commands](reproduce.md) for changes to replay, and [the index](README.md) for changes to the release layout. Use the [benchmark test instructions](reproduce.md#verify-the-instruments) for changes to the drivers, reporting or archive validation.
