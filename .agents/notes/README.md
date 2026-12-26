@@ -126,6 +126,7 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Build the Qwen4 expert step](2026-12-24-qwen4-expert-step.md)
 - [Check a tree of guesses in one pass of Qwen4](2026-12-24-qwen4-verify-pass.md)
 - [Weigh the shared expert in the device test of the Qwen4 expert step](2026-12-24-qwen4-expert-step-test.md)
+- [Set the block width in the prompt checks through the engine, and separate the head's error from the trunk's](2026-12-24-prefill-width-checks.md)
 - [Run the Qwen4 mixes in short code, and keep the order of the dispatches](2026-12-25-qwen4-grids.md)
 - [Run one token of Qwen4 through the whole model](2026-12-24-qwen4-plain-step.md)
 - [Serve Qwen4 through the SDK and HTTP: tokenizer, prompt, delivery, profile and the connection to the engine](2026-12-24-qwen4-serving.md)
