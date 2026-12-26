@@ -39,4 +39,4 @@
 
 ## Next step
 
-Run on the Mac, about 20 minutes: the distance, the times of the shapes, whole steps and the first choices ([commands](../../modules/apple-m5-pro/qwen3.5/compute/README.md#matrix-products-of-joint-passes)). Put the fastest shape of each layout in `spec_matrix::EIGHT`.
+Run on the Mac, about 25 minutes: the distance, the times of the shapes, whole steps and the first choices ([commands](../../modules/apple-m5-pro/qwen3.5/compute/README.md#matrix-products-of-joint-passes)). Put the fastest shape of each layout in `spec_matrix::EIGHT`.

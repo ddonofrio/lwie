@@ -24,6 +24,24 @@ fn number(name: &str, default: usize) -> usize {
     env::var(name).map_or(default, |v| v.parse().unwrap_or_else(|_| panic!("{name} is a number")))
 }
 
+/// Prints the interval of the timed work when it ends, in nanoseconds of
+/// `CLOCK_MONOTONIC`, which `benchmarks/tools/steady.py` judges.
+struct Timed(u64);
+
+fn monotonic() -> u64 {
+    const CLOCK_MONOTONIC: u32 = 6;
+    extern "C" { fn clock_gettime_nsec_np(clock: u32) -> u64; }
+    unsafe { clock_gettime_nsec_np(CLOCK_MONOTONIC) }
+}
+
+impl Timed {
+    fn start() -> Self { Self(monotonic()) }
+}
+
+impl Drop for Timed {
+    fn drop(&mut self) { println!("MATRIX_INTERVAL {} {}", self.0, monotonic()); }
+}
+
 /// `POSITIONS:HOLD:PARTS:LANES`, for example `8:bf16:8:1`.
 fn shape(text: &str) -> Shape {
     let parts: Vec<&str> = text.split(':').collect();
@@ -227,6 +245,7 @@ fn matrix_products_measured_in_place() {
     });
     let scopes: Vec<Option<Group>> = [None].into_iter().chain(GROUPS.map(Some)).collect();
     let mut times: HashMap<(usize, Option<Group>), Vec<f64>> = HashMap::new();
+    let timed = Timed::start();
     for round in 0..rounds + 2 {
         let mut order: Vec<usize> = (0..arms.len()).collect();
         order.rotate_left(round / 2 * 5 % arms.len());
@@ -238,6 +257,7 @@ fn matrix_products_measured_in_place() {
             }
         }
     }
+    drop(timed);
     for (i, arm) in arms.iter().enumerate() {
         for &scope in &scopes {
             let (median, min, max) = stats(times.get_mut(&(i, scope)).unwrap());
@@ -314,6 +334,7 @@ fn matrix_products_measured_in_whole_steps() {
     let (rounds, steps) = (number("LWIE_MATRIX_ROUNDS", 6), number("LWIE_MATRIX_STEPS", 16));
     let (mut model, ids) = eight(context, (rounds + 1) * 4 * steps);
     let mut times: [Vec<f64>; 2] = Default::default();
+    let timed = Timed::start();
     let mut at = context;
     for round in 0..=rounds {
         for on in [false, true, true, false] {
@@ -328,6 +349,7 @@ fn matrix_products_measured_in_whole_steps() {
             if round > 0 { times[usize::from(on)].push(started.elapsed().as_secs_f64() * 1e3 / steps as f64); }
         }
     }
+    drop(timed);
     for (name, times) in ["exact", "matrix"].into_iter().zip(&mut times) {
         let (median, min, max) = stats(times);
         println!("MATRIX_STEP arm={name} context={context} median_ms={median:.3} min_ms={min:.3} max_ms={max:.3} \
