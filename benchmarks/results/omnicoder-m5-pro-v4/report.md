@@ -342,12 +342,12 @@ Still to be measured in the same way for both engines.
 | Single request | 110K × 1 | 239.31 | 147.09 | -38.5% | +67.6% | +29.3% |
 | Single request | 10K × 1 prose | 35.79 | 34.69 | -3.1% | +43.8% | -7.5% |
 | Single request | 10K × 1 conversation | 37.73 | — | — | — | — |
-| 50K · 1 or 2 requests | 50K × 1 (LWIE: 1 round) | 86.83 | 51.12 | -41.1% | +71.6% | +63.1% |
-| 50K · 1 or 2 requests | 50K × 2 (LWIE: 1 round) | 165.67 | 102.99 | -37.8% | +71.8% | +21.2% |
-| 10K · 1 to 8 requests | 10K × 1 (LWIE: 1 round) | 23.49 | 15.38 | -34.5% | +46.1% | +58.3% |
-| 10K · 1 to 8 requests | 10K × 2 (LWIE: 1 round) | 38.75 | 31.16 | -19.6% | +45.2% | +7.0% |
-| 10K · 1 to 8 requests | 10K × 4 (LWIE: 1 round) | 74.56 | 61.17 | -18.0% | +44.7% | +2.1% |
-| 10K · 1 to 8 requests | 10K × 8 (LWIE: 1 round) | 123.04 | 120.87 | -1.8% | +44.4% | -35.9% |
+| 50K · 1 or 2 requests | 50K × 1 | 86.83 | 51.72 | -40.4% | +69.5% | +61.8% |
+| 50K · 1 or 2 requests | 50K × 2 | 165.67 | 104.46 | -36.9% | +69.2% | +20.1% |
+| 10K · 1 to 8 requests | 10K × 1 | 23.49 | 15.50 | -34.0% | +45.0% | +57.2% |
+| 10K · 1 to 8 requests | 10K × 2 | 38.75 | 31.12 | -19.7% | +45.2% | +7.2% |
+| 10K · 1 to 8 requests | 10K × 4 | 74.56 | 61.09 | -18.1% | +44.8% | +2.2% |
+| 10K · 1 to 8 requests | 10K × 8 | 123.04 | 121.15 | -1.5% | +43.9% | -36.0% |
 
 The rows named single request use four drafts in both engines. In the rows with 1 to 8 requests LWIE uses adaptive drafts, the policy of its ordinary load, and llama.cpp four per request. The conversation of LWIE has no times, because its text [parts from the reference](#output-parity) at token 770.
 
@@ -396,19 +396,19 @@ Each value is the midpoint of two rounds, unless its row or chart says otherwise
 | 50K × 2 | First request | llama.cpp | 2 | 177.061 (176.381 to 177.741) | 126.027 (125.692 to 126.363) | 51.034 (50.689 to 51.378) |
 | 50K × 2 | First request | LWIE 0.41.0-alpha | 2 | 125.879 (125.309 to 126.448) | 80.977 (80.787 to 81.166) | 44.902 (44.522 to 45.281) |
 | 50K × 2 | First request | llama.cpp · MTP, 4 drafts | 2 | 165.667 (165.193 to 166.140) | 138.730 (138.301 to 139.159) | 26.937 (26.892 to 26.981) |
-| 50K × 2 | First request | LWIE 0.41.0-alpha · MTP, adaptive drafts | 1 | 102.989 | 80.759 | 22.230 |
+| 50K × 2 | First request | LWIE 0.41.0-alpha · MTP, adaptive drafts | 2 | 104.461 (102.989 to 105.932) | 82.025 (80.759 to 83.292) | 22.435 (22.230 to 22.640) |
 | 50K × 2 | Second request, without a pause | llama.cpp | 2 | 176.864 (176.397 to 177.332) | 125.866 (125.716 to 126.017) | 50.998 (50.681 to 51.315) |
 | 50K × 2 | Second request, without a pause | LWIE 0.41.0-alpha | 2 | 125.700 (125.201 to 126.200) | 80.835 (80.721 to 80.950) | 44.865 (44.480 to 45.250) |
 | 50K × 2 | Second request, without a pause | llama.cpp · MTP, 4 drafts | 2 | 165.401 (165.146 to 165.657) | 138.500 (138.268 to 138.732) | 26.902 (26.878 to 26.926) |
-| 50K × 2 | Second request, without a pause | LWIE 0.41.0-alpha · MTP, adaptive drafts | 1 | 102.809 | 80.576 | 22.233 |
+| 50K × 2 | Second request, without a pause | LWIE 0.41.0-alpha · MTP, adaptive drafts | 2 | 103.742 (102.809 to 104.676) | 81.452 (80.576 to 82.328) | 22.290 (22.233 to 22.348) |
 | 10K × 8 | First request | llama.cpp | 2 | 128.077 (128.064 to 128.091) | 75.116 (75.075 to 75.157) | 52.962 (52.934 to 52.990) |
 | 10K × 8 | First request | LWIE 0.41.0-alpha | 2 | 119.256 (118.987 to 119.526) | 56.795 (56.565 to 57.024) | 62.462 (62.422 to 62.501) |
 | 10K × 8 | First request | llama.cpp · MTP, 4 drafts | 2 | 123.039 (122.956 to 123.121) | 81.955 (81.876 to 82.034) | 41.085 (41.081 to 41.088) |
-| 10K × 8 | First request | LWIE 0.41.0-alpha · MTP, adaptive drafts | 1 | 120.870 | 56.747 | 64.123 |
+| 10K × 8 | First request | LWIE 0.41.0-alpha · MTP, adaptive drafts | 2 | 121.146 (120.870 to 121.422) | 56.933 (56.747 to 57.118) | 64.213 (64.123 to 64.304) |
 | 10K × 8 | Second request, without a pause | llama.cpp | 2 | 128.062 (128.048 to 128.077) | 75.101 (75.053 to 75.149) | 52.962 (52.928 to 52.996) |
 | 10K × 8 | Second request, without a pause | LWIE 0.41.0-alpha | 2 | 119.165 (118.966 to 119.365) | 56.694 (56.551 to 56.836) | 62.472 (62.415 to 62.529) |
 | 10K × 8 | Second request, without a pause | llama.cpp · MTP, 4 drafts | 2 | 122.963 (122.925 to 123.001) | 81.881 (81.846 to 81.916) | 41.082 (41.079 to 41.086) |
-| 10K × 8 | Second request, without a pause | LWIE 0.41.0-alpha · MTP, adaptive drafts | 1 | 120.633 | 56.519 | 64.114 |
+| 10K × 8 | Second request, without a pause | LWIE 0.41.0-alpha · MTP, adaptive drafts | 2 | 120.989 (120.633 to 121.346) | 56.720 (56.519 to 56.922) | 64.269 (64.114 to 64.424) |
 
 ## Output parity
 
@@ -425,9 +425,9 @@ The distance between the two rounds of each point, on the first request.
 
 | Metric | Points | Median | Largest | Largest at |
 | --- | ---: | ---: | ---: | ---: |
-| Request time | 76 | 0.8% | 1.5% | LWIE 0.41.0-alpha · default load, 10K × 1 |
-| Prefill | 76 | 0.8% | 1.6% | LWIE 0.41.0-alpha, 100K × 1 |
-| Generation | 76 | 0.6% | 2.0% | LWIE 0.41.0-alpha · default load, 10K × 1 |
+| Request time | 82 | 0.8% | 2.9% | LWIE 0.41.0-alpha · MTP, 50K × 2 |
+| Prefill | 82 | 0.8% | 3.1% | LWIE 0.41.0-alpha · MTP, 50K × 2 |
+| Generation | 82 | 0.6% | 2.0% | LWIE 0.41.0-alpha · default load, 10K × 1 |
 
 ## The machine
 
@@ -443,6 +443,13 @@ Lowest and highest value over the accepted processes of the main schedule.
 ## Excluded requests
 
 No process of the main schedule broke a rule.
+
+These joint processes broke a rule, left the results with both of their requests and ran again.
+
+| Input × lanes | Arm | Round | Request | Reason | Request time (s) | Generation (tokens/s) |
+| --- | --- | --- | --- | --- | ---: | ---: |
+| 10K × 8 | LWIE 0.41.0-alpha · MTP | 2 | First request | none in this request | 121.75 | 126.89 |
+| 10K × 8 | LWIE 0.41.0-alpha · MTP | 2 | Second request, without a pause | the GPU reached 99 C | 121.39 | 127.27 |
 
 ## Evidence
 

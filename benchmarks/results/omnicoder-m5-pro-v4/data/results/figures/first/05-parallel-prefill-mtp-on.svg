@@ -64,7 +64,7 @@ L 0 3.5
     </g>
     <g id="text_3">
      <text style="font-size: 10px; font-family: 'DejaVu Sans'" transform="translate(319.039062 346.80475)">Concurrent requests × 50K</text>
-     <text style="font-size: 10px; font-family: 'DejaVu Sans'" transform="translate(307.379687 358.002563)">n = 2, 2026-12-26 · n = 1: LWIE</text>
+     <text style="font-size: 10px; font-family: 'DejaVu Sans'" transform="translate(341.046094 358.002563)">n = 2, 2026-12-26</text>
     </g>
    </g>
    <g id="matplotlib.axis_2">
@@ -200,8 +200,8 @@ z
     </g>
    </g>
    <g id="line2d_18">
-    <path d="M 225 125.855016 
-L 549 125.457231 
+    <path d="M 225 130.653154 
+L 549 131.412661 
 " clip-path="url(#pe4081febe6)" style="fill: none; stroke-dasharray: 7.4,3.2; stroke-dashoffset: 0; stroke: #b74b09; stroke-width: 2"/>
     <defs>
      <path id="m7e10a6a3eb" d="M -3 3 
@@ -212,8 +212,8 @@ z
 " style="stroke: #b74b09; stroke-linejoin: miter"/>
     </defs>
     <g clip-path="url(#pe4081febe6)">
-     <use xlink:href="#m7e10a6a3eb" x="225" y="125.855016" style="fill: #ffffff; stroke: #b74b09; stroke-linejoin: miter"/>
-     <use xlink:href="#m7e10a6a3eb" x="549" y="125.457231" style="fill: #ffffff; stroke: #b74b09; stroke-linejoin: miter"/>
+     <use xlink:href="#m7e10a6a3eb" x="225" y="130.653154" style="fill: #ffffff; stroke: #b74b09; stroke-linejoin: miter"/>
+     <use xlink:href="#m7e10a6a3eb" x="549" y="131.412661" style="fill: #ffffff; stroke: #b74b09; stroke-linejoin: miter"/>
     </g>
    </g>
    <g id="patch_3">
@@ -235,6 +235,16 @@ L 225 288.448072
     <path d="M 549 289.838769 
 L 549 288.428765 
 " clip-path="url(#pe4081febe6)" style="fill: none; stroke: #006a96; stroke-width: 2"/>
+   </g>
+   <g id="LineCollection_3">
+    <path d="M 225 135.451293 
+L 225 125.855016 
+" clip-path="url(#pe4081febe6)" style="fill: none; stroke: #b74b09; stroke-width: 2"/>
+   </g>
+   <g id="LineCollection_4">
+    <path d="M 549 137.368091 
+L 549 125.457231 
+" clip-path="url(#pe4081febe6)" style="fill: none; stroke: #b74b09; stroke-width: 2"/>
    </g>
   </g>
   <g id="text_12">
