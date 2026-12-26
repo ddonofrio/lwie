@@ -5,7 +5,7 @@
 //! next blocks into rooms. The caller's encodes, and waits only for those two.
 //! `../../../../prompt-pass.md` lists the commands of a block.
 
-use super::{invalid, Engine, Matrix, Mix, Session, FLOAT, ROW};
+use super::{invalid, Copy, Engine, Matrix, Mix, Session, FLOAT, ROW};
 use crate::attention::choice::{Scoring, Seen};
 use crate::attention::{
     self, ATTENDED, INDEX_QUERY_WIDTH, INDEX_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH,
@@ -221,7 +221,7 @@ impl MixProducts {
     }
 }
 
-struct Kernels {
+pub(super) struct Kernels {
     products: Products,
     /// With `Forms::MIXES`.
     mixes: Option<MixProducts>,
@@ -239,7 +239,7 @@ struct Kernels {
     capture: Pipeline,
     ngram_keep: Pipeline,
     tail: Pipeline,
-    recurrent: PromptState,
+    pub(super) recurrent: PromptState,
     experts: PromptExperts,
     attention: Attention,
 }
@@ -249,7 +249,7 @@ pub(super) struct Reader {
     width: usize,
     forms: Forms,
     mixes: [Staged; 2],
-    kernels: Kernels,
+    pub(super) kernels: Kernels,
 }
 
 /// The largest power of two that keeps values up to `most` in FP16.
@@ -758,7 +758,16 @@ impl Engine {
     /// Reads tokens as if each had been a step, without the scores of any. The
     /// session goes on with a step or with another prompt.
     pub fn prompt(&mut self, session: &mut Session, tokens: &[u32], options: &Options) -> io::Result<Prompt> {
-        self.read_prompt(session, tokens, options, None)
+        self.read_prompt(session, tokens, options, &[], None)
+    }
+
+    /// As `prompt`, and fills `copies` with the state at their positions, which are
+    /// ascending, within these tokens and multiples of `Options::copy_step`. The rows of a chunk
+    /// keep the bits that they have without copies.
+    pub fn prompt_with_copies(
+        &mut self, session: &mut Session, tokens: &[u32], options: &Options, copies: &[Copy],
+    ) -> io::Result<Prompt> {
+        self.read_prompt(session, tokens, options, copies, None)
     }
 
     /// Every later prompt keeps what the mixers of its first `rows` tokens read and give,
@@ -786,11 +795,11 @@ impl Engine {
     pub fn score_prompt(
         &mut self, session: &mut Session, tokens: &[u32], options: &Options, first: usize, see: &mut See<'_>,
     ) -> io::Result<Prompt> {
-        self.read_prompt(session, tokens, options, Some((first, see)))
+        self.read_prompt(session, tokens, options, &[], Some((first, see)))
     }
 
     fn read_prompt(
-        &mut self, session: &mut Session, tokens: &[u32], options: &Options, see: Option<(usize, &mut See<'_>)>,
+        &mut self, session: &mut Session, tokens: &[u32], options: &Options, copies: &[Copy], see: Option<(usize, &mut See<'_>)>,
     ) -> io::Result<Prompt> {
         let start = Instant::now();
         if session.broken || session.open.is_some() {
@@ -800,6 +809,13 @@ impl Engine {
             return Err(invalid("A prompt has at least one token, and each is in the vocabulary".into()));
         }
         let end = session.tokens as usize + tokens.len();
+        let mut before = session.tokens as usize;
+        for copy in copies {
+            if copy.position <= before || copy.position > end || !copy.position.is_multiple_of(options.copy_step()) {
+                return Err(invalid(format!("A prompt up to token {end} has no copy at {} after {before}", copy.position)));
+            }
+            before = copy.position;
+        }
         self.prepare_prompt(options)?;
         let options = &options.at(tokens.len());
         self.make_room(session, end as u64)?;
@@ -821,7 +837,7 @@ impl Engine {
         let read = borrowed.and_then(|()| {
             session.broken = true;
             begun = start.elapsed();
-            self.read_groups(session, tokens, options, &spans, rows, count, see)
+            self.read_groups(session, tokens, options, copies, &spans, rows, count, see)
         });
         let ended = start.elapsed();
         self.kernels.choice.set_scoring(None);
@@ -880,8 +896,8 @@ impl Engine {
 
     #[allow(clippy::too_many_arguments)] // One call, apart so that its memory goes back before the store grows.
     fn read_groups(
-        &mut self, session: &mut Session, tokens: &[u32], options: &Options, spans: &[Span], rows: usize, count: usize,
-        see: Option<(usize, &mut See<'_>)>,
+        &mut self, session: &mut Session, tokens: &[u32], options: &Options, copies: &[Copy], spans: &[Span], rows: usize,
+        count: usize, see: Option<(usize, &mut See<'_>)>,
     ) -> io::Result<(Prompt, Vec<Vec<u16>>)> {
         let end = session.tokens as usize + tokens.len();
         let begun = Instant::now();
@@ -915,7 +931,7 @@ impl Engine {
         let pass = Pass {
             own, kernels: &reader.kernels, store: RefCell::new(store), device, settings, session,
             claimed: RefCell::default(), converted: RefCell::default(), waited: RefCell::default(), split: RefCell::default(),
-            options, work: &work, addresses: device.buffer_of(&addresses)?.whole(), extents, end,
+            options, copies, work: &work, addresses: device.buffer_of(&addresses)?.whole(), extents, end,
             kept: kept.as_ref().map(|view| (view, window)), tail: tail.as_ref().map(|view| (view, prime)),
         };
 
@@ -1175,6 +1191,7 @@ struct Pass<'a> {
     settings: &'a super::Settings,
     session: &'a Session,
     options: &'a Options,
+    copies: &'a [Copy],
     work: &'a Work,
     /// Where each extent of keys and values lies.
     addresses: View,
@@ -1511,7 +1528,7 @@ impl Pass<'_> {
             self.norm(command, None, chunk, &[(&chunk.output, before)], true, rows);
             command.barrier();
             waiting = false;
-            self.ngram(command, chunk, host, rows)?;
+            self.ngram(command, chunk, host, span)?;
             self.ends(command, "n-gram")?;
         }
 
@@ -1663,7 +1680,8 @@ impl Pass<'_> {
         }
     }
 
-    fn ngram(&self, command: &mut Command, chunk: &Chunk, host: &HostRows, rows: usize) -> io::Result<()> {
+    fn ngram(&self, command: &mut Command, chunk: &Chunk, host: &HostRows, span: &Span) -> io::Result<()> {
+        let rows = span.rows.len();
         let Work { scratch, ngram_values, ngram_factors, ngram_slots, .. } = self.work;
         let (stage, tensors) = (&self.own.ngram, &self.own.ngram_tensors);
         let state = NgramState::chunk(
@@ -1685,10 +1703,25 @@ impl Pass<'_> {
         command.barrier();
         stage.add(command, tensors, &state, &chunk.streams, rows);
         command.barrier();
-        // A thread for each four channels, and one for each four factors.
-        let threads = ROW / 4 + FACTORS / 4;
-        command.dispatch(&self.kernels.ngram_keep, &[ngram_values, ngram_factors], &[rows as u32], threads.div_ceil(32));
+        let mut keep = |to: [&View; 2], rows: usize| {
+            // A thread for each four channels, and one for each four factors.
+            let threads = ROW / 4 + FACTORS / 4;
+            let views = [ngram_values, ngram_factors, to[0], to[1]];
+            command.dispatch(&self.kernels.ngram_keep, &views, &[rows as u32], threads.div_ceil(32));
+            command.barrier();
+        };
+        for (row, copy) in self.cuts(span) {
+            keep([&copy.ngram[0], &copy.ngram[1]], row);
+        }
+        keep([ngram_values, ngram_factors], rows);
         Ok(())
+    }
+
+    /// The copies that end in a chunk, each with the rows before it.
+    fn cuts(&self, span: &Span) -> impl Iterator<Item = (usize, &Copy)> {
+        let (first, rows) = (span.position, span.rows.len());
+        self.copies.iter().filter(move |copy| (first + 1..=first + rows).contains(&copy.position))
+            .map(move |copy| (copy.position - first, copy))
     }
 
     fn recurrent(&self, command: &mut Command, index: usize, weights: &recurrent::Weights, span: &Span) -> io::Result<()> {
@@ -1700,10 +1733,11 @@ impl Pass<'_> {
         let (last, empty) = if span.rows.start == 0 { self.session.tape.last() } else { ([0, 1, 2], false) };
         let constants = [rows as u32, empty.into(), last[0].into(), last[1].into(), last[2].into()];
         let Scratch { projected, state_gates, state_pairs, state_values, state_factors, state_output, state_solved, .. } = scratch;
+        let copies = self.cuts(span).map(|(row, copy)| Ok((row, copy.block(index)?))).collect::<io::Result<Vec<_>>>()?;
         self.kernels.recurrent.encode(command, &StateRows {
             state: &state, tape: &tape, weights, projected, gates: state_gates, pairs: state_pairs, values: state_values,
             factors: state_factors, solved: state_solved, output: state_output,
-        }, &constants, rows, &|command, stage| self.ends(command, stage))
+        }, &constants, rows, &copies, &|command, stage| self.ends(command, stage))
     }
 
     /// Chooses the experts of each row, sorts them, and runs the shared expert.

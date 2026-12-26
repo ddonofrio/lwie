@@ -7,6 +7,7 @@ use super::{Forms, RECURRENT_BLOCKS_SOURCE, RECURRENT_SOURCE, RECURRENT_SUMS_SOU
 use crate::metal::{Command, Device, Library, Pipeline, View};
 use crate::recurrent;
 use std::io;
+use std::ops::Range;
 
 const FLOAT: usize = size_of::<f32>();
 /// Bytes of a value in BF16.
@@ -17,6 +18,8 @@ const VALUES: usize = 4096;
 const FACTORS: usize = KEY_HEADS + 2 * HEADS;
 const HEADS: usize = VALUES / HEAD;
 const KEY_HEADS: usize = KEYS / HEAD;
+/// Bytes that a threadgroup of `lwie_prompt_copy` copies.
+pub const COPIED: usize = 4096;
 /// Threads of a threadgroup of `StateForm::Sums`.
 const GROUP: usize = 256;
 /// Bytes of a block solved for a value head.
@@ -38,10 +41,13 @@ pub enum StateForm {
     /// The same blocks with keys, queries, values and what the rows read in BF16, over
     /// products in BF16.
     Rounded,
+    /// `Blocks` with two kernels in place of four, so that neither the values nor what
+    /// the rows read go through memory.
+    Joined,
 }
 
 impl StateForm {
-    pub const ALL: [Self; 5] = [Self::Rows, Self::Sums, Self::Pairs, Self::Blocks, Self::Rounded];
+    pub const ALL: [Self; 6] = [Self::Rows, Self::Sums, Self::Pairs, Self::Blocks, Self::Rounded, Self::Joined];
 
     /// The first of these forms that the set has.
     pub fn of(forms: Forms) -> Self {
@@ -51,6 +57,8 @@ impl StateForm {
             Self::Blocks
         } else if forms.has(Forms::STATE_PAIRS) {
             Self::Pairs
+        } else if forms.has(Forms::STATE_JOINED) {
+            Self::Joined
         } else if forms.has(Forms::STATE_SUMS) {
             Self::Sums
         } else {
@@ -64,7 +72,7 @@ impl StateForm {
     }
 
     fn in_blocks(self) -> bool {
-        matches!(self, Self::Blocks | Self::Rounded)
+        matches!(self, Self::Blocks | Self::Rounded | Self::Joined)
     }
 }
 
@@ -89,12 +97,15 @@ impl Tuning {
 pub struct PromptState {
     form: StateForm,
     walk: usize,
-    inputs: Pipeline,
+    /// `StateForm::Joined` has neither these nor `outputs`.
+    inputs: Option<Pipeline>,
     /// Only for the forms in blocks.
     solve: Option<Pipeline>,
     scan: Pipeline,
-    outputs: Pipeline,
+    outputs: Option<Pipeline>,
     keep: Pipeline,
+    /// Copies the state of a block.
+    pub copy: Pipeline,
 }
 
 /// What the recurrent state of a chunk reads and writes. A chunk has the number of its
@@ -107,7 +118,8 @@ pub struct StateRows<'a> {
     /// In the format that `StateForm::rounds` tells.
     pub projected: &'a View,
     pub gates: &'a View,
-    /// Views with the bytes of `bytes`, in its order.
+    /// Views with the bytes of `bytes`, in its order. `StateForm::Joined` leaves `values`
+    /// and `factors` alone, and they are small then.
     pub pairs: &'a View,
     pub values: &'a View,
     pub factors: &'a View,
@@ -124,33 +136,91 @@ impl PromptState {
     pub fn tuned(device: &Device, form: StateForm, tuning: Tuning) -> io::Result<Self> {
         let usual = Self::library(device, StateForm::Rows)?;
         let own = Self::tuned_library(device, form, tuning)?;
-        let ([inputs, scan, outputs], solve) = match form {
-            StateForm::Rows => ([("lwie_prompt_recurrent_inputs", 32), ("lwie_prompt_recurrent_scan", 512), ("lwie_prompt_recurrent_outputs", 32)], None),
-            StateForm::Sums | StateForm::Pairs => ([
-                ("lwie_prompt_sums_inputs", GROUP), ("lwie_prompt_sums_scan", GROUP), ("lwie_prompt_sums_outputs", GROUP),
-            ], None),
+        let kernel = |(name, threads)| own.pipeline(name, threads);
+        let (scan, others, solve) = match form {
+            StateForm::Rows => (("lwie_prompt_recurrent_scan", 512), Some([("lwie_prompt_recurrent_inputs", 32), ("lwie_prompt_recurrent_outputs", 32)]), None),
+            StateForm::Sums | StateForm::Pairs => (
+                ("lwie_prompt_sums_scan", GROUP), Some([("lwie_prompt_sums_inputs", GROUP), ("lwie_prompt_sums_outputs", GROUP)]), None,
+            ),
             StateForm::Blocks => (
-                [("lwie_prompt_blocks_inputs", 32), ("lwie_prompt_blocks_scan", 256), ("lwie_prompt_recurrent_outputs", 32)],
-                Some(own.pipeline("lwie_prompt_blocks_solve", 128)?),
+                ("lwie_prompt_blocks_scan", 256), Some([("lwie_prompt_blocks_inputs", 32), ("lwie_prompt_recurrent_outputs", 32)]),
+                Some(("lwie_prompt_blocks_solve", 128)),
             ),
             StateForm::Rounded => (
-                [("lwie_prompt_blocks_inputs", GROUP), ("lwie_prompt_blocks_scan", 32 * tuning.walk), ("lwie_prompt_blocks_outputs", GROUP)],
-                Some(own.pipeline("lwie_prompt_blocks_solve", 64)?),
+                ("lwie_prompt_blocks_scan", 32 * tuning.walk), Some([("lwie_prompt_blocks_inputs", GROUP), ("lwie_prompt_blocks_outputs", GROUP)]),
+                Some(("lwie_prompt_blocks_solve", 64)),
             ),
+            StateForm::Joined => (("lwie_prompt_blocks_scan", 256), None, Some(("lwie_prompt_joined_solve", 128))),
         };
-        let kernel = |(name, threads)| own.pipeline(name, threads);
+        let [inputs, outputs] = match others {
+            Some(others) => others.map(|own| kernel(own).map(Some)),
+            None => [Ok(None), Ok(None)],
+        };
         Ok(Self {
-            form, walk: tuning.walk, inputs: kernel(inputs)?, solve, scan: kernel(scan)?, outputs: kernel(outputs)?,
+            form, walk: tuning.walk, inputs: inputs?, solve: solve.map(kernel).transpose()?, scan: kernel(scan)?, outputs: outputs?,
             keep: if form.rounds() { own.pipeline("lwie_prompt_blocks_keep", 256)? } else { usual.pipeline("lwie_prompt_recurrent_keep", 256)? },
+            copy: usual.pipeline("lwie_prompt_copy", COPIED / 16)?,
         })
     }
 
-    /// Advances the state and gives the output rows, after a barrier.
-    pub fn encode(&self, command: &mut Command, views: &StateRows<'_>, chunk: &[u32; 5], rows: usize, ends: &Ends<'_>) -> io::Result<()> {
+    /// Advances the state and gives the output rows, after a barrier. `copies` have the
+    /// rows before each copy, ascending, with the places of its state and of its raw
+    /// rows. The rows after a copy go on from it as another chunk would.
+    #[allow(clippy::too_many_arguments)] // The chunk, its copies and where a stage ends.
+    pub fn encode(
+        &self, command: &mut Command, views: &StateRows<'_>, chunk: &[u32; 5], rows: usize, copies: &[(usize, [View; 2])], ends: &Ends<'_>,
+    ) -> io::Result<()> {
+        let mut first = 0;
+        // Where the tape has the three tokens before the next row.
+        let (mut before, mut last) = (views.tape, [chunk[2], chunk[3], chunk[4]]);
+        for (row, [state, raw]) in copies {
+            self.part(command, &StateRows { tape: before, ..*views }, (chunk[1] != 0, last), first..*row, raw, ends)?;
+            command.dispatch::<u32>(&self.copy, &[views.state, state], &[], state.length() / COPIED);
+            if *row == rows {
+                command.dispatch::<u32>(&self.copy, &[raw, views.tape], &[], raw.length() / COPIED);
+            }
+            command.barrier();
+            (first, before, last) = (*row, raw, [0, 1, 2]);
+        }
+        if first < rows {
+            self.part(command, &StateRows { tape: before, ..*views }, (chunk[1] != 0, last), first..rows, views.tape, ends)?;
+        }
+        Ok(())
+    }
+
+    /// Goes through some rows of a chunk, and leaves the raw rows of the last three tokens
+    /// in `kept`. `before` says whether the state is empty at the start of the chunk, and
+    /// where the tape has the three tokens before the part.
+    fn part(
+        &self, command: &mut Command, views: &StateRows<'_>, before: (bool, [u32; 3]), part: Range<usize>, kept: &View, ends: &Ends<'_>,
+    ) -> io::Result<()> {
+        let rows = part.len();
+        let from = |view: &View, bytes: usize| view.part(part.start * bytes, rows * bytes);
+        let value = if self.form.rounds() { SHORT } else { FLOAT };
+        let [projected, gates, output] = [
+            from(views.projected, recurrent::Recurrent::PROJECTED_BYTES / FLOAT * value)?,
+            from(views.gates, recurrent::Recurrent::GATE_BYTES)?, from(views.output, VALUES * SHORT)?,
+        ];
+        let views = &StateRows { projected: &projected, gates: &gates, output: &output, ..*views };
+        let (empty, [a, b, c]) = before;
+        let chunk = &[rows as u32, u32::from(empty && part.start == 0), a, b, c];
         let StateRows { state, tape, weights, projected, gates, pairs, values, factors, solved, output } = *views;
         let products = [tape, projected, gates, &weights.convolution, &weights.a, &weights.bias];
+        let (Some(first), Some(outputs)) = (&self.inputs, &self.outputs) else {
+            let solve = self.solve.as_ref().expect("the forms in blocks solve them");
+            command.dispatch(solve, &[&products[..], &[pairs, solved]].concat(), chunk, rows.div_ceil(BLOCK) * KEY_HEADS);
+            command.barrier();
+            ends(command, "recurrent step, solve")?;
+            let views = [state, pairs, solved, projected, tape, &weights.convolution, &weights.norm, output];
+            command.dispatch(&self.scan, &views, chunk, HEADS);
+            // The scan still reads the tape, which `kept` can be.
+            command.barrier();
+            command.dispatch(&self.keep, &[tape, projected, kept], chunk, 8);
+            command.barrier();
+            return ends(command, "recurrent step, scan");
+        };
         let mut inputs = |own: &[&View], groups| {
-            command.dispatch(&self.inputs, &[&products[..], own].concat(), chunk, groups);
+            command.dispatch(first, &[&products[..], own].concat(), chunk, groups);
             command.barrier();
             ends(command, "recurrent step, inputs")
         };
@@ -170,7 +240,7 @@ impl PromptState {
                 command.dispatch(&self.scan, &[state, pairs, values, factors], chunk, heads * 16 / 8);
                 last = rows.div_ceil(8) * HEADS / 8;
             }
-            StateForm::Blocks | StateForm::Rounded => {
+            StateForm::Blocks | StateForm::Rounded | StateForm::Joined => {
                 let blocks = rows.div_ceil(BLOCK);
                 // The rounded form puts eight SIMD groups in a threadgroup of the inputs and
                 // of the outputs, and `Tuning::walk` in one of the scan.
@@ -184,10 +254,10 @@ impl PromptState {
                 command.dispatch(&self.scan, &[state, pairs, solved, values], chunk, HEADS * (HEAD / BLOCK) / scanning);
             }
         }
-        command.dispatch(&self.keep, &[tape, projected], chunk, 8);
+        command.dispatch(&self.keep, &[tape, projected, kept], chunk, 8);
         command.barrier();
         ends(command, "recurrent step, scan")?;
-        command.dispatch(&self.outputs, &[values, projected, &weights.norm, output], chunk, last);
+        command.dispatch(outputs, &[values, projected, &weights.norm, output], chunk, last);
         command.barrier();
         ends(command, "recurrent step, outputs")
     }
@@ -203,6 +273,10 @@ impl PromptState {
     pub fn bytes(form: StateForm, rows: usize) -> [usize; 4] {
         let solved = if form.in_blocks() { rows.div_ceil(BLOCK) * HEADS * SOLVED_BYTES } else { 0 };
         let value = if form.rounds() { SHORT } else { FLOAT };
+        if form == StateForm::Joined {
+            // Its kernels take neither values nor factors, and a view cannot be empty.
+            return [rows.next_multiple_of(BLOCK) * 2 * KEYS * FLOAT, rows * FLOAT, rows * FLOAT, solved];
+        }
         [rows.next_multiple_of(BLOCK) * 2 * KEYS * value, rows * VALUES * value, rows * FACTORS * FLOAT, solved]
     }
 
@@ -215,11 +289,12 @@ impl PromptState {
         let own = match form {
             StateForm::Rows => "",
             StateForm::Sums | StateForm::Pairs => RECURRENT_SUMS_SOURCE,
-            StateForm::Blocks | StateForm::Rounded => RECURRENT_BLOCKS_SOURCE,
+            StateForm::Blocks | StateForm::Rounded | StateForm::Joined => RECURRENT_BLOCKS_SOURCE,
         };
         let source = [recurrent::SOURCE, RECURRENT_SOURCE, own].join("\n");
         let macros = [
             ("ROWS", 8), ("SIMD_GROUPS", 16), ("PAIRED", (form == StateForm::Pairs).into()), ("SHORT", form.rounds().into()),
+            ("JOINED", (form == StateForm::Joined).into()),
             ("WALK", tuning.walk as i64), ("FIRST", tuning.first.into()), ("FRESH_ROWS", tuning.fresh as i64),
         ];
         if form.rounds() && tuning.fast {
@@ -303,14 +378,14 @@ mod tests {
                 let chunk = [count as u32, u32::from(first == 0), last[0], last[1], last[2]];
                 let [queries, keys] = PromptState::halves(&own_pairs, count).unwrap();
                 let mut command = device.command().unwrap();
-                command.dispatch(&usual.inputs, &[
+                command.dispatch(usual.inputs.as_ref().unwrap(), &[
                     &tape, &inputs, &gates, &weights.convolution, &weights.a, &weights.bias, &queries, &keys, &own_values, &own_factors,
                 ], &chunk, count * KEY_HEADS);
                 command.barrier();
                 kernels.encode(&mut command, &StateRows {
                     state: &state, tape: &tape, weights: &weights, projected: if form.rounds() { &rounded } else { &inputs }, gates: &gates, pairs: &pairs, values: &values,
                     factors: &factors, solved: &solved, output: &output,
-                }, &chunk, count, &|_, _| Ok(())).unwrap();
+                }, &chunk, count, &[], &|_, _| Ok(())).unwrap();
                 command.commit().wait().unwrap();
                 // SAFETY: the command has ended.
                 unsafe {
@@ -337,10 +412,15 @@ mod tests {
         let pick = |all: &[f32], width: usize, from: usize, count: usize| -> Vec<f32> {
             all.chunks(width).flat_map(|row| &row[from..from + count]).copied().collect()
         };
-        let forms = [StateForm::Rows, StateForm::Blocks, StateForm::Rounded].map(|form| (form, run(form)));
-        let mut worst = [[0.0_f64; 2]; 3];
-        for ((form, (state, lines, outputs, read)), worst) in forms.iter().zip(&mut worst) {
-            assert!(state.iter().chain(lines).all(|value| value.is_finite()));
+        let forms = [StateForm::Rows, StateForm::Blocks, StateForm::Rounded, StateForm::Joined].map(|form| (form, run(form)));
+        let mut worst = [[0.0_f64; 2]; 4];
+        let mut wrong = [0; 4];
+        // SAFETY: every command has ended.
+        let norm = unsafe { weights.norm.read::<f32>(0, HEAD) };
+        for (((form, (state, lines, outputs, read)), worst), wrong) in forms.iter().zip(&mut worst).zip(&mut wrong) {
+            // `Joined` stores no lines, and its output rows show what they were.
+            let stored = *form != StateForm::Joined;
+            assert!(state.iter().all(|value| value.is_finite()) && (!stored || lines.iter().all(|value| value.is_finite())));
             assert!(outputs.len() == rows * VALUES);
             let [queries, keys, values, factors] = read;
             for head in 0..HEADS {
@@ -352,10 +432,27 @@ mod tests {
                 let expected_lines = exact(&Rows { keys: &keys, queries: &queries, values: &own, decays: &decays, betas: &betas }, &mut expected);
                 let found = pick(lines, VALUES, head * HEAD, HEAD);
                 worst[0] = worst[0].max(distance(&expected, &state[head * HEAD * HEAD..][..HEAD * HEAD]));
-                worst[1] = worst[1].max(distance(&expected_lines, &found));
+                if stored {
+                    worst[1] = worst[1].max(distance(&expected_lines, &found));
+                }
+                for (row, line) in expected_lines.chunks(HEAD).enumerate() {
+                    let scale = 1.0 / (line.iter().map(|x| x * x / HEAD as f64).sum::<f64>() / HEAD as f64 + 1e-6).sqrt();
+                    for (at, x) in line.iter().enumerate() {
+                        let place = head * HEAD + at;
+                        let gate = 1.0 / (1.0 + (-f64::from(projected[row * PROJECTED + 2 * KEYS + VALUES + place])).exp());
+                        let value = x / (HEAD as f64).sqrt() * scale * f64::from(norm[at]) * gate;
+                        *wrong += usize::from(to_bf16(value as f32) != outputs[row * VALUES + place]);
+                    }
+                }
             }
-            println!("{form:?}: the worst head is {:.1} of 2^-24 off, its rows {:.1}", worst[0], worst[1]);
+            println!("{form:?}: the worst head is {:.1} of 2^-24 off", worst[0]);
+            if stored {
+                println!("{form:?}: its rows {:.1}", worst[1]);
+            }
+            println!("{form:?}: {wrong} of {} output values are not the nearest BF16 to those of f64", rows * VALUES);
         }
+        assert!(worst[3][0] <= (2.0 * worst[0][0]).max(24.0));
+        assert!(wrong[3] * 100 <= rows * VALUES);
         for at in 0..2 {
             assert!(worst[1][at] <= (2.0 * worst[0][at]).max(24.0));
             // BF16 keeps eight bits: half a unit is 1/512 of a value, 32,768 on this scale.
@@ -371,9 +468,9 @@ mod tests {
             assert!(found.2 == expected.2, "{form:?} gives other output rows");
         }
         // A chunk may end at any multiple of 64 rows, where a prompt goes on from a copy.
-        for form in [StateForm::Blocks, StateForm::Rounded] {
+        for form in [StateForm::Blocks, StateForm::Rounded, StateForm::Joined] {
             let (whole, parts) = (run_in(form, &[216]), run_in(form, &[128, 64, 24]));
-            assert!(bits(&whole.0) == bits(&parts.0) && bits(&whole.1) == bits(&parts.1) && whole.2 == parts.2, "{form:?} depends on the chunks");
+            assert!(bits(&whole.0) == bits(&parts.0) && (form == StateForm::Joined || bits(&whole.1) == bits(&parts.1)) && whole.2 == parts.2, "{form:?} depends on the chunks");
         }
         let near = |a: &[u16], b: &[u16]| a.iter().zip(b).filter(|(a, b)| a != b).count();
         println!("{} of {} output values have other bits", near(&forms[0].1.2, &forms[1].1.2), rows * VALUES);

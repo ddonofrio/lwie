@@ -4,10 +4,11 @@
 //!         [--passes REPLIES --choices CHOICES] [--bf16 ROWS] [--registers STAGE,STAGE]
 //!     cargo run --release --example plain_step -- MODEL generate SEQUENCES COUNT [--seed N]
 //!     cargo run --release --example plain_step -- MODEL prompt SEQUENCES [--tokens 1000,8000] [--arms best,wide] [--visits 2]
-//!     cargo run --release --example plain_step -- MODEL compare SEQUENCES [--tokens 4000] [--arms best-state_sums,best,steps] [--blocks]
+//!     cargo run --release --example plain_step -- MODEL compare SEQUENCES [--tokens 4000] [--arms best-state_joined,best,steps] [--blocks]
 //!     cargo run --release --example plain_step -- MODEL trace SEQUENCES [--tokens 3999] [--arms best-attention_tiles-pair_lists,best]
 //!     cargo run --release --example plain_step -- MODEL prime SEQUENCES [--from 1000] [--steps 256] [--visits 2]
 //!     cargo run --release --example plain_step -- MODEL repeat SEQUENCES [--tokens 8192] [--visits 20]
+//!     cargo run --release --example plain_step -- MODEL resume SEQUENCES [--tokens 9000] [--cuts 2048,2112,8000]
 //!     cargo run --release --example plain_step -- MODEL time SEQUENCES [--line 0] [--other 2] [--from 850] [--steps 200] [--rounds 4]
 //!     cargo run --release --example plain_step -- MODEL waits SEQUENCES [--line 0] [--from 850] [--steps 200]
 //!
@@ -27,8 +28,9 @@
 //! `score --after-prompt` reads each prompt by it and the rest in passes of `--rows`.
 //! `prompt` times that pass and the first token after it, and `prime` the steps after it for several numbers of tokens whose experts enter the
 //! store. `compare` shows how far the recurrent state of each arm is from that of the
-//! first, and `trace` how far the rows after each block are. `repeat` checks that the pass gives the same bits each time. `time`, `waits`
-//! and `handoffs` print a table. `../../DEVELOPMENT.md` explains its columns.
+//! first, and `trace` how far the rows after each block are. `repeat` checks that the pass gives the same bits each time,
+//! and `resume` that a prompt read from a copy inside it does. `time`, `waits` and
+//! `handoffs` print a table. `../../DEVELOPMENT.md` explains its columns.
 
 #[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
 mod replay;
@@ -81,7 +83,7 @@ mod run {
     pub fn main() -> Result<(), Box<dyn Error>> {
         let arguments: Vec<_> = std::env::args().skip(1).collect();
         let [path, mode, sequences, rest @ ..] = arguments.as_slice() else {
-            return Err("Pass the first file of the model, `score`, `generate`, `prompt`, `compare`, `trace`, `prime`, `repeat`, `time`, `waits` or `handoffs`, and a file of sequences".into());
+            return Err("Pass the first file of the model, `score`, `generate`, `prompt`, `compare`, `trace`, `prime`, `repeat`, `resume`, `time`, `waits` or `handoffs`, and a file of sequences".into());
         };
         let texts = fs::read_to_string(sequences)?.lines()
             .map(|line| line.split_whitespace().map(str::parse).collect())
@@ -120,6 +122,7 @@ mod run {
             "trace" => prompt::trace(&mut engine, &texts, rest)?,
             "prime" => prompt::prime(&mut engine, &texts, rest)?,
             "repeat" => prompt::repeat(&mut engine, &texts, rest)?,
+            "resume" => prompt::resume(&mut engine, &texts, rest)?,
             "time" => time::run(&mut engine, &texts, rest)?,
             "handoffs" => handoffs::run(&mut engine, &texts, rest)?,
             "waits" => time::waits(&mut engine, &texts, rest)?,

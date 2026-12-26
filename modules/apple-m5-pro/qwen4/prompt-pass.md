@@ -52,6 +52,10 @@ A pass that reads up to `Few::tokens` tokens takes rooms of 8 experts and not 32
 
 A fetch takes its [n-gram rows](ngram.md) in the order of the file, and rows in the same 4,096 bytes cost one read. The cache of the plan holds 57,056 groups of rows and a token uses two, so after a longer prompt it has the rows of its last 28,528 new tokens. Filling it from the last tokens only would leave the same rows and save no read. The Mac mini reads a chunk of 2,048 tokens with every row absent in 36 to 40 ms, on a thread beside the pass ([the measurement](../../../.agents/investigations/qwen4-37.md)).
 
+## Copies of the state
+
+`Engine::prompt_with_copies` also copies the recurrent state and the n-gram history at positions inside the prompt, for [the next prompt that starts alike](prefix-reuse.md). The scan of the state stops there and goes on after the copy. The other work of the chunk stays whole.
+
 ## Memory
 
 The working memory of a pass with four chunks of 2,048 rows takes the place of expert slots. `Options::borrow` makes the store shrink for the time of the prompt and grow back after it. The slots come back empty, and the experts that miss next take them. `Prompt::memory` reports the bytes.
@@ -96,10 +100,10 @@ The rows past 2,051 tokens have more forms. `near_blocks`, on by default, scores
 cargo run --release --example prompt_attention_time -- 2 0.5 4098 32000 100000 129000
 ```
 
-The recurrent state has four forms beside the usual one, and [QWEN4-76](../../../.agents/investigations/qwen4-76.md) has their evidence. `state_sums`, the default, and `state_pairs` lay the same operations out so that a thread reads fewer keys, and keep every bit. `state_blocks` takes 16 rows at a time in the matrix units and rounds in other places. `state_rounded` does the same with keys, values and products in BF16, which halves the bytes. It is the fastest, 88 ms against 231 for 4,096 tokens, and its replies pass the fidelity gate after prompts of 8,000 and 32,000 tokens. It is off until the maintainer approves it as the default. This prints how far the state and the last row of each arm are from those of the first:
+The recurrent state has five forms beside the usual one, and [QWEN4-76](../../../.agents/investigations/qwen4-76.md) has their evidence. `state_joined`, the default, takes 16 rows at a time in the matrix units, in two kernels that keep the values and what the rows read out of memory. It takes 99 ms for 4,096 tokens, where `state_sums` takes 232. Its state is as near to exact arithmetic within a unit, 5.0 against 4.2 of 2^-24, and its replies pass the fidelity gate after prompts of 8,000 and 32,000 tokens. `state_sums` and `state_pairs` lay the same operations out so that a thread reads fewer keys, and keep the bits of the walk row by row. Take `state_joined` out to run `state_sums`. `state_blocks` is the default in four kernels. `state_rounded` does the same with keys, values and products in BF16, which halves the bytes. It is the fastest, 88 ms, and stays off because a small loss of fidelity is open ([issue #191](https://github.com/ddonofrio/lwie/issues/191)). This prints how far the state and the last row of each arm are from those of the first:
 
 ```sh
-cargo run --release --example plain_step -- MODEL compare TEXT --tokens 4000 --arms best-state_sums,best,+state_pairs,+state_blocks,+state_rounded,steps
+cargo run --release --example plain_step -- MODEL compare TEXT --tokens 4000 --arms best-state_joined,best,+state_pairs,+state_blocks,+state_rounded,steps
 ```
 
 Another program times the state alone, stage by stage, beside Splash's own kernels over the same made rows. It needs the library of Splash's build at `4250b866`, and stops if a form gives other rows:

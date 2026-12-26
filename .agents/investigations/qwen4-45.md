@@ -40,7 +40,7 @@
 - **Processor.** `lwied` took 27.4 to 27.8 s for the four replies, and 4.42 s in one minute without requests, about 7% of a core. That is one measurement, close to the 6% to 7% that [the repeated residency request](../notes/2026-12-25-qwen4-resident.md) takes.
 - **Memory.** The program's footprint was 19.17 to 19.18 GB. `footprint` shows 18 GB for `lwied`, rounded. Swap stayed level.
 - **Limits.** The runs came before [the rule for a steady clock](../../benchmarks/steady.md), so the rates are provisional. The token IDs do not depend on it. Four rounds of one seed. The rate of a reply depends on its text, so these rates do not stand for other seeds and are no comparison with Splash.
-- **Missing.** The time to prepare a prompt of 100,000 tokens, which waits for [the long contexts](https://github.com/ddonofrio/lwie/issues/94), and `session_ms`.
+- **Missing.** The time to prepare a prompt of 100,000 tokens (`prepare_ms`) and `session_ms`. The module now takes such prompts, and the Mac run of [QWEN4-46](qwen4-46.md) measures both.
 
 ## History
 
@@ -56,4 +56,4 @@ The route through the SDK or HTTP costs no measurable rate, so issue #95 can com
 
 ## Next step
 
-Time the preparation of a prompt of 100,000 tokens once the module serves long contexts.
+Read `prepare_ms` and `session_ms` of a prompt of 100,000 tokens in the Mac run of [QWEN4-46](qwen4-46.md).

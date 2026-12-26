@@ -156,6 +156,7 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-77](qwen4-77.md) | What do the router and the sort of the routes cost a Qwen4 prompt? | Confirmed | Prompt pass of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows |
 | [QWEN4-78](qwen4-78.md) | Can the mixes of a Qwen4 prompt take half their time? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, prompts of 4,000 and 32,000 tokens |
 | [QWEN4-44](qwen4-44.md) | What does a pass pay to choose 512 blocks in a long context? | Open | Qwen4-35B-A3B on Apple M5 Pro, 2,052 to 131,072 tokens |
+| [QWEN4-46](qwen4-46.md) | What does reusing the start of a Qwen4 prompt save, and what do its copies cost? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, one conversation |
 | [QWEN4-51](qwen4-51.md) | Do LWIE's dense products lose to Splash's from 4 rows, and would BF16 rows close the gap? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS, isolated kernels and whole passes |
 | [QWEN4-62](qwen4-62.md) | Does the draft guess faster from a short list of tokens? | Open | DFlash2 for Qwen4-35B-A3B on Apple M5 Pro, one sequence |
 | [QWEN4-64](qwen4-64.md) | Can the choice of 512 blocks cost little more than reading its keys? | Open | Qwen4-35B-A3B on Apple M5 Pro, 2,052 to 131,072 tokens |

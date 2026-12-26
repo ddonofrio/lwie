@@ -1,7 +1,7 @@
 //! Compares the tokenizer with the IDs of the `tokenizers` package, over the part of the
 //! vocabulary that the texts can reach. `fixtures/tokenizer.py` explains both.
 
-use compute::tokenizer::Tokenizer;
+use compute::tokenizer::{Tokenizer, IM_END};
 use lwie_module_qwen4::prompt::Prompt;
 use serde_json::Value;
 
@@ -148,9 +148,45 @@ fn reference_prompts_render_to_their_ids() {
         let prompt = prompt.unwrap();
         assert_eq!(prompt.text(), case["text"], "{}", case["name"]);
         let ids: Vec<u32> = serde_json::from_value(case["ids"].clone()).unwrap();
-        assert_eq!(prompt.encode(&tokenizer), ids, "{}", case["name"]);
+        assert_eq!(prompt.encode(&tokenizer).0, ids, "{}", case["name"]);
         assert_eq!(case["input_tokens"], ids.len());
         checked += 1;
     }
     assert_eq!(checked, 20);
+}
+
+/// Later prompts of a conversation repeat what a stable position marks.
+#[test]
+fn stable_positions_are_where_later_prompts_differ() {
+    let tokenizer = tokenizer(&vocabulary::reduced());
+    let ids = |messages: Value| {
+        let prompt = Prompt::render(&serde_json::json!({"messages":messages})).unwrap();
+        prompt.encode(&tokenizer)
+    };
+    let system = serde_json::json!({"role":"system","content":"a b"});
+    let user = |text| serde_json::json!({"role":"user","content":text});
+    let reply =
+        |thought| serde_json::json!({"role":"assistant","reasoning_content":thought,"content":"b"});
+    let common = |a: &[u32], b: &[u32]| a.iter().zip(b).take_while(|(a, b)| a == b).count();
+
+    let (first, stable) = ids(serde_json::json!([system, user("a")]));
+    let [query, instructions] = stable[..] else {
+        panic!("{stable:?}")
+    };
+    assert!(instructions < query && query < first.len());
+    for position in [query, instructions] {
+        assert_eq!(first[position - 1], IM_END);
+    }
+    // Another conversation with the same instructions, and the same one a turn later.
+    let (other, _) = ids(serde_json::json!([system, user("b")]));
+    assert!(common(&first, &other) >= instructions && common(&first, &other) < query);
+    let (next, stable) = ids(serde_json::json!([
+        system,
+        user("a"),
+        reply("a"),
+        user("b")
+    ]));
+    assert!(common(&first, &next) >= query && stable[0] > first.len() && stable[1] == instructions);
+    // Without a user query only the end of the instructions is left.
+    assert_eq!(ids(serde_json::json!([system])).1, [instructions]);
 }

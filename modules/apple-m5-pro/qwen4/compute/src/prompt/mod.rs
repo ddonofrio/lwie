@@ -117,6 +117,20 @@ impl Options {
         if tokens > most { self } else { Self { room, mixes: product::Staged { parts, ..self.mixes }, ..self } }
     }
 
+    /// The most tokens of a prompt whose rows have the bits of `few`, and not those of a
+    /// longer prompt.
+    pub fn own_bits(&self) -> usize {
+        if self.few.parts == self.mixes.parts { 0 } else { self.few.tokens }
+    }
+
+    /// The options for the last `rest` tokens of a prompt of `tokens` tokens, which give
+    /// them the bits that they have when it is read whole. The kernels are the same.
+    pub fn as_whole(self, tokens: usize, rest: usize) -> Self {
+        let Self { room, .. } = self.at(rest);
+        let few = Few { tokens: if tokens > self.few.tokens { 0 } else { usize::MAX }, room, ..self.few };
+        Self { room, few, ..self }
+    }
+
     /// The form of the routed experts: `experts`, or in place of the first one the newer
     /// one of `Forms::EXPERTS`.
     pub fn expert_form(&self) -> ExpertForm {
@@ -127,6 +141,13 @@ impl Options {
     /// for each chunk.
     pub fn grouped(&self) -> bool {
         self.forms.has(Forms::GROUPED) && self.width * self.group <= MOST_WIDTH
+    }
+
+    /// A text can stop for a copy at each multiple of these tokens. What goes on from the
+    /// copy then has the bits of a text that did not stop.
+    pub fn copy_step(&self) -> usize {
+        let blocks = [Forms::STATE_BLOCKS, Forms::STATE_ROUNDED, Forms::STATE_JOINED].into_iter().any(|form| self.forms.has(form));
+        if blocks { state::FRESH } else { crate::prefix::BLOCK }
     }
 
     /// Why the options cannot run, if they cannot.

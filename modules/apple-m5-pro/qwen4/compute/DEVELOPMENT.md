@@ -311,6 +311,7 @@ cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf p
 cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf prompt long.txt --tokens 8000 --arms best,again,width-1024,width-4096 > arms.tsv
 cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf prime sequences.txt > prime.tsv
 cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf repeat long.txt --tokens 8192 --visits 20 > repeat.tsv
+cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf resume long.txt --tokens 9000 > resume.tsv
 ```
 
 `score --chunks` writes the same folder as `score`, so [the fidelity protocol](../../../../benchmarks/qwen4-fidelity.md) can compare the two routes. `score --after-prompt --rows 8` takes the route of a reply: the prompt pass reads each prompt, and passes of 8 rows read the rest. `prompt` prints a line for each prompt and arm. `span` goes from the first command to the end of the last, `busy` is the part of it with a command, and `waiting` is the time in which the host had nothing to encode until experts, routes or n-gram rows came. `GB read` counts experts and n-gram blocks.
@@ -320,6 +321,8 @@ cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf r
 The arm `steps` of `prompt` reads the prompt by plain steps, and `no-borrow` leaves the store its slots. The second is for short prompts, because its memory has to fit beside the plan.
 
 `repeat` reads the same prompt many times, ahead of the routes and after them, and counts those of the last 2,048 rows whose bits change. Metal does not see the memory that a kernel reaches by address, so this is the check on the device that commands do not overlap there.
+
+`resume` goes back to [copies](../prefix-reuse.md) inside a prompt, before and after the 2,051 tokens from which rows choose their blocks, and reads the rest anew. It counts the keys, values, state and scores whose bits differ from those of the whole prompt, and fails if there is one. `--cuts` sets the positions, which are multiples of 64.
 
 `ngram_times reads` times the fetch of 2,048 and of 8,192 tokens with the rows in the order of the file and in that of the text, and `reads-busy` does it beside reads of experts.
 

@@ -154,6 +154,87 @@ At `2c7115c4` the 13 library tests of the prompt and the 8 of `tests/prompt.rs` 
 
 **No limits of its own.** Since #188 the test of the forms runs the reference with the experts that each form took. In the emulation, 64045ec4 merged, `state_rounded` is then 1.4e-2 off, where `best` is 1.2e-2 and the usual limit is 2e-2. Its token in the middle is 1.2e-2 off and its worst 3.4e-2. So swaps of nearly tied experts made most of the earlier 2.5e-2 and 0.10, and the form is held to the same limit as the others. The Mac mini gives the same 1.4e-2, and its 21 tests of the prompt pass at `7abbf419`.
 
+**A second fidelity run**, 32,000 tokens, 12 new texts, 12,288 positions: the replies with `state_rounded` agree with Splash at 95.39% of first choices and 95.92% of the odds, over marks of 94.59% and 95.05%. Against the same engine without it they move by -0.32 points (-0.83 to +0.22, 98.75%), where the first run gave +0.38. So a small loss is open ([issue #191](https://github.com/ddonofrio/lwie/issues/191)).
+
+**`state_joined`, as exact as the default.** Written before its first run on the Mac mini.
+
+- **Where the difference lies.** Over 100,000 tokens, scaled from the table of 4,096, `state_sums` takes 5.65 s and Splash 1.93. The chain has 3.2 s of the 3.7 between them, because it runs on the ALUs and Splash's in the matrix units. The inputs have 0.3 and the outputs 0.2, which agrees with twice the bytes
+- **What two FP16 parts cost.** The scan of `state_blocks` takes three products where Splash takes two. At 12e12 products a second they need about 52 ms for 4,096 tokens, and the kernel takes 62.7. So this stage looks bound by operations, and the other three by bytes
+- **Mechanism.** Two kernels in place of four. One makes the keys and queries of a block and solves it, with the products of the keys in the matrix units and not on the ALUs. The scan makes its values from the products of the chunk, and norms and gates its own rows. Eight SIMD groups take a value head and share the squares of the rows after one barrier a block. The values, the factors and what the rows read no longer go through memory
+- **Prediction.** 75 to 95 ms for the state of 4,096 tokens, against 231 with the default, 142 with `state_blocks` and 88 with `state_rounded`: 15 to 22 for the solve and 60 to 73 for the scan. Whole prompts gave `state_blocks` 80% to 87% of what the state alone gains, so 110 to 135 ms at 4,000 tokens, and 2.7 to 3.3 s of 100,000
+- **Falsifier.** The state takes more than 120 ms, or the whole prompt gains no more than with `state_blocks`
+- **Risk.** Its eight SIMD groups wait for each other once a block. In the scan of `state_rounded` eight in a threadgroup, without a wait, took 2% longer than two
+- In the emulation the worst head is 3.8 units of 2^-24 from f64, with the default 4.2. Of 884,736 output values 190 are not the nearest BF16 to those of f64, with the default 156 and with `state_rounded` 490,911. A chunk of 216 rows leaves the bits of chunks of 128, 64 and 24
+- In the whole pass on the small model it is 1.1e-2 from the reference, as the default is, with a limit of 2e-2. Each recurrent block alone gives 1.6e-3 to 1.7e-3, as the default does
+- It rounds in other places than the default, so it changes bits, as `state_blocks` does
+
+**`state_joined` on the Mac mini**, `20d52e8b`, swap flat, footprint 19.04 GB at most:
+
+| Form, ms for 4,096 tokens, two runs | Inputs | Solve | Scan | Outputs | Whole |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `state_sums` | 30.5 | | 182.7 | 18.9 | 231.8 |
+| `state_blocks` | 32.7 | 26.7 | 62.7 | 19.9 | 142.0 |
+| `state_joined` | | 18.5 | 85.2 | | 103.2 |
+| `state_rounded` | 18.7 | 10.8 | 47.8 | 11.8 | 88.4 |
+| Splash | 17.4 | 11.8 | 39.0 | 11.9 | 79.3 |
+
+| First token, ms | `best` | `state_joined` | `state_rounded` |
+| --- | ---: | ---: | ---: |
+| 4,000 tokens, median of four visits | 1,674.9 | 1,568.1 | 1,550.5 |
+| 32,000 tokens, mean of two visits | 12,766.9 | 11,839.9 | 11,699.0 |
+
+- It wins: 6.4% and 7.3% less than `best`. In every visit it is ahead of `best`, and `state_rounded` ahead of it
+- The prediction for the state fails by 8 ms: 103 against 75 to 95. The solve is inside its range, and the scan takes 85 where at most 73 was expected. The whole prompt gains 107 ms at 4,000 tokens, just under the 110 expected. The falsifier of 120 ms is not reached
+- On the M5 its worst head is 5.0 units of 2^-24 from f64, `state_blocks` 4.9 and the default 4.2. Of 884,736 output values 267 are not the nearest BF16, with the default 150. So it is slightly less exact than the default here, where the emulation has it slightly more exact
+- At 4,000 tokens the three arms choose the same token, with another runner-up each. The margin is 1.75 with `best`, 0.30 with `state_joined` and 3.88 with `state_rounded`. One position decides nothing, so the gate counts how often the first choice changes
+- The 13 library tests of the prompt and the 9 of `tests/prompt.rs` pass
+
+**Arms of its scan.** Written before their first run. The scan takes 11 ms a chunk more than that of `state_blocks`. It moves 2.5 GB where that one moves 2.0, which is 1.7 ms at 307 GB/s, so bytes explain little of it.
+
+- `-carry`: a lane reads seven products for four rows of a value, and the lanes together 28 where 19 differ. With this arm each reads its own four, and two shuffles pass on the rows before
+- `-gather`: the output rows of two blocks wait for one barrier, so there are half as many
+- Prediction: 1 to 4 ms a chunk for `-carry` and 0 to 3 for `-gather`. If neither gains 0.5 ms, the cause lies elsewhere, for example in the registers that the longer kernel needs
+- In the emulation both leave the bits of `state_joined`
+
+On the Mac mini, `305662c2`, medians of a chunk of 2,048 rows, two runs. The library test gives the same bits for all four:
+
+| Arm | Scan | Whole |
+| --- | ---: | ---: |
+| `joined` | 42.72 / 42.65 | 51.79 / 51.81 |
+| `-carry` | 40.58 / 40.61 | 49.57 / 49.57 |
+| `-gather` | 44.39 / 44.31 | 53.32 / 53.46 |
+| Both | 42.70 / 42.74 | 51.80 / 51.73 |
+| `rounded` | 23.81 / 23.69 | 44.14 / 43.99 |
+| Splash | 19.49 / 19.47 | 39.54 / 39.57 |
+
+- `-carry` gains 2.1 ms a chunk, all in the scan, and is now the form itself: 99.1 ms for 4,096 tokens. `-gather` loses 1.6 ms and is taken out, so the barrier is not what holds the scan back
+- About 7 of the 11 ms over the scan of `state_blocks` still have no known cause ([issue #205](https://github.com/ddonofrio/lwie/issues/205))
+
+**The usual fidelity gate**, same commit, 4,096 positions, first choices / odds against Splash. Marks 94.51 / 95.07%:
+
+| | All | Code | Prose |
+| --- | ---: | ---: | ---: |
+| `best` | 95.43 / 95.94% | 97.41 / 97.89% | 93.46 / 94.00% |
+| `state_joined` | 95.56 / 96.10% | 97.61 / 98.00% | 93.51 / 94.19% |
+
+- It passes, and no loss is seen. Largest KL 4.51 and 3.59
+- Its first choice differs from that of `best` at 3.64% of positions, 1.8% of code and 5.5% of prose. Splash differs from itself between two routes at 3.56%. So it moves near ties about as often as another route of the same engine does
+
+**Fidelity of `state_joined` after long prompts**, Mac mini, the joined tree `283ae761` with `20d52e8b`, the same texts in both arms. First choices / odds against Splash:
+
+| | Positions | Without | With it | Mark | Difference, points |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 8,000 tokens, the reply | 4,096 | 95.53 / 95.98% | 95.68 / 96.02% | 95.25 / 95.36% | +0.15 (-0.85 to +1.25) / +0.04 (-0.17 to +0.29) |
+| 32,000 tokens, the reply | 12,288 | 95.50 / 95.95% | 95.32 / 95.90% | 94.59 / 95.05% | -0.18 (-0.79 to +0.39) / -0.05 (-0.22 to +0.13) |
+| 8,000 tokens, rows of the prompt pass | | 96.14 / 96.11% | 95.63 / 96.15% | | -0.51 (-1.51 to +0.54) |
+| 32,000 tokens, rows of the prompt pass | | 95.48 / 95.92% | 95.51 / 95.95% | | +0.02 (-0.60 to +0.67) |
+
+- Both replies pass. The figure that decides, fixed before the run, is the mean of both routes at 32,000 tokens: -0.08 points (-0.46 to +0.32) and -0.01 (-0.11 to +0.10). So no loss is seen. A loss of up to 0.46 points is not ruled out
+- Intervals are 98.75% for one route and 97.5% for the mean
+- The report is in [pull request 213](https://github.com/ddonofrio/lwie/pull/213). The prompt pass at 8,000 tokens stays open ([issue #214](https://github.com/ddonofrio/lwie/issues/214))
+- Small losses of several forms could add up. When `rounded_blocks` joins the default, a run of both forms against neither is still owed
+- **Decision.** `state_joined` is the default. The maintainer approved that an improvement which only changes rounding stays on by default if it passes fidelity
+
 ## History
 
 - 2026-12-25 · Opened before the first run, with the kernels proved in the emulation.
@@ -164,7 +245,11 @@ At `2c7115c4` the 13 library tests of the prompt and the 8 of `tests/prompt.rs` 
 - 2026-12-25 · Timed the arms of the scan. None that keeps the bits wins, and the cause of the gap to Splash stays open.
 - 2026-12-25 · `state_rounded` passed after prompts of 8,000 and 32,000 tokens. Asked the maintainer whether it becomes the default.
 - 2026-12-25 · Took out the limits that `state_rounded` had of its own.
+- 2026-12-25 · A second fidelity run left `state_rounded` open. Wrote `state_joined`, off, and proved it in the emulation.
+- 2026-12-25 · `state_joined` won on the Mac mini, with a scan slower than predicted. Wrote two arms of the scan that keep its bits.
+- 2026-12-25 · `state_joined` passed the usual gate. Its lanes now pass the products of the values on, which won.
+- 2026-12-25 · `state_joined` passed after prompts of 8,000 and 32,000 tokens and became the default.
 
 ## Next step
 
-Turn `state_rounded` on if the maintainer approves it. Look for the 4.3 ms of the scan behind Splash, and score fast math in the inputs with the next fidelity run.
+Find what the scan of `state_joined` spends 7 ms a chunk on (issue #205). Look for the 4.3 ms of the scan of `state_rounded` behind Splash.

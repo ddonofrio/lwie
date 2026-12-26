@@ -279,6 +279,63 @@ pub fn repeat(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> 
     Ok(())
 }
 
+/// Goes back to copies of the state inside a prompt, reads the rest of it anew and
+/// compares what is left with what a pass without copies leaves. The passes after a
+/// copy end their chunks in other places, which may change no bit. The program fails if
+/// one does. The last token takes a plain step, as in a conversation.
+pub fn resume(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
+    let tokens = number(arguments, "--tokens", 9000)?;
+    let text = texts.iter().max_by_key(|text| text.len()).and_then(|text| text.get(..=tokens)).ok_or("Pass a longer text")?;
+    let (last, before) = text.split_last().expect("a text with a token more");
+    let cuts = list(arguments, "--cuts", "1024,2048,2112,2176,2560,4160,6208,8000,8960")?;
+    let cuts = cuts.iter().map(|cut| cut.parse()).collect::<Result<Vec<usize>, _>>()?;
+    let options = Options::default();
+    let left = |engine: &mut Engine, session: &mut Session| -> Result<[Vec<f32>; 3], Box<dyn Error>> {
+        engine.step(session, *last)?;
+        let scores = engine.scores();
+        engine.settle(session)?;
+        let state = (0..LAYERS - attention::BLOCKS).flat_map(|index| session.state(index)).collect();
+        let mut stored = Vec::new();
+        for index in 0..attention::BLOCKS {
+            let block = session.stored(index)?;
+            [block.keys, block.values, block.block_keys].into_iter().for_each(|values| stored.extend(values));
+        }
+        Ok([stored, state, scores])
+    };
+    let mut session = engine.session()?;
+    engine.prompt(&mut session, before, &options)?;
+    let expected = left(engine, &mut session)?;
+    let mut copies = engine.copies(&mut session, cuts.len(), text.len() as u64)?;
+    if copies.len() < cuts.len() {
+        return Err(format!("There is memory for {} copies only", copies.len()).into());
+    }
+    copies.iter_mut().zip(&cuts).for_each(|(copy, &cut)| copy.position = cut);
+    engine.restart(&mut session, text.len() as u64);
+    engine.prompt_with_copies(&mut session, before, &options, &copies)?;
+    println!("from\tkeys and values with other bits\tstate\tscores");
+    let mut changed = 0;
+    let mut compare = |name: &str, found: [Vec<f32>; 3]| {
+        let counts = [0, 1, 2].map(|part| {
+            assert_eq!(expected[part].len(), found[part].len());
+            expected[part].iter().zip(&found[part]).filter(|(a, b)| a.to_bits() != b.to_bits()).count()
+        });
+        println!("{name}\t{}\t{}\t{}", counts[0], counts[1], counts[2]);
+        changed += usize::from(counts != [0; 3]);
+    };
+    compare("whole with copies", left(engine, &mut session)?);
+    // A copy goes back over what the one after it read.
+    for copy in copies.iter().rev() {
+        let rest = &before[copy.position..];
+        engine.resume(&mut session, copy, &text[..copy.position], text.len() as u64)?;
+        engine.prompt(&mut session, rest, &options.as_whole(before.len(), rest.len()))?;
+        compare(&copy.position.to_string(), left(engine, &mut session)?);
+    }
+    if changed > 0 {
+        return Err(format!("{changed} passes left other bits").into());
+    }
+    Ok(())
+}
+
 /// Reads the start of a text by the pass in each arm, and compares the recurrent state
 /// and the last rows with those of the first arm. A plain step then reads the next
 /// token, so that the line of an arm ends in the best tokens after it. With `--blocks`
@@ -291,7 +348,7 @@ pub fn compare(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) ->
     let width = DRAFT_BLOCKS.len() * WIDTH as usize;
     let mut first: Option<(Vec<Vec<f32>>, Vec<f32>)> = None;
     println!("arm\tstate values with other bits\tmean distance of a block's state, 2^-24\tlargest\tlast row with other bits\tits distance, 2^-24\tbest tokens after the next one");
-    for name in list(arguments, "--arms", "best-state_sums,best,+state_pairs,+state_blocks,+state_rounded,steps")? {
+    for name in list(arguments, "--arms", "best-state_joined,best,+state_pairs,+state_blocks,+state_rounded,steps")? {
         let mut session = engine.session()?;
         let row: Vec<f32> = if name == STEPS {
             for &token in text {
