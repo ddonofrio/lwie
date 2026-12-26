@@ -817,6 +817,17 @@ impl MtpHead {
         (LAYER_MS + vocab_ms) / PLAIN_STEP_MS
     }
 
+    /// `draft_cost` of a draft made with those of `lanes - 1` other sequences.
+    /// Predicted: one layer for all, and each lane's attention and vocabulary.
+    #[cfg(feature = "sequences")]
+    pub(crate) fn group_draft_cost(&self, lanes: usize) -> f64 {
+        const SHARED_MS: f64 = 1.2;
+        const ATTENTION_MS: f64 = 0.15;
+        const LAYER_MS: f64 = 1.0;
+        let own = self.draft_cost() - LAYER_MS / PLAIN_STEP_MS;
+        own + (ATTENTION_MS + SHARED_MS / lanes.max(1) as f64) / PLAIN_STEP_MS
+    }
+
     /// Start drafting after the prompt the model just consumed by itself with
     /// [`NativeModel::greedy`], whose token was `first`. The head's cache
     /// starts empty at the model's position. The prompt runs as it does
@@ -2406,7 +2417,7 @@ impl MtpHead {
                 };
                 self.encode_concat(e, b, base, token, hidden, work.query.at(column))?;
             }
-            self.encode_paired_layer(e, b, base, &weights, work, lanes, index)?;
+            self.encode_joint_layer(e, b, base, &weights, work, DraftProducts::PAIR, &lanes, index)?;
             if prepared {
                 self.encode_prepared_pair_vocab(e, b, base, spec, work, lanes, index)?;
                 continue;
@@ -2430,25 +2441,27 @@ impl MtpHead {
         Ok(())
     }
 
-    fn encode_paired_layer(&mut self, e: &mut impl Encoder, b: &Bindings, base: usize,
-        w: &head::HeadWeights, work: crate::speculate::MtpDraftWork, lanes: [DraftLane; 2], index: usize)
-        -> io::Result<()>
+    /// The head's block for one draft of each lane, a column each, up to its last normalization.
+    #[allow(clippy::too_many_arguments)] // One layer and where it runs.
+    fn encode_joint_layer(&mut self, e: &mut impl Encoder, b: &Bindings, base: usize,
+        w: &head::HeadWeights, work: crate::speculate::MtpDraftWork, products: DraftProducts,
+        lanes: &[DraftLane], index: usize) -> io::Result<()>
     {
         use crate::{metal::SpecLayout::{DownTile, GateUp, RowBlocks}, qwen35::{FFN, KV_WIDTH}};
         let width = WIDTH as u32;
         let ffn = FFN as u32;
         let kv = KV_WIDTH as u32;
         let at = |s| rebase(s, base);
-        project_draft_pair(e, RowBlocks, [width, 2 * width], &[at(w.eh_proj)], work.query, work.residual)?;
+        products.project(e, RowBlocks, [width, 2 * width], &[at(w.eh_proj)], work.query, work.residual)?;
         e.buffer_barrier()?;
-        for column in 0..2 {
+        for column in 0..lanes.len() {
             residual_rms::encode(e, work.residual.at(column), None,
                 at(w.attn_norm), work.normalized.at(column), EPSILON)?;
         }
         e.buffer_barrier()?;
-        project_draft_pair(e, RowBlocks, [2 * width, width], &[at(w.q)], work.normalized, work.query)?;
-        project_draft_pair(e, RowBlocks, [kv, width], &[at(w.k)], work.normalized, work.projected)?;
-        project_draft_pair(e, RowBlocks, [kv, width], &[at(w.v)], work.normalized, work.mixed)?;
+        products.project(e, RowBlocks, [2 * width, width], &[at(w.q)], work.normalized, work.query)?;
+        products.project(e, RowBlocks, [kv, width], &[at(w.k)], work.normalized, work.projected)?;
+        products.project(e, RowBlocks, [kv, width], &[at(w.v)], work.normalized, work.mixed)?;
         e.buffer_barrier()?;
 
         let attention_weights = attention::Weights {
@@ -2468,17 +2481,17 @@ impl MtpHead {
             };
             self.attention.mix_projected(e, &attention_weights, &lane_work, lane.position + index - self.origin)?;
         }
-        project_draft_pair(e, RowBlocks, [width, width], &[at(w.output)], work.mixed, work.projected)?;
+        products.project(e, RowBlocks, [width, width], &[at(w.output)], work.mixed, work.projected)?;
         e.buffer_barrier()?;
-        for column in 0..2 {
+        for column in 0..lanes.len() {
             residual_rms::encode(e, work.residual.at(column), Some(work.projected.at(column)),
                 at(w.post_attention_norm), work.normalized.at(column), EPSILON)?;
         }
         e.buffer_barrier()?;
-        project_draft_pair(e, GateUp, [ffn, width], &[at(w.ffn_gate), at(w.ffn_up)],
+        products.project(e, GateUp, [ffn, width], &[at(w.ffn_gate), at(w.ffn_up)],
             work.normalized, work.activated)?;
         e.buffer_barrier()?;
-        project_draft_pair(e, DownTile, [width, ffn], &[at(w.ffn_down)], work.activated, work.projected)?;
+        products.project(e, DownTile, [width, ffn], &[at(w.ffn_down)], work.activated, work.projected)?;
         e.buffer_barrier()
     }
 }
@@ -2562,14 +2575,168 @@ impl MtpHead {
     }
 }
 
+/// The kernels behind the shared projections of several drafts.
 #[cfg(feature = "sequences")]
-fn project_draft_pair(e: &mut impl Encoder, layout: crate::metal::SpecLayout, [rows, columns]: [u32; 2],
-    weights: &[Slice], input: crate::speculate::Plane, output: crate::speculate::Plane) -> io::Result<()>
-{
-    crate::spec_q8::Projection {
-        layout, width: crate::metal::SpecWidth::Two, rows, columns,
-        x_stride: input.stride as u32, y_stride: output.stride as u32,
-    }.encode(e, weights, input.at(0), output.at(0))
+#[derive(Clone, Copy)]
+struct DraftProducts {
+    width: crate::metal::SpecWidth,
+    /// The matrix units round, which a draft may: the trunk's pass verifies it.
+    matrix: bool,
+}
+
+#[cfg(feature = "sequences")]
+impl DraftProducts {
+    const PAIR: Self = Self { width: crate::metal::SpecWidth::Two, matrix: false };
+
+    #[cfg(feature = "kv-fp16")]
+    fn for_columns(n: usize, matrix: bool) -> io::Result<Self> {
+        let width = crate::metal::SpecWidth::ALL.into_iter().find(|w| w.positions() >= n)
+            .ok_or_else(|| bad("More MTP columns than a pass holds"))?;
+        Ok(Self { width, matrix: matrix && crate::spec_matrix::kernels(width).is_some() })
+    }
+
+    fn project(self, e: &mut impl Encoder, layout: crate::metal::SpecLayout, [rows, columns]: [u32; 2],
+        weights: &[Slice], input: crate::speculate::Plane, output: crate::speculate::Plane) -> io::Result<()>
+    {
+        let projection = crate::spec_q8::Projection {
+            layout, width: self.width, rows, columns,
+            x_stride: input.stride as u32, y_stride: output.stride as u32,
+        };
+        if self.matrix { return projection.encode_matrix(e, weights, input.at(0), output.at(0)); }
+        projection.encode(e, weights, input.at(0), output.at(0))
+    }
+}
+
+/// One sequence's share of the head's work after a joint pass, as
+/// [`MtpHead::encode_lane_tail`] takes it.
+#[cfg(all(feature = "sequences", feature = "kv-fp16"))]
+#[derive(Clone, Copy)]
+pub(crate) struct GroupTail<'a> {
+    pub sequence: usize,
+    pub start: usize,
+    pub column: usize,
+    pub kept: &'a [u32],
+    pub anchor: u32,
+    pub depth: usize,
+    pub reuse_anchor: bool,
+}
+
+#[cfg(all(feature = "sequences", feature = "kv-fp16"))]
+impl MtpHead {
+    /// `encode_lane_tail` for several sequences at once: one read of the
+    /// head's weights catches all of them up, and one makes a draft for each.
+    /// `matrix` lets products of more than four columns round.
+    #[allow(clippy::too_many_arguments)] // One group and where it runs.
+    pub(crate) fn encode_group_tails(&mut self, e: &mut impl Encoder, b: &Bindings, base: usize,
+        spec: &crate::speculate::Scratch, tails: &[GroupTail<'_>], matrix: bool, prepared: bool) -> io::Result<()>
+    {
+        if tails.iter().enumerate().any(|(i, t)| tails[..i].iter().any(|o| o.sequence == t.sequence)) {
+            return Err(bad("A sequence appears twice in a group of drafts"));
+        }
+        self.encode_group_catch_up(e, b, base, spec, tails, matrix)?;
+        // Longer drafts first, so the lanes that still draft are always the first columns.
+        let mut lanes: Vec<DraftLane> = tails.iter().filter(|t| t.depth > 0).map(|t| DraftLane { sequence: t.sequence,
+            position: t.start + t.kept.len(), anchor: t.anchor, length: t.depth }).collect();
+        lanes.sort_by_key(|lane| std::cmp::Reverse(lane.length));
+        self.encode_group_drafts(e, b, base, spec, &lanes, matrix, prepared)
+    }
+
+    fn encode_group_catch_up(&mut self, e: &mut impl Encoder, b: &Bindings, base: usize,
+        spec: &crate::speculate::Scratch, tails: &[GroupTail<'_>], matrix: bool) -> io::Result<()>
+    {
+        use crate::{metal::SpecLayout::RowBlocks, qwen35::KV_WIDTH};
+        // Sequence, position, token and the hidden state before it: a column each.
+        let mut rows = Vec::new();
+        for tail in tails {
+            self.select(tail.sequence)?;
+            for (r, &token) in tail.kept.iter().enumerate().skip(usize::from(tail.reuse_anchor)) {
+                let position = tail.start + r;
+                if position < self.origin { continue; }
+                self.slot(position)?;
+                let hidden = if r == 0 { self.pending(base) } else { spec.final_row(tail.column + r - 1) };
+                rows.push((tail.sequence, position, token, hidden));
+            }
+        }
+        if rows.len() > spec.columns() { return Err(bad("More MTP columns than a pass holds")); }
+        let work = spec.mtp_draft_work();
+        let w = *self.plan.weights();
+        let at = |s| rebase(s, base);
+        // Every predecessor is read before a normalization writes over the final rows.
+        for (column, &(sequence, _, token, hidden)) in rows.iter().enumerate() {
+            self.select(sequence)?;
+            self.encode_concat(e, b, base, Token::Host(token), hidden, work.query.at(column))?;
+        }
+        for tail in tails.iter().filter(|t| !t.kept.is_empty()) {
+            self.select(tail.sequence)?;
+            self.encode_keep(e, base, spec.final_row(tail.column + tail.kept.len() - 1))?;
+        }
+        if rows.is_empty() { return Ok(()); }
+        let products = DraftProducts::for_columns(rows.len(), matrix)?;
+        let (width, kv) = (WIDTH as u32, KV_WIDTH as u32);
+        products.project(e, RowBlocks, [width, 2 * width], &[at(w.eh_proj)], work.query, work.residual)?;
+        e.buffer_barrier()?;
+        for column in 0..rows.len() {
+            residual_rms::encode(e, work.residual.at(column), None, at(w.attn_norm), work.normalized.at(column), EPSILON)?;
+        }
+        e.buffer_barrier()?;
+        products.project(e, RowBlocks, [kv, width], &[at(w.k)], work.normalized, work.projected)?;
+        products.project(e, RowBlocks, [kv, width], &[at(w.v)], work.normalized, work.mixed)?;
+        e.buffer_barrier()?;
+        for (column, &(_, position, ..)) in rows.iter().enumerate() {
+            let rotation = Self::at(b.workspace.rotation().start, position * ROTATION_ROW_BYTES);
+            e.dispatch(Kernel::PrepareHeads, ATTENTION_INPUTS_THREADGROUPS, ATTENTION_INPUTS_THREADS_PER_GROUP,
+                &[work.query.at(column), work.projected.at(column), at(w.q_norm), at(w.k_norm), rotation],
+                Some((5, &self.epsilon)))?;
+        }
+        e.buffer_barrier()?;
+        for (column, &(sequence, position, ..)) in rows.iter().enumerate() {
+            self.select(sequence)?;
+            let (cache, slot) = (*self.plan.work(), self.slot(position)?);
+            e.dispatch(Kernel::PackKvF16, 2, 128, &[work.projected.at(column), work.mixed.at(column),
+                Self::at(at(cache.key_cache), slot.byte_offset), Self::at(at(cache.value_cache), slot.byte_offset)], None)?;
+        }
+        e.buffer_barrier()
+    }
+
+    /// `lanes` come with the longest draft first.
+    #[allow(clippy::too_many_arguments)] // One group and where it runs.
+    fn encode_group_drafts(&mut self, e: &mut impl Encoder, b: &Bindings, base: usize,
+        spec: &crate::speculate::Scratch, lanes: &[DraftLane], matrix: bool, prepared: bool) -> io::Result<()>
+    {
+        if lanes.len() > spec.columns() || lanes.iter().any(|lane| !(1..=MAX_DRAFT).contains(&lane.length)) {
+            return Err(bad("Invalid group of MTP drafts"));
+        }
+        for lane in lanes {
+            self.select(lane.sequence)?;
+            self.slot(lane.position + lane.length - 1)?;
+        }
+        let work = spec.mtp_draft_work();
+        let weights = *self.plan.weights();
+        for index in 0..lanes.first().map_or(0, |lane| lane.length) {
+            let live = &lanes[..lanes.iter().take_while(|lane| lane.length > index).count()];
+            for (column, lane) in live.iter().enumerate() {
+                self.select(lane.sequence)?;
+                let (token, hidden) = if index == 0 {
+                    (Token::Host(lane.anchor), self.pending(base))
+                } else {
+                    (Token::Device(self.token_slot(base, 0, index - 1)), self.slice(self.plan.work().hidden_out, base))
+                };
+                self.encode_concat(e, b, base, token, hidden, work.query.at(column))?;
+            }
+            self.encode_joint_layer(e, b, base, &weights, work, DraftProducts::for_columns(live.len(), matrix)?, live, index)?;
+            for (column, lane) in live.iter().enumerate() {
+                self.select(lane.sequence)?;
+                residual_rms::encode(e, work.residual.at(column), Some(work.projected.at(column)),
+                    self.slice(weights.shared_head_norm, base), self.slice(self.plan.work().hidden_out, base), EPSILON)?;
+            }
+            e.buffer_barrier()?;
+            for lane in live {
+                self.select(lane.sequence)?;
+                self.encode_vocab(e, b, base, 0, self.token_slot(base, 0, index), prepared)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(all(test, feature = "sequences", feature = "kv-fp16"))]

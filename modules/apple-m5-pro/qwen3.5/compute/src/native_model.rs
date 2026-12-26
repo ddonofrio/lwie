@@ -393,6 +393,20 @@ impl NativeModel {
         self.handles.push(buffer.0);
         self.resident_bytes += scratch.len as u64;
         self.speculation = Some(Speculation { _buffer: buffer, slot, scratch });
+        #[cfg(feature = "sequences")]
+        if self.sequences() > 1 {
+            match std::env::var("LWIE_SPEC_MATRIX").as_deref() {
+                Ok("1") => self.set_matrix_products(true)?,
+                Ok("0") => {}
+                // Measured on the M5 Pro (SPEC-03). Only a pass of five sequences or
+                // more takes them. If they don't compile, the exact kernels serve and
+                // `matrix_products` says so.
+                Err(std::env::VarError::NotPresent) => if self.sequences() > 4 && unsafe { lwie_metal_is_m5_pro(self.device.0) } {
+                    let _ = self.set_matrix_products(true);
+                },
+                _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "Set LWIE_SPEC_MATRIX to 0 or 1")),
+            }
+        }
         #[cfg(all(feature = "sequences", feature = "sampling"))]
         if self.sequences() == 2 { self.prepare_paired_sampling(); }
         Ok(())
@@ -1069,6 +1083,10 @@ mod prefill_shared_check;
 #[cfg(all(test, feature = "speculative"))]
 #[path = "spec_q8_check.rs"]
 mod spec_q8_check;
+
+#[cfg(all(test, feature = "sequences"))]
+#[path = "spec_matrix_check.rs"]
+mod spec_matrix_check;
 
 #[cfg(all(test, feature = "speculative"))]
 #[path = "speculate_check.rs"]
