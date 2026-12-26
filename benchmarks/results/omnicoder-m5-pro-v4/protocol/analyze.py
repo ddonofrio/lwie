@@ -415,10 +415,14 @@ def acceptance_bars(spec, records, labels, note, out):
 
 
 def held(memory):
-    """The memory records in the order of the arms, checked against the reference outputs."""
+    """The memory of each arm and size over the rounds, checked against the reference outputs."""
     require(all(v["same"] for r in memory for v in r["visits"].values()), "Outputs of the memory processes")
-    keep = ("arm", "input_tokens", "visits")
-    return sorted(({k: r[k] for k in keep} for r in memory), key=lambda r: (r["input_tokens"], ORDER.index(r["arm"])))
+    groups = {}
+    for r in sorted(memory, key=lambda r: r.get("round", 1)):
+        groups.setdefault((r["input_tokens"], r["arm"]), []).append(r)
+    return [dict(arm=arm, input_tokens=size, visits={
+                visit: {k: described([r["visits"][visit][k] for r in rows]) for k in ("lowest", "peak")} for visit in VISITS})
+            for (size, arm), rows in sorted(groups.items(), key=lambda kv: (kv[0][0], ORDER.index(kv[0][1])))]
 
 
 def memory_figure(summary, out):
@@ -428,10 +432,10 @@ def memory_figure(summary, out):
     fig, axs = plt.subplots(1, len(sizes), figsize=(12, 5.0), squeeze=False, sharex=True)
     fig.subplots_adjust(left=0.2, right=0.965, top=0.78, bottom=0.14, wspace=0.08)
     fig.text(0.035, 0.92, "Memory while generating", weight="bold", fontsize=17, color="#182738")
-    fig.text(0.035, 0.85, "OmniCoder-9B · Q8_0  /  M5 Pro  /  one request, first visit  /  solid: held throughout, light: peak  /  n = 1", fontsize=10, color="#344d63")
+    fig.text(0.035, 0.85, f"OmniCoder-9B · Q8_0  /  M5 Pro  /  one request, first visit  /  solid: held throughout, light: peak  /  n = {rows[0]['visits']['first']['peak']['n']}", fontsize=10, color="#344d63")
     for size, ax in zip(sizes, axs[0]):
         members = [r for r in rows if r["input_tokens"] == size]
-        low, high = ([r["visits"]["first"][k] / 2**30 for r in members] for k in ("lowest", "peak"))
+        low, high = ([r["visits"]["first"][k]["median"] / 2**30 for r in members] for k in ("lowest", "peak"))
         colors = ["#006a96" if r["arm"].removesuffix("-mtp") == STOCK else "#b74b09" for r in members]
         bars = ax.barh(range(len(members)), high, height=0.6, color=colors, alpha=0.45)
         ax.barh(range(len(members)), low, height=0.6, color=colors)

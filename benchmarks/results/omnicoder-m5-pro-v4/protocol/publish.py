@@ -231,10 +231,10 @@ def memory_section(summary):
     held = summary["memory"]
     if not held:
         return lines + ["Still to be measured in the same way for both engines.", ""]
-    lines += ["The memory of the Mac that is wired while an engine generates, above what was wired before its process. One process per bar.", "",
+    lines += ["The memory of the Mac that is wired while an engine generates, above what was wired before its process. Each value is the midpoint of its rounds, and the brackets hold both.", "",
               "![Memory while generating](data/results/figures/memory.png)", ""]
     rows = [[f"{r['input_tokens']:,}", label(summary, r["arm"]),
-             *(number(r["visits"][v][k] / 2**30) for v in VISITS for k in ("lowest", "peak"))] for r in held]
+             *(spread(r["visits"][v][k], 2**30) for v in VISITS for k in ("lowest", "peak"))] for r in held]
     return lines + table(["Input", "Arm", "First request, lowest (GiB)", "Peak (GiB)", "Second request, lowest (GiB)", "Peak (GiB)"], rows, 2)
 
 

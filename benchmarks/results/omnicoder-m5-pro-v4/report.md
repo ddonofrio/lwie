@@ -299,7 +299,7 @@ LWIE as an application loads it, without options. llama.cpp with MTP proposes fo
 
 ## Memory
 
-The memory of the Mac that is wired while an engine generates, above what was wired before its process. One process per bar.
+The memory of the Mac that is wired while an engine generates, above what was wired before its process. Each value is the midpoint of its rounds, and the brackets hold both.
 
 ![Memory while generating](data/results/figures/memory.png)
 
