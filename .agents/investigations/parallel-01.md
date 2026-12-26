@@ -27,6 +27,7 @@ All 48 parallel visits matched their per-lane reference IDs and bytes. The cause
 - 2026-12-21 · Measured as part of the v0.0.1 study.
 - 2026-12-23 · Backfilled into the journal as its own question.
 - 2026-12-24 · [STOCK-02](stock-02.md) measured 0.5.0-alpha. Eight 10K lanes with MTP generate 87.06 tokens/s against 197.51 published for stock, so the gap remains. [Report](../../benchmarks/results/omnicoder-m5-pro-v3/README.md)
+- 2026-12-26 · [SPEC-03](spec-03.md) follows the cost of the products at eight rows.
 
 ## Next step
 

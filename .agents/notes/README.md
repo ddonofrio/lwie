@@ -164,3 +164,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Shorten the Qwen4 draft's attention and products](2026-12-25-qwen4-draft-forms.md)
 - [Choose the experts of small Qwen4 passes with less code](2026-12-25-qwen4-short-route.md)
 - [Rank the uses of 1 GB above Splash on Qwen4](2026-12-24-qwen4-memory-budget.md)
+- [Multiply eight rows of Qwen3.5 in the matrix units](2026-12-26-qwen35-matrix-products.md)

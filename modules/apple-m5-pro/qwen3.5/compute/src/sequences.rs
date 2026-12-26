@@ -83,6 +83,19 @@ impl NativeModel {
         Ok(())
     }
 
+    /// Run the projections of joint passes over five to eight columns in the
+    /// matrix units (`on`), or in the exact kernels. The matrix units round,
+    /// so a sequence can then get other tokens than its plain steps alone
+    /// give. Off after a load. Call it after `enable_speculation`. An error
+    /// leaves the exact kernels in use.
+    pub fn set_matrix_products(&mut self, on: bool) -> io::Result<()> {
+        let spec = self.speculation.as_mut().ok_or_else(|| io::Error::other("Speculation is not enabled"))?;
+        spec.scratch.matrix = false;
+        if on { unsafe { self.pipelines.enable_spec_matrix(self.device.0, self.queue.0)?; } }
+        spec.scratch.matrix = on;
+        Ok(())
+    }
+
     /// Requested optimizations. Each dispatch also checks its runtime eligibility.
     pub fn pair_options(&self) -> PairOptions { self.pair_options }
 

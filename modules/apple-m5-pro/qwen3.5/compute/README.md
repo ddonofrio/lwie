@@ -27,3 +27,21 @@ The standard build enables two optimizations for a native session with exactly t
 Inspect `pair_options()` at load time. Use `set_pair_options(PairOptions { first_projection_cache, five_bit_vocabulary })` before workspace setup for per-session controls. For process-wide defaults set `LWIE_FIRST_PROJECTION_CACHE` and `LWIE_PAIRED_SAMPLING` independently to `0` (off) or `1` (on). Each unset switch defaults to on for eligible pairs.
 
 Read `pair_optimization_counts()` before and after each request. The differences count successful restore, save and five-bit passes in that order. A requested option describes eligibility. These counters establish actual execution. Greedy pairs can use the projection cache. Single-sequence requests and draft verification use their dedicated paths. The current public SDK serves one sequence per resident instance.
+
+## Matrix products of joint passes
+
+`NativeModel::set_matrix_products(true)` runs the projections of a pass over several sequences, five to eight columns wide, [in the matrix units of the M5](src/spec_matrix.metal). Call it after `enable_speculation()`. `LWIE_SPEC_MATRIX=1` does it for every session with two sequences or more. **It is off by default and has no timing yet** ([SPEC-03](../../../../.agents/investigations/spec-03.md)).
+
+The units round, so a sequence can get other tokens than it gets alone. Passes of one sequence, plain steps and every narrower pass keep the exact kernels.
+
+The checks need the model and the Mac alone. Take the times [on the steady testbed](../../../../benchmarks/steady.md):
+
+```sh
+export LWIE_TEST_GGUF=/path/to/omnicoder-9b-q8_0.gguf
+cargo test --release --lib -- --ignored --nocapture matrix_products_stay_near
+cargo test --release --lib -- --ignored --nocapture matrix_products_measured_in_place
+LWIE_MATRIX_CONTEXT=10000 cargo test --release --lib -- --ignored --nocapture matrix_products_measured_in_whole_steps
+cargo test --release --lib -- --ignored --nocapture matrix_products_keep_the_first_choices
+```
+
+`LWIE_MATRIX_SWEEP` names the shapes to check and time, as `positions:hold:parts:lanes`, for example `8:bf16:8:1,8:stored:8:1`.

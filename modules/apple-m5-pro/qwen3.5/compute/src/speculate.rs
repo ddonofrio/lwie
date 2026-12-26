@@ -346,6 +346,15 @@ pub(crate) struct Lane<'a> {
     pub ids: &'a [u32],
 }
 
+/// The kernels behind a pass's projections.
+#[derive(Clone, Copy)]
+struct Products {
+    width: SpecWidth,
+    /// The matrix units, which round (`spec_matrix`), in place of the exact kernels.
+    #[cfg(feature = "sequences")]
+    matrix: bool,
+}
+
 /// One lane's recurrent layer: its first column, its ring and state.
 #[derive(Clone, Copy)]
 struct RecurrentLane { column: usize, start: usize, n: usize, history: Slice, state: Slice }
@@ -415,6 +424,10 @@ pub(crate) struct Scratch {
     archive_bytes: usize,
     /// One snapshot of every recurrent state and ring per sequence.
     snapshot: Slice,
+    /// Run the projections of joint passes eight columns wide in the matrix
+    /// units. The caller has compiled those kernels.
+    #[cfg(feature = "sequences")]
+    pub(crate) matrix: bool,
     pub(crate) len: usize,
 }
 
@@ -467,7 +480,10 @@ impl Scratch {
             top_plane,
             #[cfg(feature = "sampling")]
             top: None,
-            tokens, archive, archive_bytes, snapshot, len }
+            tokens, archive, archive_bytes, snapshot,
+            #[cfg(feature = "sequences")]
+            matrix: false,
+            len }
     }
 
     /// Reuse these lanes only after both MTP catch-ups have consumed the trunk's final rows.
@@ -703,12 +719,14 @@ impl Scratch {
         e.buffer_barrier()
     }
 
-    fn project(&self, e: &mut impl Encoder, width: SpecWidth, layout: SpecLayout, weights: &[Slice],
+    fn project(&self, e: &mut impl Encoder, products: Products, layout: SpecLayout, weights: &[Slice],
         input: Plane, output: Plane, rows: usize, columns: usize) -> io::Result<()>
     {
-        Projection { layout, width, rows: rows as u32, columns: columns as u32,
-            x_stride: input.stride as u32, y_stride: output.stride as u32 }
-            .encode(e, weights, input.slice, output.slice)
+        let projection = Projection { layout, width: products.width, rows: rows as u32, columns: columns as u32,
+            x_stride: input.stride as u32, y_stride: output.stride as u32 };
+        #[cfg(feature = "sequences")]
+        if products.matrix { return projection.encode_matrix(e, weights, input.slice, output.slice); }
+        projection.encode(e, weights, input.slice, output.slice)
     }
 
     fn normalize(&self, e: &mut impl Encoder, n: usize, residual: Option<Plane>, weights: Slice) -> io::Result<()> {
@@ -842,6 +860,10 @@ impl Scratch {
         };
         #[cfg(not(all(feature = "sequences", feature = "attention-chunked", feature = "kv-fp16")))]
         let short_pair: Option<[u32; 2]> = None;
+        // One sequence's pass keeps the bits of its plain steps.
+        let products = Products { width,
+            #[cfg(feature = "sequences")]
+            matrix: self.matrix && lanes.len() > 1 && width == SpecWidth::Eight };
         // Each lane's first column.
         let columns: Vec<usize> = lanes.iter().scan(0, |next, l| { let c = *next; *next += l.ids.len(); Some(c) }).collect();
         let first = b.layers().first().ok_or_else(|| io::Error::other("Empty model"))?;
@@ -854,7 +876,7 @@ impl Scratch {
                     let cached = cached_first.filter(|_| index == 0);
                     if !cached.is_some_and(first_projection::Pair::restores) {
                         for (tensor, plane, rows) in [(w.qkv, self.qkv, QKV), (w.z, self.z, HIDDEN)] {
-                            self.project(e, width, SpecLayout::RowBlocks, &[tensor], self.norm, plane, rows, HIDDEN)?;
+                            self.project(e, products, SpecLayout::RowBlocks, &[tensor], self.norm, plane, rows, HIDDEN)?;
                         }
                         if width == SpecWidth::Two && lanes.len() == 2 && !archive {
                             let p = params([RANK as u32, HIDDEN as u32 / 32, self.norm.stride as u32, self.alpha.stride as u32]);
@@ -862,7 +884,7 @@ impl Scratch {
                                 &[w.alpha, w.beta, self.norm.slice, self.alpha.slice, self.beta.slice], Some((5, &p[..16])))?;
                         } else {
                             for (tensor, plane) in [(w.alpha, self.alpha), (w.beta, self.beta)] {
-                                self.project(e, width, SpecLayout::RowBlocks, &[tensor], self.norm, plane, RANK, HIDDEN)?;
+                                self.project(e, products, SpecLayout::RowBlocks, &[tensor], self.norm, plane, RANK, HIDDEN)?;
                             }
                         }
                         e.buffer_barrier()?;
@@ -893,13 +915,13 @@ impl Scratch {
                     e.dispatch(Kernel::PrefillDeltaOutput, (n * 32) as u32, 32,
                         &[self.mixed.slice, self.z.slice, w.norm], Some((3, &eps)))?;
                     e.buffer_barrier()?;
-                    self.project(e, width, SpecLayout::RowBlocks, &[w.output], self.mixed, self.projected, HIDDEN, HIDDEN)?;
+                    self.project(e, products, SpecLayout::RowBlocks, &[w.output], self.mixed, self.projected, HIDDEN, HIDDEN)?;
                     r += 1;
                 }
                 BoundMixer::Attention { weights: w, work } => {
-                    self.project(e, width, SpecLayout::RowBlocks, &[w.query_gate], self.norm, self.qkv, 2 * HIDDEN, HIDDEN)?;
-                    self.project(e, width, SpecLayout::RowBlocks, &[w.key], self.norm, self.key, KEY_VALUE, HIDDEN)?;
-                    self.project(e, width, SpecLayout::RowBlocks, &[w.value], self.norm, self.value, KEY_VALUE, HIDDEN)?;
+                    self.project(e, products, SpecLayout::RowBlocks, &[w.query_gate], self.norm, self.qkv, 2 * HIDDEN, HIDDEN)?;
+                    self.project(e, products, SpecLayout::RowBlocks, &[w.key], self.norm, self.key, KEY_VALUE, HIDDEN)?;
+                    self.project(e, products, SpecLayout::RowBlocks, &[w.value], self.norm, self.value, KEY_VALUE, HIDDEN)?;
                     e.buffer_barrier()?;
                     let eps = EPSILON.to_le_bytes();
                     let mut own = Vec::with_capacity(lanes.len());
@@ -932,15 +954,15 @@ impl Scratch {
                             self.attention(e, plan, cache, column, lane.start, lane.ids.len())?;
                         }
                     }
-                    self.project(e, width, SpecLayout::RowBlocks, &[w.output], self.mixed, self.projected, HIDDEN, HIDDEN)?;
+                    self.project(e, products, SpecLayout::RowBlocks, &[w.output], self.mixed, self.projected, HIDDEN, HIDDEN)?;
                 }
             }
             e.buffer_barrier()?;
             self.normalize(e, n, Some(self.projected), layer.post_attention_norm)?;
-            self.project(e, width, SpecLayout::GateUp, &[layer.ffn_gate, layer.ffn_up], self.norm, self.activated,
+            self.project(e, products, SpecLayout::GateUp, &[layer.ffn_gate, layer.ffn_up], self.norm, self.activated,
                 INTERMEDIATE, HIDDEN)?;
             e.buffer_barrier()?;
-            self.project(e, width, SpecLayout::DownTile, &[layer.ffn_down], self.activated, self.projected,
+            self.project(e, products, SpecLayout::DownTile, &[layer.ffn_down], self.activated, self.projected,
                 HIDDEN, INTERMEDIATE)?;
             e.buffer_barrier()?;
             let next_norm = b.layers().get(index + 1).map_or(b.output_norm, |l| l.norm);
@@ -972,7 +994,7 @@ impl Scratch {
             return crate::native_model::paired_sampling::encode(e, b, self, side);
         }
         let low = at(b.output, HIGH_BYTES);
-        self.project(e, width, SpecLayout::Vocab, &[b.output, low], self.norm, self.logits, VOCAB, HIDDEN)?;
+        self.project(e, products, SpecLayout::Vocab, &[b.output, low], self.norm, self.logits, VOCAB, HIDDEN)?;
         e.buffer_barrier()?;
         #[cfg(feature = "sampling")]
         if let Some(k) = self.top {
