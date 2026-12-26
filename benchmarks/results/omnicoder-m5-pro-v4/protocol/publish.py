@@ -393,37 +393,52 @@ def front(root, where="benchmarks/results/omnicoder-m5-pro-v4"):
     rev = {k: summary["revisions"][k] for k in (STOCK, CANDIDATE)}
     rep = f"{where}/report.md"
     dates = " to ".join(dict.fromkeys(summary["dates"][:1] + summary["dates"][-1:]))
+    apart = widest(summary, "total_ns")["spread"]
+    pairs = [arm + mode for mode in ("", "-mtp") for arm in (STOCK, CANDIDATE)]
 
-    def seconds(arm, case=SWEEP[0]):
-        return number(index.value("individual", case, arm, "total_ns") / 1e9)
+    def seconds(study, case, arm):
+        return number(index.value(study, case, arm, "total_ns") / 1e9)
 
-    def figure(output, alt, tag, section):
-        base = f"{where}/data/results/figures/first/{output}"
-        return [f"![{alt}]({base}.png)", "", f"{tag} · [CSV]({base}.csv) · [Report]({rep}#{section}) · [Full size]({base}.png)", ""]
+    def rate(study, case, arm):
+        return number(index.value(study, case, arm, "generation_tps"))
 
-    eight = {mode: [index.value("scale", SCALE_CASE, a + mode, "generation_tps") for a in (STOCK, CANDIDATE)] for mode in ("", "-mtp")}
-    apart = {m: widest(summary, m)["spread"] for m in METRIC_NAMES}
+    def figure(base, alt, tag, section, data=True):
+        base = f"{where}/data/results/figures/{base}"
+        csv = f" · [CSV]({base}.csv)" if data else ""
+        return [f"![{alt}]({base}.png)", "", f"{tag}{csv} · [Report]({rep}#{section})", ""]
+
     lines = ["## Performance", "",
-             f"[Try a local model](#try-a-local-model) · [Full {now} report]({rep}) · [Data and reproduction](#benchmark-data-and-reproduction)", "",
-             f"**OmniCoder-9B Q8_0 on Apple M5 Pro, 24 GiB.** With multi-token prediction (MTP) enabled in both engines, a 10K coding request took **{seconds(CANDIDATE + '-mtp')} s in LWIE** and **{seconds(STOCK + '-mtp')} s in llama.cpp** from prompt processing through response completion. An ordinary LWIE load, which chooses its draft depth, took {seconds(SERVED)} s.", "",
-             f"With [eight concurrent 10K requests]({rep}#scalability), LWIE generated {number(eight[''][1])} tokens/s in total and llama.cpp {number(eight[''][0])} with MTP off, and {number(eight['-mtp'][1])} and {number(eight['-mtp'][0])} with MTP on.", "",
-             f"The charts compare [LWIE {now} at {rev[CANDIDATE][:8]}](https://github.com/ddonofrio/lwie/commit/{rev[CANDIDATE]}) and [stock llama.cpp at {rev[STOCK][:8]}](https://github.com/ggml-org/llama.cpp/commit/{rev[STOCK]}) on the first request after loading. Both ran side by side on {dates}, and every process started from the same [machine condition]({where}/method.md#starting-condition), in High Power mode with the fan at its maximum. Each run used one sequence with 131,072 positions, a 10K–110K coding prompt and 1,024 greedy output tokens. Here, 1K means 1,000 formatted input tokens. Points show the midpoint of {ROUNDS} rounds, which differ by at most {apart['prefill_tps']:.1%} in prefill, {apart['generation_tps']:.1%} in generation and {apart['total_ns']:.1%} in request time.", ""]
-    notes = {
-        "prefill_tps": "Prefill measures how many input tokens the engine processes per second. The timer ends at synchronized logits in llama.cpp and at fused greedy selection in LWIE.",
-        "generation_tps": "Generation starts at the first output token. Each response contributes 1,023 intervals between tokens.",
-        "speedup": f"Both charts use **stock llama.cpp with MTP off as 1×** at each prompt length. Divide that reference time by each engine's full request time. At 110K with MTP on, LWIE took {seconds(CANDIDATE + '-mtp', SWEEP[-1])} s and llama.cpp took {seconds(STOCK + '-mtp', SWEEP[-1])} s.",
-    }
+             f"**LWIE {now} and llama.cpp, side by side.** OmniCoder-9B Q8_0 on a Mac mini with Apple M5 Pro and 24 GiB · coding prompts of 10K to 110K tokens, 1,024 output tokens · first request after loading · two rounds on {dates}, [High Power mode, fan at its maximum]({where}/method.md#starting-condition)", "",
+             f"[Full report]({rep}) · [Method]({where}/method.md) · [Reproduction]({where}/reproduce.md) · [LWIE {rev[CANDIDATE][:8]}](https://github.com/ddonofrio/lwie/commit/{rev[CANDIDATE]}) · [llama.cpp {rev[STOCK][:8]}](https://github.com/ggml-org/llama.cpp/commit/{rev[STOCK]})", "",
+             "**One request, seconds to complete.** MTP is multi-token prediction with four drafts. The default load of LWIE chooses its draft depth.", ""]
+    lines += table(["Prompt", "llama.cpp", "LWIE", "llama.cpp · MTP", "LWIE · MTP", "LWIE · default load"],
+                   [[size(case).split(" ×")[0], *(seconds("individual", case, arm) for arm in (*pairs, SERVED))]
+                    for case in (SWEEP[0], SWEEP[4], SWEEP[-1])])
+    lines += ["**Several 10K requests at once**, in the benchmark driver. With MTP, LWIE chooses its draft depth here. Its service answers one request at a time.", ""]
+    cases = [f"code-10000-1024-x{n}" for n in (2, 4, 8)]
+    lines += table(["Requests", *(f"{'LWIE' if arm.startswith(CANDIDATE) else 'llama.cpp'}{' · MTP' if arm.endswith('-mtp') else ''}" for arm in pairs)],
+                   [[f"{case.rsplit('x', 1)[1]} · {name}", *(show("scale", case, arm) for arm in pairs)]
+                    for name, show in (("all complete (s)", seconds), ("generation (tokens/s)", rate)) for case in cases])
+    prose = [rate("individual", "prose-10000-1024-x1", arm + "-mtp") for arm in (STOCK, CANDIDATE)]
+    lines += [f"llama.cpp generates faster with eight requests, and on [prose with MTP]({rep}#side-by-side): {prose[0]} against {prose[1]} tokens/s. The coding prompt accepts nearly every draft. Rounds differ by up to {apart:.1%}, so read a smaller difference, such as the time of eight requests with MTP, as level.", ""]
     for title, stem, metric, section in FRONT:
-        lines += [f"### {title}", "", notes[metric], ""]
+        lines += [f"### {title}", ""] + (["Stock llama.cpp with MTP off is 1× at each prompt length.", ""] if metric == "speedup" else [])
         for name in ("off", "on"):
             output = f"{stem}-mtp-{name}"
             _, chosen, _ = largest(points(root, "first", output))
             alt = f"{title} with MTP {name}. At 110K, " + " and ".join(
                 f"{r['label'].split(' · ')[0]} reached {quantity(r)}" for r in chosen) + "."
-            lines += figure(output, alt, f"MTP {name}", section)
-    lines += ["### Benchmark data and reproduction", "",
-              f"The [{now} report]({rep}) covers the [difference between rounds]({rep}#repeatability), [two 50K requests]({rep}#single-vs-parallel), [parallel prefill]({rep}#parallel-prefill), [requests per hour]({rep}#end-to-end-throughput), [scaling]({rep}#scalability), [MTP acceptance]({rep}#mtp-acceptance), [output parity]({rep}#output-parity) and the [ordinary load]({rep}#ordinary-load).", "",
-              f"[Measurement method]({where}/method.md) · [Offline reproduction]({where}/reproduce.md#rebuild-the-figures-offline) · [Evidence and checksums]({rep}#evidence)", ""]
+            lines += figure(f"first/{output}", alt, f"MTP {name}", section)
+    lines += ["### Several requests at once", ""]
+    for name, mode in (("off", ""), ("on", "-mtp")):
+        ends = " and ".join(f"{who} {rate('scale', SCALE_CASE, arm + mode)}" for who, arm in (("LWIE", CANDIDATE), ("llama.cpp", STOCK)))
+        lines += figure(f"first/07-scalability-mtp-{name}", f"Total generation of one to eight 10K requests with MTP {name}. With eight, {ends} tokens/s.", f"MTP {name}", "scalability")
+    lines += ["### Memory", "",
+              "Wired memory of the Mac while one request generates. LWIE keeps the token table there and llama.cpp reads it from the file, outside this measure.", ""]
+    held = {r["arm"]: r["visits"]["first"]["lowest"] for r in summary["memory"] if r["input_tokens"] == 10_000}
+    ends = " and ".join(f"{who} {spread(held[arm], 2**30).split(' (')[0]}" for who, arm in (("LWIE", CANDIDATE), ("llama.cpp", STOCK)))
+    lines += figure("memory", f"Memory while generating. At 10K with MTP off, {ends} GiB.", "One request", "memory", data=False)
+    lines += ["Every other speed figure in this repository is [being measured again](benchmarks/results/README.md#speed-is-being-measured-again).", ""]
     return "\n".join(lines)
 
 
