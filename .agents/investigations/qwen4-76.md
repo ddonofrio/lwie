@@ -1,0 +1,170 @@
+# QWEN4-76 · How fast can the recurrent state of a Qwen4 prompt go through its rows?
+
+**Status.** Open · **Stage.** Prototype · **Scope.** Prompt pass of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows · **Opened.** 2026-12-25
+
+## Reason
+
+[Issue #172](https://github.com/ddonofrio/lwie/issues/172). [The split of a prompt by stage](https://github.com/ddonofrio/lwie/issues/54#issuecomment-8062392537) gives the chain of rows 221 ms and the kernels before and after it 51 ms, of the 2,690 ms to the first token at 4,000 tokens. The target is about 70 ms for the three. Splash takes blocks of 16 rows with BF16 keys and queries in the matrix units (`docs/internals.md:667-705` at `4250b866`).
+
+## Explanation
+
+| Field | Record |
+| --- | --- |
+| Observation | The chain takes 3.7 ms for a chunk of a block. Its sums need about 1 ms at the rate that we estimate for the ALUs |
+| Mechanism | A lane has four of the 16 sums of a state row. So it reads 32 values of the key, 32 of the query and the key once more for the update, for 32 state values. A lane that has one sum of four state rows needs eight of each, which stay in registers. Competing explanation: the threads wait for the sums of the row before, and then the layout wins nothing |
+| Second form | Two value heads share their keys. With both in a SIMD group the 32 heads take 16 cores once and not twice, and each read serves twice the sums. It needs about 100 registers a thread, which can cost more than it wins |
+| Prediction | The chain falls from 221 ms to between 80 and 140 at 4,000 tokens. The inputs and outputs fall too, because a SIMD group reads each row once for the four taps, and threadgroups have 256 threads and not 32 |
+| Control | The present kernels in the same process, twice (`best` and `again`) |
+| Inputs | `long.txt` of [QWEN4-43](qwen4-43.md), 4,000 and 32,000 tokens |
+| Invariants | `state_sums` and `state_pairs` have every operation in the same order, so state, rows and outputs keep their bits. `state_blocks` rounds in other places |
+| Falsifier | The whole prompt gains less than the spread between `best` and `again` |
+| Decision | The faster of the two forms with the same bits joins `Forms::BEST` if the whole prompt gains at both lengths. `state_blocks` changes a numerical condition, so it stays off unless it is clearly faster than both, and then the fidelity gate decides, as for every other change of rounding |
+
+**The form in blocks.** For 16 rows a kernel first solves how each row depends on the ones before it, from the keys, queries and gates alone. The state then meets the block in three matrix products. The matrix units take no FP32, so each operand enters as two FP16 parts and the product of the two small parts is left out.
+
+## Evidence
+
+- Code: [recurrent_sums.metal](../../modules/apple-m5-pro/qwen4/compute/src/prompt/recurrent_sums.metal), [recurrent_blocks.metal](../../modules/apple-m5-pro/qwen4/compute/src/prompt/recurrent_blocks.metal) and [the switches](../../modules/apple-m5-pro/qwen4/compute/src/prompt/forms.rs) `state_sums`, `state_pairs` and `state_blocks`
+- In the emulation of the device, over chunks of 130, 64, 16, 1 and 5 rows of made inputs, `state_sums` and `state_pairs` leave every bit of the state, the rows and the outputs of the present kernels
+- Distance from the recurrence in f64, as the root mean square of the error over that of the state, in units of 2^-24. Made inputs on the processor:
+
+| Keys | Present form: 700 rows | 32,768 rows | Blocks, two FP16 parts: 700 rows | 8,192 rows | 32,768 rows | Blocks, BF16 keys as in Splash: 700 rows |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Near one another, slow decay | 6.4 | 7.5 to 9.5 | 11.4 | 13.1 to 15.8 | 13.2 to 16.7 | 26,972 |
+| Unrelated, fast decay | 1.0 | 1.5 | 2.1 | 2.5 | 2.8 | 28,367 |
+
+- Kernels in the emulation, worst of 32 heads after 216 rows: present form 4.3 for the state and 3.7 for the rows, blocks 3.8 and 3.8. 208 of 884,736 output values differ, which are BF16
+- Whole prompt pass on the small model in the emulation: `state_sums` and `state_pairs` give the bits of the present kernels in every row. With `state_blocks` the rows differ by 4.7e-3 (limit 2e-2), because the products round their rows to BF16 and any change of a state moves some of them
+- The error does not grow with the length of the text, because the decay forgets it
+- BF16 keys put the state about 4,000 times further from f64 than two FP16 parts, so the first forms leave them out. `state_rounded`, below, takes them back
+- On the M5 Pro all checks pass, and the state is 4.3 units of 2^-24 from f64 with the present form and 4.9 with blocks
+- A real prompt of 4,000 tokens, at `4a4eec6b`: `state_sums` and `state_pairs` change no bit of the state or of the last row. With `state_blocks` the state is 1.5e6 of those units from the present one, and with plain steps in place of the prompt pass 3.8e6
+
+**Times on the Mac mini**, first token in ms, two visits:
+
+| Arm | Alone, 4,000 tokens, `cb6930e9` |
+| --- | ---: |
+| The present form | 2,552.5 |
+| `state_sums` | 2,509.0 |
+| `state_pairs` | 2,549.8 |
+| `state_blocks` | 2,431.5 |
+
+| With the faster forms of the other stages, `611f25b4` | 4,000 tokens | 32,000 tokens |
+| --- | ---: | ---: |
+| `state_sums` | 1,902 | 16,128 |
+| `state_blocks` | 1,845 | 15,567 |
+
+- The three kernels fell from 272 to 227 ms at 4,000 tokens with `state_sums`, and the chain alone from 221 to 177. The prediction was 80 to 140 for the chain, so it does not hold
+- The fidelity gate passes with `state_blocks`: 95.90% of first choices and 96.10% of the odds. With `state_sums` they are 95.90% and 96.24%. The largest KL is 4.60 with blocks, at one position of new prose, and 2.10 without them.
+
+| Stage, ms at 4,000 and 32,000 tokens, with the other faster forms | `state_sums` | `state_blocks` |
+| --- | ---: | ---: |
+| Inputs | 30.6 and 243.3 | 32.5 and 261.9 |
+| Solve | | 26.7 and 221.4 |
+| Scan | 177.2 and 1,435.7 | 60.1 and 494.4 |
+| Outputs | 19.2 and 154.3 | 20.4 and 162.2 |
+
+- **The largest KL is no fault of the blocks.** In a second run, at `d5bed4d7`, the largest one without them is 6.61, at prefix 632 of new prose, where it is 0.44 with them. With them it is 3.46, at prefix 631, where it is 4.21 without. The peaks come with both forms and move, as near ties do
+
+- **A prompt that goes on from a copy of the state.** A form in blocks carried two things past a stop: the scale of the state and what the decays round off. So a prompt cut in another place got other bits. Both forms now set them anew every 64 rows, as a walk that starts there does. In the emulation 216 rows in one chunk leave the bits of chunks of 128, 64 and 24, and without the change they do not. So the walk can stop for a copy at any multiple of 64 tokens. [Issue #94](https://github.com/ddonofrio/lwie/issues/94) needs this
+
+**Splash's kernels beside ours.** [This program](../../modules/apple-m5-pro/qwen4/compute/examples/prompt_state/main.rs) runs the four kernels of Splash's build at `4250b866` over the same made rows, 30 blocks in a chain. Mac mini, `ab0be6e9`, medians of eight rounds in ms for a prompt of 4,096 tokens. A second run differs by 0.4% at most:
+
+| Form | Inputs | Solve | Scan | Outputs | Whole |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `state_sums` | 30.4 | | 182.3 | 18.7 | 231.4 |
+| `state_blocks` | 32.5 | 26.7 | 61.8 | 20.0 | 141.1 |
+| Splash | 17.4 | 11.8 | 39.0 | 11.8 | 79.3 |
+
+- Splash gains in every stage. It keeps products, keys, queries, values and what the rows read in BF16. We keep the keys in two FP16 parts and the rest in FP32
+- The inputs of a chunk of a block read 67 MB of FP32 products and write 67 MB, and the outputs read 67 MB and write 17. At the 307 GB/s of the memory that is 26 and 16 ms for the prompt, near what they take. Splash moves half and takes about half. This agrees with a bound by bytes, and does not prove it
+
+**The form with fewer bytes, `state_rounded`.** The blocks of `state_blocks`, with the products of the chunk, the keys, queries, values and lines in BF16. A key is then one operand, so the scan needs two products in place of three for each part of the state, and the solve takes its products of keys in the matrix units. The state, the residuals and the factors keep two parts.
+
+- **Why it counts again.** It was left out because its state is about 27,000 units of 2^-24 from f64 on made rows, against about 10. But on a real prompt the present state is already 3.8e6 units from that of plain steps, because the prompt's products round their rows to BF16. The two figures come from other rows, so the fidelity gate decides
+- **Prediction.** Between 75 and 95 ms for the state of 4,096 tokens, which is 135 to 155 ms less than today's form
+- **Falsifier.** The whole prompt gains less than 30 ms over `state_blocks`, or the gate fails
+- In the emulation, over chunks of 130, 64, 16, 1 and 5 rows, its state is 34,814 units from f64 and its rows 50,146, as BF16 leaves them. After 2,048 rows its outputs are 3.7e-3 from ours, and Splash's 5.5e-3
+- Whole prompt pass on the small model in the emulation: the rows differ by 2.8e-2 from those of the present kernels, against 9.8e-3 with `state_blocks`. The limit of 2e-2 did not foresee BF16 in this stage. The reference on the processor, with the same roundings and nothing else changed, moves by 2.2e-2: the products alone give 9.5e-3, the keys and queries 1.6e-2, the values 9.1e-3 and what the rows read 1.9e-2. The largest value moves by 0.37 in the kernels and 0.35 in the reference
+- Block by block, the reference starts from the rows that the kernels read, so no rounding goes from one block into the next. Over 154 tokens in chunks of 64 rows a recurrent block gives 1.6e-3 to 1.7e-3 with the usual forms and with `state_blocks`, and 3.2e-3 to 3.8e-3 with `state_rounded`. The attention gives 3.0e-3 to 3.1e-3 with all three. The limit is 6e-3 (`each_mixer_alone_agrees`)
+- **The error stops growing.** Distance from f64 on the processor with every rounding of the form, for the state and for the rows of the last chunk, over made rows with near keys and decays from 0.99999 to 1, the slowest of four sets. In thousandths of the value:
+
+| Rows | 256 | 512 | 1,024 | 2,048 | 4,096 | 8,192 | 16,384 | 32,768 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| State | 1.86 | 2.08 | 2.24 | 2.37 | 2.37 | 2.33 | 2.39 | 2.31 |
+| Rows | 3.00 | 3.09 | 3.18 | 3.30 | 3.32 | 3.32 | 3.33 | 3.33 |
+
+  Each new row rounds afresh, and the gates replace old content even where the decay is slow. The other three sets stay under 2.4 and 3.3 at every length. These are made rows, so the gate after long prompts still decides
+- One value that rounds the other way can carry a token far off, so a limit for the whole does not hold: with 16 seeds that nudge each value by less than half a unit before it rounds, the reference moves by 1.0e-2 to 4.1e-2, and its largest value by 0.07 to 0.96. The token in the middle moves by 2.3e-2 at most, and the worst token by 0.20. So the test holds the token in the middle to 4e-2 and the worst one to 0.4, which a row from a wrong place passes. The kernels give 2.2e-2 and 9.0e-2 in the emulation
+- If the gate fails, what the rows read goes back to FP32 first, because it adds the most error for 17 MB of a chunk of a block
+
+**`state_rounded` on the Mac mini**, `844d5ca7`, swap flat, footprint 19.07 GB at most:
+
+| Form, ms for 4,096 tokens, two runs | Inputs | Solve | Scan | Outputs | Whole |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `state_sums` | 30.5 | | 182.3 | 18.7 | 231.4 |
+| `state_blocks` | 32.6 | 26.7 | 62.7 | 19.9 | 141.9 |
+| `state_rounded` | 18.6 | 10.7 | 47.7 | 11.7 | 88.4 |
+| Splash | 17.4 | 11.8 | 38.9 | 11.8 | 79.2 |
+
+| First token, ms | `best` | `state_blocks` | `state_rounded` |
+| --- | ---: | ---: | ---: |
+| 4,000 tokens, median of four visits | 1,953.8 | 1,883.4 | 1,842.0 |
+| 32,000 tokens, mean of two visits | 15,809.5 | 15,202.9 | 14,851.7 |
+
+- The order of the arms turned around at each visit. Every arm got slower from the first visit to the last at 4,000 tokens, `best` from 1,907 to 1,993 ms. In each visit `state_rounded` is 86 to 151 ms ahead of `best`
+- The usual fidelity gate passes: 95.56% of first choices and 96.13% of the odds, against 95.34% and 96.12% with `best`. Largest KL 4.50 and 6.61
+- After a real prompt of 4,000 tokens the state is 1.59e6 units of 2^-24 from that of `best`, `state_blocks` 1.50e6, and plain steps 3.81e6. So BF16 adds little to what any change of rounding does
+- Block by block the largest error is 3.9e-3, within 6e-3
+- The inputs and outputs fell by 39% and 37% with half the bytes, which agrees with a bound by memory
+- The scan is 9 ms behind Splash's. Differences left: safe math against fast math, zeros before the first product, and the scales set anew every 64 rows. `Tuning` makes arms of them for `prompt_state`; in the emulation they give the same bits, but for the scales
+
+**The arms of the scan on the Mac mini**, `a2cbc85c`, medians of a chunk of 2,048 rows, two runs:
+
+| Arm | Inputs | Scan | Whole | Output rows from `rounded` |
+| --- | ---: | ---: | ---: | ---: |
+| `rounded`, 2 SIMD groups, safe math | 9.32 / 9.31 | 23.84 / 23.83 | 44.34 / 44.18 | |
+| Fast math | 9.04 / 9.03 | 23.80 / 23.82 | 43.74 / 43.79 | 1.2e-4 |
+| A first product that writes | 9.35 / 9.31 | 26.65 / 26.62 | 47.07 / 47.13 | the same bits |
+| Both | 8.99 / 9.00 | 26.59 / 26.73 | 46.76 / 46.73 | 1.2e-4 |
+| 1 SIMD group | 9.33 / 9.30 | 27.57 / 27.50 | 48.14 / 48.26 | the same bits |
+| 8 SIMD groups | 9.29 / 9.33 | 24.30 / 24.40 | 44.68 / 44.81 | the same bits |
+| Scales never set anew, a control | 9.32 / 9.32 | 23.37 / 23.48 | 43.89 / 43.96 | 3.1e-5 |
+| Splash | 8.68 / 8.68 | 19.50 / 19.49 | 39.57 / 39.73 | 6.3e-3 |
+
+- No arm that keeps the bits is faster, so the form stays as it was. Four SIMD groups were not run
+- None of these differences explains the 4.3 ms of the scan behind Splash. The new scales cost at most 0.5 ms of it. The cause is not known
+- Fast math gains 0.4 to 0.6 ms a chunk, all in the inputs, about 1 ms of a prompt of 4,096 tokens. It changes the bits, so the fidelity runs of `844d5ca7` do not cover it. It waits for a fidelity run of its own
+- `every_form_of_the_kernels_gives_the_same_rows` passes with the new limits: the token in the middle is 2.5e-2 off and the worst one 0.10
+
+**Fidelity after long prompts**, Mac mini, `844d5ca7` over main at `98f3030d` with PR 181 and the attention of issue #177. A prompt, then 1,024 tokens in passes of 8 rows, four texts, first choices / odds against Splash:
+
+| Prompt | Without | With `state_rounded` | Mark |
+| --- | ---: | ---: | ---: |
+| 8,000 tokens, the reply | 95.53 / 96.07% | 96.12 / 96.11% | 95.25 / 95.36% |
+| 32,000 tokens, the reply | 94.17 / 94.01% | 94.34 / 94.10% | 94.03 / 93.93% |
+| 8,000 tokens, rows of the prompt pass | 96.12 / 96.13% | 95.95 / 96.13% | 95.25 / 95.36% |
+| 32,000 tokens, rows of the prompt pass | 93.75 / 93.88% | 93.65 / 93.93% | 94.03 / 93.93% |
+
+- The replies pass at both lengths. Paired, over 8,192 positions, first choices move by +0.38 points (-0.04 to +0.79) and the odds by +0.06 (-0.11 to +0.23), so no loss was found
+- At 32,000 tokens the first choices of the prompt pass are just under the mark with and without the form
+- The maintainer decides whether it becomes the default, because it changes numerical behavior
+
+At `2c7115c4` the 13 library tests of the prompt and the 8 of `tests/prompt.rs` pass on the Mac mini, `the_ends_of_the_chunks_change_no_bit` among them.
+
+**No limits of its own.** Since #188 the test of the forms runs the reference with the experts that each form took. In the emulation, 64045ec4 merged, `state_rounded` is then 1.4e-2 off, where `best` is 1.2e-2 and the usual limit is 2e-2. Its token in the middle is 1.2e-2 off and its worst 3.4e-2. So swaps of nearly tied experts made most of the earlier 2.5e-2 and 0.10, and the form is held to the same limit as the others. The Mac mini gives the same 1.4e-2, and its 21 tests of the prompt pass at `7abbf419`.
+
+## History
+
+- 2026-12-25 · Opened before the first run, with the kernels proved in the emulation.
+- 2026-12-25 · Timed on the Mac mini. `state_sums` is the default.
+- 2026-12-25 · Wrote the program that runs Splash's kernels over the same rows, as the design asked, and checked it in the emulation.
+- 2026-12-25 · Timed Splash's kernels beside ours, and wrote `state_rounded`, off, checked in the emulation.
+- 2026-12-25 · `state_rounded` won on the Mac mini and passed the usual gate. It is off until it passes after long prompts and copies of the state work with it.
+- 2026-12-25 · Timed the arms of the scan. None that keeps the bits wins, and the cause of the gap to Splash stays open.
+- 2026-12-25 · `state_rounded` passed after prompts of 8,000 and 32,000 tokens. Asked the maintainer whether it becomes the default.
+- 2026-12-25 · Took out the limits that `state_rounded` had of its own.
+
+## Next step
+
+Turn `state_rounded` on if the maintainer approves it. Look for the 4.3 ms of the scan behind Splash, and score fast math in the inputs with the next fidelity run.

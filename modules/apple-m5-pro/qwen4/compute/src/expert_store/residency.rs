@@ -157,6 +157,27 @@ impl Residency {
         change
     }
 
+    /// As `admit`, but only experts for which `may_leave` holds leave. If they are
+    /// too few, some of `uses` get no slot and are not in the result.
+    pub fn admit_among(&mut self, load: &Load, uses: &[Use], may_leave: &dyn Fn(u32) -> bool) -> Admission {
+        let absent = uses.iter().filter(|one| !self.policy.holds(one.key)).count();
+        let mut evicted = Vec::new();
+        let may_leave = |key| may_leave(key) && uses.iter().all(|one| one.key != key);
+        self.policy.let_go(absent.saturating_sub(self.free.len()), &may_leave, &mut evicted);
+        self.leave(&evicted);
+        self.counters.replaced += evicted.len() as u64;
+        let mut free = self.free.len();
+        let fits: Vec<_> = uses.iter().filter(|one| {
+            let fits = self.policy.holds(one.key) || free > 0;
+            free -= usize::from(fits && !self.policy.holds(one.key));
+            fits
+        }).copied().collect();
+        let mut change = self.admit(load, &fits);
+        debug_assert!(change.evicted.is_empty());
+        change.evicted = evicted;
+        change
+    }
+
     /// Counts reads that ended, with the time of each.
     pub fn count_reads(&mut self, each: &[Duration]) {
         self.counters.bytes += each.len() as u64 * EXPERT_BYTES;
