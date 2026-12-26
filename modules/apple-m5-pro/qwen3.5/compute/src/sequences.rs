@@ -610,6 +610,12 @@ fn speculate_from_inner(model: &mut NativeModel, prompts: &[&[u32]], firsts: &[u
         // so there each lane's offer is all it can draft and the plan weighs
         // what the drafts cost.
         let matrix = live.len() > 1 && model.speculation.as_ref().is_some_and(|s| s.scratch.matrix);
+        #[cfg(feature = "mtp")]
+        let per_grouped = head.as_deref_mut().map_or(0.0, |h| {
+            if live.len() > 2 { h.group_draft_cost(live.len()) } else { h.draft_cost() }
+        });
+        #[cfg(not(feature = "mtp"))]
+        let per_grouped = per_draft;
         // The joint policy only reads lengths and acceptance estimates.
         // Plan the full offers before generating the chosen prefix.
         let mut intended = [0; MAX_WIDTH];
@@ -624,7 +630,7 @@ fn speculate_from_inner(model: &mut NativeModel, prompts: &[&[u32]], firsts: &[u
             let (available, p) = if use_lookup[s] { (guesses[s].len(), from_lookup[s].0) }
                 else { (intended[s], from_head[s].0) };
             LaneDraft { context: position, available: available.min(space), p,
-                per_proposal: if matrix && !use_lookup[s] { per_draft } else { 0.0 } }
+                per_proposal: if matrix && !use_lookup[s] { per_grouped } else { 0.0 } }
         }).collect();
         let plan = if matrix { plan_wide(&lanes, if defer { MAX_WIDTH } else { model.joint_width() }) }
             else { plan_lanes(&lanes) };
@@ -889,6 +895,14 @@ fn head_tails(model: &mut NativeModel, head: &mut Head, tails: &[HeadTail<'_>],
             }
             _ => None,
         };
+        // More than two sequences share every read of the head's weights.
+        let grouped = crate::attention_inputs::KV_FP16_ENABLED && tails.len() > 2;
+        #[cfg(feature = "kv-fp16")]
+        if grouped {
+            let group: Vec<_> = tails.iter().map(|t| super::mtp::GroupTail { sequence: t.lane, start: t.start,
+                column: t.column, kept: t.kept, anchor: t.anchor, depth: t.depth, reuse_anchor: t.reuse_anchor }).collect();
+            head.encode_group_tails(&mut e, &model.bindings, base, spec, &group, spec.matrix, prepared)?;
+        }
         #[cfg(feature = "kv-fp16")]
         if let Some(route) = paired_catch_up {
             let [a, b] = tails else { unreachable!("checked paired catch-up tails") };
@@ -903,7 +917,7 @@ fn head_tails(model: &mut NativeModel, head: &mut Head, tails: &[HeadTail<'_>],
                 }
             }
         }
-        for tail in tails {
+        for tail in tails.iter().filter(|_| !grouped) {
             let draft = if shared.is_some() { 0 } else { tail.depth };
             #[cfg(feature = "kv-fp16")]
             if paired_catch_up.is_some() {

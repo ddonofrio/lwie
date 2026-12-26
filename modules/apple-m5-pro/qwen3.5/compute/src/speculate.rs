@@ -537,6 +537,10 @@ impl Scratch {
             len }
     }
 
+    /// Columns of each plane.
+    #[cfg(all(feature = "mtp", feature = "sequences"))]
+    pub(crate) fn columns(&self) -> usize { self.rows }
+
     /// The most columns of a joint pass that keeps no journal.
     #[cfg(feature = "sequences")]
     pub(crate) fn joint_width(&self) -> usize { if self.matrix { self.rows } else { MAX_WIDTH } }
