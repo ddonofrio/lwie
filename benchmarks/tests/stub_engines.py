@@ -159,7 +159,7 @@ def uses_file(folder, plan):
     return file
 
 
-def run(out, plan, prompts, rates, uses=True, chosen=("prefix_snapshots=0",), **environment):
+def run(out, plan, prompts, rates, uses=True, first=None, chosen=("prefix_snapshots=0",), **environment):
     """`versus.py run` with a stub for each engine, on any system. Returns its exit code."""
     from tools import splash, versus
 
@@ -173,6 +173,8 @@ def run(out, plan, prompts, rates, uses=True, chosen=("prefix_snapshots=0",), **
     arguments = ["run", out, "--plan", files / "plan.json", "--prompts", files / "prompts.json", "--splash", files / "splash", "--lwied", daemon, "--module", daemon,
                  "--profiles", files, "--model", files / "model.gguf", "--port", port(), "--pause", 0]
     arguments += [word for pair in chosen for word in ("--set", pair)]
+    if first:
+        arguments += ["--first", first]
     if uses and "uses_texts" in plan:
         arguments += ["--uses", uses_file(files, plan)]
     with (

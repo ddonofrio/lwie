@@ -566,6 +566,15 @@ class Runs(unittest.TestCase):
         self.assertEqual(found["main"]["G", "code"]["tok_s"]["lwie"]["visits"], 4)
         self.assertIn("**It is still too wide at the limit**", versus_report.write(found, "T"))
 
+    def test_the_first_processes_run_alone_and_a_later_call_makes_the_rest(self):
+        plan = SMALL | {"extension": limits(1e9) | {"blocks": [["splash", "lwie"]]}, "stages": {"main": SMALL["stages"]["main"]}}
+        rates = {"splash": 4000, "lwie": 1000}
+        ends = lambda: [row["process"] for row in self.rows("processes.jsonl") if row["event"] == "end"]  # noqa: E731
+        self.assertEqual(stub_engines.run(self.out, plan, PROMPTS, rates, first=2), 0)
+        self.assertEqual((ends(), self.rows("extension.jsonl")), (["main-splash-1", "main-lwie-1"], []))
+        self.assertEqual(stub_engines.run(self.out, plan, PROMPTS, rates), 0)
+        self.assertEqual((ends()[2:], len(self.rows("extension.jsonl"))), (["main-lwie-2", "main-splash-2"], 1))
+
     def test_a_narrow_interval_adds_nothing(self):
         plan = SMALL | {"extension": limits(1e9) | {"blocks": [["splash", "lwie"]]}, "stages": {"main": SMALL["stages"]["main"]}}
         self.assertEqual(stub_engines.run(self.out, plan, PROMPTS, {"splash": 4000, "lwie": 1000}), 0)

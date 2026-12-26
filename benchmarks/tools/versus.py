@@ -477,8 +477,9 @@ def run(args):
     try:
         with bed_of(plan, args.out) as args.bed:
             for stage in stages:
-                make(schedule(plan["stages"][stage]["processes"], stage), plan["stages"][stage])
-                if stage == "main" and "extension" in plan:
+                whole = schedule(plan["stages"][stage]["processes"], stage)
+                make(whole[: args.first], plan["stages"][stage])
+                if stage == "main" and "extension" in plan and (args.first or len(whole)) >= len(whole):
                     extend(args.out, plan, make)
     except steady.Refused as error:
         raise Refused(f"The testbed: {error}") from error
@@ -648,6 +649,7 @@ def main(argv=None):
     one.add_argument("--plan", type=Path, required=True)
     one.add_argument("--prompts", type=Path, nargs="+", required=True, help="files of prompts by name")
     one.add_argument("--stages", nargs="+", help="all of the plan by default")
+    one.add_argument("--first", type=int, metavar="N", help="only the first N processes of each stage, and no added visits. A later call makes the rest")
     one.add_argument("--splash", type=Path, required=True, help="folder of serve.sh")
     one.add_argument("--lwied", type=Path, required=True)
     one.add_argument("--module", type=Path, required=True, help="library of the Qwen4 module")
