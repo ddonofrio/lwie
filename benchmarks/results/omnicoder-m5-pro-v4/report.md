@@ -14,7 +14,7 @@ Values of the first request after loading, coding prompts.
 - **110K × 1, MTP off.** The request took 245.72 s in llama.cpp and 161.49 s in LWIE 0.41.0-alpha. Generation ran at 19.96 and 22.40 tokens/s.
 - **110K × 1, MTP on.** The request took 239.31 s in llama.cpp and 147.09 s in LWIE 0.41.0-alpha. Generation ran at 41.88 and 54.15 tokens/s.
 - **110K × 1, ordinary LWIE load.** The request took 130.79 s.
-- **10K × 1 prose, MTP on.** The request took 35.79 s in llama.cpp and 34.69 s in LWIE 0.41.0-alpha. The text decides how much MTP saves: the coding prompt accepted 100% of the proposed tokens in llama.cpp and 100% in LWIE, and this one 39% and 31%.
+- **10K × 1 prose, MTP on.** The request took 35.79 s in llama.cpp and 34.69 s in LWIE 0.41.0-alpha. In these two texts the gain of MTP follows the accepted drafts: the coding prompt accepted 100% of the proposed tokens in llama.cpp and 100% in LWIE, and this one 39% and 31%.
 - **Two concurrent 50K prompts, MTP off.** All requests together generated 40.09 tokens/s in llama.cpp and 45.57 tokens/s in LWIE 0.41.0-alpha, and finished in 177.06 and 125.88 s.
 - **Two concurrent 50K prompts, MTP on.** All requests together generated 75.96 tokens/s in llama.cpp and 70.45 tokens/s in LWIE 0.41.0-alpha, and finished in 165.67 and 110.08 s.
 - **Eight concurrent 10K prompts, MTP off.** All requests together generated 154.53 tokens/s in llama.cpp and 131.02 tokens/s in LWIE 0.41.0-alpha, and finished in 128.08 and 119.26 s.
@@ -22,7 +22,7 @@ Values of the first request after loading, coding prompts.
 
 ## Scope
 
-The test host was a Mac mini Mac17,16 · M5 Pro with a 15-core Apple M5 Pro CPU, a 16-core GPU, 24 GiB of unified memory and macOS 27.2.1 (26B131). It ran in High Power mode with its fan at the maximum. LWIE used rustc 1.100.1 (20ddd0171 2026-11-25), LLVM 23.1.5. Results apply to these frozen inputs, capacities, builds and settings.
+The test host was a Mac mini Mac17,16 · M5 Pro with a 15-core Apple M5 Pro CPU, a 16-core GPU, 24 GiB of unified memory and macOS 27.2.1 (26B131). It ran in High Power mode with its fan at the maximum. LWIE used rustc 1.100.1 (20ddd0171 2026-11-25), LLVM 23.1.5. Results apply to these frozen inputs, capacities, builds and settings. The Qwen3.5 engine and the SDK have the same code from this LWIE revision to 0.46.1-alpha, apart from the version number.
 
 | Engine | Revision | Date (UTC) | Rounds |
 | --- | --- | --- | ---: |
@@ -500,7 +500,7 @@ At 110,000 input tokens and one request, llama.cpp · MTP gives 2.98 tokens/s/Gi
 
 ## Ordinary load
 
-What an application gets without choosing options. 0.41.0-alpha finds the prediction head beside the model, drafts at a depth it chooses and holds the head in memory. Prefix copies are off here, which changes the [shared prompt blocks](method.md#arms) of a default load.
+What an application gets without choosing options. The llama.cpp arm with MTP proposes four tokens per step, the depth of the matched comparison, and other depths were not measured. 0.41.0-alpha finds the prediction head beside the model, drafts at a depth it chooses and holds the head in memory. Prefix copies are off here, which changes the [shared prompt blocks](method.md#arms) of a default load.
 
 | Input | llama.cpp (s) | llama.cpp · MTP (s) | LWIE ordinary load (s) | LWIE generation (tokens/s) | LWIE Metal memory (GiB) |
 | --- | ---: | ---: | ---: | ---: | ---: |

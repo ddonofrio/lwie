@@ -33,6 +33,7 @@ FIGURES = {
 FRONT = (("Prefill speed", "04-single-request-prefill", "prefill_tps", "single-request-prefill"),
          ("Generation speed", "01-single-request-generation", "generation_tps", "single-request-generation"),
          ("Full-request speedup", "03-full-request-speedup", "speedup", "full-request-speedup"))
+UNCHANGED = "The Qwen3.5 engine and the SDK have the same code from this LWIE revision to 0.46.1-alpha, apart from the version number."
 METRIC_NAMES = dict(total_ns="Request time", prefill_tps="Prefill", generation_tps="Generation")
 
 
@@ -225,7 +226,7 @@ def takeaways(summary, index):
     shares = [number(100 * d["draft_tokens_accepted"] / d["draft_tokens_proposed"], 0) if d else "none" for d in (
         drafts.get((case, arm + "-mtp")) for case in (SWEEP[0], prose) for arm in (STOCK, CANDIDATE))]
     lines.append(f"- **{size(prose)}, MTP on.** The request took {a} s in llama.cpp and {b} s in {now}. "
-                 f"The text decides how much MTP saves: the coding prompt accepted {shares[0]}% of the proposed tokens in llama.cpp and "
+                 f"In these two texts the gain of MTP follows the accepted drafts: the coding prompt accepted {shares[0]}% of the proposed tokens in llama.cpp and "
                  f"{shares[1]}% in LWIE, and this one {shares[2]}% and {shares[3]}%.")
     for study, case, title in (("pair", PAIR_CASE, "Two concurrent 50K prompts"),
                                ("scale", SCALE_CASE, "Eight concurrent 10K prompts")):
@@ -262,7 +263,7 @@ def report(root):
         "", f"[Method](method.md) · [Reproduction](reproduce.md) · [Evidence](#evidence) · [Issue #{ISSUE.rsplit('/', 1)[1]}]({ISSUE})", ""]
     lines += takeaways(summary, index)
     lines += ["## Scope", "",
-              f"The test host was a {head['hardware']['device']} with a 15-core Apple M5 Pro CPU, a 16-core GPU, 24 GiB of unified memory and {head['environment']['os']}. It ran in High Power mode with its fan at the maximum. LWIE used {head['engines'][CANDIDATE]['compiler']}. Results apply to these frozen inputs, capacities, builds and settings.", ""]
+              f"The test host was a {head['hardware']['device']} with a 15-core Apple M5 Pro CPU, a 16-core GPU, 24 GiB of unified memory and {head['environment']['os']}. It ran in High Power mode with its fan at the maximum. LWIE used {head['engines'][CANDIDATE]['compiler']}. Results apply to these frozen inputs, capacities, builds and settings. {UNCHANGED}", ""]
     rows = [[label(summary, arm), f"`{summary['revisions'][arm][:8]}`", dates, str(ROUNDS)] for arm in (STOCK, CANDIDATE)]
     lines += table(["Engine", "Revision", "Date (UTC)", "Rounds"], rows, 3)
     counts = [[TITLES[k], f"`{v['experiment_id']}`", str(v["visits"]), str(v["excluded"]), str(v["statuses"].get("mismatch", 0))]
@@ -336,7 +337,7 @@ def report(root):
         if n == 10:
             lines += acceptance(summary)
     lines += ["## Ordinary load", "",
-              f"What an application gets without choosing options. {now} finds the prediction head beside the model, drafts at a depth it chooses and holds the head in memory. Prefix copies are off here, which changes the [shared prompt blocks](method.md#arms) of a default load.", ""]
+              f"What an application gets without choosing options. The llama.cpp arm with MTP proposes four tokens per step, the depth of the matched comparison, and other depths were not measured. {now} finds the prediction head beside the model, drafts at a depth it chooses and holds the head in memory. Prefix copies are off here, which changes the [shared prompt blocks](method.md#arms) of a default load.", ""]
     rows = []
     for case in SWEEP:
         values = [index.value("individual", case, arm, "total_ns") for arm in (STOCK, STOCK + "-mtp", SERVED)]
