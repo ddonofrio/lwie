@@ -110,7 +110,16 @@ The products alone reach 100 °C even in runs of 19 s, so whole prompts decide. 
 | 1,025 | 400 | +0.10, +0.00 | +1.75, -0.25 | 7 of 16 |
 | 4,000 | 1,456 | +0.40, +0.40 | **-1.45, -0.45** | **14 of 16** |
 
-- **The output matrices take four SIMD groups** (`Form::OUTPUTS`). The gain is about 1 ms at 4,000 tokens, and shorter prompts resolve neither a gain nor a loss.
+At `94887594`, four more accepted processes of 10 visits, two in each order of the arms, ask whether short prompts lose. One SIMD group, ms less the mean of the default and its equal arm in the same visit:
+
+| Tokens | Default | One SIMD group [quartiles] | Visits where one is slower |
+| ---: | ---: | ---: | ---: |
+| 257 | 278 | +0.40 [-0.30 +1.37] | 25 of 40 |
+| 449 | 286 | -0.27 [-0.65 +0.76] | 17 of 40 |
+| 1,025 | 400 | -0.08 [-1.00 +1.04] | 20 of 40 |
+
+- **The output matrices take four SIMD groups at every length** (`Form::OUTPUTS`). The gain is about 1 ms at 4,000 tokens, and prompts of 257 to 1,025 tokens are level with either.
+- These short prompts never keep the GPU busy for a whole sample, so the testbed judged their heat (87 °C at most) and the fan, but not the clock.
 - **Six refused processes with the products alone agree**: 0.3 to 0.5 ms less of 68 over nine blocks in each.
 - **The first token and its lead are the same** at every length.
 
