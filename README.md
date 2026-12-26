@@ -26,7 +26,7 @@ During prompt processing, a block of tokens shares the cost of staging the weigh
 | 50K | 103.09 | 78.05 | 86.74 | 55.14 | 51.44 |
 | 110K | 245.72 | 161.49 | 239.31 | 147.09 | 130.79 |
 
-**Several 10K requests at once**, in the benchmark driver. With MTP, LWIE chooses its draft depth here. Its service answers one request at a time.
+**Several 10K requests at once**, in the benchmark driver. With MTP, LWIE chooses its draft depth here and llama.cpp uses four drafts, the only depth measured. The LWIE service answers one request at a time.
 
 | Requests | llama.cpp | LWIE | llama.cpp · MTP | LWIE · MTP |
 | --- | ---: | ---: | ---: | ---: |
@@ -37,7 +37,7 @@ During prompt processing, a block of tokens shares the cost of staging the weigh
 | 4 · generation (tokens/s) | 94.29 | 100.34 | 122.53 | 125.23 |
 | 8 · generation (tokens/s) | 154.53 | 131.02 | 199.20 | 127.45 |
 
-llama.cpp generates faster with eight requests, and on [prose with MTP](benchmarks/results/omnicoder-m5-pro-v4/report.md#side-by-side): 40.30 against 37.26 tokens/s. The coding prompt accepts nearly every draft. Rounds differ by up to 2.9%, so read a smaller difference, such as the time of eight requests with MTP, as level.
+With MTP, the total generation of LWIE stays between 121 and 127 tokens/s from one to eight requests, and llama.cpp's grows to 199.20. llama.cpp also generates faster with eight requests and MTP off, and on [prose with MTP](benchmarks/results/omnicoder-m5-pro-v4/report.md#side-by-side): 40.30 against 37.26 tokens/s. The coding prompt accepts nearly every draft. Rounds differ by up to 2.9%, so read a smaller difference, such as the time of eight requests or the generation of four with MTP, as level.
 
 ### Prefill speed
 
@@ -83,7 +83,7 @@ MTP on · [CSV](benchmarks/results/omnicoder-m5-pro-v4/data/results/figures/firs
 
 ### Memory
 
-Wired memory of the Mac while one request generates. LWIE keeps the token table there and llama.cpp reads it from the file, outside this measure.
+LWIE holds 0.4 to 0.7 GiB more wired memory while one request generates. It keeps the token table there, and llama.cpp reads it from the file, outside this measure.
 
 ![Memory while generating. At 10K with MTP off, LWIE 13.26 and llama.cpp 12.58 GiB.](benchmarks/results/omnicoder-m5-pro-v4/data/results/figures/memory.png)
 

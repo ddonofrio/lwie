@@ -414,13 +414,14 @@ def front(root, where="benchmarks/results/omnicoder-m5-pro-v4"):
     lines += table(["Prompt", "llama.cpp", "LWIE", "llama.cpp · MTP", "LWIE · MTP", "LWIE · default load"],
                    [[size(case).split(" ×")[0], *(seconds("individual", case, arm) for arm in (*pairs, SERVED))]
                     for case in (SWEEP[0], SWEEP[4], SWEEP[-1])])
-    lines += ["**Several 10K requests at once**, in the benchmark driver. With MTP, LWIE chooses its draft depth here. Its service answers one request at a time.", ""]
+    lines += ["**Several 10K requests at once**, in the benchmark driver. With MTP, LWIE chooses its draft depth here and llama.cpp uses four drafts, the only depth measured. The LWIE service answers one request at a time.", ""]
     cases = [f"code-10000-1024-x{n}" for n in (2, 4, 8)]
     lines += table(["Requests", *(f"{'LWIE' if arm.startswith(CANDIDATE) else 'llama.cpp'}{' · MTP' if arm.endswith('-mtp') else ''}" for arm in pairs)],
                    [[f"{case.rsplit('x', 1)[1]} · {name}", *(show("scale", case, arm) for arm in pairs)]
                     for name, show in (("all complete (s)", seconds), ("generation (tokens/s)", rate)) for case in cases])
+    flat = [index.value("scale", f"code-10000-1024-x{n}", CANDIDATE + "-mtp", "generation_tps") for n in (1, 2, 4, 8)]
     prose = [rate("individual", "prose-10000-1024-x1", arm + "-mtp") for arm in (STOCK, CANDIDATE)]
-    lines += [f"llama.cpp generates faster with eight requests, and on [prose with MTP]({rep}#side-by-side): {prose[0]} against {prose[1]} tokens/s. The coding prompt accepts nearly every draft. Rounds differ by up to {apart:.1%}, so read a smaller difference, such as the time of eight requests with MTP, as level.", ""]
+    lines += [f"With MTP, the total generation of LWIE stays between {min(flat):.0f} and {max(flat):.0f} tokens/s from one to eight requests, and llama.cpp's grows to {rate('scale', SCALE_CASE, STOCK + '-mtp')}. llama.cpp also generates faster with eight requests and MTP off, and on [prose with MTP]({rep}#side-by-side): {prose[0]} against {prose[1]} tokens/s. The coding prompt accepts nearly every draft. Rounds differ by up to {apart:.1%}, so read a smaller difference, such as the time of eight requests or the generation of four with MTP, as level.", ""]
     for title, stem, metric, section in FRONT:
         lines += [f"### {title}", ""] + (["Stock llama.cpp with MTP off is 1× at each prompt length.", ""] if metric == "speedup" else [])
         for name in ("off", "on"):
@@ -433,10 +434,11 @@ def front(root, where="benchmarks/results/omnicoder-m5-pro-v4"):
     for name, mode in (("off", ""), ("on", "-mtp")):
         ends = " and ".join(f"{who} {rate('scale', SCALE_CASE, arm + mode)}" for who, arm in (("LWIE", CANDIDATE), ("llama.cpp", STOCK)))
         lines += figure(f"first/07-scalability-mtp-{name}", f"Total generation of one to eight 10K requests with MTP {name}. With eight, {ends} tokens/s.", f"MTP {name}", "scalability")
+    held = {n: {r["arm"]: r["visits"]["first"]["lowest"]["median"] / 2**30 for r in summary["memory"] if r["input_tokens"] == n} for n in (10_000, 50_000)}
+    more = [arms[CANDIDATE + mode] - arms[STOCK + mode] for arms in held.values() for mode in ("", "-mtp")]
     lines += ["### Memory", "",
-              "Wired memory of the Mac while one request generates. LWIE keeps the token table there and llama.cpp reads it from the file, outside this measure.", ""]
-    held = {r["arm"]: r["visits"]["first"]["lowest"] for r in summary["memory"] if r["input_tokens"] == 10_000}
-    ends = " and ".join(f"{who} {spread(held[arm], 2**30).split(' (')[0]}" for who, arm in (("LWIE", CANDIDATE), ("llama.cpp", STOCK)))
+              f"LWIE holds {min(more):.1f} to {max(more):.1f} GiB more wired memory while one request generates. It keeps the token table there, and llama.cpp reads it from the file, outside this measure.", ""]
+    ends = " and ".join(f"{who} {held[10_000][arm]:.2f}" for who, arm in (("LWIE", CANDIDATE), ("llama.cpp", STOCK)))
     lines += figure("memory", f"Memory while generating. At 10K with MTP off, {ends} GiB.", "One request", "memory", data=False)
     lines += ["Every other speed figure in this repository is [being measured again](benchmarks/results/README.md#speed-is-being-measured-again).", ""]
     return "\n".join(lines)
