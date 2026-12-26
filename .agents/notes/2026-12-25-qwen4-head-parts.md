@@ -6,7 +6,7 @@
 
 ## Decisions
 
-- Passes of more than 8 rows score the whole head. The trial lost 0.02 to 0.05 ms at 16.
+- Passes of more than 8 rows score the whole head. The trial lost 0.02 to 0.05 ms at 16, a provisional time.
 - `Engine::scores` panics unless `Form::scored` asks for every score, because a skipped token has an estimate. The programs that compare scores ask for them. They get the formula of the selection, so both agree bit for bit.
 - An engine with the head in registers uses that formula at every size of a pass, so the rows beside a row still change no bit of it.
 - The draft reads the low bits too. Leaving them out reads 30% less, but changes some guesses, so it stays on. It would take 0.1 ms off a run, and nobody has counted the tokens that it loses.
@@ -14,9 +14,8 @@
 
 ## Validation and open work
 
-The times below came before the [rule for steady measurements](../../benchmarks/steady.md) and are provisional. Each arm had two processes, and nothing held the clock. The whole passes are timed again with four processes an arm before this merges, and the draft's run after that.
-
-- On the Mac mini whole passes of 1 to 8 rows are 0.24 to 0.41 ms shorter, passes of 9 to 16 rows 0.04 to 0.22 ms longer, and the draft's run 0.02 to 0.04 ms longer. [The table](../../modules/apple-m5-pro/qwen4/head.md#skipping-tokens) has the times.
+- On the steady testbed whole passes of 1 to 8 rows are 0.15 to 0.36 ms shorter, and passes of 9 to 16 rows at most 0.07 ms longer. [The table](../../modules/apple-m5-pro/qwen4/head.md#whole-passes-with-one-copy) has the times and the condition.
+- The other times are provisional. The draft's run took 0.02 to 0.04 ms longer and is still to be timed on the testbed.
 - The device tests of the head, the engine, the draft, the prompt, the reuse of a prompt, the verify pass and the loop pass there at f451b2c4. `engine` needed its count of dispatches changed first, because the head has four more.
 - The fidelity gate passes: 95.95% of first choices at 1 row and 95.51% at 8, with a mark of 94.51%.
 - The first run ended with 150 MB more in the footprint, which the allocator kept after the split. The memory for the split is a Metal buffer since then, and the footprint is back at 18.68 GB.

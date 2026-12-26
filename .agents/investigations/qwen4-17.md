@@ -38,9 +38,9 @@
 
 A second copy of the head beside the whole one takes about 190 expert slots, which costs more than that. **Decision.** The head has one copy in two parts, the engine skips tokens up to 8 rows, and the draft reads the parts too. The condition was that the smaller passes gain more than the draft and the passes of 16 rows lose.
 
-Whole passes confirm it: 0.41 ms less at one row, 0.33 at 4 and 0.28 at 8, against 0.04 to 0.22 ms more at 9 to 16 rows and 0.02 to 0.04 in the draft. The replay gives 1.7% to 1.8% less time a token, modeled. **So one copy in two parts stays, and it skips up to 8 rows.**
+Whole passes confirm it on the [steady testbed](../../benchmarks/steady.md): 0.36 ms less at one row, 0.28 at 4 and 0.15 at 8, all outside the range of equal runs, against at most 0.07 ms more at 9 to 16 rows. Main at 467d973e against ddfe27da, four processes of each arm in the order `ABBA BAAB`, eight accepted and none refused. [The table](../../modules/apple-m5-pro/qwen4/head.md#whole-passes-with-one-copy) has every size. **So one copy in two parts stays, and it skips up to 8 rows.**
 
-Every time in this entry is provisional: it came before the [rule for steady measurements](../../benchmarks/steady.md). In the whole passes each arm had two processes in the order base, new, new, base. The head alone had both arms in one process, in mirrored orders with 64 visits each.
+The other times in this entry are provisional, because they came before that rule: the head alone, and the draft's run, which took 0.02 to 0.04 ms longer.
 
 ## History
 
@@ -49,9 +49,10 @@ Every time in this entry is provisional: it came before the [rule for steady mea
 - 2026-12-25 · Timed on the Mac mini with a second copy of the head, then written with one.
 - 2026-12-25 · Timed with one copy in whole passes and in the draft's run. It wins from 1 to 8 rows.
 - 2026-12-25 · The fidelity gate passes at 1 and 8 rows, the footprint is back, and no other kernel is faster at 16 rows. Passes that select more than 240 tokens in all score the whole head.
+- 2026-12-26 · Whole passes timed again on the steady testbed. The gain at 1 to 8 rows repeats.
 
 ## Next step
 
-Time whole passes again on the steady testbed, with four processes of each arm, and then the draft's run.
+Time the draft's run on the steady testbed.
 
 A tighter bound is the only way to a larger gain, because ideal seeds save less than one point more in the long texts. Not tried: a separate three-bit copy of the head whose codes are chosen to make the remainder small. Its codes alone would take 191 MB beside the head, so its gain has to be weighed against that memory.
