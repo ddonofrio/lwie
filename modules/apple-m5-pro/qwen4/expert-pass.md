@@ -222,6 +222,7 @@ Read side by side, Splash's chained kernel (`runtime/metal/kernels/shared/moe_gg
 | `lean` | The parts of a pass share threadgroup memory: 4.2 KB a threadgroup in place of 8.3 | In part, 6 KB or less | Same | Out. It loses 0.1 to 0.2 ms from 4 rows on |
 | `turns2` | A threadgroup of down computes 128 outputs, so half as many start and wait | Only in two dispatches | Same | Out. It loses at every size |
 | `sorted` | The shared expert first, then the experts with most rows, so that short tiles end the block | No | Same | Not built into the route: no clear gain |
+| `short_route` | Less code chooses the experts and writes their lists | Not compared | Same in the tests | **On** up to 4 rows. It saves 0.03 to 0.08 ms of a whole pass ([QWEN4-65](../../../.agents/investigations/qwen4-65.md)) |
 
 **`narrow`, `wide`, `ahead` and `rounded` together save 0.21, 0.27, 0.53 and 0.62 ms of a whole pass at 1, 2, 4 and 8 rows, on the engine with every later piece.** Alone, with `tiled_shared`, the pass is 4% to 9% faster than Splash's chained kernel at every size. The engine's expert step has the forms in `Form`.
 

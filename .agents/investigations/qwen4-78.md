@@ -53,7 +53,11 @@ Milliseconds of the stages of a prompt of 4,000 tokens:
 - 2026-12-25 · Taking turns lost: between 11 ms more and 16 less than the control with staged products, always behind the same products without turns, and 177 more with registers. More dispatches and barriers cost more than the overlap gives.
 - 2026-12-25 · Both products staged is the default. The forms that lost left the code.
 - 2026-12-25 · On the Mac mini, `42195079` against the default of `5d11f61b`, whose products are in registers, over the four reference texts of the gate: no value of 4,268 rows in the five captured blocks and after the last one differs in any bit, and none of 4,096 rows of scores. So the gate gives the same report, byte for byte: 95.34% and 96.12%.
+- 2026-12-25 · New form, `mixinject`. The first product computed 260 outputs, and the last four, the weights of the streams, took a whole tile of 32. Now the norm computes those four in FP32 from the values that it holds, and the product has 256 outputs over held weights. At `e35dcb45` with the fan at its maximum, 4,000 tokens, two accepted processes of 12 visits: 8.4 and 7.7 ms less of 1,465, against 0.8 and 0.5 between equal arms. The product takes 62.8 ms in place of 72.9, and the norm 89.5 in place of 88.0. Fidelity passes with 95.58% of first choices and 96.18% of odds.
+- 2026-12-25 · It stays off. After the 4,000 tokens the first token keeps its place, but its lead over the second goes from 1.75 to 5.99, in every visit. The texts of the gate have about 1,070 tokens and cannot tell rounding from a fault.
 
 ## Next step
 
-None for the kernels here. A norm that moves fewer bytes, such as streams kept in another format, would change numerical conditions, so it needs a decision of the maintainer first.
+Compare the rows and odds after 4,000 tokens with plain steps, for the default, `mixinject` and other forms that only round differently (`plain_step MODEL compare`). If `mixinject` is no farther from the steps than they are, it becomes the default.
+
+A norm that moves fewer bytes, such as streams kept in another format, would change numerical conditions, so it needs a decision of the maintainer first.

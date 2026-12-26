@@ -88,6 +88,16 @@ Milliseconds of eight matrices, and 1e12 products a second in brackets. The best
 - **The choice by matrix and one form for all are level** in whole prompts of both lengths.
 - **The router gains from the same idea.** [QWEN4-77](qwen4-77.md) has it.
 
+### Beside Splash with the fan at its maximum, at 3d7f3ecb and e35dcb45
+
+`dense_time beside` times every quantized matrix of a prompt in both engines' kernels, in one process. One process met [the rule for steady runs](https://github.com/ddonofrio/lwie/pull/212). Four were refused at 99 to 101 °C, and their ratios agree.
+
+- **Nine blocks take 66.7 ms in LWIE and 66.2 in Splash.** An earlier gap of 5% to 9% in all Q8_0 matrices came from a clock that fell with the heat.
+- **One matrix trails, by 9%: the first of a mix**, Q8_0 8,192 to 260. [QWEN4-78](qwen4-78.md) goes on with it.
+- **Four SIMD groups in a threadgroup may take 2% off the output matrices**, Q8_0 4,096 to 2,048. That is 0.4 ms of the nine blocks, but only in refused processes, so the choice waits for a cooler run.
+
+[The table](https://github.com/ddonofrio/lwie/issues/91#issuecomment-8079031519) has every matrix.
+
 ## Next step
 
-None here. Issue 175 took this kernel for both products of a mix.
+Time the four SIMD groups again in shorter processes that stay cool.
