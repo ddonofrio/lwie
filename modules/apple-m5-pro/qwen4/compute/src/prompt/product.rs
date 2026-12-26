@@ -83,15 +83,13 @@ pub enum Selection {
     One(Form),
     /// The fastest one of each matrix, as QWEN4-74 timed them.
     ByMatrix,
-    /// The same with another form for the output matrices of the mixers.
-    WithOutputs(Form),
 }
 
 impl Selection {
     /// Why there is no kernel for some matrix, if there is none.
     pub fn problem(self) -> Option<&'static str> {
         match self {
-            Self::One(form) | Self::WithOutputs(form) => form.problem(),
+            Self::One(form) => form.problem(),
             Self::ByMatrix => None,
         }
     }
@@ -99,10 +97,10 @@ impl Selection {
     pub fn of(self, shape: Shape) -> Form {
         match self {
             Self::One(form) => form,
-            Self::WithOutputs(form) if shape.format == Format::Q8_0 && shape.inputs == 4096 => form,
-            Self::ByMatrix | Self::WithOutputs(_) => match shape.format {
+            Self::ByMatrix => match shape.format {
                 Format::BF16 => Form::NARROW,
                 _ if shape.outputs <= 256 => Form::NARROW,
+                Format::Q8_0 if shape.inputs == 4096 => Form::OUTPUTS,
                 _ => Form::BEST,
             },
         }
@@ -124,6 +122,9 @@ impl Default for Form {
 impl Form {
     /// The one that won on whole prompts.
     pub const BEST: Self = Self::Staged(Staged::BEST);
+
+    /// The one for the output matrices of the mixers.
+    pub const OUTPUTS: Self = Self::Staged(Staged { simds: 4, ..Staged::BEST });
 
     /// The one for BF16 weights and for few outputs.
     pub const NARROW: Self = Self::Held(Held { decode: Decode::Subnormal, ..Held::new(2) });

@@ -264,6 +264,8 @@ The program copies the missing experts with the CPU just before each command. An
 
 ## Commands
 
+With `Conversion::Later`, the bits of a pass depend on what the store holds, so compare the bits of passes only with another conversion.
+
 Use an idle Mac with Splash's server and `lwied` stopped. From [the compute library](compute/README.md):
 
 ```sh

@@ -233,14 +233,15 @@ fn prepare<'a, 'b>(bench: &'a Bench<'b>, families: Vec<Family>, forms: &[Form]) 
 /// `again` shows the noise. Two more arms ask what the FP32 outputs and the number of SIMD
 /// groups cost.
 pub fn beside(bench: &mut Bench<'_>, families: Vec<Family>, rounds: usize) -> Result<(), Box<dyn Error>> {
-    let four = Form::Staged(Staged { simds: 4, ..Staged::BEST });
-    let (mut own, families) = prepare(bench, families, &[Form::BEST, Form::NARROW, four])?;
+    let (mut own, families) = prepare(bench, families, &[Form::BEST, Form::NARROW, Form::OUTPUTS])?;
     println!("{COLUMNS}");
     for (name, shape, set) in &families {
         let usual = Selection::ByMatrix.of(*shape);
         let mut arms = vec![Arm::Own(usual), Arm::Own(usual), Arm::Rounded(usual)];
-        if usual == Form::BEST {
-            arms.push(Arm::Own(four));
+        match usual {
+            Form::BEST => arms.push(Arm::Own(Form::OUTPUTS)),
+            Form::OUTPUTS => arms.push(Arm::Own(Form::BEST)),
+            _ => {}
         }
         if own.splash.contains_key(&shape.format) {
             arms.push(Arm::Splash);
@@ -251,20 +252,20 @@ pub fn beside(bench: &mut Bench<'_>, families: Vec<Family>, rounds: usize) -> Re
     // Splash's kernels take no BF16 matrix.
     let stored: Vec<_> = own.chunk().into_iter().filter(|&at| own.splash.contains_key(&own.bench.all[at].shape.format)).collect();
     own.compare("chunk-quantized", &stored, &[Arm::Picked, Arm::Picked, Arm::Splash], rounds)?;
-    // The same blocks with four SIMD groups for the output matrices of the mixers, which gain from them alone.
+    // The same blocks with one SIMD group for the output matrices of the mixers, as the other matrices take.
     let outputs: Vec<_> = own.picked.keys().copied().filter(|shape| shape.format == Format::Q8_0 && shape.inputs == 4096).collect();
     let mut times = vec![Vec::new(); 3];
     for round in 0..3 * rounds {
         for turn in 0..3 {
             let arm = (if round % 2 == 0 { turn } else { 2 - turn } + round / 2) % 3;
             for &shape in &outputs {
-                own.picked.insert(shape, Arm::Own(if arm == 2 { four } else { Form::BEST }));
+                own.picked.insert(shape, Arm::Own(if arm == 2 { Form::BEST } else { Form::OUTPUTS }));
             }
             own.command(&stored, Arm::Picked)?;
             times[arm].push(own.command(&stored, Arm::Picked)?);
         }
     }
-    for (name, own) in ["usual", "usual again", "four SIMD groups"].into_iter().zip(&times) {
+    for (name, own) in ["usual", "usual again", "one SIMD group"].into_iter().zip(&times) {
         let mut less: Vec<_> = times[0].iter().zip(own).map(|(first, own)| own - first).collect();
         let (middle, quarter) = (median(&mut less), less.len() / 4);
         println!("# chunk-quantized, {name}: {middle:+.3} ms [{:+.3} {:+.3}]", less[quarter], less[less.len() - 1 - quarter]);
