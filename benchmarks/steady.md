@@ -61,7 +61,7 @@ With this rule the first token of 18 processes of LWIE and Splash, at 32,000 and
 
 The evidence is prompts of 4,000 to 100,000 tokens, and long replies. Intervals under a second show no clock. A sample takes half a second, so repeat short work back to back until it fills some seconds when its clock matters.
 
-The fan at its maximum does not cool every load. Large matrix products back to back, with almost no pause for 48 s, reached 101 °C and a mean clock of 1,556 and 1,605 MHz, and the tool refused both runs. The same products for about 24 s stayed at 98 °C and passed. Split such work into shorter processes.
+The fan at its maximum does not cool every load. Large matrix products back to back, with almost no pause for 48 s, reached 101 °C and a mean clock of 1,556 and 1,605 MHz, and the tool refused both runs. The same products for about 24 s stayed at 98 °C and passed. Keep each process of a kernel timer under 24 s of busy GPU until a measurement covers the range between.
 
 Three replies of Splash held short dips of the clock at 62 to 64 °C. Heat does not explain them and the cause is unknown. They cost under 1% of the clock, so the rule accepts them and `slow_share` shows them.
 
