@@ -4,7 +4,7 @@
 //!         [--passes REPLIES --choices CHOICES] [--bf16 ROWS] [--registers STAGE,STAGE]
 //!     cargo run --release --example plain_step -- MODEL generate SEQUENCES COUNT [--seed N]
 //!     cargo run --release --example plain_step -- MODEL prompt SEQUENCES [--tokens 1000,8000] [--arms best,wide] [--visits 2]
-//!     cargo run --release --example plain_step -- MODEL compare SEQUENCES [--tokens 4000] [--arms best-state_sums,best,steps] [--blocks]
+//!     cargo run --release --example plain_step -- MODEL compare SEQUENCES [--tokens 4000] [--arms best-state_joined,best,steps] [--blocks]
 //!     cargo run --release --example plain_step -- MODEL trace SEQUENCES [--tokens 3999] [--arms best-attention_tiles-pair_lists,best]
 //!     cargo run --release --example plain_step -- MODEL prime SEQUENCES [--from 1000] [--steps 256] [--visits 2]
 //!     cargo run --release --example plain_step -- MODEL repeat SEQUENCES [--tokens 8192] [--visits 20]
