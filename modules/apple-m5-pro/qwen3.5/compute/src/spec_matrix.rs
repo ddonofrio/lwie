@@ -106,7 +106,7 @@ pub(crate) const EIGHT: [(&str, Shape); 4] = {
 
 /// The kernels of a joint pass sixteen columns wide.
 pub(crate) const SIXTEEN: [(&str, Shape); 4] = {
-    const SHAPE: Shape = Shape::new(16, Hold::Bf16, 8, 1);
+    const SHAPE: Shape = Shape::new(16, Hold::Fp16, 8, 1);
     [("lwie_matrix_rows_16", SHAPE), ("lwie_matrix_gate_up_16", SHAPE), ("lwie_matrix_down_16", SHAPE),
         ("lwie_matrix_vocab_16", SHAPE)]
 };
