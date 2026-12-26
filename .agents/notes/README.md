@@ -154,3 +154,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Time engines on a Mac that keeps its speed](2026-12-25-steady-testbed.md)
 - [Run the DFlash2 draft of Qwen4 on the device and compile it in the CI](2026-12-24-qwen4-draft.md)
 - [Shorten the Qwen4 draft's attention and products](2026-12-25-qwen4-draft-forms.md)
+- [Choose the experts of small Qwen4 passes with less code](2026-12-25-qwen4-short-route.md)
