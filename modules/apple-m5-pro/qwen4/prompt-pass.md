@@ -1,5 +1,7 @@
 # The prompt pass
 
+> **Speeds on this page are provisional.** [Why](../../../benchmarks/results/README.md#speed-is-being-measured-again)
+
 The prompt pass reads many tokens of a prompt at once and leaves a session as if each token had been [a plain step](plain-step.md). [The options and the plan](compute/src/prompt/mod.rs) are portable, [the pass](compute/src/engine/device/prompt.rs) runs on the device, and [its tests](compute/tests/prompt.rs) compare it with the scalar reference and with plain steps on a small made model. [The report](../../../benchmarks/results/qwen4-prompt/README.md) has the fidelity and the times with the real model, and [QWEN4-43](../../../.agents/investigations/qwen4-43.md) the open questions.
 
 ## Chunks and groups
@@ -126,11 +128,12 @@ An arm with the name of a form, such as `held-2-1-subnormal`, gives it to all ma
 
 ### The mixes
 
-A mix adds the output of the block before to the streams, norms them, multiplies twice, and gates the mean of the streams. Its two forms are the default, and [QWEN4-78](../../../.agents/investigations/qwen4-78.md) has their evidence and the forms that lost:
+A mix adds the output of the block before to the streams, norms them, multiplies twice, and gates the mean of the streams. The first two of its forms are the default, and [QWEN4-78](../../../.agents/investigations/qwen4-78.md) has their evidence and the forms that lost:
 
 | Form | What it does | Bits |
 | --- | --- | --- |
 | `mixes` | Three dispatches and not five. Both products take [`staged.metal`](compute/src/prompt/staged.metal), and the small step after each runs in its kernel: the first gives the low rows and the weights of the streams, and the second the mean of the gated streams | Within the limit of the pass |
 | `mixonce` | A block stores its streams once, at the second mix, and the norms add the outputs that wait. Needs `mixes` | Those of `mixes` |
+| `mixinject`, off | [The norm](compute/src/prompt/mix_norm.metal) also computes the weights of the streams, and the first product then has 256 outputs, over held weights. Needs `mixes` | Within the limit of the pass. [Open](../../../.agents/investigations/qwen4-78.md): the odds after a long prompt |
 
 `Options::mixes` holds the size of the two products, and `Options::few` what changes for a prompt of few tokens.
