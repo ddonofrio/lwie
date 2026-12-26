@@ -168,6 +168,8 @@ fn a_prompt_leaves_what_plain_steps_leave() {
         ("after three steps", 3, OPTIONS),
         ("after one step", 1, Options { products: product::Selection::One(product::Form::Sets(1)), group: 1, prime: 4, experts: ExpertForm::PAIR, ..OPTIONS }),
         ("experts of a whole group", 2, Options { forms: Forms::GROUPED, experts: ROUNDED, ..OPTIONS }),
+        ("experts added once", 2, Options { forms: Forms::GROUPED | Forms::ONE_SUM, experts: ROUNDED, ..OPTIONS }),
+        ("experts of one chunk added once", 0, Options { width: 192, group: 1, forms: Forms::ONE_SUM, experts: ROUNDED, ..OPTIONS }),
         ("whole group, read by routes", 2, Options { forms: Forms::GROUPED, ahead_from: 1000, experts: ExpertForm::PAIR, ..OPTIONS }),
         ("one chunk, read by routes", 0, Options { width: 192, ahead_from: 1000, products: product::Selection::One(product::Form::Sets(2)), apart: true, experts: ROUNDED, ..OPTIONS }),
         ("products of held weights", 3, Options { products: product::Selection::One(product::Form::Held(product::Held { inputs: 64, once: true, ..product::Held::new(3) })), ..OPTIONS }),
@@ -341,7 +343,7 @@ fn every_form_of_the_kernels_gives_the_same_rows() {
     let first = rows(Forms::NONE);
     compare(Forms::NONE, &first);
     let bits = |rows: &[f32]| rows.iter().map(|value| value.to_bits()).collect::<Vec<_>>();
-    for forms in [Forms::SORT, Forms::GROUPED, Forms::STATE_SUMS, Forms::STATE_PAIRS, Forms::GROUPED | Forms::SORT | Forms::STATE_SUMS] {
+    for forms in [Forms::SORT, Forms::GROUPED, Forms::GROUPED | Forms::ONE_SUM, Forms::STATE_SUMS, Forms::STATE_PAIRS, Forms::GROUPED | Forms::SORT | Forms::STATE_SUMS] {
         assert!(bits(&rows(forms).0) == bits(&first.0), "{forms:?}");
     }
     let routers = [Forms::ROUTER, Forms::ROUTER | Forms::ROUTER_TWO, Forms::ROUTER | Forms::ROUTER_STAGED];

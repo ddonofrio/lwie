@@ -1294,7 +1294,7 @@ impl Pass<'_> {
                 let routed = commands.split_off(first);
                 // The residents run while the host waits for the routes and reads. The
                 // outputs of every expert then need memory until the last one is there.
-                let together = self.work.whole.is_some() || group.iter().map(|span| span.rows.len()).sum::<usize>() <= self.work.rows;
+                let together = self.keeps_outputs(group);
                 if together {
                     self.part(block, group, 0..EXPERTS as usize, None, false, commands)?;
                 }
@@ -1368,6 +1368,7 @@ impl Pass<'_> {
     ) -> io::Result<()> {
         // The experts before this one have run.
         let mut next = 0;
+        let each = !(self.options.forms.has(Forms::ONE_SUM) && self.keeps_outputs(group));
         for keys in &self.absent(block, used) {
             let number = |key: &u32| *key as usize % EXPERTS as usize;
             let [first, last] = [keys.first(), keys.last()].map(|key| number(key.expect("a room has an expert")));
@@ -1378,17 +1379,38 @@ impl Pass<'_> {
             };
             if !arrived {
                 if next < first {
-                    self.part(block, group, next..first, None, true, commands)?;
+                    self.part(block, group, next..first, None, each, commands)?;
                     next = first;
                 }
                 wait_for(&links.arrivals, &mut read.waiting)?;
             }
-            self.room(block, group, next..last + 1, keys, true, links, commands, read)?;
+            self.room(block, group, next..last + 1, keys, each, links, commands, read)?;
             next = last + 1;
         }
         if next < EXPERTS as usize {
-            self.part(block, group, next..EXPERTS as usize, None, true, commands)?;
+            self.part(block, group, next..EXPERTS as usize, None, each, commands)?;
         }
+        if !each {
+            self.sum(group, commands)?;
+        }
+        Ok(())
+    }
+
+    /// Whether the outputs of all the experts of a block have memory until the last one is there.
+    fn keeps_outputs(&self, group: &[Span]) -> bool {
+        self.work.whole.is_some() || group.iter().map(|span| span.rows.len()).sum::<usize>() <= self.work.rows
+    }
+
+    /// Adds all the experts of a block. Every part has written its outputs.
+    fn sum(&self, group: &[Span], commands: &mut Vec<Running>) -> io::Result<()> {
+        // The sum asks only whether an expert is in the part.
+        let all = Part::new(true, &[Some(0); EXPERTS as usize], &[]);
+        let mut command = self.device.command()?;
+        for (chunk, rows, outputs) in self.outputs(group, false)? {
+            self.kernels.experts.encode_sum(&mut command, &all, &self.expert_operands(chunk, &outputs, rows));
+            command.name("experts sum");
+        }
+        commands.push(command.commit());
         Ok(())
     }
 
@@ -1400,14 +1422,7 @@ impl Pass<'_> {
             wait_for(&links.arrivals, &mut read.waiting)?;
             self.room(block, group, 0..0, keys, false, links, commands, read)?;
         }
-        // The sum asks only whether an expert is in the part.
-        let all = Part::new(true, &[Some(0); EXPERTS as usize], &[]);
-        let mut command = self.device.command()?;
-        for (chunk, rows, outputs) in self.outputs(group, false)? {
-            self.kernels.experts.encode_sum(&mut command, &all, &self.expert_operands(chunk, &outputs, rows));
-        }
-        commands.push(command.commit());
-        Ok(())
+        self.sum(group, commands)
     }
 
     /// Runs the next room. Its command goes to the thread that fills the room again.
