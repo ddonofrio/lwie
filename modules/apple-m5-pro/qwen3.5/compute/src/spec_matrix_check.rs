@@ -46,9 +46,8 @@ fn hold(name: &str) -> Hold {
         "bf16" => Hold::Bf16,
         "fp16" => Hold::Fp16,
         "stored" => Hold::Stored,
-        "fp32" => Hold::Fp32,
         "simd" => Hold::Simd,
-        _ => panic!("bf16, fp16, stored, fp32 or simd, not {name}"),
+        _ => panic!("bf16, fp16, stored or simd, not {name}"),
     }
 }
 
@@ -59,18 +58,18 @@ fn shape(text: &str) -> Shape {
     Shape::new(positions.parse().unwrap(), hold(form), split.parse().unwrap(), lanes.parse().unwrap())
 }
 
-const FORMS: [Hold; 5] = [Hold::Bf16, Hold::Fp16, Hold::Stored, Hold::Fp32, Hold::Simd];
+const FORMS: [Hold; 4] = [Hold::Bf16, Hold::Fp16, Hold::Stored, Hold::Simd];
 
 const SWEEP: &str = "8:bf16:4:1,8:bf16:8:1,8:bf16:16:1,8:fp16:8:1,8:stored:4:1,8:stored:8:1,8:stored:16:1,\
-    8:fp32:8:1,8:simd:4:1,8:simd:8:1,16:fp32:8:1,16:simd:4:1,\
+    8:fp16:16:1,8:simd:4:1,8:simd:8:1,16:simd:4:1,\
     4:bf16:8:1,4:stored:8:1,16:bf16:4:1,16:bf16:8:1,16:fp16:8:1,16:stored:8:1,16:bf16:4:2,16:stored:4:2,16:stored:4:3";
 
 fn sweep() -> Vec<Shape> {
     env::var("LWIE_MATRIX_SWEEP").unwrap_or_else(|_| SWEEP.into()).split(',').map(shape).collect()
 }
 
-/// Every shape of the sweep, compiled for each layout it fits. The units may
-/// refuse FP32 positions, so each form has its own library.
+/// Every shape of the sweep, compiled for each layout it fits. Each form
+/// has its own library.
 struct Kernels {
     _libraries: Vec<OwnedMetal>,
     round: OwnedMetal,
@@ -91,7 +90,6 @@ impl Kernels {
                     found._libraries.push(library);
                     found.states.extend(keys.into_iter().zip(states).filter_map(|(key, state)| Some((key, state?))));
                 }
-                Err(error) if hold == Hold::Fp32 => println!("MATRIX_REFUSED {hold:?}: {error}"),
                 Err(error) => panic!("{hold:?}: {error}"),
             }
         }
@@ -171,7 +169,7 @@ fn matrix_products_compile_in_every_shape() {
     for (hold, source) in engine.into_iter().chain(forms) {
         if let Err(error) = unsafe { raw::library(device.0, &source, &[]) } {
             let message = error.to_string();
-            assert!(message.contains("metal_tensor") || hold == Some(Hold::Fp32), "{hold:?}: {message}");
+            assert!(message.contains("metal_tensor"), "{hold:?}: {message}");
             println!("Not compiled here, {hold:?}: {message}");
         }
     }
@@ -189,7 +187,7 @@ fn matrix_products_stay_near_the_single_position_kernel() {
     let kernels = Kernels::compile(&rig, &sweep);
     // Without a kernel nothing would be checked.
     for layout in SpecLayout::ALL {
-        for shape in sweep.iter().filter(|s| s.fits(layout) && s.hold != Hold::Fp32) {
+        for shape in sweep.iter().filter(|s| s.fits(layout)) {
             assert!(kernels.states.contains_key(&(layout.index(), *shape)), "{layout:?} {shape:?} has no kernel");
         }
     }
@@ -329,7 +327,7 @@ fn eight(context: usize, following: usize) -> (NativeModel, Vec<Vec<u32>>) {
 fn matrix_products_keep_the_first_choices_of_plain_steps() {
     let (context, steps) = (number("LWIE_MATRIX_CONTEXT", 512), number("LWIE_MATRIX_STEPS", 256));
     let (mut model, ids) = eight(context, steps);
-    let holds = env::var("LWIE_MATRIX_HOLDS").unwrap_or_else(|_| "bf16,fp16,fp32,simd".into());
+    let holds = env::var("LWIE_MATRIX_HOLDS").unwrap_or_else(|_| "bf16,fp16,simd".into());
     let mut arms = vec![("plain", 1), ("exact", 4), ("exact", 8), ("matrix", 8)];
     arms.extend(holds.split(',').filter(|name| !name.is_empty()).map(|name| (name, 8)));
     let (mut plain, mut engine) = (Vec::new(), 0.0);

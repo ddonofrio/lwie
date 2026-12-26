@@ -397,7 +397,12 @@ impl NativeModel {
         if self.sequences() > 1 {
             match std::env::var("LWIE_SPEC_MATRIX").as_deref() {
                 Ok("1") => self.set_matrix_products(true)?,
-                Ok("0") | Err(std::env::VarError::NotPresent) => {}
+                Ok("0") => {}
+                // Measured on the M5 Pro (SPEC-03). Only a pass of five sequences or
+                // more takes them, and the exact kernels serve if they don't compile.
+                Err(std::env::VarError::NotPresent) => if self.sequences() > 4 && unsafe { lwie_metal_is_m5_pro(self.device.0) } {
+                    let _ = self.set_matrix_products(true);
+                },
                 _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "Set LWIE_SPEC_MATRIX to 0 or 1")),
             }
         }

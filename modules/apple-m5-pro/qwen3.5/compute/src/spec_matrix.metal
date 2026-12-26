@@ -22,7 +22,7 @@ using namespace mpp::tensor_ops;
 //   3: lanes round FP32 values to FP16, in registers
 //   4: the units read stored BF16 values from memory (lwie_matrix_round writes
 //      them). They read whole tiles of 8 or 16 positions, so that memory must exist
-//   5: the units take the FP32 values as they are, so only the weights round
+//   5: free. The units take FP32 values and place them in another way (SPEC-03)
 //   6: SIMD-group matrices of 8 by 8 in place of the units, as llama.cpp
 //      multiplies: FP32 values and FP16 weights
 struct LwieMatrixParams { uint rows; uint blocks; uint x_stride; uint y_stride; };

@@ -86,8 +86,9 @@ impl NativeModel {
     /// Run the projections of joint passes over five to eight sequences, one
     /// token each, in the matrix units (`on`), or in the exact kernels. The matrix units round,
     /// so a sequence can then get other tokens than its plain steps alone
-    /// give. Off after a load. Call it after `enable_speculation`. An error
-    /// leaves the exact kernels in use.
+    /// give. On after `enable_speculation` in a session of five sequences or
+    /// more on the M5 Pro, unless `LWIE_SPEC_MATRIX=0`. An error leaves the
+    /// exact kernels in use.
     pub fn set_matrix_products(&mut self, on: bool) -> io::Result<()> {
         let spec = self.speculation.as_mut().ok_or_else(|| io::Error::other("Speculation is not enabled"))?;
         spec.scratch.matrix = false;

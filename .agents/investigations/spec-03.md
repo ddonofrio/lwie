@@ -25,7 +25,7 @@
 
 **What it gives up.** The units round. In the forms that the engine can use, a position becomes BF16 or FP16, and in every form a weight (code times scale) FP16. The sums stay FP32. So a joint pass no longer gives the bits of plain steps, and a reply can differ from the one its request gets alone.
 
-**The shapes.** A shape is `positions:hold:parts:lanes` in the sweep. *Hold* is how the units get the rows: `bf16` and `fp16` round them in registers, `stored` reads BF16 from memory after a rounding dispatch, which the timing includes. Two more forms keep the FP32 positions and round the weights alone: `fp32` in the units, if Metal takes that type, and `simd` with SIMD-group matrices of 8 by 8, llama.cpp's way. The turn counts the first choices of every form, so speed and choices decide together. *Parts* are the SIMD groups that split the inputs, and *lanes* the groups of 16 rows. The sweep times 4, 8, 16, 32 and 48 rows, since [issue #224](https://github.com/ddonofrio/lwie/issues/224) depends on the wide ones.
+**The shapes.** A shape is `positions:hold:parts:lanes` in the sweep. *Hold* is how the units get the rows: `bf16` and `fp16` round them in registers, `stored` reads BF16 from memory after a rounding dispatch, which the timing includes. Another form, `simd`, keeps the FP32 positions and rounds the weights alone, with SIMD-group matrices of 8 by 8, llama.cpp's way. The turn counts the first choices of every form, so speed and choices decide together. *Parts* are the SIMD groups that split the inputs, and *lanes* the groups of 16 rows. The sweep times 4, 8, 16, 32 and 48 rows, since [issue #224](https://github.com/ddonofrio/lwie/issues/224) depends on the wide ones.
 
 ## Evidence
 
@@ -43,10 +43,24 @@
 | 16 | 88.9 to 89.0 | 35.6 | | 35.5 to 35.7 | | |
 
   At 16 rows, `stored` with 8 parts takes 33.4 to 33.5 and `simd` with 4 parts 84.2. FP16 saves about 11 ms at 8 rows, past the 9.3 that a tie needs. SIMD-group matrices save 3.9 and don't reach it.
-- **Missing.** Whole steps, the first choices and the replies of eight requests.
+- **Whole steps on the Mac, 2026-12-26**, revision `1aac7d0a`, eight sequences of 10,000 tokens, steady testbed, four processes, all accepted:
+
+| Process | Exact, ms | Matrix units, ms |
+| ---: | ---: | ---: |
+| 1 | 60.728 | 49.676 |
+| 2 | 60.716 | 49.730 |
+| 3 | 60.686 | 49.646 |
+| 4 | 60.698 | 49.681 |
+
+  That is 131.8 and 161.0 tokens/s. The step misses the predicted 45 to 48 ms: the products save the 11 ms that they save alone.
+- **First choices, same revision.** Of 2,048 positions after 512 tokens, 99.85% are those of plain steps, and after 2,000 tokens all 2,048. The exact products give 100% with four and eight requests. BF16 gives 99.80% and 100%.
+- **Replies, same revision.** The eight replies of 1,024 tokens equal the stored reference token for token, in one accepted process.
+- **Missing.** The run beside llama.cpp.
 
 ## History
 
+- 2026-12-26 · On by default in sessions of five sequences or more on the M5 Pro: whole steps gain 11 ms in every process, and the choices pass the mark.
+- 2026-12-26 · The form with FP32 positions in the units is out of the source.
 - 2026-12-26 · First times on the Mac. FP16 positions become the engine's form: they take the time of BF16 and round eight times finer. The sixteen parts of three layouts were timed with BF16 only.
 - 2026-12-26 · Opened with the kernels, off by default. No device has run them.
 - 2026-12-26 · The review of pull request #225 asked for the forms that round less, and that a pass which verifies drafts keep the exact products until its accepted drafts are measured. Both are in.
@@ -54,4 +68,4 @@
 
 ## Next step
 
-Run on the Mac whole steps, the first choices and the replies ([commands](../../modules/apple-m5-pro/qwen3.5/compute/README.md#matrix-products-of-joint-passes)). `stored` with FP16 values in place of BF16 would join the finer rounding to the fastest form. It isn't written.
+Run eight requests beside llama.cpp ([commands](../../modules/apple-m5-pro/qwen3.5/compute/README.md#matrix-products-of-joint-passes)). `stored` with FP16 values in place of BF16 would join the finer rounding to the fastest form. It isn't written.

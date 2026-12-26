@@ -16,9 +16,6 @@ pub(crate) enum Hold {
     Fp16,
     /// The units read BF16 values that `ROUND_ENTRY` stored.
     Stored,
-    /// The units take FP32 values, so only the weights round.
-    #[cfg(test)]
-    Fp32,
     /// SIMD-group matrices of 8 by 8 take FP32 values, in place of the units.
     #[cfg(test)]
     Simd,
@@ -80,8 +77,6 @@ pub(crate) fn instance(name: &str, layout: SpecLayout, shape: Shape) -> String {
         Hold::Bf16 => "float, HELD, 2",
         Hold::Fp16 => "float, HELD, 3",
         Hold::Stored => "ushort, STORED, 4",
-        #[cfg(test)]
-        Hold::Fp32 => "float, HELD, 5",
         #[cfg(test)]
         Hold::Simd => "float, SIMD, 6",
     };
