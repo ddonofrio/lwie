@@ -276,7 +276,7 @@ def render(spec, definitions, order, folder, records, gaps, labels, synthetic, v
     if spec["subset"] == "sweep":
         inputs = "10K–110K"
     else:
-        inputs = distinct("input_tokens")
+        inputs = ", ".join(f"{x:,}" for x in sorted({p["input_tokens"] for p in records}))
     fig.text(
         0.055,
         0.86,
