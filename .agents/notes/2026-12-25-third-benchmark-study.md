@@ -10,4 +10,4 @@ The study tests passed on Linux, and the rehearsal produced the report, the figu
 
 The replay of the v0.0.1 packages stopped at a summary whose numbers were equal, because it also compared the digests of the tools. It now compares the values apart from those digests. The README command of the second study stops, because its report and charts are gone.
 
-Open work: publish the report. [STOCK-03](../investigations/stock-03.md) follows it.
+The [report](../../benchmarks/results/omnicoder-m5-pro-v4/report.md) followed the same day. The README links it without charts, because the maintainer had withdrawn them. [STOCK-03](../investigations/stock-03.md) follows it.

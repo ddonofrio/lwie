@@ -219,6 +219,14 @@ def takeaways(summary, index):
                          f"Generation ran at {c} and {d} tokens/s.")
         served = index.value("individual", case, SERVED, "total_ns")
         lines.append(f"- **{size(case)}, ordinary LWIE load.** The request took {number(served / 1e9 if served else None)} s.")
+    prose = SWEEP[0].replace("code", "prose")
+    a, b = pair("individual", prose, "total_ns", "-mtp", 1e9)
+    drafts = {(r["case_id"], r["arm"]): r["drafts"] for r in summary["results"] if r["drafts"] and r["visit"] == "first"}
+    shares = [number(100 * d["draft_tokens_accepted"] / d["draft_tokens_proposed"], 0) if d else "none" for d in (
+        drafts.get((case, arm + "-mtp")) for case in (SWEEP[0], prose) for arm in (STOCK, CANDIDATE))]
+    lines.append(f"- **{size(prose)}, MTP on.** The request took {a} s in llama.cpp and {b} s in {now}. "
+                 f"The text decides how much MTP saves: the coding prompt accepted {shares[0]}% of the proposed tokens in llama.cpp and "
+                 f"{shares[1]}% in LWIE, and this one {shares[2]}% and {shares[3]}%.")
     for study, case, title in (("pair", PAIR_CASE, "Two concurrent 50K prompts"),
                                ("scale", SCALE_CASE, "Eight concurrent 10K prompts")):
         for suffix, name in (("", "MTP off"), ("-mtp", "MTP on")):

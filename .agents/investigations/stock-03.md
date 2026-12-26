@@ -1,6 +1,6 @@
 # STOCK-03 · Compare LWIE with stock llama.cpp from one starting condition
 
-**Status.** Open · **Stage.** Device test · **Scope.** OmniCoder-9B Q8_0 on Apple M5 Pro through the public SDK · **Opened.** 2026-12-25
+**Status.** Confirmed · **Stage.** Device test · **Scope.** OmniCoder-9B Q8_0 on Apple M5 Pro through the public SDK · **Opened.** 2026-12-25
 
 ## Reason
 
@@ -16,12 +16,14 @@ The prediction is a shorter request for LWIE at every point, except several simu
 
 - [Method](../../benchmarks/results/omnicoder-m5-pro-v4/method.md) and [commands](../../benchmarks/results/omnicoder-m5-pro-v4/reproduce.md)
 - Development note: [preparation](../notes/2026-12-25-third-benchmark-study.md)
-- **Missing.** Every measurement.
+- [Report](../../benchmarks/results/omnicoder-m5-pro-v4/report.md) and [evidence](../../benchmarks/results/omnicoder-m5-pro-v4/data/evidence/release.json)
 
 ## History
 
 - 2026-12-25 · Opened with the schedule, analysis and report generator tested on synthetic values. The [steady testbed](../../benchmarks/tools/steady.py) is the measuring rule.
+- 2026-12-26 · Both rounds completed at `a79cfe8e`: 166 processes, none refused, with the clock at its maximum. The rounds differ by at most 1.5% in request time.
+- 2026-12-26 · **The prediction holds.** With one request LWIE takes less time at every prompt length, 9% to 34% less with MTP off and 19% to 39% less with MTP on. The ordinary load takes 33% to 46% less than llama.cpp with MTP. With MTP on, two requests of 10K take 3% less, four are level and eight take 23% more. The 10K conversation diverges from stock at token 770 with MTP on, as in the earlier studies.
 
 ## Next step
 
-Run the pilot and both rounds.
+A joint pass for several requests with MTP on would address the cases that LWIE loses. Its [cause](#explanation) is the driver, which verifies one request at a time.
