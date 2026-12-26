@@ -146,6 +146,8 @@ def script(path, text):
 
 
 def shell(command):
+    if command == "vm_stat":
+        return "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages wired down:   100000."
     return "" if command.startswith("pgrep") else "total = 2048.00M  used = 280.69M  free = 1767.31M"
 
 
@@ -157,7 +159,7 @@ def uses_file(folder, plan):
     return file
 
 
-def run(out, plan, prompts, rates, uses=True, chosen=("prefix_snapshots=0",), **environment):
+def run(out, plan, prompts, rates, uses=True, first=None, chosen=("prefix_snapshots=0",), **environment):
     """`versus.py run` with a stub for each engine, on any system. Returns its exit code."""
     from tools import splash, versus
 
@@ -171,6 +173,8 @@ def run(out, plan, prompts, rates, uses=True, chosen=("prefix_snapshots=0",), **
     arguments = ["run", out, "--plan", files / "plan.json", "--prompts", files / "prompts.json", "--splash", files / "splash", "--lwied", daemon, "--module", daemon,
                  "--profiles", files, "--model", files / "model.gguf", "--port", port(), "--pause", 0]
     arguments += [word for pair in chosen for word in ("--set", pair)]
+    if first:
+        arguments += ["--first", first]
     if uses and "uses_texts" in plan:
         arguments += ["--uses", uses_file(files, plan)]
     with (

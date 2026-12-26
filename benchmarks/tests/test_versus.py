@@ -13,7 +13,7 @@ from unittest import mock
 import numpy as np
 
 from tests import stub_engines
-from tools import new_texts, steady, versus, versus_report
+from tools import new_texts, steady, versus, versus_charts, versus_report
 
 ROOT = Path(__file__).resolve().parents[1]
 FOLDER = ROOT / "results/qwen4-m5-pro"
@@ -314,6 +314,42 @@ class Acceptance(unittest.TestCase):
                 self.assertLessEqual({"result", "runs", "spread", "evidence"}, set(bet["measured"]))
 
 
+class Charts(unittest.TestCase):
+    def test_a_point_needs_the_same_visits_in_both_engines_and_two_rounds(self):
+        rows = session({"splash": 100.0, "lwie": 120.0}, visits=2)
+        chart, gaps = versus_charts.points(rows, "generation", "short-sampled")
+        self.assertEqual((gaps, {versus_charts.standing(sides, "splash", "generation") for sides in chart.values()}), ([], {"LWIE ahead"}))
+        self.assertEqual((chart["code"]["lwie"]["processes"], chart["code"]["lwie"]["visits"]), (8, 16))
+        self.assertEqual(versus_charts.points(rows[1:], "generation", "short-sampled")[1], ["code: Splash 1.9.1 has 15 visits in 8 processes, LWIE has 16 visits in 8 processes"])
+        once = [row for row in rows if row["process"].endswith("-1")]
+        self.assertIn("code: 1 rounds of LWIE", versus_charts.points(once, "generation", "short-sampled")[1])
+        self.assertIn("code: 0 rounds of LWIE", versus_charts.points(rows, "wired", "short-sampled")[1])
+
+    def test_a_point_behind_splash_is_in_the_report_and_a_level_one_is_not(self):
+        rows = session({"splash": 100.0, "lwie": 90.0}, visits=2)
+        for row in rows:  # The first token of one prompt differs by less than its processes do
+            row["ttft_s"] = 0.5 + int(row["process"][-1]) / 100 + (0.001 if row["engine"] == "lwie" and row["prompt"] == "code" else 0)
+        with tempfile.TemporaryDirectory() as folder:
+            _, lost = versus_charts.make(judge(rows), "T", Path(folder))
+            text = (Path(folder) / "report.md").read_text()
+        part = text.partition("## Where Splash is ahead")[2].partition("## Side by side")[0]
+        self.assertEqual((part.count("| Generation, tokens/s |"), part.count("First token")), (8, 0))
+        self.assertEqual(sum("first-token" in one and one.endswith("level") for one in lost), 2)
+
+    def test_only_whole_charts_are_drawn(self):
+        rows = session({"splash": 100.0, "lwie": 120.0}, visits=2)
+        with tempfile.TemporaryDirectory() as folder:
+            gaps, lost = versus_charts.make(judge(rows), "T", Path(folder))
+            text = (Path(folder) / "report.md").read_text()
+            drawn = {file.stem for file in (Path(folder) / "charts").iterdir()}
+        self.assertEqual(lost, [])
+        self.assertIn("- generation-length-long: code-4k: 0 rounds of LWIE.", text)
+        self.assertNotIn("Where Splash is ahead", text)
+        self.assertEqual(drawn, {f"{measure}-{group}" for measure in ("generation", "first-token", "request") for group in ("short-sampled", "short-greedy")} | {"memory-short-sampled"})
+        self.assertTrue(all(f"charts/{name}.png" in text for name in drawn))
+        self.assertIn("generation-length-long: code-4k: 0 rounds of LWIE", gaps)
+
+
 class Fidelity(unittest.TestCase):
     TEXTS = [{"name": "g-code", "kind": "code", "prompt": 2, "reply": 4}, {"name": "g-prose", "kind": "prose", "prompt": 2, "reply": 4}]
 
@@ -506,6 +542,8 @@ class Runs(unittest.TestCase):
         plan = self.out / "plan.json"
         code = versus.main(["report", str(self.out), "--plan", str(plan), "--bets", str(FOLDER / "bets.json"), "--to", str(to)])
         self.assertEqual(code, 1)  # The stand-in for LWIE is the slower one
+        self.assertIn("| depth-lwie-1 | LWIE | 281 | 281 | 281 |", (to / "report.md").read_text())
+        self.assertTrue(all(row["wired_peak_bytes"] == 0 for row in versus_report.read(self.out)[0]))
         text = (to / "README.md").read_text()
         self.assertIn("| depth-lwie-1 | LWIE |", text)
         self.assertIn("| 8265 |", text)
@@ -527,6 +565,15 @@ class Runs(unittest.TestCase):
         self.assertEqual(found["main"]["L", "code"]["tok_s"]["lwie"]["visits"], 12)
         self.assertEqual(found["main"]["G", "code"]["tok_s"]["lwie"]["visits"], 4)
         self.assertIn("**It is still too wide at the limit**", versus_report.write(found, "T"))
+
+    def test_the_first_processes_run_alone_and_a_later_call_makes_the_rest(self):
+        plan = SMALL | {"extension": limits(1e9) | {"blocks": [["splash", "lwie"]]}, "stages": {"main": SMALL["stages"]["main"]}}
+        rates = {"splash": 4000, "lwie": 1000}
+        ends = lambda: [row["process"] for row in self.rows("processes.jsonl") if row["event"] == "end"]  # noqa: E731
+        self.assertEqual(stub_engines.run(self.out, plan, PROMPTS, rates, first=2), 0)
+        self.assertEqual((ends(), self.rows("extension.jsonl")), (["main-splash-1", "main-lwie-1"], []))
+        self.assertEqual(stub_engines.run(self.out, plan, PROMPTS, rates), 0)
+        self.assertEqual((ends()[2:], len(self.rows("extension.jsonl"))), (["main-lwie-2", "main-splash-2"], 1))
 
     def test_a_narrow_interval_adds_nothing(self):
         plan = SMALL | {"extension": limits(1e9) | {"blocks": [["splash", "lwie"]]}, "stages": {"main": SMALL["stages"]["main"]}}
