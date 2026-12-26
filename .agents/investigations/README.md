@@ -165,3 +165,4 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-82](qwen4-82.md) | What makes a prompt chunk of 17 to 512 rows slow outside its routed experts? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 16 to 2,048 rows |
 | [QWEN4-86](qwen4-86.md) | Do the routed experts run faster from Splash's order of the codes? | Rejected | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, replies of 1 to 8 rows and prompt chunks |
 | [QWEN4-68](qwen4-68.md) | Can the weights of the next product be read while the small kernels before it run? | Rejected | Qwen4-35B-A3B UD-IQ4_XS, passes of 1, 2, 4 and 8 rows |
+| [QWEN4-45](qwen4-45.md) | What does serving a Qwen4 request through the SDK and HTTP cost over the engine alone? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, short prompts, replies of 1,024 tokens |

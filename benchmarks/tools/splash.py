@@ -1,11 +1,13 @@
-"""Measure a running Splash server through its Chat Completions interface.
+"""Measure a running Splash or lwied server through its Chat Completions interface.
 
 One request at a time, each with its own cache_salt, so the prefix cache serves
-none of it. Every visit is kept as one JSON line, a failed one included. macOS
+none of it. lwied ignores the salt, and a visit that finds cached tokens there is
+marked too. Every visit is kept as one JSON line, a failed one included. macOS
 only: footprints come from proc_pid_rusage.
 
   prompts OUT --source DIR [DIR ...]      write the frozen prompts
   run OUT --prompts FILE --process NAME   measure and append visits
+      --base URL --pid PID                of an lwied, which has no /status
   summary FILE [FILE ...]                 medians, spread and run count
 """
 import argparse
@@ -74,14 +76,15 @@ def endpoints(start, first, last, end, tokens):
     }
 
 
-def problems(visit, limit):
+def problems(visit, limit, splash=True):
     found = []
     if visit["error"]:
         return ["error"]
     usage, count = visit["usage"], visit["usage"].get("completion_tokens")
     cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
     shared = (visit["metrics"].get("cache") or {}).get("deduplicated_tokens")
-    if (cached, visit["timings"].get("cache_n"), shared) != (0, 0, 0):
+    # lwied reports its cached tokens in the usage alone.
+    if cached != 0 or splash and (visit["timings"].get("cache_n"), shared) != (0, 0):
         found.append("cached prompt tokens")
     if count != limit:
         found.append(f"{count} output tokens")
@@ -144,11 +147,11 @@ def display_asleep():
     return bool(graphics.CGDisplayIsAsleep(graphics.CGMainDisplayID()))
 
 
-def host(pids):
+def host(pids, splash=True):
     return {
         "monotonic_ns": time.monotonic_ns(),
         "wall": time.time(),
-        "status": call("/status"),
+        "status": call("/status") if splash else None,
         "processes": {str(pid): usage(pid) for pid in pids},
         "vm_stat": shell("vm_stat"),
         "swapusage": shell("sysctl -n vm.swapusage"),
@@ -163,10 +166,11 @@ def host(pids):
 
 
 class Sampler(threading.Thread):
-    """Footprints ten times a second, and Metal and K/V bytes and swap once a second."""
+    """Footprints ten times a second and swap once a second. Splash gives Metal and K/V bytes too."""
 
-    def __init__(self, pids):
+    def __init__(self, pids, splash=True):
         super().__init__(daemon=True)
+        self.splash = splash
         self.pids, self.rows, self.slow, self.done = pids, [], [], threading.Event()
 
     def run(self):
@@ -174,7 +178,9 @@ class Sampler(threading.Thread):
         while not self.done.is_set():
             footprints = [(usage(pid) or {}).get("phys_footprint") for pid in self.pids]
             self.rows.append([time.monotonic_ns(), *footprints])
-            if turn % 10 == 0:
+            if turn % 10 == 0 and not self.splash:
+                self.slow.append({"ns": time.monotonic_ns(), "swap": shell("sysctl -n vm.swapusage")})
+            elif turn % 10 == 0:
                 try:
                     status = call("/status", timeout=5)
                     self.slow.append(
@@ -194,7 +200,7 @@ class Sampler(threading.Thread):
             self.done.wait(0.1)
 
 
-def visit(model, pids, series, name, prompt, limit, sampling=True):
+def visit(model, pids, series, name, prompt, limit, sampling=True, splash=True):
     body = {
         "model": model,
         "messages": [{"role": "user", "content": prompt}],
@@ -206,9 +212,9 @@ def visit(model, pids, series, name, prompt, limit, sampling=True):
     if series != "L":
         body["temperature"] = 0
     sent = json.dumps(body)
-    record = {"series": series, "prompt": name, "limit": limit, "cache_salt": body["cache_salt"], "request_body": sent, "sampler": sampling, "before": host(pids)}
+    record = {"series": series, "prompt": name, "limit": limit, "cache_salt": body["cache_salt"], "request_body": sent, "sampler": sampling, "before": host(pids, splash)}
     request = urllib.request.Request(BASE + "/v1/chat/completions", sent.encode(), {"Content-Type": "application/json"})
-    sampler = Sampler(pids) if sampling else None
+    sampler = Sampler(pids, splash) if sampling else None
     if sampler:
         sampler.start()
     seen = read_stream([], time.monotonic_ns)
@@ -223,8 +229,8 @@ def visit(model, pids, series, name, prompt, limit, sampling=True):
         sampler.done.set()
         sampler.join()
     rows, slow = (sampler.rows, sampler.slow) if sampler else ([], [])
-    record.update(seen, start_ns=start, end_ns=end, pids=pids, footprints=rows, slow=slow, after=host(pids))
-    record["problems"] = problems(record, limit)
+    record.update(seen, start_ns=start, end_ns=end, pids=pids, footprints=rows, slow=slow, after=host(pids, splash))
+    record["problems"] = problems(record, limit, splash)
     if seen["emissions"] and not seen["error"]:
         times = [at for at, _ in seen["emissions"]]
         record.update(endpoints(start, times[0], times[-1], end, seen["usage"]["completion_tokens"]))
@@ -262,9 +268,12 @@ def write_prompts(args):
 
 
 def run(args):
+    global BASE
+    BASE = args.base
+    splash = args.pid is None
     prompts = json.loads(Path(args.prompts).read_text(encoding="utf-8"))
     model = call("/v1/models")["data"][0]["id"]
-    pids = tree(call("/status")["instance"]["pid"])
+    pids = tree(call("/status")["instance"]["pid"] if splash else args.pid)
     cells = [tuple(cell.split(":")) for cell in args.cells.split(",")]
     plan = [("warm-up", *cells[0])] if args.warm_up else []
     for number in range(args.rounds):
@@ -272,7 +281,7 @@ def run(args):
         plan += [(number + args.first_round, *cell) for cell in order]
     with Path(args.out).open("a", encoding="utf-8") as out:
         for number, series, name in plan:
-            record = visit(model, pids, series, name, prompts[name], args.tokens, sampled(args.sampler, number))
+            record = visit(model, pids, series, name, prompts[name], args.tokens, sampled(args.sampler, number), splash)
             record.update(process=args.process, round=number)
             out.write(json.dumps(record, ensure_ascii=False) + "\n")
             out.flush()
@@ -302,8 +311,8 @@ def summary(args):
             print(
                 f"{series} {name:10} {'' if sampling else 'unsampled '}{process:10} visits {len(rates):3}  median {statistics.median(rates):7.2f}",
                 f"range {min(rates):7.2f} to {max(rates):7.2f}  sd {spread:5.2f}  n {run_count(spread):5}",
-                f"server {statistics.median(r['timings']['predicted_per_second'] for r in rows):7.2f}",
-                f"first {statistics.median(r['ttft_s'] for r in rows):7.3f} s  accepted {statistics.median(shares):.3f}",
+                f"server {statistics.median(r['timings'].get('predicted_per_second', 0) for r in rows):7.2f}",
+                f"first {statistics.median(r['ttft_s'] for r in rows):7.3f} s  accepted {statistics.median(shares or [0]):.3f}",
                 f"distinct texts {len({r['reasoning'] + r['text'] for r in rows})}",
             )
 
@@ -319,6 +328,8 @@ def main():
     one.add_argument("out")
     one.add_argument("--prompts", required=True)
     one.add_argument("--process", required=True)
+    one.add_argument("--base", default=BASE)
+    one.add_argument("--pid", type=int, help="process of an lwied")
     one.add_argument("--cells", default=",".join(f"{series}:{name}" for name in SHORT for series in "LG"))
     one.add_argument("--rounds", type=int, default=8)
     one.add_argument("--first-round", type=int, default=0)

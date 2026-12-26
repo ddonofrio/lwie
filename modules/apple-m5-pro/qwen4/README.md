@@ -2,7 +2,7 @@
 
 See the [development guide](DEVELOPMENT.md) for tests and open checks. [Issue #41](https://github.com/ddonofrio/lwie/issues/41) holds the goal, the verified facts and the order of the work.
 
-This module is in development and the SDK cannot generate text with it yet. It loads the dense weights of the supported file into device memory and reports its [memory plan](compute/README.md#memory-plan). It checks every tensor and reports a mismatch by name. The supported file is Unsloth's `UD-IQ4_XS` export in two GGUF parts, 912 tensors in total.
+This module is in development. The SDK and the HTTP server generate text with it, in conversations of up to 2,051 tokens. [Issue #94](https://github.com/ddonofrio/lwie/issues/94) connects the engine's longer ones and its prompt pass. It checks every tensor of the file and reports a mismatch by name, and it reports its [memory plan](compute/README.md#memory-plan). The supported file is Unsloth's `UD-IQ4_XS` export in two GGUF parts, 912 tensors in total.
 
 - [Compute library](compute/README.md) · Reader, binder, memory plan, device layer, scalar decoders and the [scalar reference](compute/REFERENCE.md) of the trunk and the prediction block
 - [The plain step](plain-step.md) · How one token goes through the whole model
