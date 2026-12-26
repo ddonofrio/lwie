@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import run
-from analyze import Index, summarize_all, join, shared_prefix
+from analyze import described, renew, renewed, Index, summarize_all, join, shared_prefix
 from publish import acceptance, replace_section, staged
 from rehearse import BROKEN, FASTER, build
 from study import (CANDIDATE, ROUNDS, SERVED, STOCK, STUDIES, Study, attempts, groups, process_count,
@@ -359,6 +359,23 @@ class Values(unittest.TestCase):
         joint[0]["visits"]["first"] = dict(visit, same=[True, False])
         with self.assertRaisesRegex(ValueError, "Outputs"):
             join(rows, joint)
+
+    def test_a_later_revision_replaces_its_points_and_keeps_the_old_values(self):
+        request = dict(arrival_ns=0, prefill_start_ns=0, prefill_end_ns=10**9, first_token_ns=10**9,
+                       last_token_ns=3 * 10**9, delivery_end_ns=4 * 10**9, actual_input=10_000, actual_output=1024)
+        visit = dict(same=[True, True], requests=[request, request])
+        case, old = "code-10000-1024-x8", {m: described([1.0]) for m in ("total_ns", "prefill_tps", "generation_tps")}
+        rows = [dict(study="scale", case_id=case, arm=arm, visit=v, stats=old, experiment_id="x", runs=["old"], issues=[])
+                for arm in (STOCK, CANDIDATE) for v in ("first", "reset")]
+        run = dict(study="scale", case_id=case, attempt=1, accepted=True, visits=dict(first=visit, reset=visit))
+        later = [dict(run, arm=CANDIDATE, round=n, version="9.0.0", commit="c") for n in (2, 1)] + [dict(run, arm=STOCK, round=1)]
+        replaced, control = renew(rows, later)
+        self.assertEqual([(r["runs"], r["stats"]) for r in replaced], [(["old"], old)] * 2)
+        self.assertEqual((rows[2]["version"], rows[2]["rounds"], rows[2]["stats"]["generation_tps"]["median"]), ("9.0.0", [1, 2], 1023))
+        self.assertEqual((rows[0]["stats"], len(control)), (old, 2))
+        index = Index(dict(results=rows))
+        self.assertEqual(renewed(index, "scale", CANDIDATE), " (8 requests: 9.0.0)")
+        self.assertEqual(renewed(index, "scale", STOCK), "")
 
     def test_excluded_process_is_shown_and_replaced(self):
         rows = self.summary["excluded"]

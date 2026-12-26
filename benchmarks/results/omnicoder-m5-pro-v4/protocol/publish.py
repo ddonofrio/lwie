@@ -92,14 +92,14 @@ def package(work, release):
     (release / "SHA256SUMS").write_text(checksums(release))
 
 
-def joint_records(work):
+def joint_records(work, series="joint"):
     """Each joint process with the GPU temperature that it started from."""
-    return [dict(read(p), start_c=read(work / f"conditions/joint/{p.parent.name}.before.json")["gpu_c"])
-            for p in sorted((work / "joint").glob("*/record.json"))]
+    return [dict(read(p), start_c=read(work / f"conditions/{series}/{p.parent.name}.before.json")["gpu_c"], series=series)
+            for p in sorted((work / series).glob("*/record.json"))]
 
 
 def restored(evidence, tmp):
-    """The bundles, the joint passes and the memory records of a published release."""
+    """The bundles, the joint passes, the memory records and the later revision of a published release."""
     work = Path(tmp) / "work"
     unpack(evidence, work)
     for name in STUDIES.values():
@@ -114,19 +114,23 @@ def restored(evidence, tmp):
     if (evidence / "memory").is_dir():
         unpack(evidence / "memory", Path(tmp) / "held")
         memory = [read(p) for p in sorted((Path(tmp) / "held/memory").glob("*/record.json"))]
-    return {k: Study(work / "experiments" / v) for k, v in STUDIES.items()}, joint, memory
+    later = []
+    if (evidence / "again").is_dir():
+        unpack(evidence / "again", Path(tmp) / "later")
+        later = joint_records(Path(tmp) / "later", "again")
+    return {k: Study(work / "experiments" / v) for k, v in STUDIES.items()}, joint, memory, later
 
 
-def refresh(release, joint=None, memory=None):
+def refresh(release, joint=None, memory=None, again=None):
     """Generate the results again, with exported joint passes or memory records in place of earlier ones."""
-    for name, exported in (("joint", joint), ("memory", memory)):
+    for name, exported in (("joint", joint), ("memory", memory), ("again", again)):
         if exported:
             shutil.rmtree(release / "evidence" / name, ignore_errors=True)
             shutil.copytree(exported, release / "evidence" / name)
     shutil.rmtree(release / "results")
     with tempfile.TemporaryDirectory() as tmp:
-        bundles, joint, memory = restored(release / "evidence", tmp)
-        generate(bundles, release / "results", joint, memory)
+        bundles, *extra = restored(release / "evidence", tmp)
+        generate(bundles, release / "results", *extra)
     (release / "SHA256SUMS").write_text(checksums(release))
 
 
@@ -136,8 +140,8 @@ def reproduce(release, destination):
     require(read(evidence / "release.json") == dict(version=1, study=ID, experiments=list(STUDIES.values())),
             "Supported release")
     with tempfile.TemporaryDirectory() as tmp:
-        bundles, joint, memory = restored(evidence, tmp)
-        generate(bundles, destination, joint, memory)
+        bundles, *extra = restored(evidence, tmp)
+        generate(bundles, destination, *extra)
     compare(release / "results", destination)
 
 
@@ -463,6 +467,7 @@ if __name__ == "__main__":
     p = sub.add_parser("refresh", help="RELEASE [--joint EVIDENCE] [--memory EVIDENCE]")
     p.add_argument("source", type=Path)
     p.add_argument("--joint", type=Path)
+    p.add_argument("--again", type=Path)
     p.add_argument("--memory", type=Path)
     args = cli.parse_args()
     if args.action == "package":
@@ -470,7 +475,7 @@ if __name__ == "__main__":
     elif args.action == "reproduce":
         reproduce(args.source, args.target)
     elif args.action == "refresh":
-        refresh(args.source, args.joint, args.memory)
+        refresh(args.source, args.joint, args.memory, args.again)
     elif args.action == "report":
         args.target.write_text(report(args.source), encoding="utf-8")
     else:
