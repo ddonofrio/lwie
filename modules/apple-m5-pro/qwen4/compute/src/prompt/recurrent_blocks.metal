@@ -444,26 +444,28 @@ kernel void lwie_prompt_blocks_solve(device Pair *pairs [[buffer(0)]],
 }
 
 #if JOINED
-// A channel of the values in four rows, after the convolution and silu, as `Taps::at`.
-inline float4 value_of(device const float *tape, device const float *projected, device const float4 *convolution,
-                       constant Chunk &chunk, uint row, uint channel) {
-    channel += 2 * KEYS;
-    float raw[7];  // from three rows before
+// A channel of the raw values in four rows, zero past the end.
+inline float4 raw_of(device const float *projected, constant Chunk &chunk, uint row, uint channel) {
+    float4 raw = 0.0f;
 #pragma unroll
-    for (uint i = 0; i < 7; ++i) {
-        const uint from = row + i;  // counted from the three tokens before the chunk
-        raw[i] = 0.0f;
-        if (from >= 3) {
-            if (from - 3 < chunk.rows) raw[i] = projected[(from - 3) * PROJECTED + channel];
-        } else if (chunk.last[from] != NOTHING) {
-            raw[i] = tape[chunk.last[from] % PLACES * RAW + channel];
-        }
+    for (uint i = 0; i < 4; ++i) {
+        if (row + i < chunk.rows) raw[i] = projected[(row + i) * PROJECTED + channel];
     }
-    const float4 weight = convolution[channel];
+    return raw;
+}
+
+// The values in four rows, after the convolution and silu, as `Taps::at`. Each lane reads
+// its own four rows of a block and takes the three before from another lane, one or nine
+// away. `before` holds what the lane read a block earlier.
+inline float4 value_after(float4 raw, thread float4 &before, float4 weight, constant Chunk &chunk, uint row, uint lane) {
+    const bool last = (lane & 9) == 9;
+    const float4 near = simd_shuffle_xor(raw, 1), far = simd_shuffle_xor(last ? before : raw, 9);
+    const float4 past = (lane & 1) != 0 ? near : far;
+    before = raw;
+    const float window[7] = {past.y, past.z, past.w, raw.x, raw.y, raw.z, raw.w};
     float4 sum = 0.0f;
 #pragma unroll
-    for (uint tap = 0; tap < 4; ++tap) sum += weight[tap] * float4(raw[tap], raw[tap + 1], raw[tap + 2], raw[tap + 3]);
-    // Rows past the end are zero.
+    for (uint tap = 0; tap < 4; ++tap) sum += weight[tap] * float4(window[tap], window[tap + 1], window[tap + 2], window[tap + 3]);
     return select(sum * sigmoid(sum), float4(0.0f), uint4(row, row + 1, row + 2, row + 3) >= chunk.rows);
 }
 #endif
@@ -495,6 +497,39 @@ kernel void lwie_prompt_blocks_scan(device float *states [[buffer(0)]],
     // rows. Two blocks take turns, so one barrier a block is enough.
     static_assert(SCANNING == SHARES, "a threadgroup takes a value head");
     threadgroup float4 squares[2][SCANNING][BLOCK / 4];
+    // Norms and gates the output rows of a block, once every SIMD group has its squares there.
+    const auto finish = [&](uint first, thread const float4 (&lines)[2]) {
+        float4 sum = 0.0f;
+        for (uint i = 0; i < SCANNING; ++i) sum += squares[first / BLOCK % 2][i][at.x / 4];
+        const float4 to_one = precise::rsqrt(sum / float(HEAD) + EPSILON);
+#pragma unroll
+        for (uint r = 0; r < 2; ++r) {
+            const uint channel = head * HEAD + dimension + at.y + 8 * r;
+            float4 gate = 0.0f;
+#pragma unroll
+            for (uint i = 0; i < 4; ++i) {
+                const uint row = first + at.x + i;
+                if (row < chunk.rows) gate[i] = projected[row * PROJECTED + RAW + channel];
+            }
+            const float4 x = lines[r] * to_one * norm[dimension + at.y + 8 * r] * sigmoid(gate);
+#pragma unroll
+            for (uint i = 0; i < 4; ++i) {
+                const uint row = first + at.x + i;
+                if (row < chunk.rows) output[row * VALUES + channel] = bfloat(x[i]);
+            }
+        }
+    };
+    float4 weights[2], before[2];
+#pragma unroll
+    for (uint r = 0; r < 2; ++r) {
+        const uint channel = 2 * KEYS + head * HEAD + dimension + at.y + 8 * r;
+        weights[r] = convolution[channel];
+        before[r] = 0.0f;
+#pragma unroll
+        for (uint i = 0; i < 3; ++i) {
+            if (chunk.last[i] != NOTHING) before[r][i + 1] = tape[chunk.last[i] % PLACES * RAW + channel];
+        }
+    }
 #endif
 
     // The keys and queries of 16 columns, the keys of 32, and the factors.
@@ -593,7 +628,8 @@ kernel void lwie_prompt_blocks_scan(device float *states [[buffer(0)]],
         for (uint r = 0; r < 2; ++r) {
             float4 x = 0.0f;
 #if JOINED
-            x = value_of(tape, projected, convolution, chunk, first + at.x, head * HEAD + dimension + at.y + 8 * r);
+            const uint channel = 2 * KEYS + head * HEAD + dimension + at.y + 8 * r;
+            x = value_after(raw_of(projected, chunk, first + at.x, channel), before[r], weights[r], chunk, first + at.x, lane);
 #else
 #pragma unroll
             for (uint i = 0; i < 4; ++i) {
@@ -672,25 +708,7 @@ kernel void lwie_prompt_blocks_scan(device float *states [[buffer(0)]],
         // The norm and the gate of the output rows, after the other SIMD groups have had the
         // time of an update to bring their squares.
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        float4 sum = 0.0f;
-        for (uint i = 0; i < SCANNING; ++i) sum += squares[turn][i][at.x / 4];
-        const float4 to_one = precise::rsqrt(sum / float(HEAD) + EPSILON);
-#pragma unroll
-        for (uint r = 0; r < 2; ++r) {
-            const uint channel = head * HEAD + dimension + at.y + 8 * r;
-            float4 gate = 0.0f;
-#pragma unroll
-            for (uint i = 0; i < 4; ++i) {
-                const uint row = first + at.x + i;
-                if (row < chunk.rows) gate[i] = projected[row * PROJECTED + RAW + channel];
-            }
-            const float4 x = lines[r] * to_one * norm[dimension + at.y + 8 * r] * sigmoid(gate);
-#pragma unroll
-            for (uint i = 0; i < 4; ++i) {
-                const uint row = first + at.x + i;
-                if (row < chunk.rows) output[row * VALUES + channel] = bfloat(x[i]);
-            }
-        }
+        finish(first, lines);
 #endif
     }
 
