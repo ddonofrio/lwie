@@ -246,7 +246,7 @@ def widest(summary, metric):
 
 def comparison(index, suffix):
     rows = []
-    texts = [("individual", f"{kind}-10000-1024-x1") for kind in ("prose", "conversation")] if suffix else []
+    texts = [("individual", "prose-10000-1024-x1")] if suffix else []
     for study, case in ([("individual", c) for c in SWEEP] + texts + [("pair", f"code-50000-1024-x{n}") for n in (1, 2)]
                         + [("scale", f"code-10000-1024-x{n}") for n in (1, 2, 4, 8)]):
         times = [index.value(study, case, arm + suffix, "total_ns") for arm in (STOCK, CANDIDATE)]
@@ -282,7 +282,7 @@ def report(root):
         lines += [f"**MTP {name}, first request.** Request time favours LWIE when the change is negative, and the rates when it is positive.", ""]
         lines += comparison(index, suffix)
         if suffix:
-            lines += [f"The rows named single request use four drafts in both engines. In the rows with 1 to 8 requests LWIE uses adaptive drafts, the policy of its ordinary load, and llama.cpp four per request. The conversation of LWIE has no times, because its text [parts from the reference](#output-parity) at token 770.", ""]
+            lines += [f"The rows named single request use four drafts in both engines. In the rows with 1 to 8 requests LWIE uses adaptive drafts, the policy of its ordinary load, and llama.cpp four per request. The 10K conversation is left out, because the two texts [part at token 770](#output-parity).", ""]
     lines += ["## Repeatability", "",
               "The distance between the two rounds of each point, on the first request.", ""]
     rows = []

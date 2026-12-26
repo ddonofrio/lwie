@@ -341,7 +341,6 @@ Still to be measured in the same way for both engines.
 | Single request | 100K × 1 | 208.92 | 128.55 | -38.5% | +68.1% | +28.3% |
 | Single request | 110K × 1 | 239.31 | 147.09 | -38.5% | +67.6% | +29.3% |
 | Single request | 10K × 1 prose | 35.79 | 34.69 | -3.1% | +43.8% | -7.5% |
-| Single request | 10K × 1 conversation | 37.73 | — | — | — | — |
 | 50K · 1 or 2 requests | 50K × 1 | 86.83 | 51.72 | -40.4% | +69.5% | +61.8% |
 | 50K · 1 or 2 requests | 50K × 2 | 165.67 | 104.46 | -36.9% | +69.2% | +20.1% |
 | 10K · 1 to 8 requests | 10K × 1 | 23.49 | 15.50 | -34.0% | +45.0% | +57.2% |
@@ -349,7 +348,7 @@ Still to be measured in the same way for both engines.
 | 10K · 1 to 8 requests | 10K × 4 | 74.56 | 61.09 | -18.1% | +44.8% | +2.2% |
 | 10K · 1 to 8 requests | 10K × 8 | 123.04 | 121.15 | -1.5% | +43.9% | -36.0% |
 
-The rows named single request use four drafts in both engines. In the rows with 1 to 8 requests LWIE uses adaptive drafts, the policy of its ordinary load, and llama.cpp four per request. The conversation of LWIE has no times, because its text [parts from the reference](#output-parity) at token 770.
+The rows named single request use four drafts in both engines. In the rows with 1 to 8 requests LWIE uses adaptive drafts, the policy of its ordinary load, and llama.cpp four per request. The 10K conversation is left out, because the two texts [part at token 770](#output-parity).
 
 ## Scope
 

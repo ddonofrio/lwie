@@ -23,3 +23,4 @@ The legends name the draft policy, and the acceptance chart uses bars because it
 [widths.py](../../benchmarks/results/omnicoder-m5-pro-v4/protocol/widths.py) times the joint pass at 3 to 8 requests to locate the cause of the slower generation at eight.
 Joint processes that broke a rule are listed with the values left out.
 Both rounds of the joint passes are in the report.
+The table compares the conversation nowhere, because the two texts part at token 770.
