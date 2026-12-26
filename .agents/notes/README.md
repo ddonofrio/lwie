@@ -132,6 +132,7 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Share the rows of a pass among the threadgroups of the Qwen4 expert step](2026-12-25-qwen4-rows-shared.md)
 - [Lift the cap on the Qwen4 expert store: the device has to write it as it fills](2026-12-25-qwen4-store-fill.md)
 - [Start the router of the Qwen4 experts beside the mix](2026-12-24-qwen4-tails.md)
+- [Keep the Qwen4 head in two parts and skip tokens by a bound](2026-12-25-qwen4-head-parts.md)
 - [Keep the memory of Qwen4 resident through pauses](2026-12-25-qwen4-resident.md)
 - [Let the Qwen4 draft guess from a short list of tokens](2026-12-24-qwen4-draft-list.md)
 - [Write forms that may bring the Qwen4 expert products closer to the bandwidth](2026-12-24-qwen4-expert-forms.md)

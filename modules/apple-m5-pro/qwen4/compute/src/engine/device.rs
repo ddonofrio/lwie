@@ -15,7 +15,7 @@ use crate::ngram::kernels::{Kernels as NgramKernels, State as NgramState, Tensor
 use crate::model::Model;
 use crate::order::Order;
 use crate::ngram::store::{Reads, RowStore, Window, TOKEN_BYTES};
-use crate::output::{Candidate, Head, Selection};
+use crate::output::{parts, Candidate, Head, Scored, Selection};
 use crate::qwen4::{bind, Mixer, Trunk, NGRAM_BLOCK, WIDTH};
 use crate::recurrent::{self, Memory, Recurrent, Step, Tape};
 use crate::reference::DRAFT_BLOCKS;
@@ -148,6 +148,9 @@ pub struct Form {
     pub host_step: bool,
     pub plain: Plain,
     pub rounded: Rounded,
+    /// The tokens that the head gives their exact score. Only with all of them is
+    /// `Engine::scores` of use.
+    pub scored: Scored,
     /// Runs each part in a command of its own, to time it. A step then takes longer.
     pub apart: bool,
     /// Notes when the host does its parts, in `Stepped::clock`.
@@ -160,7 +163,7 @@ impl Default for Form {
     fn default() -> Self {
         Self {
             early: true, blocks: 0, patience: recurrent::PATIENCE, host_step: false, plain: Plain::Mixers,
-            rounded: Rounded::FASTEST, apart: false, clocked: false,
+            rounded: Rounded::FASTEST, scored: Scored::Reachable, apart: false, clocked: false,
         }
     }
 }
@@ -256,8 +259,6 @@ struct Work {
 /// The dense products with the kernels that write their rows, all for f32 or all for BF16.
 struct Pieces {
     products: DenseProducts,
-    /// The product of the head, which can share a shape with another one.
-    head: DenseProducts,
     mixes: StreamMixes,
     recurrent: Recurrent,
     attention: attention::Kernels,
@@ -276,7 +277,6 @@ struct Kernels {
     blocks: Vec<Block>,
     output_mix: MixWeights,
     head: Head,
-    head_matrix: View,
     work: Work,
     /// Only after `Engine::trace_mixers`.
     mixers: Option<prompt::MixerTrace>,
@@ -406,9 +406,12 @@ impl Engine {
                 Mixer::Attention(own) => arranged.extend([own.q, own.k, own.v, own.indexer_k, own.indexer_q, own.output]),
             }
         }
-        arranged.extend([trunk.output_mix.down, trunk.output_mix.up, trunk.output]);
+        arranged.extend([trunk.output_mix.down, trunk.output_mix.up]);
         // SAFETY: the caller's promise, and no tensor is named twice.
-        unsafe { prepare(weights, &arranged)? };
+        unsafe {
+            prepare(weights, &arranged)?;
+            parts::prepare(device, weights.view(trunk.output)?, Shape::of(trunk.output).inputs)?;
+        }
         let mut experts = settings.experts.clone();
         if settings.in_registers(Stage::Experts) {
             // An expert in the order of the file adds up in another order, so the
@@ -726,13 +729,15 @@ impl Engine {
         unsafe { trace.rows.read((blocks * MOST_ROWS + row) * values, values) }
     }
 
-    /// The scores of the whole vocabulary after the last step.
+    /// The scores of the whole vocabulary after the last step. Panics unless
+    /// `Form::scored` asks for all.
     pub fn scores(&self) -> Vec<f32> {
         self.scores_after(0)
     }
 
     /// The same after a row of the last pass.
     pub fn scores_after(&self, row: usize) -> Vec<f32> {
+        assert!(self.form.scored == Scored::All, "The form leaves the scores of most tokens as estimates");
         // SAFETY: a pass waits for its commands.
         unsafe { self.kernels.head.scores(row) }
     }
@@ -921,7 +926,7 @@ impl Kernels {
         })).collect::<io::Result<Vec<_>>>()?;
 
         let head = Shape::of(trunk.output);
-        let mut shapes = vec![(head, false)];
+        let mut shapes = Vec::new();
         for block in &blocks {
             let (apart, added) = block.mixer.matrices();
             shapes.extend(apart.into_iter().map(|matrix| (matrix.shape, false)));
@@ -930,11 +935,9 @@ impl Kernels {
         }
         let exact = {
             let alike = |stage| settings.in_registers(stage);
-            let products = |stage, shapes: &[_]| if alike(stage) { DenseProducts::alike(device, shapes) } else { DenseProducts::new(device, shapes) };
             let attention = attention::Kernels::new(device)?;
             Pieces {
-                products: products(Stage::Products, &shapes[1..])?,
-                head: products(Stage::Head, &shapes[..1])?,
+                products: if alike(Stage::Products) { DenseProducts::alike(device, &shapes)? } else { DenseProducts::new(device, &shapes)? },
                 mixes: if alike(Stage::Mixes) { StreamMixes::alike(device)? } else { StreamMixes::new(device)? },
                 recurrent: Recurrent::new(device)?,
                 attention: if alike(Stage::Attention) { attention.always(attention::Form::Registers { heads: 1 }) } else { attention },
@@ -943,8 +946,7 @@ impl Kernels {
         let ngram = if settings.in_registers(Stage::Ngram) { NgramKernels::alike(device)? } else { NgramKernels::new(device)? };
         let units = device.name() == HARDWARE && !settings.registers && settings.register_stages.is_empty();
         let rounded = units.then(|| io::Result::Ok(Pieces {
-            products: DenseProducts::over_bf16(device, &shapes[1..])?,
-            head: DenseProducts::over_bf16(device, &shapes[..1])?,
+            products: DenseProducts::over_bf16(device, &shapes)?,
             mixes: StreamMixes::into_bf16(device)?,
             recurrent: Recurrent::into_bf16(device)?,
             attention: attention::Kernels::compile(device, &[("ROUNDED", 1)])?.sharing(&exact.attention),
@@ -961,8 +963,8 @@ impl Kernels {
             ngram_tensors: NgramTensors::new(weights, &trunk.ngram)?,
             blocks,
             output_mix: MixWeights::new(weights, &trunk.output_mix)?,
-            head: Head::new(device, head, MOST_ROWS)?,
-            head_matrix: weights.view(trunk.output)?.clone(),
+            // SAFETY: no command uses the weights before the engine is there.
+            head: unsafe { Head::new(device, weights.view(trunk.output)?, head, MOST_ROWS, settings.in_registers(Stage::Head))? },
             work: Work {
                 tokens: rows(size_of::<u32>())?,
                 streams: rows(ROW_BYTES)?,
@@ -1060,7 +1062,8 @@ impl Kernels {
         }
         let last = self.pieces(rounded.head, count);
         self.mix(encoder, &last.mixes, &self.output_mix, left, hidden, count)?;
-        self.head.encode(encoder.command(), &last.head, &self.head_matrix, hidden, None, settings.keep, &work.best, count);
+        let in_bf16 = self.rounded.is_some() && count >= rounded.head;
+        self.head.encode(encoder.command(), hidden, in_bf16, None, settings.keep, &work.best, count, plan.form.scored);
         if encoder.apart {
             encoder.parts.push(Part::Head);
         }

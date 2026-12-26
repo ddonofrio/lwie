@@ -70,8 +70,8 @@ const CHECKS: &[(&str, Build)] = &[
     ("mixes-unnormed", |setup| stream_mix::check(setup, stream_mix::Kind::Unnormed)),
     ("output", |setup| output::check(setup, output::Kind::Best)),
     ("output-registers", |setup| output::check(setup, output::Kind::Registers)),
-    // The head in the order of the file. This check has to fail.
-    ("output-unprepared", |setup| output::check(setup, output::Kind::Unprepared)),
+    // Tokens with the low bits of others. This check has to fail.
+    ("output-mixed", |setup| output::check(setup, output::Kind::Mixed)),
 ];
 
 /// "What is the capital of France?" in the chat format of ../../../fixtures/prompts.json.

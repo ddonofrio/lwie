@@ -4,7 +4,9 @@ using namespace metal;
 // Multiplies a stored matrix by 1 to 16 rows. output[r][c] is the sum over i of
 // weight[c][i] * input[r][i]. The journal entry QWEN4-31 compares the choices.
 //
-//   FORMAT   0 F32, 1 BF16, 2 Q8_0, 3 Q5_K, 4 Q6_K
+//   FORMAT   0 F32, 1 BF16, 2 Q8_0, 3 Q5_K, 4 Q6_K, 5 the four high bits of Q6_K,
+//            whose two low bits count as their middle
+//   SPLIT    1 reads Q6_K in the two parts of src/output/parts.rs
 //   TILES    1 reads the order of src/dense_product/arrange.rs, 0 that of the
 //            file, for formats 0 to 2
 //   ROWS     the most rows of a dispatch
@@ -39,6 +41,9 @@ using namespace metal;
 //            weight of the stream, 0 stores it
 #ifndef FORMAT
 #define FORMAT 2
+#endif
+#ifndef SPLIT
+#define SPLIT (FORMAT == 5)
 #endif
 #ifndef TILES
 #define TILES 1
@@ -87,6 +92,12 @@ using namespace metal;
 #if !TILES && FORMAT > 2
 #error "Q5_K and Q6_K need the arranged order"
 #endif
+#if SPLIT && FORMAT < 4
+#error "Only Q6_K has two parts"
+#endif
+#if FORMAT == 5 && (DECODE == 6 || DECODE == 7)
+#error "The middle of the low bits is no integer"
+#endif
 #if AHEAD && (!TILES || MATRIX || FORMAT < 2)
 #error "Only lanes over arranged codes load a run at once"
 #endif
@@ -130,13 +141,17 @@ constant constexpr uint CODES = 128, EXTRA = 0, HEADER = 0;
 constant constexpr uint CODES = 64, EXTRA = 0, HEADER = 16;
 #elif FORMAT == 3
 constant constexpr uint CODES = 32, EXTRA = 8, HEADER = 16;
-#else
+#elif FORMAT == 4
 constant constexpr uint CODES = 32, EXTRA = 16, HEADER = 18;
+#else
+constant constexpr uint CODES = 32, EXTRA = 0, HEADER = 18;
 #endif
-constant constexpr uint BLOCK = 4 * (CODES + EXTRA) + HEADER;
+// Bytes of the second section of a run, which the split order keeps elsewhere.
+constant constexpr uint PLACED = SPLIT ? 0 : EXTRA;
+constant constexpr uint BLOCK = 4 * (CODES + PLACED) + HEADER;
 
 // Vectors of four inputs that share a scale.
-constant constexpr uint GROUP = FORMAT == 4 ? 4 : 8, GROUPS = WORDS / GROUP;
+constant constexpr uint GROUP = FORMAT >= 4 ? 4 : 8, GROUPS = WORDS / GROUP;
 
 struct Place {
     device const uchar *codes, *extra, *header, *scale;
@@ -148,8 +163,14 @@ inline Place place(device const uchar *matrix, constant Shape &shape, uint outpu
     const uint tile = output / 32, lane = output % 32, lanes = min(32u, shape.outputs - tile * 32);
     device const uchar *block = matrix + tile * 32 * (shape.inputs / 256) * BLOCK + run / 4 * lanes * BLOCK;
     const uint at = run % 4 * lanes + lane;
-    device const uchar *extra = block + lanes * 4 * CODES, *header = extra + lanes * 4 * EXTRA;
-    return {block + at * CODES, extra + at * EXTRA, header + lane * 16, header + lanes * 16 + lane * 2};
+    device const uchar *extra = block + lanes * 4 * CODES, *header = extra + lanes * 4 * PLACED;
+#if SPLIT
+    // The low bits stand behind the tiles, token by token.
+    extra = matrix + shape.outputs * (shape.inputs / 256) * BLOCK + (output * (shape.inputs / RUN) + run) * EXTRA;
+#else
+    extra += at * EXTRA;
+#endif
+    return {block + at * CODES, extra, header + lane * 16, header + lanes * 16 + lane * 2};
 #else
     constexpr uint bytes = FORMAT == 2 ? 68 : CODES;
     device const uchar *codes = matrix + (output * (shape.inputs / RUN) + run) * bytes;
@@ -166,12 +187,27 @@ struct Scales {
     float minimum[GROUPS];
 };
 
+// What the unsigned codes have too much. The two low bits of format 5 count as 1.5.
+constant constexpr float ZERO = FORMAT == 2 ? 128.0f : FORMAT == 3 ? 16.0f : FORMAT == 4 ? 32.0f : 30.5f;
+
+// Four codes of five or six bits from their first four and the others.
+template <typename T>
+inline T joined(T four, T others) {
+    return SPLIT ? four << 2 | others : four | others << 4;
+}
+
 // Unsigned codes in the bytes of `codes`, less `zero`. Each is exact in FP16.
 inline half4 centred(uint codes, half zero) {
 #if DECODE == 8
     // 0x6400 is 1024 in FP16, where the last bit of a mantissa is worth 1.
+#if FORMAT == 5
+    // From 512 on it is worth a half, as the zero point needs.
+    const uint2 pairs = ((uint2(codes, codes >> 8) & 0x00FF00FFu) << 1) | 0x60006000u;
+    return as_type<half4>(pairs).xzyw - (512.0h + zero);
+#else
     const uint2 pairs = (uint2(codes, codes >> 8) & 0x00FF00FFu) | 0x64006400u;
     return as_type<half4>(pairs).xzyw - (1024.0h + zero);
+#endif
 #else
     return half4(as_type<uchar4>(codes)) - zero;
 #endif
@@ -199,6 +235,8 @@ inline Stored stored_run(Place at, uint run) {
 #else
 #if FORMAT == 4
     result.extra = *(device const uint4 *)at.extra;
+#endif
+#if FORMAT >= 4
     result.scale = *(device const ushort *)at.scale;
 #endif
     result.header.x = ((device const uint *)at.header)[run % 4];
@@ -232,9 +270,11 @@ inline Scales scales(thread const Stored &from, uint run) {
 inline uint raw_code(thread const Stored &from, uint w) {
     const uint low = (from.codes[w % 8 / 4][w % 4] >> (w / 8 * 4)) & 0x0F0F0F0Fu;
 #if FORMAT == 3
-    return low | (((from.extra[w / 8] >> (w % 8)) & 0x01010101u) << 4);
+    return joined(low, (from.extra[w / 8] >> (w % 8)) & 0x01010101u);
+#elif FORMAT == 4
+    return joined(low, (from.extra[w / 4] >> (w % 4 * 2)) & 0x03030303u);
 #else
-    return low | (((from.extra[w / 4] >> (w % 4 * 2)) & 0x03030303u) << 4);
+    return joined(low, 0u);
 #endif
 }
 #endif
@@ -247,7 +287,7 @@ inline half4 code(thread const Stored &from, uint w) {
     return half4(as_type<char4>(from.codes[w / 4][w % 4]));
 #endif
 #else
-    return centred(raw_code(from, w), FORMAT == 3 ? 16.0h : 32.0h);
+    return centred(raw_code(from, w), half(ZERO));
 #endif
 }
 #endif
@@ -287,10 +327,12 @@ inline uint raw_code(Place at, uint w) {
     const uint low = (((device const uint *)at.codes)[w % 8] >> (w / 8 * 4)) & 0x0F0F0F0Fu;
 #if FORMAT == 3
     const uint high = (((device const uint *)at.extra)[w / 8] >> (w % 8)) & 0x01010101u;
-#else
+#elif FORMAT == 4
     const uint high = (((device const uint *)at.extra)[w / 4] >> (w % 4 * 2)) & 0x03030303u;
+#else
+    const uint high = 0;
 #endif
-    return low | (high << 4);
+    return joined(low, high);
 }
 #endif
 
@@ -306,7 +348,7 @@ inline half4 code(Place at, uint w) {
     return half4(as_type<char4>(uint(halves[0]) | (uint(halves[1]) << 16)));
 #endif
 #else
-    return centred(raw_code(at, w), FORMAT == 3 ? 16.0h : 32.0h);
+    return centred(raw_code(at, w), half(ZERO));
 #endif
 }
 
@@ -315,14 +357,13 @@ inline half4 code(Place at, uint w) {
 // Four weights from their codes without a sign. One product and one sum for each, which
 // rounds once.
 inline half4 weights_of(uint codes, float scale, float minimum) {
-    const float zero = FORMAT == 2 ? 128.0f : FORMAT == 3 ? 16.0f : 32.0f;
     const uint2 pairs = uint2(codes, codes >> 8) & 0x00FF00FFu;
 #if DECODE == 8
-    return half4(fma(float4(as_type<half4>(pairs | 0x64006400u).xzyw), float4(scale), float4(-(minimum + (1024.0f + zero) * scale))));
+    return half4(fma(float4(as_type<half4>(pairs | 0x64006400u).xzyw), float4(scale), float4(-(minimum + (1024.0f + ZERO) * scale))));
 #else
     // The value of a subnormal is its code times 2^-24. A GPU that takes subnormal FP16
     // numbers for zero loses the code here. The M5 Pro keeps them.
-    return half4(fma(float4(as_type<half4>(pairs).xzyw), float4(scale * 0x1p24f), float4(-(minimum + zero * scale))));
+    return half4(fma(float4(as_type<half4>(pairs).xzyw), float4(scale * 0x1p24f), float4(-(minimum + ZERO * scale))));
 #endif
 }
 #endif
@@ -344,7 +385,7 @@ inline half4 weights_of(Place at, uint w, float scale, float minimum) {
     return code(at, w) * half(scale);
 #else
     // `minimum` counts from the middle of the codes.
-    const float from = minimum + (FORMAT == 3 ? 16.0f : 32.0f) * scale;
+    const float from = minimum + ZERO * scale;
 #if DECODE == 1
     return half4(fma(float4(as_type<uchar4>(raw_code(at, w))), float4(scale), float4(-from)));
 #elif DECODE == 2
@@ -612,8 +653,11 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
 
 #if SLIM && DIRECT
     // Every column of a lane is in one tile.
-    constexpr uint HEADERS = 32 * 4 * (CODES + EXTRA);
+    constexpr uint HEADERS = 32 * 4 * (CODES + PLACED);
     device const uchar *tile = matrix + (group * OUTPUTS + first) * (shape.inputs / 256) * BLOCK;
+#if SPLIT
+    device const uchar *behind = matrix + shape.outputs * (shape.inputs / 256) * BLOCK;
+#endif
     for (uint half_run = part; half_run < shape.inputs / 32; half_run += PARTS) {
         device const uchar *block = tile + half_run / 8 * (32 * BLOCK);
         const uint group_of = half_run % 8, line = group_of / 2 * 32 + at.y;
@@ -621,14 +665,19 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
 #pragma unroll
         for (uint j = 0; j < 4; ++j) {
             const uint column = line + 8 * j, within = at.y + 8 * j;
-            const Place from = {block + column * CODES, block + 32 * 4 * CODES + column * EXTRA,
+#if SPLIT
+            device const uchar *extra = behind + ((group * OUTPUTS + first + within) * (shape.inputs / RUN) + half_run / 2) * EXTRA;
+#else
+            device const uchar *extra = block + 32 * 4 * CODES + column * EXTRA;
+#endif
+            const Place from = {block + column * CODES, extra,
                                 block + HEADERS + within * 16, block + HEADERS + 32 * 16 + within * 2};
-#if FORMAT != 4
+#if FORMAT < 4
             const float2 scaled = scale_of(from, group_of, 0);
 #endif
 #pragma unroll
             for (uint s = 0; s < 2; ++s) {
-#if FORMAT == 4
+#if FORMAT >= 4
                 const float2 scaled = scale_of(from, group_of, s);
 #endif
                 values[s][j] = weights_of(from, group_of % 2 * 8 + s * 4 + at.x / 4, scaled.x, scaled.y);
@@ -761,10 +810,10 @@ inline void unpack_codes(Place at, threadgroup uint4 *to) {
     // Q6_K has no minimum, so its zero point comes off here: 32 less, byte by byte.
     const uint4 extra = *(device const uint4 *)at.extra, shift(0, 2, 4, 6);
     const uint4 codes[4] = {
-        (low & 0x0F0F0F0Fu) | ((uint4(extra.x) >> shift & 0x03030303u) << 4),
-        (next & 0x0F0F0F0Fu) | ((uint4(extra.y) >> shift & 0x03030303u) << 4),
-        (low >> 4 & 0x0F0F0F0Fu) | ((uint4(extra.z) >> shift & 0x03030303u) << 4),
-        (next >> 4 & 0x0F0F0F0Fu) | ((uint4(extra.w) >> shift & 0x03030303u) << 4),
+        joined(low & 0x0F0F0F0Fu, uint4(extra.x) >> shift & 0x03030303u),
+        joined(next & 0x0F0F0F0Fu, uint4(extra.y) >> shift & 0x03030303u),
+        joined(low >> 4 & 0x0F0F0F0Fu, uint4(extra.z) >> shift & 0x03030303u),
+        joined(next >> 4 & 0x0F0F0F0Fu, uint4(extra.w) >> shift & 0x03030303u),
     };
 #pragma unroll
     for (uint i = 0; i < 4; ++i) to[i] = ((codes[i] | 0x80808080u) - 0x20202020u) ^ 0x80808080u;

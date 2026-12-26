@@ -48,7 +48,7 @@ fn the_small_model_has_rows_of_a_usual_size() {
 mod device {
     use super::*;
     use expected::{blocks_agree, Expected, Found};
-    use small::{CAPTURES, SLOTS};
+    use small::{form, CAPTURES, SLOTS};
     use lwie_qwen4_metal::dense::Layout;
     use lwie_qwen4_metal::dense_product::Choice;
     use lwie_qwen4_metal::engine::{state_bytes, Engine, Form, Part, Plain, Replay, Session, Settings};
@@ -149,10 +149,10 @@ mod device {
         assert_eq!(engine.counters().read, reads);
         // The tape sums the state's rows in another order, so the last bits differ.
         for patience in [0, 16] {
-            engine.form = Form { patience, ..Form::default() };
+            engine.form = Form { patience, ..form() };
             assert!(agrees(&read_noting(&mut engine, &TEXT)), "the state waits for {patience} rows");
         }
-        engine.form = Form::default();
+        engine.form = form();
         // Another token before a row changes it.
         let mut other = TEXT;
         other[0] = 12;
@@ -166,14 +166,15 @@ mod device {
         println!("{:?}, {:?}", engine.experts().mechanism(), engine.experts().reason());
         assert!(read(&mut engine, &TEXT) == missing.rows, "blocks that share a scratch differ");
         for (name, form) in [
-            ("shared scratch", Form::default()),
-            ("one command", Form { early: false, ..Form::default() }),
-            ("parts apart", Form { apart: true, ..Form::default() }),
-            ("host step", Form { host_step: true, ..Form::default() }),
+            ("shared scratch", form()),
+            ("one command", Form { early: false, ..form() }),
+            ("parts apart", Form { apart: true, ..form() }),
+            ("host step", Form { host_step: true, ..form() }),
         ] {
             engine.form = form;
             assert!(read(&mut engine, &TEXT) == resident.rows, "{name} differs");
         }
+        skipping_tokens_changes_no_choice(&mut engine);
 
         a_step_has_few_dispatches(&mut engine);
         parts_name_each_command(&mut engine);
@@ -185,6 +186,17 @@ mod device {
             a_lost_pass_runs_again(&device, &small, &missing);
         }
         a_replay_leaves_the_steps_as_they_are(&device, &small, &resident.rows.hidden);
+    }
+
+    /// The head can leave out the exact scores of tokens that cannot be among the best.
+    fn skipping_tokens_changes_no_choice(engine: &mut Engine) {
+        let [every, reachable] = [form(), Form::default()].map(|form| {
+            engine.form = form;
+            let mut session = engine.session().unwrap();
+            TEXT.map(|token| engine.step(&mut session, token).unwrap().best)
+        });
+        assert_eq!(every, reachable);
+        engine.form = form();
     }
 
     /// The text in passes of several sizes. Last on its engine, which goes on to copy
@@ -252,7 +264,7 @@ mod device {
         let mixes = [before(false), before(true)];
         let usual = engine.replace_mixes(mixes);
         let [none, mixers, all] = [Plain::None, Plain::Mixers, Plain::All].map(|plain| {
-            engine.form = Form { plain, ..Form::default() };
+            engine.form = Form { plain, ..form() };
             read_noting(engine, &TEXT)
         });
         // The same for a pass of eight rows.
@@ -272,20 +284,20 @@ mod device {
         assert!(mixers.rows == none.rows && all.rows == none.rows, "a plain row changes the result");
     }
 
-    /// 12 dispatches for a recurrent block, 15 for one with attention, and 12 around them.
+    /// 12 dispatches for a recurrent block, 15 for one with attention, and 16 around them.
     /// One or two of a block's are empty, because the route chooses the form of its passes.
     fn a_step_has_few_dispatches(engine: &mut Engine) {
-        engine.form = Form::default();
+        engine.form = form();
         let mut session = engine.session().unwrap();
         let stepped = engine.step(&mut session, TEXT[0]).unwrap();
         if engine.experts().mechanism() == Mechanism::Spin {
             assert_eq!(stepped.times.len(), 2);
-            assert_eq!(stepped.times.iter().map(|times| times.dispatches).sum::<usize>(), 3 * 12 + 15 + 12);
+            assert_eq!(stepped.times.iter().map(|times| times.dispatches).sum::<usize>(), 3 * 12 + 15 + 16);
         }
     }
 
     fn parts_name_each_command(engine: &mut Engine) {
-        engine.form = Form { apart: true, ..Form::default() };
+        engine.form = Form { apart: true, ..form() };
         let mut session = engine.session().unwrap();
         let stepped = engine.step(&mut session, TEXT[0]).unwrap();
         let count = |part| stepped.parts.iter().filter(|&&own| own == part).count();
@@ -304,7 +316,7 @@ mod device {
         let whole = Replay::WHOLE;
         let played = |order| Replay { played: Played { order, ..whole.played }, ..whole };
         let passes = 3 * BLOCKS;
-        let rest = 3 * 12 + 15 + 12 - 3 * BLOCKS;
+        let rest = 3 * 12 + 15 + 16 - 3 * BLOCKS;
         for (position, &token) in TEXT.iter().enumerate() {
             let stepped = engine.step(&mut session, token).unwrap();
             assert!(engine.hidden() == hidden[position * WIDTH..][..WIDTH], "position {position} differs after a replay");

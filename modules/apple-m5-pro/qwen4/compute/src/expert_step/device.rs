@@ -6,7 +6,7 @@ use crate::decode::IQ4_VALUES;
 use crate::dense::Weights;
 use crate::dense_product::{row_class, MOST_ROWS};
 use crate::expert_store::{Placed, Slots, SLOTS_SOURCE, STAGED, STAGE_BYTES};
-use crate::metal::{now, Buffer, Command, Device, Event, Library, Pipeline, Running, Times, View, HARDWARE};
+use crate::metal::{now, Buffer, Command, Device, Event, Library, ByteOrder, Pipeline, Running, Times, View, HARDWARE};
 use crate::qwen4::{Experts, EXPERT_WIDTH, STREAMS, WIDTH};
 use crate::routing::store::Load;
 use crate::routing::{BLOCKS, EXPERTS, USED};
@@ -701,7 +701,7 @@ impl ExpertStep {
         assert!(rows * outputs * ROW * 4 <= operands.streams.length());
         let own = [&matrices.router, &matrices.shared_router, &matrices.shared_gate, &matrices.shared_up, &matrices.shared_down];
         assert!(
-            own.into_iter().chain(&matrices.next_router).all(|matrix| matrix.arranged() != Some(true)),
+            own.into_iter().chain(&matrices.next_router).all(|matrix| matches!(matrix.order(), None | Some(ByteOrder::File))),
             "The expert step reads the matrices of block {block} in the order of the file",
         );
         self.ticket += 1;

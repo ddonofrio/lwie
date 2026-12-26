@@ -174,10 +174,9 @@ fn draws_follow_the_odds_and_repeat_with_the_seed() {
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
     use super::{pairs, scores, sorted};
-    use lwie_qwen4_metal::decode::Format;
-    use lwie_qwen4_metal::dense_product::{arrange::arrange, DenseProducts, Rows, Shape};
+    use lwie_qwen4_metal::dense_product::Rows;
     use lwie_qwen4_metal::metal::Device;
-    use lwie_qwen4_metal::output::{best_of, Head, Selection, MOST_KEPT};
+    use lwie_qwen4_metal::output::{Selection, MOST_KEPT};
 
     #[test]
     fn the_selection_equals_a_full_sort() {
@@ -214,36 +213,6 @@ mod device {
                     }
                 }
             }
-        }
-    }
-
-    #[test]
-    fn the_head_selects_from_its_own_scores() {
-        let device = Device::open().unwrap();
-        let shape = Shape { format: Format::Q6_K, inputs: 256, outputs: 4096 };
-        let mut matrix: Vec<u8> = (0..shape.bytes() as u32).map(|at| (at.wrapping_mul(0x9e37_79b9) >> 24) as u8).collect();
-        // Every scale is 2^-10.
-        matrix.as_chunks_mut::<210>().0.iter_mut().for_each(|block| block[208..].copy_from_slice(&0x1400_u16.to_le_bytes()));
-        let mut weights = vec![0.0; shape.inputs * shape.outputs];
-        shape.format.decode(&matrix, &mut weights).unwrap();
-        arrange(shape.format, shape.inputs, &mut matrix, 2).unwrap();
-        let (rows, keep) = (2, 20);
-        let hidden: Vec<f32> = scores(rows * shape.inputs, 9).iter().map(|value| if value.is_finite() { *value } else { 1.0 }).collect();
-        let products = DenseProducts::new(&device, &[(shape, false)]).unwrap();
-        let head = Head::new(&device, shape, rows).unwrap();
-        let [matrix, input] = [device.buffer_of(&matrix).unwrap().whole(), device.buffer_of(&hidden).unwrap().whole()];
-        let best = device.buffer(Selection::bytes(keep, rows)).unwrap().whole();
-        let mut command = device.command().unwrap();
-        head.encode(&mut command, &products, &matrix, Rows { view: &input, stride: shape.inputs }, None, keep, &best, rows);
-        command.commit().wait().unwrap();
-        for (row, hidden) in hidden.chunks_exact(shape.inputs).enumerate() {
-            // SAFETY: the only command has ended.
-            let (found, scores) = unsafe { (Selection::read(&best, keep, row), head.scores(row)) };
-            assert_eq!(found, best_of(&scores, None, keep));
-            let scalar = |id: u32| -> f64 {
-                weights[id as usize * shape.inputs..].iter().zip(hidden).map(|(a, b)| f64::from(*a) * f64::from(*b)).sum()
-            };
-            assert!(found.iter().all(|one| (scalar(one.id) - f64::from(one.score)).abs() < 1e-3));
         }
     }
 }

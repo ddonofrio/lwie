@@ -1,5 +1,3 @@
-use lwie_qwen4_metal::decode::Format;
-use lwie_qwen4_metal::dense_product::arrange::arrange;
 use lwie_qwen4_metal::draft::list::{Span, LISTED};
 use lwie_qwen4_metal::draft::{
     Dispatch, Draft, Folder, Guesses, Request, Sizes, Tuning, Vocabulary, Window, BLOCK, CANDIDATES, LEVELS, MOST_ROWS, TILE, WINDOW,
@@ -7,6 +5,7 @@ use lwie_qwen4_metal::draft::{
 use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::gguf::{self, Directory};
 use lwie_qwen4_metal::metal::{footprint, Device, Times, View, HARDWARE};
+use lwie_qwen4_metal::output::parts::split;
 use lwie_qwen4_metal::qwen4::WIDTH;
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -77,7 +76,7 @@ pub fn main() -> Outcome<()> {
         device,
     };
     // SAFETY: no command uses the head yet.
-    arrange(Format::Q6_K, WIDTH as usize, unsafe { target.head.bytes_mut() }, 8)?;
+    split(unsafe { target.head.bytes_mut() }, WIDTH as usize, 8)?;
     let folder = Folder::open(Path::new(folder))?;
     let texts = read_texts(&target.device, &folder, Path::new(texts), Path::new(captures), if output.is_some() { usize::MAX } else { 1 })?;
     match output {
@@ -215,6 +214,7 @@ fn choices() -> Vec<(&'static str, Tuning)> {
         ("pieces-4", Tuning { pieces: 4, ..plain }),
         ("two-tiles", Tuning { row_tiles: 2, ..plain }),
         ("one-number", Tuning { remainder: false, ..plain }),
+        ("head-high-bits", Tuning { low_bits: false, ..plain }),
         ("head-8", Tuning { head_pieces: 8, ..plain }),
         ("step-64", Tuning { step_columns: 64, ..plain }),
         ("gate-pieces-2", Tuning { gate_pieces: 2, ..plain }),
