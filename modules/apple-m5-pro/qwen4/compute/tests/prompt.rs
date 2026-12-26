@@ -398,9 +398,9 @@ fn the_ends_of_the_chunks_change_no_bit_of_a_row_that_chooses() {
     let text: Vec<u32> = (0..TOKENS as u64).map(|i| (i * i * 37 % u64::from(VOCABULARY)) as u32).collect();
     let mut own = engine(&device, &Small::new(&text), Settings::default());
     // The rows after the last block, from `FROM` or the second start on.
-    let mut read = |width: usize, second: usize| {
+    let mut read = |forms: Forms, width: usize, second: usize| {
         let mut session = own.session().unwrap();
-        let options = Options { width, ..OPTIONS };
+        let options = Options { width, forms, ..OPTIONS };
         if second > 0 {
             own.prompt(&mut session, &text[..second], &options).unwrap();
         }
@@ -410,13 +410,17 @@ fn the_ends_of_the_chunks_change_no_bit_of_a_row_that_chooses() {
         assert_eq!(rows.len(), TOKENS - second - first);
         rows
     };
-    let whole = read(512, 0);
-    // The second start is one that a copy of the state can have, a multiple of 64 in the default form.
-    for (width, second) in [(64, 0), (512, 2112)] {
-        let found = read(width, second);
-        let first = TOKENS - found.len();
-        let other: Vec<_> = (first..TOKENS).filter(|&position| whole[position - FROM] != found[position - first]).collect();
-        assert!(other.is_empty(), "chunks of {width}, second start {second}: {} rows have other bits, first {}", other.len(), other[0]);
+    // The second start is one that a copy of the state can have: a multiple of 64 with the
+    // state in blocks, the default, and any place with the walk row by row.
+    let walk = Forms::BEST - Forms::STATE_JOINED;
+    for (forms, cuts) in [(Forms::BEST, &[(64, 0), (512, 2112)][..]), (walk, &[(512, 2116)])] {
+        let whole = read(forms, 512, 0);
+        for &(width, second) in cuts {
+            let found = read(forms, width, second);
+            let first = TOKENS - found.len();
+            let other: Vec<_> = (first..TOKENS).filter(|&position| whole[position - FROM] != found[position - first]).collect();
+            assert!(other.is_empty(), "{forms:?}, chunks of {width}, second start {second}: {} rows have other bits, first {}", other.len(), other[0]);
+        }
     }
 }
 
