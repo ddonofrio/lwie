@@ -442,7 +442,7 @@ Lowest and highest value over the accepted processes of the main schedule.
 
 ## Excluded requests
 
-No process broke a rule.
+No process of the main schedule broke a rule.
 
 ## Evidence
 

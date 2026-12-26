@@ -120,6 +120,13 @@ def join(rows, joint):
     return control
 
 
+def refused(joint):
+    """The joint processes that broke a rule, with the values that were left out."""
+    return [dict(case_id=r["case_id"], arm=r["arm"], round=r["round"], attempt=r["attempt"], visit=visit,
+                 reasons=([r["rule"]] if r["rule"] else []) + v["verdict"]["reasons"], values=timings(v))
+            for r in joint if not r["accepted"] for visit, v in r["visits"].items()]
+
+
 def shared_prefix(steps, limit):
     """Draft counts of the verifications that end within the first `limit` output tokens."""
     at, out = 1, dict.fromkeys(DRAFTS, 0)
@@ -234,7 +241,7 @@ def summarize_all(bundles, joint=()):
         schema_version=1, rounds=ROUNDS, synthetic=any(b.m["synthetic"] for b in bundles.values()),
         dates=sorted({r["started_at"][:10] for rs in records.values() for r in rs}),
         repeatability=repeatability(rows), machine=machine(bundles, records),
-        excluded=left_out(bundles, records), control=control,
+        excluded=left_out(bundles, records), control=control, joint_refused=refused(joint),
         studies={k: dict(experiment_id=b.m["experiment_id"], manifest_sha256=b.sha,
                          ledger_sha256=digest(b.root / "runs.jsonl"), visits=len(records[k]),
                          excluded=sum(r["excluded"] for r in records[k]),

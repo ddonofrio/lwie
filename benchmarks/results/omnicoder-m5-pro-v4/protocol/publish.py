@@ -314,7 +314,13 @@ def report(root):
             rows.append([size(r["case_id"]), label(summary, r["arm"]), VISIT_NAMES[r["visit"]], (r["reason"] or r["rule"]).replace("|", "/"), *pairs])
         lines += table(["Input × lanes", "Arm", "Request", "Reason", "Request time, out / kept (s)", "Prefill, out / kept (tokens/s)", "Generation, out / kept (tokens/s)"], rows, 4)
     else:
-        lines += ["No process broke a rule.", ""]
+        lines += ["No process of the main schedule broke a rule.", ""]
+    if summary["joint_refused"]:
+        lines += ["These joint processes broke a rule, left the results with both of their requests and ran again.", ""]
+        lines += table(["Input × lanes", "Arm", "Round", "Request", "Reason", "Request time (s)", "Generation (tokens/s)"],
+                       [[size(r["case_id"]), label(summary, r["arm"]), str(r["round"]), VISIT_NAMES[r["visit"]],
+                         "; ".join(r["reasons"]) or "none in this request", number(r["values"]["total_ns"] / 1e9),
+                         number(r["values"]["generation_tps"])] for r in summary["joint_refused"]], 5)
     lines += ["## Observed timings", ""]
     rows = []
     for study, case in (("individual", SWEEP[0]), ("individual", SWEEP[9]), ("pair", PAIR_CASE), ("scale", SCALE_CASE)):
