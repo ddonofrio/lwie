@@ -2,7 +2,7 @@
 
 See the [development guide](DEVELOPMENT.md) for tests and open checks. [Issue #41](https://github.com/ddonofrio/lwie/issues/41) holds the goal, the verified facts and the order of the work.
 
-This module is in development. The SDK can reach its engine, which **no device has run yet**. It checks every tensor of the file and reports a mismatch by name, and it reports its [memory plan](compute/README.md#memory-plan). The supported file is Unsloth's `UD-IQ4_XS` export in two GGUF parts, 912 tensors in total.
+This module is in development. The SDK and the HTTP server generate text with it, and a follow-up turn [reads only what is new](prefix-reuse.md). It checks every tensor of the file and reports a mismatch by name, and it reports its [memory plan](compute/README.md#memory-plan). The supported file is Unsloth's `UD-IQ4_XS` export in two GGUF parts, 912 tensors in total.
 
 - [Compute library](compute/README.md) · Reader, binder, memory plan, device layer, scalar decoders and the [scalar reference](compute/REFERENCE.md) of the trunk and the prediction block
 - [The plain step](plain-step.md) · How one token goes through the whole model
@@ -14,13 +14,14 @@ This module is in development. The SDK can reach its engine, which **no device h
 - [Expert routing](routing.md) · How widely the experts are used, and what a store with fewer slots than experts reads
 - [The expert store](expert-store.md) · How the engine holds the experts in memory and reads a missing one
 - [The speculation loop](speculation.md) · Which guesses the target checks and why the text stays exact
-- [The draft](draft.md) · The DFlash2 kernels that guess seven tokens in one run
 - [The dense products](dense-products.md) · The matrices of a pass, the kernels that multiply them and the mixes of the streams
 - [Dispatches and the GPU's cores](grids.md) · The threadgroups of every dispatch, and those that end on few cores
+- [The draft](draft.md) · The DFlash2 kernels that guess seven tokens in one run
 - [The n-gram embedding](ngram.md) · Its rows on the SSD, their cache and the kernels
 - [The output head](head.md) · How Splash selects the best tokens, the head and the sampler of the engine, and the bounds under study
 - [Splash decode profile](splash-profile.md) · Where the reference engine spends a cycle on this Mac, and what is left to gain
 - [LWIE's cycle profile](cycle-profile.md) · The same for this engine, stage by stage beside Splash
+- [Where one more GB goes](memory-budget.md) · What a larger expert store, read-ahead and other uses of memory gain
 - [Native module](plugin/README.md) · Entry point for the SDK
 - [The prompt Splash feeds the model](prompt.md) · Template, reasoning, stop tokens and tokenizer, with [reference prompts](fixtures/prompts.json)
 - [The fastest way to run a routed expert](expert-pass.md) · Layouts, kernels, their times and what they cost to prepare

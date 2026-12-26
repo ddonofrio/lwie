@@ -59,7 +59,7 @@ fn ask(
     Ok(Reply {
         text: String::from_utf8_lossy(&bytes).into_owned(),
         line: json!({"prompt_tokens":stats["prompt_tokens"],"cached_tokens":stats["cached_tokens"],"tokens":times.len(),"reply":format!("{:016x}", digest.finish()),
-            "first_seconds":first,"seconds":last - first,"session_ms":stats["session_ms"],"prompt_ms":stats["prompt_ms"],
+            "first_seconds":first,"seconds":last - first,"prepare_ms":stats["prepare_ms"],"session_ms":stats["session_ms"],"prompt_ms":stats["prompt_ms"],
             "slots":stats["experts"]["slots"],"speculation":stats["speculation"]}),
     })
 }

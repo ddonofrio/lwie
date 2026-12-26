@@ -77,16 +77,19 @@ pub struct Form {
     /// The outputs of the experts are BF16 until their sum (`OUTPUT_BF16`).
     /// Passes of 1, 2, 4 and 8 rows stay within the fidelity marks with it.
     pub rounded: bool,
+    /// Less code chooses the experts and writes their lists, in passes of up to 4 rows
+    /// (`SHORT_ROUTE`). Larger passes gain nothing from it.
+    pub short_route: bool,
 }
 
 impl Form {
     /// Without any of these changes. For comparisons.
-    pub const PLAIN: Self = Self { narrow: false, ahead: false, wide: false, rounded: false };
+    pub const PLAIN: Self = Self { narrow: false, ahead: false, wide: false, rounded: false, short_route: false };
 }
 
 impl Default for Form {
     fn default() -> Self {
-        Self { narrow: true, ahead: true, wide: true, rounded: true }
+        Self { narrow: true, ahead: true, wide: true, rounded: true, short_route: true }
     }
 }
 
@@ -415,6 +418,7 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize, chaine
         ("AHEAD", form.ahead.into()),
         ("STEP", if form.wide && alike { 32 } else { 16 }),
         ("OUTPUT_BF16", form.rounded.into()),
+        ("SHORT_ROUTE", (form.short_route && rows <= 4).into()),
         ("ROWS", rows as i64),
         ("SYSTEM", system.into()),
         ("JOINED", options.joined.into()),

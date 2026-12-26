@@ -33,7 +33,7 @@
 ## History
 
 - 2026-12-24 · Opened before the first run on the device.
-- 2026-12-26 · The measurement follows the rule for a steady Mac, still before the first run. Copies stand at multiples of 64 tokens, with the new default form of the recurrent state.
+- 2026-12-26 · The measurement follows the rule for a steady Mac, still before the first run. Copies stand at multiples of 64 tokens, with the new default form of the recurrent state. The run now also reads `prepare_ms` of a prompt of 100,000 tokens for [QWEN4-45](qwen4-45.md).
 
 ## Next step
 

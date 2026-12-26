@@ -1,8 +1,10 @@
 # The speculation loop
 
+> **Speeds on this page are provisional.** [Why](../../../benchmarks/results/README.md#speed-is-being-measured-again)
+
 [Back to the module](README.md) · Investigation [QWEN4-42](../../../.agents/investigations/qwen4-42.md) · [What each draft costs](prediction-block.md) · [Tests](compute/DEVELOPMENT.md)
 
-A cycle checks several guesses of the draft in one pass of the target and keeps those that agree. [The host's part](compute/src/speculation.rs) decides which guesses get a row, which ones stay and how large the next pass is. It runs on every machine. [The device's part](compute/src/speculation/device.rs) joins it to the engine and the draft and needs Apple silicon. **In alternating runs on the Mac mini it generates 33% to 50% faster than Splash** and passes the fidelity gate. [The report](../../../benchmarks/results/qwen4-speculation/README.md) has the figures, taken on a tree with every open piece of the engine. Where a figure below comes from a replay, the text says so.
+A cycle checks several guesses of the draft in one pass of the target and keeps those that agree. [The host's part](compute/src/speculation.rs) decides which guesses get a row, which ones stay and how large the next pass is. It runs on every machine. [The device's part](compute/src/speculation/device.rs) joins it to the engine and the draft and needs Apple silicon. **It passes the fidelity gate.** In alternating runs on the Mac mini it generated 33% to 50% faster than Splash, a provisional figure. [The report](../../../benchmarks/results/qwen4-speculation/README.md) has the figures, taken on a tree with every open piece of the engine. Where a figure below comes from a replay, the text says so.
 
 ## A cycle
 

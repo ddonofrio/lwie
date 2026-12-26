@@ -13,4 +13,4 @@
 
 ## Open work
 
-The small reads could cost less energy if they ran only when a read is near. That form is not built. A long prompt is not covered either. Answering gate and up before down waits for a sign that the three spans arrive far apart.
+Reading only while experts are missing would lose most of the gain, because half of it is the host that hears the end of a pass sooner and most of the rest is the n-gram rows. A shorter hold waits for a host that polls ([issue #123](https://github.com/ddonofrio/lwie/issues/123)). A long prompt is not covered either. Answering gate and up before down waits for a sign that the three spans arrive far apart.

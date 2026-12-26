@@ -148,11 +148,6 @@ impl Slots {
         self.residency.counters()
     }
 
-    /// The reader of the experts, for one that keeps them outside the store.
-    pub(crate) fn files(&self) -> Arc<ExpertFiles> {
-        self.files.clone()
-    }
-
     /// See [`ExpertFiles::keep_awake`].
     pub fn keep_awake(&self, every: Duration) -> io::Result<KeepAwake> {
         self.files.keep_awake(every)
@@ -161,6 +156,11 @@ impl Slots {
     /// See [`Residency::take_uses`].
     pub fn take_uses(&mut self) -> ReplyUses {
         self.residency.take_uses()
+    }
+
+    /// The reader of the experts, for one that keeps them outside the store.
+    pub(crate) fn files(&self) -> Arc<ExpertFiles> {
+        self.files.clone()
     }
 
     pub fn set_reading(&mut self, reading: Reading) -> io::Result<()> {

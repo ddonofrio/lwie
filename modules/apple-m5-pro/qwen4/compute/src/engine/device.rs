@@ -331,12 +331,12 @@ pub struct Engine {
     /// Without a plan the store keeps its size.
     room: Option<Room>,
     rows: RowStore,
-    /// What reads prompts, from the first one on.
-    reader: Option<prompt::Reader>,
     /// The uses of earlier replies, if the settings name a file for them.
     saved: Option<UsesFile>,
     /// Every pass holds it.
     awake: Option<KeepAwake>,
+    /// What reads prompts, from the first one on.
+    reader: Option<prompt::Reader>,
     device: Device,
     /// Whether the last pass stored the rows of the head in BF16.
     head_rounded: bool,
@@ -439,8 +439,8 @@ impl Engine {
             room: None,
             awake: Self::keeper(&store, settings.awake)?,
             settings, store, rows,
-            reader: None,
             saved: None,
+            reader: None,
             device: device.clone(),
             head_rounded: false,
         })
@@ -779,19 +779,6 @@ impl Engine {
         unsafe { mixed.read(row * ROW, ROW) }
     }
 
-    /// The complete blocks of four tokens that a row of the last `verify` chose in the
-    /// last attention block, for comparisons. None if every row saw the whole text, or
-    /// after `keep`.
-    pub fn chosen(&self, session: &Session, row: usize) -> Option<Vec<u16>> {
-        let rows = &session.open.as_ref()?.attended;
-        // SAFETY: a pass waits for its commands.
-        chooses(rows).then(|| unsafe { self.kernels.choice.list(Seen::Pass(rows), row) }).map(|mut list| {
-            // The one after the last complete block.
-            list.pop();
-            list
-        })
-    }
-
     fn keeper(store: &Slots, every: Option<Duration>) -> io::Result<Option<KeepAwake>> {
         every.map(|every| store.keep_awake(every)).transpose()
     }
@@ -818,6 +805,19 @@ impl Engine {
     /// What the file of uses held at the load, if the settings name one.
     pub fn uses_at_start(&self) -> Option<&UsesAtStart> {
         self.saved.as_ref().map(UsesFile::start)
+    }
+
+    /// The complete blocks of four tokens that a row of the last `verify` chose in the
+    /// last attention block, for comparisons. None if every row saw the whole text, or
+    /// after `keep`.
+    pub fn chosen(&self, session: &Session, row: usize) -> Option<Vec<u16>> {
+        let rows = &session.open.as_ref()?.attended;
+        // SAFETY: a pass waits for its commands.
+        chooses(rows).then(|| unsafe { self.kernels.choice.list(Seen::Pass(rows), row) }).map(|mut list| {
+            // The one after the last complete block.
+            list.pop();
+            list
+        })
     }
 
     /// For the commands of `keep`.
