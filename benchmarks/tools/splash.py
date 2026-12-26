@@ -15,6 +15,7 @@ import argparse
 import ctypes
 import json
 import math
+import re
 import statistics
 import subprocess
 import threading
@@ -144,6 +145,13 @@ def shell(command):
     return subprocess.run(command, shell=True, capture_output=True, text=True).stdout.strip()
 
 
+def wired():
+    """The wired bytes of the whole Mac. All memory that a GPU command uses is wired, whichever engine holds it."""
+    text = shell("vm_stat")
+    page, pages = re.search(r"page size of (\d+) bytes", text), re.search(r"Pages wired down:\s+(\d+)", text)
+    return int(page[1]) * int(pages[1]) if page and pages else None
+
+
 def display_asleep():
     graphics = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
     return bool(graphics.CGDisplayIsAsleep(graphics.CGMainDisplayID()))
@@ -168,7 +176,7 @@ def host(pids, splash=True):
 
 
 class Sampler(threading.Thread):
-    """Footprints ten times a second and swap once a second. Splash gives Metal and K/V bytes too."""
+    """Footprints ten times a second, and swap and wired memory once a second. Splash gives Metal and K/V bytes too."""
 
     def __init__(self, pids, splash=True):
         super().__init__(daemon=True)
@@ -181,7 +189,7 @@ class Sampler(threading.Thread):
             footprints = [(usage(pid) or {}).get("phys_footprint") for pid in self.pids]
             self.rows.append([time.monotonic_ns(), *footprints])
             if turn % 10 == 0 and not self.splash:
-                self.slow.append({"ns": time.monotonic_ns(), "swap": shell("sysctl -n vm.swapusage")})
+                self.slow.append({"ns": time.monotonic_ns(), "swap": shell("sysctl -n vm.swapusage"), "wired": wired()})
             elif turn % 10 == 0:
                 try:
                     status = call("/status", timeout=5)
@@ -194,6 +202,7 @@ class Sampler(threading.Thread):
                             "pressure": status["memory_pressure"],
                             "thermal": status["thermal_state"],
                             "swap": shell("sysctl -n vm.swapusage"),
+                            "wired": wired(),
                         }
                     )
                 except (OSError, ValueError, KeyError) as error:

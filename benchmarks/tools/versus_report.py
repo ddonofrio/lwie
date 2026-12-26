@@ -112,6 +112,7 @@ def facts(visit):
         "copied": copied(visit),
         "tokens_per_cycle": (count - 1) / passes if passes and count else None,
         "ms_per_cycle": 1e3 * (count - 1) / rate / passes if passes and rate else None,
+        "wired_peak_bytes": max((row["wired"] for row in visit["slow"] if row.get("wired")), default=None),  # `read` takes off what was wired before the process
         "peak_swap_bytes": max((swap for swap in swaps if swap is not None), default=None),
         "reasoning": reasons(visit),
         "short": bool(count) and count < visit["limit"],
@@ -344,7 +345,10 @@ def read(out, adopted=()):
         start, end = events["start"], events.get("end")
         if adopted and start["engine"] == "splash":
             continue
-        base = start["before"]["swap_bytes"]
+        base, idle = start["before"]["swap_bytes"], start.get("wired_before_bytes")
+        for row in rows:
+            if row["process"] == name and row["wired_peak_bytes"] is not None:
+                row["wired_peak_bytes"] = row["wired_peak_bytes"] - idle if idle is not None else None
         seen = [row["peak_swap_bytes"] for row in rows if row["process"] == name and row["peak_swap_bytes"] is not None]
         seen += [end["swap_after_bytes"]] if end and end["swap_after_bytes"] is not None else []
         processes[name] = {
@@ -353,6 +357,7 @@ def read(out, adopted=()):
             "free_disk_bytes": start["before"]["free_disk_bytes"], "load_s": (end or {}).get("load_s"), "slots": slots(end),
             "after": start.get("after"), "started_c": (start.get("testbed") or {}).get("gpu_c"), "steady": [one for one in judged if one["process"] == name],
             "swap_growth_bytes": max(seen) - base if seen and base is not None else None,
+            "swap_before_bytes": base, "swap_highest_bytes": max(seen, default=None), "swap_after_bytes": (end or {}).get("swap_after_bytes"),
         }
     # An added process also makes the visits that come before those it was added for.
     added = {f"extra{one['block']}": one["wide"] for one in extension(out)}
@@ -968,7 +973,7 @@ def write(found, title, warning=None):
     return "\n".join(text)
 
 
-COLUMNS = ("engine", "stage", "process", "round", "series", "prompt", "seed", "tokens", "tok_s", "ttft_s", "request_s", "cycles", "experts_read", "prompt_experts_read", "slots", "copied", "peak_footprint_bytes", "peak_swap_bytes", "finish", "left_out")
+COLUMNS = ("engine", "stage", "process", "round", "series", "prompt", "seed", "tokens", "tok_s", "ttft_s", "request_s", "cycles", "experts_read", "prompt_experts_read", "slots", "copied", "peak_footprint_bytes", "wired_peak_bytes", "peak_swap_bytes", "finish", "left_out")
 
 
 def tabulated(rows):
@@ -980,7 +985,7 @@ def options(parser):
     parser.add_argument("out", type=Path, help="folder of a run")
     parser.add_argument("--plan", type=Path, required=True)
     parser.add_argument("--bets", type=Path, required=True)
-    parser.add_argument("--to", type=Path, required=True, help="folder that receives README.md and visits.tsv")
+    parser.add_argument("--to", type=Path, required=True, help="folder that receives report.md with the charts, README.md with all tables, and visits.tsv")
     parser.add_argument("--splash-visits", type=Path, nargs="+", default=[], help="records of Splash from another session, for a dry run")
     parser.add_argument("--title", default="LWIE and Splash on Qwen4-35B-A3B, Apple M5 Pro")
     parser.set_defaults(action=report)
@@ -997,4 +1002,9 @@ def report(args):
     for goal, (mark, notes) in found["goals"].items():
         print(f"{goal}: {MARK[mark]}. {'; '.join(notes)}")
     print(f"The version: {MARK[found['result']]}")
+    from tools import versus_charts  # It needs matplotlib, which the runs do not
+
+    gaps, worse = versus_charts.make(found, args.title, args.to)
+    for words, own in (("No chart, because a point is missing", gaps), ("LWIE is behind here. Measure it again", worse)):
+        print(*(f"{words}: {one}" for one in own), sep="\n")
     return {True: 0, False: 1, None: 2}[found["result"]]

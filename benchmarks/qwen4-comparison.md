@@ -133,7 +133,9 @@ PYTHONPATH=benchmarks python3 -B -m tools.versus report $OUT --plan benchmarks/r
   --bets benchmarks/results/qwen4-m5-pro/bets.json --to benchmarks/results/qwen4-m5-pro
 ```
 
-[The program](tools/versus_report.py) writes `README.md` and `visits.tsv`, which has a line for every visit with its seed. It returns 0 if the version passes, 1 if it fails and 2 if something is not measured.
+[The program](tools/versus_report.py) writes `README.md` with all tables, `visits.tsv`, which has a line for every visit with its seed, and `report.md` with [the charts](tools/versus_charts.py). It returns 0 if the version passes, 1 if it fails and 2 if something is not measured.
+
+**The charts keep the measures apart.** Generation, first token, whole request and memory have charts of their own. A chart is drawn only if every engine has the same number of visits at each of its points, in at least two processes. The program names each point that is missing. It also names each point where LWIE's median is worse than Splash's, whatever its interval says. Such a point is measured again before anything is published, and its cause is looked for if it repeats. Memory is read in two ways, both alike for the two engines: the peak footprint of the process, which the ceiling uses, and the peak of the wired memory of the whole Mac above what was wired before the process started.
 
 | Goal | Rule |
 | --- | --- |

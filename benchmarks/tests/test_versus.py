@@ -13,7 +13,7 @@ from unittest import mock
 import numpy as np
 
 from tests import stub_engines
-from tools import new_texts, steady, versus, versus_report
+from tools import new_texts, steady, versus, versus_charts, versus_report
 
 ROOT = Path(__file__).resolve().parents[1]
 FOLDER = ROOT / "results/qwen4-m5-pro"
@@ -314,6 +314,34 @@ class Acceptance(unittest.TestCase):
                 self.assertLessEqual({"result", "runs", "spread", "evidence"}, set(bet["measured"]))
 
 
+class Charts(unittest.TestCase):
+    def test_a_point_needs_the_same_visits_in_both_engines_and_two_rounds(self):
+        rows = session({"splash": 100.0, "lwie": 120.0}, visits=2)
+        chart, gaps = versus_charts.points(rows, "generation", "short-sampled")
+        self.assertEqual((gaps, versus_charts.behind(chart, "generation")), ([], []))
+        self.assertEqual((chart["code"]["lwie"]["processes"], chart["code"]["lwie"]["visits"]), (8, 16))
+        self.assertEqual(versus_charts.points(rows[1:], "generation", "short-sampled")[1], ["code: Splash 1.9.1 has 15 visits in 8 processes, LWIE has 16 visits in 8 processes"])
+        once = [row for row in rows if row["process"].endswith("-1")]
+        self.assertIn("code: 1 rounds of LWIE", versus_charts.points(once, "generation", "short-sampled")[1])
+        self.assertIn("code: 0 rounds of LWIE", versus_charts.points(rows, "wired", "short-sampled")[1])
+
+    def test_a_point_behind_splash_is_named(self):
+        rows = session({"splash": 100.0, "lwie": 90.0}, visits=2)
+        chart, _ = versus_charts.points(rows, "generation", "short-greedy")
+        self.assertEqual([(prompt, arm) for prompt, arm, *_ in versus_charts.behind(chart, "generation")], [(prompt, "splash") for prompt in versus_report.SHORT])
+
+    def test_only_whole_charts_are_drawn(self):
+        rows = session({"splash": 100.0, "lwie": 120.0}, visits=2)
+        with tempfile.TemporaryDirectory() as folder:
+            gaps, worse = versus_charts.make(judge(rows), "T", Path(folder))
+            text = (Path(folder) / "report.md").read_text()
+            drawn = {file.stem for file in (Path(folder) / "charts").iterdir()}
+        self.assertEqual(worse, [])
+        self.assertEqual(drawn, {f"{measure}-{group}" for measure in ("generation", "first-token", "request") for group in ("short-sampled", "short-greedy")} | {"memory-short-sampled"})
+        self.assertTrue(all(f"charts/{name}.png" in text for name in drawn))
+        self.assertIn("generation-length-long: code-4k: 0 rounds of LWIE", gaps)
+
+
 class Fidelity(unittest.TestCase):
     TEXTS = [{"name": "g-code", "kind": "code", "prompt": 2, "reply": 4}, {"name": "g-prose", "kind": "prose", "prompt": 2, "reply": 4}]
 
@@ -506,6 +534,8 @@ class Runs(unittest.TestCase):
         plan = self.out / "plan.json"
         code = versus.main(["report", str(self.out), "--plan", str(plan), "--bets", str(FOLDER / "bets.json"), "--to", str(to)])
         self.assertEqual(code, 1)  # The stand-in for LWIE is the slower one
+        self.assertIn("| depth-lwie-1 | LWIE | 281 | 281 | 281 |", (to / "report.md").read_text())
+        self.assertTrue(all(row["wired_peak_bytes"] == 0 for row in versus_report.read(self.out)[0]))
         text = (to / "README.md").read_text()
         self.assertIn("| depth-lwie-1 | LWIE |", text)
         self.assertIn("| 8265 |", text)

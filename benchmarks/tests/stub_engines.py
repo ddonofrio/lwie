@@ -146,6 +146,8 @@ def script(path, text):
 
 
 def shell(command):
+    if command == "vm_stat":
+        return "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages wired down:   100000."
     return "" if command.startswith("pgrep") else "total = 2048.00M  used = 280.69M  free = 1767.31M"
 
 

@@ -357,6 +357,7 @@ def drive(arm, name, stage, chosen, plan, prompts, args, first, discarded=False)
     server = args.engines[arm]
     if args.bed:
         row["testbed"] = args.bed.before(process)  # It waits until the GPU is cool and the fan turns
+    row["wired_before_bytes"] = splash.wired()  # After that wait, so that the engine before is gone
     note("start", identity=server.identity())
     log = args.out / "logs" / f"{process}.log"
     log.parent.mkdir(exist_ok=True)
