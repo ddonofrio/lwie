@@ -20,7 +20,6 @@ The report draws the memory of every arm at 10K and 50K once its records arrive.
 The first round of the joint passes is in the report. Its points carry one round and say so.
 The table with MTP on also lists the prose and conversation prompts, where LWIE generates prose more slowly than stock.
 The legends name the draft policy, and the acceptance chart uses bars because its texts have no order.
-[widths.py](../../benchmarks/results/omnicoder-m5-pro-v4/protocol/widths.py) times the joint pass at 3 to 8 requests to locate the cause of the slower generation at eight.
 Joint processes that broke a rule are listed with the values left out.
 Both rounds of the joint passes are in the report.
 The table compares the conversation nowhere, because the two texts part at token 770.
