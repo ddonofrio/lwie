@@ -428,6 +428,11 @@ pub(crate) struct Scratch {
     /// units. The caller has compiled those kernels.
     #[cfg(feature = "sequences")]
     pub(crate) matrix: bool,
+    /// With `record_peaks`, joint passes keep here the largest input of each layout.
+    #[cfg(all(test, feature = "sequences"))]
+    peaks: Slice,
+    #[cfg(all(test, feature = "sequences"))]
+    pub(crate) record_peaks: bool,
     pub(crate) len: usize,
 }
 
@@ -475,6 +480,8 @@ impl Scratch {
         let archive_bytes = hidden.slice.byte_offset - qkv.slice.byte_offset;
         let archive = place(full * archive_bytes * RECURRENT_LAYERS);
         let snapshot = place((STATE_BYTES + HISTORY_BYTES) * RECURRENT_LAYERS * sequences.unwrap_or(0));
+        #[cfg(all(test, feature = "sequences"))]
+        let peaks = place(16);
         Self { hidden, norm, qkv, alpha, beta, z, gates, mixed, projected, activated, key, value, logits, tiles,
             #[cfg(feature = "sampling")]
             top_plane,
@@ -483,6 +490,10 @@ impl Scratch {
             tokens, archive, archive_bytes, snapshot,
             #[cfg(feature = "sequences")]
             matrix: false,
+            #[cfg(all(test, feature = "sequences"))]
+            peaks,
+            #[cfg(all(test, feature = "sequences"))]
+            record_peaks: false,
             len }
     }
 
@@ -496,6 +507,9 @@ impl Scratch {
     /// Position `i`'s final normalized hidden state (after `output_norm`),
     /// the row the vocabulary read; valid until the next pass.
     pub(crate) fn final_row(&self, i: usize) -> Slice { self.norm.at(i) }
+
+    #[cfg(all(test, feature = "sequences"))]
+    pub(crate) fn peak_area(&self) -> Slice { self.peaks }
 
     /// The query plane and the attention output plane, column 0.
     #[cfg(test)]
@@ -724,6 +738,12 @@ impl Scratch {
     {
         let projection = Projection { layout, width: products.width, rows: rows as u32, columns: columns as u32,
             x_stride: input.stride as u32, y_stride: output.stride as u32 };
+        #[cfg(all(test, feature = "sequences"))]
+        if self.record_peaks {
+            let positions = products.width.positions() as u32;
+            let p = params([columns as u32, positions, input.stride as u32, layout.index() as u32]);
+            e.dispatch(Kernel::SpecPeak, (columns as u32 * positions).div_ceil(128), 128, &[input.slice, self.peaks], Some((2, &p[..16])))?;
+        }
         #[cfg(feature = "sequences")]
         if products.matrix { return projection.encode_matrix(e, weights, input.slice, output.slice); }
         projection.encode(e, weights, input.slice, output.slice)

@@ -375,6 +375,8 @@ fn pipeline_index(kernel: Kernel) -> usize {
         Kernel::Spec(layout, width) => SPEC_PIPELINE_BASE + layout.index() * 4 + width.index(),
         #[cfg(feature = "sequences")]
         Kernel::SpecMatrix(_) => unreachable!("the matrix products live in their own library"),
+        #[cfg(all(test, feature = "sequences"))]
+        Kernel::SpecPeak => unreachable!("a check compiles it"),
         #[cfg(feature = "speculative")]
         Kernel::SpecCopy => SPEC_PIPELINE_BASE + 16,
         #[cfg(feature = "speculative")]
@@ -585,6 +587,8 @@ pub(crate) fn entry(kernel: Kernel) -> &'static str {
         Kernel::Spec(layout, width) => metal::SPEC_ENTRIES[layout.index()][width.index()],
         #[cfg(feature = "sequences")]
         Kernel::SpecMatrix(layout) => crate::spec_matrix::EIGHT[layout.index()].0,
+        #[cfg(all(test, feature = "sequences"))]
+        Kernel::SpecPeak => crate::spec_matrix::PEAK_ENTRY,
         #[cfg(feature = "speculative")]
         Kernel::SpecCopy => "lwie_spec_copy",
         #[cfg(feature = "speculative")]
@@ -727,6 +731,8 @@ pub(crate) struct Pipelines {
     /// The matrix products of joint passes, by layout, once a caller asks for them.
     #[cfg(feature = "sequences")]
     spec_matrix: Option<[OwnedMetal; 4]>,
+    #[cfg(all(test, feature = "sequences"))]
+    spec_peak: Option<OwnedMetal>,
     #[cfg(feature="prefill-fp16")]
     half: Option<HalfPipelines>,
     #[cfg(feature="prefill-fp16")]
@@ -807,6 +813,8 @@ impl Pipelines {
             matrix: unsafe { Self::compile_matrix(device)? },
             #[cfg(feature = "sequences")]
             spec_matrix: None,
+            #[cfg(all(test, feature = "sequences"))]
+            spec_peak: None,
             #[cfg(feature="prefill-fp16")]
             half: None,
             #[cfg(feature="prefill-fp16")]
@@ -1206,6 +1214,26 @@ impl Pipelines {
         unsafe { self.compile_spec_matrix(device, queue, &crate::spec_matrix::library()) }
     }
 
+    /// Compile the kernel behind `Kernel::SpecPeak`.
+    ///
+    /// # Safety
+    /// The caller passes the live device of these pipelines.
+    #[cfg(all(test, feature = "sequences"))]
+    pub(crate) unsafe fn enable_spec_peak(&mut self, device: *const c_void) -> io::Result<()> {
+        use crate::spec_matrix::{PEAK_ENTRY, PEAK_SOURCE};
+        let mut error = [0; 1024];
+        let library = OwnedMetal(unsafe {
+            lwie_metal_library(device, PEAK_SOURCE.as_ptr(), PEAK_SOURCE.len(), error.as_mut_ptr(), error.len())
+        });
+        if library.0.is_null() { return Err(setup_error("Peak library", &error)); }
+        let state = OwnedMetal(unsafe {
+            lwie_metal_pipeline(device, library.0, PEAK_ENTRY.as_ptr(), PEAK_ENTRY.len(), 128, error.as_mut_ptr(), error.len())
+        });
+        if state.0.is_null() { return Err(setup_error(PEAK_ENTRY, &error)); }
+        self.spec_peak = Some(state);
+        Ok(())
+    }
+
     /// The same shapes with the positions in the form `hold`.
     ///
     /// # Safety
@@ -1307,6 +1335,8 @@ impl Pipelines {
         if let Kernel::SpecMatrix(layout) = kernel {
             return self.spec_matrix.as_ref().map_or(ptr::null(), |p| p[layout.index()].0);
         }
+        #[cfg(all(test, feature = "sequences"))]
+        if kernel == Kernel::SpecPeak { return self.spec_peak.as_ref().map_or(ptr::null(), |p| p.0); }
         #[cfg(feature = "prefill-fp16")]
         if kernel == Kernel::PrefillHalfDeltaFour {
             return self.half.as_ref().and_then(|half| half.delta_four.as_ref()).map_or(ptr::null(), |p| p.0);

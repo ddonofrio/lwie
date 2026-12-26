@@ -12,7 +12,8 @@ use crate::metal::SpecLayout;
 pub(crate) enum Hold {
     /// Lanes round FP32 values to BF16.
     Bf16,
-    /// Lanes round FP32 values to FP16: eight times finer, and no value above 65,504.
+    /// Lanes round FP32 values to FP16: eight times finer, and a value
+    /// past 65,504 becomes 65,504.
     Fp16,
     /// The units read BF16 values that `ROUND_ENTRY` stored.
     Stored,
@@ -89,6 +90,24 @@ pub(crate) const PROBE_ENTRY: &str = "lwie_matrix_probe";
 /// Writes the BF16 values that `Hold::Stored` reads.
 #[cfg(test)]
 pub(crate) const ROUND_ENTRY: &str = "lwie_matrix_round";
+
+/// Keeps the largest absolute value at the input of each layout's products, as
+/// the bits of an FP32, so that a NaN is larger than every number.
+#[cfg(test)]
+pub(crate) const PEAK_ENTRY: &str = "lwie_matrix_peak";
+#[cfg(test)]
+pub(crate) const PEAK_SOURCE: &str = r#"
+#include <metal_stdlib>
+using namespace metal;
+struct Params { uint columns; uint positions; uint stride; uint slot; };
+kernel void lwie_matrix_peak(device const float *x [[buffer(0)]], device atomic_uint *peaks [[buffer(1)]],
+    constant Params &p [[buffer(2)]], uint i [[thread_position_in_grid]]) {
+    const uint position = i / p.columns;
+    if (position >= p.positions) return;
+    const uint bits = as_type<uint>(x[position * p.stride + i % p.columns]) & 0x7FFFFFFFu;
+    atomic_fetch_max_explicit(&peaks[p.slot], bits, memory_order_relaxed);
+}
+"#;
 
 /// The kernels of a joint pass eight columns wide, by layout, with their shapes.
 /// FP16 takes the time of BF16 and rounds eight times finer. Sixteen parts were

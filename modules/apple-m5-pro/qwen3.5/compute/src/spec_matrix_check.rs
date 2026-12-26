@@ -11,7 +11,7 @@ use super::{
 use crate::{
     metal::{Encoder, Slice, SpecLayout, SpecWidth},
     native_encoder::raw,
-    spec_matrix::{instance, Hold, Shape, ROUND_ENTRY, SOURCE},
+    spec_matrix::{instance, Hold, Shape, EIGHT, ROUND_ENTRY, SOURCE},
 };
 use std::{collections::HashMap, env, fs::File, io::BufReader, time::Instant};
 
@@ -289,8 +289,9 @@ fn matrix_products_measured_in_place() {
     }
 }
 
-/// Eight sequences over the two texts of the fixtures, `context` positions
-/// each, and the IDs that follow in each text.
+/// Eight sequences over the two texts of the fixtures, Python for the even ones
+/// and Spanish prose for the odd, `context` positions each, and the IDs that
+/// follow in each text.
 fn eight(context: usize, following: usize) -> (NativeModel, Vec<Vec<u32>>) {
     let path = env::var_os("LWIE_TEST_GGUF").expect("point at OmniCoder Q8_0");
     let file = File::open(&path).unwrap();
@@ -370,12 +371,14 @@ fn matrix_products_keep_the_first_choices_of_plain_steps() {
 /// The time of a whole joint step of eight sequences, exact and with the
 /// matrix products by turns, from the same contexts. `LWIE_MATRIX_ROUNDS`
 /// (default 6) rounds of exact, matrix, matrix, exact with `LWIE_MATRIX_STEPS`
-/// (default 16) steps in each visit.
+/// (default 16) steps in each visit. `LWIE_MATRIX_LANES` (default 8) sequences share a step.
 #[test]
 #[ignore = "loads OmniCoder and generates on the GPU; requires exclusive machine access"]
 fn matrix_products_measured_in_whole_steps() {
     let context = number("LWIE_MATRIX_CONTEXT", 1000);
     let (rounds, steps) = (number("LWIE_MATRIX_ROUNDS", 6), number("LWIE_MATRIX_STEPS", 16));
+    let lanes = number("LWIE_MATRIX_LANES", 8);
+    assert!((5..=8).contains(&lanes), "the matrix products serve five to eight sequences");
     let (mut model, ids) = eight(context, (rounds + 1) * 4 * steps);
     let mut times: [Vec<f64>; 2] = Default::default();
     let timed = Timed::start();
@@ -385,8 +388,8 @@ fn matrix_products_measured_in_whole_steps() {
             model.set_matrix_products(on).unwrap();
             let started = Instant::now();
             for _ in 0..steps {
-                let lanes: Vec<(usize, u32)> = ids.iter().enumerate().map(|(s, ids)| (s, ids[at])).collect();
-                model.step_sequences(&lanes).unwrap();
+                let step: Vec<(usize, u32)> = ids[..lanes].iter().enumerate().map(|(s, ids)| (s, ids[at])).collect();
+                model.step_sequences(&step).unwrap();
                 at += 1;
             }
             // The first round warms up.
@@ -396,7 +399,56 @@ fn matrix_products_measured_in_whole_steps() {
     drop(timed);
     for (name, times) in ["exact", "matrix"].into_iter().zip(&mut times) {
         let (median, min, max) = stats(times);
-        println!("MATRIX_STEP arm={name} context={context} median_ms={median:.3} min_ms={min:.3} max_ms={max:.3} \
-            tokens_s={:.1}", 8e3 / median);
+        println!("MATRIX_STEP arm={name} requests={lanes} context={context} median_ms={median:.3} min_ms={min:.3} max_ms={max:.3} \
+            tokens_s={:.1}", lanes as f64 * 1e3 / median);
+    }
+}
+
+/// The largest value at the input of each kind of product over the two texts,
+/// in joint passes with the exact products. FP16 holds 65,504, and the kernels
+/// cut what is larger, so the margin has to stay wide.
+#[test]
+#[ignore = "loads OmniCoder and runs thousands of positions; requires exclusive machine access"]
+fn matrix_inputs_stay_far_below_the_largest_fp16() {
+    // Each sequence starts a quarter of its text later, so these steps cover both.
+    let steps = number("LWIE_MATRIX_STEPS", 800);
+    let (mut model, ids) = eight(1, steps);
+    model.set_matrix_products(false).unwrap();
+    unsafe { model.pipelines.enable_spec_peak(model.device.0).unwrap(); }
+    model.speculation.as_mut().unwrap().scratch.record_peaks = true;
+    for step in 1..=steps {
+        let lanes: Vec<(usize, u32)> = ids.iter().enumerate().map(|(s, ids)| (s, ids[step])).collect();
+        model.step_sequences(&lanes).unwrap();
+    }
+    let area = model.speculation.as_ref().unwrap().scratch.peak_area();
+    let peaks: Vec<f32> = model.speculation_bytes(area, 16).unwrap().as_chunks::<4>().0.iter().map(|v| f32::from_le_bytes(*v)).collect();
+    for (layout, peak) in SpecLayout::ALL.into_iter().zip(&peaks) {
+        println!("MATRIX_PEAK layout={layout:?} positions={} largest={peak:.1} margin={:.1}", steps * 8, 65_504.0 / peak);
+    }
+    assert!(peaks.iter().all(|&peak| peak > 0.0 && peak < 65_504.0 / 8.0), "{peaks:?}");
+}
+
+/// A position past the largest FP16 gives the products of 65,504, bit for bit.
+#[test]
+#[ignore = "loads OmniCoder and runs its projections on the GPU; requires exclusive machine access"]
+fn a_position_past_the_largest_fp16_counts_as_that_value() {
+    let mut rig = Rig::load();
+    let items = std::mem::take(&mut rig.items);
+    let kernels = Kernels::compile(&rig, &[Shape::new(8, Hold::Fp16, 8, 1), Shape::new(8, Hold::Fp16, 16, 1)]);
+    for layout in SpecLayout::ALL {
+        let item = items.iter().find(|item| item.layout == layout).unwrap();
+        let shape = EIGHT[layout.index()].1;
+        let mut run = |value: f32| {
+            // One value of the third position, and its opposite in the sixth.
+            for (position, value) in [(2, value), (5, -value)] {
+                rig.bytes(X_AT + (position * X_STRIDE + 37) * 4, 4).copy_from_slice(&value.to_le_bytes());
+            }
+            rig.poison_output(item, 8);
+            rig.time(|e| { assert!(kernels.product(&rig, e, item, shape)?); Ok(()) });
+            (0..8).flat_map(|n| rig.bytes(Y_AT + n * Y_STRIDE * 4, item.rows as usize * 4).to_vec()).collect::<Vec<u8>>()
+        };
+        let (largest, past) = (run(65_504.0), run(1e6));
+        assert!(largest.as_chunks::<4>().0.iter().all(|v| f32::from_le_bytes(*v).is_finite()), "{layout:?}");
+        assert!(largest == past, "{layout:?}");
     }
 }

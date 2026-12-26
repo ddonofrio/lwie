@@ -30,7 +30,7 @@ Read `pair_optimization_counts()` before and after each request. The differences
 
 ## Matrix products of joint passes
 
-`NativeModel::set_matrix_products(true)` runs the projections of a pass over five to eight sequences, one token each, [in the matrix units of the M5](src/spec_matrix.metal). `enable_speculation()` turns it on in sessions of five sequences or more on the M5 Pro. `LWIE_SPEC_MATRIX=0` keeps the exact kernels, and `set_matrix_products(false)` returns to them. A step of eight requests of 10K takes 49.7 ms in place of 60.7 ([SPEC-03](../../../../.agents/investigations/spec-03.md)).
+`NativeModel::set_matrix_products(true)` runs the projections of a pass over five to eight sequences, one token each, [in the matrix units of the M5](src/spec_matrix.metal). `enable_speculation()` turns it on in sessions of five sequences or more on the M5 Pro. `LWIE_SPEC_MATRIX=0` keeps the exact kernels, and `set_matrix_products(false)` returns to them. `matrix_products()` says which ones serve. A step of eight requests of 10K takes 49.7 ms in place of 60.7 ([SPEC-03](../../../../.agents/investigations/spec-03.md)).
 
 The units round, so a greedy reply can depend on the requests beside it. In 4,096 positions the first choice was that of plain steps in all but three. Passes of one sequence, passes that verify drafts, plain steps and every narrower pass keep the exact kernels.
 
@@ -41,6 +41,9 @@ export LWIE_TEST_GGUF=/path/to/omnicoder-9b-q8_0.gguf
 cargo test --release --lib -- --ignored --nocapture matrix_products_stay_near
 cargo test --release --lib -- --ignored --nocapture matrix_products_measured_in_place
 LWIE_MATRIX_CONTEXT=10000 cargo test --release --lib -- --ignored --nocapture matrix_products_measured_in_whole_steps
+LWIE_MATRIX_CONTEXT=10000 LWIE_MATRIX_LANES=5 cargo test --release --lib -- --ignored --nocapture matrix_products_measured_in_whole_steps
+cargo test --release --lib -- --ignored --nocapture matrix_inputs_stay
+cargo test --release --lib -- --ignored --nocapture a_position_past
 cargo test --release --lib -- --ignored --nocapture matrix_products_keep_the_first_choices
 ```
 

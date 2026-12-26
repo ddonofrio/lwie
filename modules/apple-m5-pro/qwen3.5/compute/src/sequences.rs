@@ -97,6 +97,9 @@ impl NativeModel {
         Ok(())
     }
 
+    /// Whether joint passes over five to eight sequences run in the matrix units.
+    pub fn matrix_products(&self) -> bool { self.speculation.as_ref().is_some_and(|spec| spec.scratch.matrix) }
+
     /// The matrix products with the positions in another form, to compare them.
     /// The next call of `set_matrix_products` keeps it.
     #[cfg(test)]
