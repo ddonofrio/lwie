@@ -137,3 +137,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Let the Qwen4 draft guess from a short list of tokens](2026-12-24-qwen4-draft-list.md)
 - [Write forms that may bring the Qwen4 expert products closer to the bandwidth](2026-12-24-qwen4-expert-forms.md)
 - [Score the blocks of a long Qwen4 context faster, with the same blocks chosen](2026-12-25-qwen4-block-choice.md)
+- [Score ways to guess for Qwen4 without the Mac](2026-12-24-qwen4-speculation-replay.md)

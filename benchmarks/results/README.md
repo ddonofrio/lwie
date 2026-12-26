@@ -10,6 +10,7 @@
 - [Passes of 1 to 16 rows of Qwen4 in LWIE](qwen4-verify-pass/README.md) gives the cost of a checked row, the agreement of rows of 8 with Splash, and the forms of a pass.
 - [Qwen4 with speculation, LWIE beside Splash](qwen4-speculation/README.md) gives the speed of both in alternating runs, the fidelity of the same passes, and the choices of the loop side by side.
 - [What missing experts cost a Qwen4 reply in LWIE](qwen4-miss-cost/README.md) gives the first 256 tokens of a new process with and without a store filled by earlier replies, and the reads.
+- [Cheap forms of the Qwen4 prediction block](qwen4-own-block/README.md) gives what the model's own block adds to the draft's first guess, and what it may cost.
 - [SDK and service overhead](sdk-2026-12-20.md) compares the standalone Metal path, embedded SDK and HTTP delivery.
 - [Splash's predictions on Qwen4](qwen4-splash-baseline/reference.md) are the reference for LWIE's fidelity, with the noise of Splash against itself and the pass mark.
 - [OmniCoder MTP weight identity](omnicoder-mtp-identity.json) records the tensor and tokenizer checks behind the [MTP protocol](../omnicoder-mtp.md).

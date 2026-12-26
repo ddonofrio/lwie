@@ -6,7 +6,7 @@ mod fixtures;
 
 use fixtures::{Tiny, ATTENTION_BLOCK, BLOCKS, MULTIPLIERS, OFFSETS, SIZES};
 use lwie_qwen4_metal::decode::Format;
-use lwie_qwen4_metal::reference::{ngram_rows, record::{Options, Recorder}, KeyValues, Run};
+use lwie_qwen4_metal::reference::{ngram_rows, record::{Options, Recorder}, round_to_q4, DraftStep, Form, KeyValues, Run, NO_EXPERT};
 
 const TOKENS: &[u8] = include_bytes!("fixtures/reference/tokens.u8");
 
@@ -390,4 +390,93 @@ fn records_have_the_documented_layout() {
         "records.txt", "sequences.txt", "top20.tsv",
     ]);
     std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// A form of the prediction block over the first tokens, few enough that its
+/// attention selects them all.
+fn opinion(tiny: &Tiny, form: &Form, sees: impl Fn(usize) -> Vec<usize>) -> DraftStep {
+    let streams = expected!("streams.f32");
+    let streams = &block(&streams, BLOCKS - 1)[..FEW * 64];
+    tiny.reference().opinion(&tokens()[..FEW], streams, KeyValues::F32, form, sees).unwrap()
+}
+
+const FEW: usize = 11;
+
+fn all(row: usize) -> Vec<usize> {
+    (0..=row).collect()
+}
+
+#[test]
+fn the_default_form_is_the_whole_block() {
+    let tiny = Tiny::new();
+    let form = opinion(&tiny, &Form::default(), all);
+    let streams = expected!("streams.f32");
+    let streams = &block(&streams, BLOCKS - 1)[..FEW * 64];
+    let whole = &tiny.reference().draft(&tokens()[..FEW], streams, KeyValues::F32, 1, 1).unwrap()[0];
+    assert_eq!(bits(&form.hidden), bits(&whole.hidden));
+    assert_eq!(form.experts, whole.experts);
+    // The scores of a few tokens are those of the whole head.
+    let logits = tiny.reference().logits(&form.hidden[..16]).unwrap();
+    let some = tiny.reference().token_scores(&form.hidden[..16], &[3, 60, 0]).unwrap();
+    assert_eq!(bits(&some), bits(&[logits[3], logits[60], logits[0]]));
+}
+
+#[test]
+fn a_row_sees_only_what_a_form_shows_it() {
+    let tiny = Tiny::new();
+    let whole = opinion(&tiny, &Form::default(), all).hidden;
+    let window = opinion(&tiny, &Form::default(), |row| (row.saturating_sub(3)..=row).collect()).hidden;
+    assert_eq!(bits(&window[..4 * 16]), bits(&whole[..4 * 16]));
+    assert!((4..FEW).all(|row| window[row * 16..][..16] != whole[row * 16..][..16]));
+    let streams = vec![0.0; FEW * 64];
+    let later = tiny.reference().opinion(&tokens()[..FEW], &streams, KeyValues::F32, &Form::default(), |row| vec![row + 1]);
+    assert!(later.unwrap_err().to_string().contains("none after its own"));
+}
+
+#[test]
+fn fewer_experts_run_as_a_form_says() {
+    let tiny = Tiny::new();
+    let whole = opinion(&tiny, &Form::default(), all);
+    // The tiny model runs 3 of 8 experts.
+    let absent = whole.experts[0] as usize;
+    let present: Vec<_> = (0..8).map(|expert| expert != absent).collect();
+    let run = |form: Form| opinion(&tiny, &form, all);
+    let row = |step: &DraftStep| (step.experts[..3].to_vec(), step.expert_weights[..3].to_vec());
+
+    let (experts, weights) = row(&run(Form { experts: Some(2), ..Form::default() }));
+    assert_eq!(experts, [whole.experts[0], whole.experts[1], NO_EXPERT]);
+    assert!((weights[0] + weights[1] - 1.0).abs() < 1e-6 && weights[2] == 0.0);
+    let (experts, weights) = row(&run(Form { present: Some(present.clone()), hold: true, ..Form::default() }));
+    assert_eq!(experts, [whole.experts[1], whole.experts[2], NO_EXPERT]);
+    assert_eq!(weights[..2], whole.expert_weights[1..3]);
+    let (experts, weights) = row(&run(Form { present: Some(present.clone()), ..Form::default() }));
+    assert_eq!(experts, [whole.experts[1], whole.experts[2], NO_EXPERT]);
+    assert!((weights[0] + weights[1] - 1.0).abs() < 1e-6);
+    let (experts, _) = row(&run(Form { present: Some(present), refill: true, ..Form::default() }));
+    assert!(experts[..2] == whole.experts[1..3] && experts[2] != NO_EXPERT && experts[2] as usize != absent);
+    let none = run(Form { experts: Some(0), ..Form::default() });
+    assert!(none.experts.iter().all(|&expert| expert == NO_EXPERT) && none.hidden.iter().all(|value| value.is_finite()));
+}
+
+#[test]
+fn rounding_to_q4_keeps_what_the_format_can_hold() {
+    // Codes 0 to 15 in steps of 0.5 from -2, in every block of 32.
+    let held: Vec<f32> = (0..256).map(|index| (index * 7 % 16) as f32 * 0.5 - 2.0).collect();
+    let mut rounded = held.clone();
+    round_to_q4(&mut rounded);
+    close("held", &rounded, &held, 1e-5);
+    let mut noisy: Vec<f32> = (0..2048).map(|index| ((index * index) as f32 * 0.37).sin()).collect();
+    let before = noisy.clone();
+    round_to_q4(&mut noisy);
+    // Half a step is a fifteenth of the block's range of 2, and the scales are rounded too.
+    assert!(noisy.iter().zip(&before).all(|(a, b)| (a - b).abs() < 0.08));
+    assert!(noisy.as_chunks::<32>().0.iter().all(|block| {
+        let mut values = block.to_vec();
+        values.sort_by(f32::total_cmp);
+        values.dedup();
+        values.len() <= 16
+    }));
+    let mut zeros = vec![0.0; 256];
+    round_to_q4(&mut zeros);
+    assert!(zeros.iter().all(|&value| value == 0.0));
 }

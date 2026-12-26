@@ -210,6 +210,7 @@ impl Tree {
                 node.copy(token, copied.length, guesses, shape, chances, copies);
                 cap -= node.children[0].chance;
             }
+            draws.enter(&tree.nodes, &node);
             if node.level < shape.levels.min(LEVELS) {
                 node.draw(guesses, shape, chances, cap, draws);
             }
