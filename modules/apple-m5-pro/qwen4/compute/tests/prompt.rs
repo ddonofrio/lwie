@@ -411,8 +411,8 @@ fn the_ends_of_the_chunks_change_no_bit_of_a_row_that_chooses() {
         rows
     };
     let whole = read(512, 0);
-    // The second start is one that a copy of the state can have.
-    for (width, second) in [(64, 0), (512, 2116)] {
+    // The second start is one that a copy of the state can have, a multiple of 64 in the default form.
+    for (width, second) in [(64, 0), (512, 2112)] {
         let found = read(width, second);
         let first = TOKENS - found.len();
         let other: Vec<_> = (first..TOKENS).filter(|&position| whole[position - FROM] != found[position - first]).collect();
