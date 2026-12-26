@@ -166,3 +166,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Take the weights of the streams from the norm in Qwen4 prompts](2026-12-26-qwen4-prompt-mixes-on.md)
 - [Rank the uses of 1 GB above Splash on Qwen4](2026-12-24-qwen4-memory-budget.md)
 - [Measure Qwen3.5 beside llama.cpp again, on the steady testbed, and correct its charts, points, rates, two joint rounds, draft policies, prose row, both memory rounds, level points and refused passes](2026-12-25-third-benchmark-study.md)
+- [Let a short Qwen4 prompt decide by its first blocks how it reads its experts](2026-12-25-qwen4-prompt-probe.md)

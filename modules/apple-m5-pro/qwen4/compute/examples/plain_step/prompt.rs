@@ -8,7 +8,7 @@ use lwie_qwen4_metal::metal::footprint;
 use lwie_qwen4_metal::ngram::store::ROW_BYTES;
 use lwie_qwen4_metal::prompt::product::{Form, Held, Selection, Staged};
 use lwie_qwen4_metal::prompt::state::distance;
-use lwie_qwen4_metal::prompt::{Few, Forms, Options};
+use lwie_qwen4_metal::prompt::{Few, Forms, Options, Probe};
 use lwie_qwen4_metal::qwen4::{LAYERS, WIDTH};
 use lwie_qwen4_metal::reference::DRAFT_BLOCKS;
 use std::error::Error;
@@ -22,12 +22,15 @@ const ROW_READ: usize = 4096;
 const STEPS: &str = "steps";
 /// Steps after a prompt whose mean `prime` prints apart.
 const EARLY: usize = 64;
+/// Last tokens of another text whose experts enter the store, with `--after`.
+const OTHER: usize = 256;
 
 /// The forms of the pass. Each differs from `best` in one thing.
 fn arms() -> Vec<(String, Options)> {
     let best = Options::default();
     let parts = |parts| Few { tokens: usize::MAX, parts, ..Few::NONE };
     let room = |room| Few { tokens: usize::MAX, room, ..Few::NONE };
+    let probe = |blocks| Probe { blocks, ..Probe::NONE };
     let named = [
         ("best", best),
         ("again", best),
@@ -57,10 +60,15 @@ fn arms() -> Vec<(String, Options)> {
         // What prompts of few tokens take, for none and for all.
         ("few-0", Options { few: Few::NONE, ..best }),
         ("few-all", Options { few: Few { tokens: usize::MAX, ..Few::BEST }, ..best }),
-        ("few-all-routes", Options { few: Few { tokens: usize::MAX, ..Few::BEST }, ahead_from: usize::MAX, ..best }),
+        ("few-all-routes", Options { few: Few { tokens: usize::MAX, ..Few::BEST }, ahead_from: usize::MAX, probe: Probe::NONE, ..best }),
         // The experts of the last tokens stay in the store.
         ("prime-64", Options { prime: 64, ..best }),
-        ("by-routes", Options { ahead_from: usize::MAX, ..best }),
+        // A pass that waits for the routes of its first blocks, and then decides.
+        ("probe-0", Options { probe: probe(0), ..best }),
+        ("probe-0-few-0", Options { probe: probe(0), few: Few::NONE, ..best }),
+        ("probe-1", Options { probe: probe(1), ..best }),
+        ("probe-4", Options { probe: probe(4), ..best }),
+        ("by-routes", Options { ahead_from: usize::MAX, probe: Probe::NONE, ..best }),
         ("ahead", Options { ahead_from: 0, ..best }),
         // Its memory comes on top of the plan. Only for prompts of one short chunk.
         ("no-borrow", Options { borrow: false, ..best }),
@@ -133,7 +141,8 @@ fn list(arguments: &[String], name: &str, default: &str) -> Result<Vec<String>, 
 }
 
 /// Times prompts cut from the longest text, and the first token after each. The
-/// arms take turns, in an order that turns around each visit.
+/// arms take turns, in an order that turns around each visit. With `--after 1024` each
+/// of them follows that many tokens of another text, whose last ones choose what the store holds.
 pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
     let text = texts.iter().max_by_key(|text| text.len()).ok_or("Pass a text")?;
     let lengths = list(arguments, "--tokens", "1000")?.iter().map(|length| length.parse()).collect::<Result<Vec<usize>, _>>()?;
@@ -143,6 +152,13 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
     let names = list(arguments, "--arms", "best,again")?;
     let arms = names.iter().map(|name| Ok((name.as_str(), arm(name)?))).collect::<Result<Vec<_>, String>>()?;
     let visits = number(arguments, "--visits", 2)?;
+    let other = match number(arguments, "--after", 0)? {
+        0 => None,
+        tokens => {
+            let other = texts.iter().filter(|other| *other != text).find_map(|other| other.get(..tokens));
+            Some(other.ok_or_else(|| format!("Pass another text of at least {tokens} tokens"))?)
+        }
+    };
     println!(
         "tokens\tvisit\tarm\tfirst token ms\tprompt ms\ttokens/s\tspan ms\tbusy ms\twaiting ms\texperts read\treading ms\tn-gram groups\t\
          fetching ms\tGB read\twork MB\tfootprint GB\tblocks a list\ttoken\tnext\tmargin"
@@ -154,6 +170,11 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
                 order.reverse();
             }
             for &(name, options) in &order {
+                if let Some(other) = other {
+                    let primed = Options { prime: OTHER, ..Options::default() };
+                    let mut session = engine.session()?;
+                    engine.prompt(&mut session, other, &primed)?;
+                }
                 engine.prepare_prompt(&options)?;
                 let before = engine.counters().bytes;
                 let mut session = engine.session()?;
@@ -185,7 +206,7 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
                 if options.checks {
                     println!("# {} of {} rows have other experts than sums in f64", read.strays, read.checked);
                 }
-                println!("# before {:.1} ms, memory {:.1} ms, after {:.1} ms", ms(read.before), ms(read.made), ms(read.after));
+                println!("# before {:.1} ms, memory {:.1} ms, after {:.1} ms, {} blocks read ahead", ms(read.before), ms(read.made), ms(read.after), read.ahead);
                 for (stage, time, commands) in &read.stages {
                     println!("# {stage}\t{:.1} ms\t{commands} commands", ms(*time));
                 }

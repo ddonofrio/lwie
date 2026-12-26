@@ -60,6 +60,8 @@ pub struct Prompt {
     /// Experts read from the SSD, and the time in which they were read.
     pub reads: usize,
     pub reading: Duration,
+    /// Blocks whose absent experts were all asked for before their routes were known.
+    pub ahead: usize,
     /// Groups of n-gram rows read from the SSD, and the time of all the fetches.
     pub ngram_reads: usize,
     pub fetching: Duration,
@@ -1230,11 +1232,15 @@ impl Pass<'_> {
         // The rows after the last mixer serve only the scores.
         let scored = see.as_ref().is_some_and(|(from, _)| group.last().is_some_and(|span| *from < span.rows.end));
         let routed_blocks = if scored { blocks } else { blocks - 1 };
-        let ahead = group.iter().map(|span| span.rows.len()).sum::<usize>() >= self.options.ahead_from;
+        let rows = group.iter().map(|span| span.rows.len()).sum::<usize>();
+        let mut ahead = rows >= self.options.ahead_from;
+        // The absent experts that the blocks have used.
+        let mut lacked = 0;
         if ahead {
             for block in 0..routed_blocks {
                 self.ask(block, None, &links.ask);
             }
+            read.ahead += routed_blocks;
         }
         for block in 0..blocks {
             if block == NGRAM_BLOCK {
@@ -1307,7 +1313,7 @@ impl Pass<'_> {
                     chosen.into_iter().for_each(|expert| used[usize::from(expert)] = true);
                 }
                 read.waiting += start.elapsed();
-                self.ask(block, Some(&used), &links.ask);
+                lacked += self.ask(block, Some(&used), &links.ask);
                 if claims {
                     self.claim(block);
                 }
@@ -1315,6 +1321,15 @@ impl Pass<'_> {
                     self.experts_apart(block, group, &used, links, commands, read)?;
                 } else {
                     self.experts(block, group, Some(&used), links, commands, read)?;
+                }
+                let left = block + 1..routed_blocks;
+                if block + 1 == self.options.probe.blocks && !left.is_empty() {
+                    let absent = left.clone().flat_map(|block| self.absent(block, None)).map(|keys| keys.len()).sum();
+                    ahead = self.options.probe.reads_ahead(rows, left.len(), absent, lacked);
+                    if ahead {
+                        read.ahead += left.len();
+                        left.for_each(|block| { self.ask(block, None, &links.ask); });
+                    }
                 }
             }
         }
@@ -1353,11 +1368,14 @@ impl Pass<'_> {
         absent.chunks(self.options.room).map(<[u32]>::to_vec).collect()
     }
 
-    fn ask(&self, block: usize, used: Option<&[bool; EXPERTS as usize]>, jobs: &Sender<Job>) {
-        for keys in self.absent(block, used) {
+    /// Asks for the absent experts of a block, and gives their number.
+    fn ask(&self, block: usize, used: Option<&[bool; EXPERTS as usize]>, jobs: &Sender<Job>) -> usize {
+        self.absent(block, used).into_iter().map(|keys| {
+            let count = keys.len();
             // If the thread is gone, the arrival that never comes tells it.
             let _ = jobs.send(Job(keys));
-        }
+            count
+        }).sum()
     }
 
     /// Runs the experts of a block in the order of their numbers, up to the last one
