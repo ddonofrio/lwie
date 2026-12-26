@@ -271,6 +271,13 @@ def label(summary, arm):
     return f"LWIE {summary['versions'][CANDIDATE]}" + (" · default load" if base == SERVED else " · MTP" if arm != base else "")
 
 
+def drafting(row):
+    """How an arm with MTP chose its drafts. The ordinary load names its own policy."""
+    if not row["arm"].endswith("-mtp"):
+        return ""
+    return ", adaptive drafts" if row.get("joint") else ", 4 drafts"
+
+
 # Figures --------------------------------------------------------------------
 
 def panels(definition):
@@ -313,7 +320,7 @@ def panel_records(bundles, index, spec, visit):
                 continue
             borrowed = "generation_tps" if metric in UNITS else metric
             q = point(b, dict(r, engine=arm, controls=[], stats=dict(r["stats"], **{borrowed: stat})), x, borrowed)
-            q.update(metric=metric, arm=arm, label=label(index.summary, arm), experiment=r["experiment_id"],
+            q.update(metric=metric, arm=arm, label=label(index.summary, arm) + drafting(r), experiment=r["experiment_id"],
                      manifest_sha256=r["manifest_sha256"], low=None, high=None,
                      color="#006a96" if arm.removesuffix("-mtp") == STOCK else "#b74b09",
                      unit=UNITS[metric][1] if metric in UNITS else q["unit"])
@@ -354,6 +361,8 @@ def figures(bundles, summary, out):
                 labels = list(dict.fromkeys(r["x"] for x in labels for r in records if r["x"].split("\n")[0] == x))
             render(dict(spec, axis=f"{spec['axis']}\n{note}"), units, ORDER, out / visit, records, gaps, labels,
                    summary["synthetic"], "standard")
+            if spec["subset"] == "mtp" and not summary["synthetic"]:
+                acceptance_bars(spec, records, labels, f"{note}, {visit} visit", out / visit)
             write(out / visit / (spec["output"] + ".missing.json"),
                   dict(status="incomplete" if gaps else "observed", gaps=gaps, synthetic=summary["synthetic"],
                        samples=note, whiskers="Smallest and largest observation"))
@@ -371,6 +380,31 @@ def cells(summary, path):
             writer.writerow([r["study"], r["case_id"], r["arm"], r["visit"], len(r["runs"]),
                              *("" if v is None else v for v in stats), " | ".join(r["issues"]),
                              r["experiment_id"], " ".join(x["run"] for x in r["runs"])])
+
+
+def acceptance_bars(spec, records, labels, note, out):
+    """The kinds of text have no order, so bars take the place of the shared line chart."""
+    fig, ax = plt.subplots(figsize=(10, 5.6))
+    fig.subplots_adjust(left=0.11, right=0.965, top=0.8, bottom=0.22)
+    one = records[0]
+    fig.text(0.055, 0.923, spec["title"], weight="bold", fontsize=17, color="#182738")
+    fig.text(0.055, 0.86, f"{one['model']} · {one['quantization']}  /  {one['device']}  /  one request of 10K  /  4 drafts per verification in both engines",
+             fontsize=10, color="#344d63")
+    for i, arm in enumerate(spec["arms"]):
+        members = {r["x"]: r for r in records if r["arm"] == arm}
+        bars = ax.bar([x + (i - 0.5) * 0.36 for x in range(len(labels))], [members[x]["value"] for x in labels], width=0.34,
+                      color=members[labels[0]]["color"], label=members[labels[0]]["label"])
+        ax.bar_label(bars, [f"{members[x]['value']:.2f}" for x in labels], padding=3, fontsize=10)
+    ax.set_xticks(range(len(labels)), labels)
+    ax.set_xlabel(note, labelpad=9)
+    ax.set_ylabel(one["unit"])
+    ax.grid(axis="y", color="#dce4ec", lw=0.8)
+    ax.set_axisbelow(True)
+    ax.margins(y=0.12)
+    fig.legend(loc="lower center", ncol=2, frameon=False, bbox_to_anchor=(0.5, 0.015))
+    for ext in ("svg", "png"):
+        fig.savefig(out / f"{spec['output']}.{ext}", dpi=155, facecolor="white", metadata={"Date": None} if ext == "svg" else None)
+    plt.close(fig)
 
 
 def held(memory):

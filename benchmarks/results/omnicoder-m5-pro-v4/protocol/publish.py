@@ -8,7 +8,7 @@ from collections import Counter
 from pathlib import Path
 
 from study import CANDIDATE, ID, ISSUE, ROUNDS, SERVED, STOCK, STUDIES, VISITS, Study
-from analyze import Index, generate, label, panels
+from analyze import Index, drafting, generate, label, panels
 from archive import pack, review, unpack
 from release import checksums, compare, compress_records, restore_records
 from tools.metrics import require
@@ -30,7 +30,7 @@ FIGURES = {
     10: ("MTP acceptance", "At most four drafts per verification. The two conversations part at token 770, so both count up to there."),
 }
 SERVICE = "Several requests at once run in the benchmark driver. The LWIE service still answers one request at a time."
-DRAFTING = "With MTP on, the joint pass of LWIE chooses its drafts from the head and from repeated text, up to eight tokens per pass. llama.cpp proposes four per request."
+DRAFTING = "With MTP on, every LWIE point here uses adaptive drafts, the policy of its ordinary load: from the head and from repeated text, up to eight tokens per pass. llama.cpp uses four per request."
 FRONT = (("Prefill speed", "04-single-request-prefill", "prefill_tps", "single-request-prefill"),
          ("Generation speed", "01-single-request-generation", "generation_tps", "single-request-generation"),
          ("Full-request speedup", "03-full-request-speedup", "speedup", "full-request-speedup"))
@@ -282,7 +282,7 @@ def report(root):
         lines += [f"**MTP {name}, first request.** Request time favours LWIE when the change is negative, and the rates when it is positive.", ""]
         lines += comparison(index, suffix)
         if suffix:
-            lines += [f"The single requests use four drafts in both engines. {DRAFTING} The conversation of LWIE has no times, because its text [parts from the reference](#output-parity) at token 770.", ""]
+            lines += [f"The rows named single request use four drafts in both engines. In the rows with 1 to 8 requests LWIE uses adaptive drafts, the policy of its ordinary load, and llama.cpp four per request. The conversation of LWIE has no times, because its text [parts from the reference](#output-parity) at token 770.", ""]
     lines += ["## Repeatability", "",
               "The distance between the two rounds of each point, on the first request.", ""]
     rows = []
@@ -322,7 +322,7 @@ def report(root):
             for arm in (STOCK, CANDIDATE, STOCK + "-mtp", CANDIDATE + "-mtp", SERVED):
                 row = index.row(study, case, arm, visit)
                 if row and row["stats"]:
-                    rows.append([size(case), VISIT_NAMES[visit], label(summary, arm), str(len(row["runs"])),
+                    rows.append([size(case), VISIT_NAMES[visit], label(summary, arm) + drafting(row), str(len(row["runs"])),
                                  *(spread(row["stats"].get(m), 1e9, 3) for m in ("total_ns", "ttft_ns", "generation_ns"))])
     lines += table(["Input × lanes", "Visit", "Arm", "Rounds", "Request (s)", "First token (s)", "Generation (s)"], rows, 3)
 

@@ -413,7 +413,7 @@ L 757.690435 125.457231
    <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #344d63" x="47.52" y="56.448" transform="rotate(-0 47.52 56.448)">OmniCoder-9B · Q8_0  /  Mac mini Mac17,16 · M5 Pro  /  loaded, first visit  /  greedy</text>
   </g>
   <g id="text_22">
-   <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #344d63" x="47.52" y="76.608" transform="rotate(-0 47.52 76.608)">51,200 capacity per sequence   ·   50000 input   ·   1,024 output   ·   1, 2 concurrent</text>
+   <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #344d63" x="47.52" y="76.608" transform="rotate(-0 47.52 76.608)">51,200 capacity per sequence   ·   50,000 input   ·   1,024 output   ·   1, 2 concurrent</text>
   </g>
   <g id="legend_1">
    <g id="line2d_31">

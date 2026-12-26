@@ -244,32 +244,32 @@ L 549 288.661856
    <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #344d63" x="39.6" y="56.448" transform="rotate(-0 39.6 56.448)">OmniCoder-9B · Q8_0  /  Mac mini Mac17,16 · M5 Pro  /  loaded, reset visit  /  greedy</text>
   </g>
   <g id="text_14">
-   <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #344d63" x="39.6" y="76.608" transform="rotate(-0 39.6 76.608)">51,200 capacity per sequence   ·   50000 input   ·   1,024 output   ·   1, 2 concurrent</text>
+   <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #344d63" x="39.6" y="76.608" transform="rotate(-0 39.6 76.608)">51,200 capacity per sequence   ·   50,000 input   ·   1,024 output   ·   1, 2 concurrent</text>
   </g>
   <g id="legend_1">
    <g id="line2d_19">
-    <path d="M 222.172656 382.572313 
-L 232.172656 382.572313 
-L 242.172656 382.572313 
+    <path d="M 158.532812 382.572313 
+L 168.532812 382.572313 
+L 178.532812 382.572313 
 " style="fill: none; stroke-dasharray: 7.4,3.2; stroke-dashoffset: 0; stroke: #006a96; stroke-width: 2"/>
     <g>
-     <use xlink:href="#mf391f84aa8" x="232.172656" y="382.572313" style="fill: #ffffff; stroke: #006a96; stroke-linejoin: miter"/>
+     <use xlink:href="#mf391f84aa8" x="168.532812" y="382.572313" style="fill: #ffffff; stroke: #006a96; stroke-linejoin: miter"/>
     </g>
    </g>
    <g id="text_15">
-    <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: start" x="250.172656" y="386.072313" transform="rotate(-0 250.172656 386.072313)">llama.cpp · MTP</text>
+    <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: start" x="186.532812" y="386.072313" transform="rotate(-0 186.532812 386.072313)">llama.cpp · MTP, 4 drafts</text>
    </g>
    <g id="line2d_20">
-    <path d="M 349.399219 382.572313 
-L 359.399219 382.572313 
-L 369.399219 382.572313 
+    <path d="M 330.71875 382.572313 
+L 340.71875 382.572313 
+L 350.71875 382.572313 
 " style="fill: none; stroke-dasharray: 7.4,3.2; stroke-dashoffset: 0; stroke: #b74b09; stroke-width: 2"/>
     <g>
-     <use xlink:href="#m7e10a6a3eb" x="359.399219" y="382.572313" style="fill: #ffffff; stroke: #b74b09; stroke-linejoin: miter"/>
+     <use xlink:href="#m7e10a6a3eb" x="340.71875" y="382.572313" style="fill: #ffffff; stroke: #b74b09; stroke-linejoin: miter"/>
     </g>
    </g>
    <g id="text_16">
-    <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: start" x="377.399219" y="386.072313" transform="rotate(-0 377.399219 386.072313)">LWIE 0.41.0-alpha · MTP</text>
+    <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: start" x="358.71875" y="386.072313" transform="rotate(-0 358.71875 386.072313)">LWIE 0.41.0-alpha · MTP, adaptive drafts</text>
    </g>
   </g>
  </g>

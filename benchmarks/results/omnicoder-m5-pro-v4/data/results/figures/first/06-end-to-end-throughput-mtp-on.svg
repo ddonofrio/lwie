@@ -444,16 +444,16 @@ L 669.385321 280.915317
   </g>
   <g id="legend_1">
    <g id="line2d_24">
-    <path d="M 222.172656 382.572313 
-L 232.172656 382.572313 
-L 242.172656 382.572313 
+    <path d="M 177.213281 382.572313 
+L 187.213281 382.572313 
+L 197.213281 382.572313 
 " style="fill: none; stroke-dasharray: 7.4,3.2; stroke-dashoffset: 0; stroke: #006a96; stroke-width: 2"/>
     <g>
-     <use xlink:href="#mf391f84aa8" x="232.172656" y="382.572313" style="fill: #ffffff; stroke: #006a96; stroke-linejoin: miter"/>
+     <use xlink:href="#mf391f84aa8" x="187.213281" y="382.572313" style="fill: #ffffff; stroke: #006a96; stroke-linejoin: miter"/>
     </g>
    </g>
    <g id="text_22">
-    <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: start" x="250.172656" y="386.072313" transform="rotate(-0 250.172656 386.072313)">llama.cpp · MTP</text>
+    <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: start" x="205.213281" y="386.072313" transform="rotate(-0 205.213281 386.072313)">llama.cpp · MTP, 4 drafts</text>
    </g>
    <g id="line2d_25">
     <path d="M 349.399219 382.572313 
@@ -465,7 +465,7 @@ L 369.399219 382.572313
     </g>
    </g>
    <g id="text_23">
-    <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: start" x="377.399219" y="386.072313" transform="rotate(-0 377.399219 386.072313)">LWIE 0.41.0-alpha · MTP</text>
+    <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: start" x="377.399219" y="386.072313" transform="rotate(-0 377.399219 386.072313)">LWIE 0.41.0-alpha · MTP, 4 drafts</text>
    </g>
   </g>
  </g>

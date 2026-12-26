@@ -559,40 +559,40 @@ L 669.385321 280.00746
   </g>
   <g id="legend_1">
    <g id="line2d_27">
-    <path d="M 154.223437 382.572313 
-L 164.223437 382.572313 
-L 174.223437 382.572313 
+    <path d="M 131.74375 382.572313 
+L 141.74375 382.572313 
+L 151.74375 382.572313 
 " style="fill: none; stroke: #006a96; stroke-width: 2; stroke-linecap: square"/>
     <g>
-     <use xlink:href="#m601236b79a" x="164.223437" y="382.572313" style="fill: #006a96; stroke: #006a96"/>
+     <use xlink:href="#m601236b79a" x="141.74375" y="382.572313" style="fill: #006a96; stroke: #006a96"/>
     </g>
    </g>
    <g id="text_23">
-    <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: start" x="182.223437" y="386.072313" transform="rotate(-0 182.223437 386.072313)">llama.cpp</text>
+    <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: start" x="159.74375" y="386.072313" transform="rotate(-0 159.74375 386.072313)">llama.cpp</text>
    </g>
    <g id="line2d_28">
-    <path d="M 251.15 382.572313 
-L 261.15 382.572313 
-L 271.15 382.572313 
+    <path d="M 228.670312 382.572313 
+L 238.670312 382.572313 
+L 248.670312 382.572313 
 " style="fill: none; stroke-dasharray: 7.4,3.2; stroke-dashoffset: 0; stroke: #006a96; stroke-width: 2"/>
     <g>
-     <use xlink:href="#mf391f84aa8" x="261.15" y="382.572313" style="fill: #ffffff; stroke: #006a96; stroke-linejoin: miter"/>
+     <use xlink:href="#mf391f84aa8" x="238.670312" y="382.572313" style="fill: #ffffff; stroke: #006a96; stroke-linejoin: miter"/>
     </g>
    </g>
    <g id="text_24">
-    <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: start" x="279.15" y="386.072313" transform="rotate(-0 279.15 386.072313)">llama.cpp · MTP</text>
+    <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: start" x="256.670312" y="386.072313" transform="rotate(-0 256.670312 386.072313)">llama.cpp · MTP, 4 drafts</text>
    </g>
    <g id="line2d_29">
-    <path d="M 378.376562 382.572313 
-L 388.376562 382.572313 
-L 398.376562 382.572313 
+    <path d="M 400.85625 382.572313 
+L 410.85625 382.572313 
+L 420.85625 382.572313 
 " style="fill: none; stroke: #b74b09; stroke-width: 2; stroke-linecap: square"/>
     <g>
-     <use xlink:href="#mcb0a75545a" x="388.376562" y="382.572313" style="fill: #b74b09; stroke: #b74b09"/>
+     <use xlink:href="#mcb0a75545a" x="410.85625" y="382.572313" style="fill: #b74b09; stroke: #b74b09"/>
     </g>
    </g>
    <g id="text_25">
-    <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: start" x="406.376562" y="386.072313" transform="rotate(-0 406.376562 386.072313)">LWIE 0.41.0-alpha · default load</text>
+    <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: start" x="428.85625" y="386.072313" transform="rotate(-0 428.85625 386.072313)">LWIE 0.41.0-alpha · default load</text>
    </g>
   </g>
  </g>

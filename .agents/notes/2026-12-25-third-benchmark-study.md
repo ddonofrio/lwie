@@ -19,3 +19,4 @@ The scalability charts show completed requests per hour beside the generation ra
 The report draws the memory of every arm at 10K and 50K once its records arrive.
 The first round of the joint passes is in the report. Its points carry one round and say so.
 The table with MTP on also lists the prose and conversation prompts, where LWIE generates prose more slowly than stock.
+The legends name the draft policy, and the acceptance chart uses bars because its texts have no order.
