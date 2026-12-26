@@ -78,7 +78,7 @@ What each change takes off the products of nine blocks, BF16 matrices included:
 
 ## Router
 
-The same idea as in "held", for the scores of the experts. `router_two` writes the weights into the operands once for two sets of 16 rows, and is the default. `router_staged` keeps them in threadgroup memory for 48 rows of a buffer. First token in milliseconds at `d35da97d`, with the staged mixes, medians. The differences are medians of the pairs of a visit.
+The same idea as in "held", for the scores of the experts. `router_two` writes the weights into the operands once for two sets of 16 rows. `router_staged` keeps them in threadgroup memory for 48 rows of a buffer. First token in milliseconds at `d35da97d`, with the staged mixes, medians. The differences are medians of the pairs of a visit.
 
 | Tokens | Visits | Weights written for each set | `router_two` | `router_staged` |
 | ---: | ---: | ---: | ---: | ---: |
@@ -96,3 +96,26 @@ The same idea as in "held", for the scores of the experts. `router_two` writes t
 - **Without the form, one first token differs**, at 129 tokens. Rounding decides between two close choices there.
 - **Threadgroups of 32 experts, not 256, gained nothing**, so that form left the code. Commit `3894a133` has it.
 - Peak footprint 19.0 GB, swap flat.
+
+### Four SIMD groups that share the weights
+
+`router_shared` against `router_two`, the default before, on the Mac mini at `0cdc4cdc`, 2026-12-26, under [the rule for timings](../../steady.md): the fan at its maximum, and every run accepted. All visits come from one process for the lengths up to 769 tokens and one for 1,025 and 4,000, with the arms in mirrored order. The rule asks for four processes of each arm, so the pairs carry the sign of a difference here, and a comparison over processes has to confirm its size. That tree holds the forms of [issue #211](https://github.com/ddonofrio/lwie/issues/211) too, off in these arms. The differences are `router_shared` minus `router_two`, visit by visit. [router-shared.tsv](router-shared.tsv) has every visit.
+
+| Tokens | Visits | First token, `router_two` | First token, median | Mean, 95% interval | Range | Faster visits | GPU time, median | Faster visits |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 65 | 12 | 209.8 ms | -10.7 ms | -11.6 (-15.8 to -7.4) | -27.9 to -1.9 | 12 | -10.5 ms | 12 |
+| 129 | 12 | 246.2 ms | -10.0 ms | -9.9 (-14.1 to -5.7) | -20.7 to +0.6 | 11 | -10.4 ms | 12 |
+| 257 | 12 | 309.6 ms | -6.9 ms | -7.0 (-11.3 to -2.7) | -14.3 to +10.7 | 11 | -7.9 ms | 11 |
+| 449 | 12 | 388.1 ms | -7.4 ms | -7.1 (-10.7 to -3.4) | -15.6 to +3.6 | 10 | -4.6 ms | 11 |
+| 513 | 12 | 317.8 ms | +0.2 ms | +0.2 (-0.3 to +0.7) | -1.1 to +1.6 | 5 | -6.0 ms | 10 |
+| 769 | 12 | 335.6 ms | -6.7 ms | -6.9 (-7.4 to -6.4) | -8.3 to -6.0 | 12 | -8.6 ms | 12 |
+| 1,025 | 8 | 417.6 ms | -1.4 ms | -1.8 (-3.7 to +0.1) | -5.2 to +1.1 | 7 | -1.8 ms | 8 |
+| 4,000 | 8 | 1,481.3 ms | -3.2 ms | -5.8 (-11.8 to +0.3) | -23.2 to -0.9 | 8 | -4.5 ms | 8 |
+
+- **It saves 2% to 5% of a prompt of 65 to 449 tokens and of 769.** At 1,025 and 4,000 tokens the first token is level: the intervals hold zero, although the GPU works 1.8 and 4.3 ms less in the mean. At 513 tokens the first token is level, although the GPU works 6 ms less. The cause is not known.
+- **`router_staged` lies between the two.** It is slower than `router_shared` in the median at every length but 513, where the three are level: by 6.2 ms at 65 tokens, 9.1 at 129, 1.8 at 257, 1.2 at 449 and 3.7 at 769. The intervals at 257 and 449 tokens hold zero. So no length needs it.
+- **The unit test on the M5 Pro** gives `router_shared` a mean error of 9.27e-9 of the sum of sizes against sums in f64 and a largest one of 1.93e-7. `router_two` has 9.26e-9 and 1.93e-7, and its limit is 9.5e-7. In 4,992 rows of a prompt of 4,000 tokens no row has other experts than sums in f64.
+- **The first and the next token and their margin** are the same with the three forms at every length.
+- **The scores of the fidelity gate have the same bits** with both forms at `98af632b`: the logits, hidden rows and captured blocks of its texts of 1,062 to 1,073 tokens. That was seen on these texts and is no promise for others. The gate passes with 95.43% of first choices and 95.94% of odds. The marks are 94.51% and 95.07%.
+- An earlier run at `98af632b` gave -2.1 ms at 1,025 tokens and -10.3 at 4,000. Its fan was automatic, so this table replaces it.
+- Swap went from 742 to 728 MB.

@@ -70,6 +70,10 @@ compile_error!("speculative reads the vocab-prune and ffn-down-tile layouts, whi
 #[cfg_attr(not(test), allow(dead_code))]
 mod spec_q8;
 
+#[cfg(feature = "sequences")]
+#[cfg_attr(not(test), allow(dead_code))]
+mod spec_matrix;
+
 #[cfg(all(feature = "speculative", target_os = "macos", target_arch = "aarch64"))]
 pub mod speculate;
 
