@@ -4,17 +4,16 @@
 //! and the device then waits for that load. So a kernel that reads the table for
 //! a later block sees every earlier change.
 
-use super::{Admission, Arrived, Counters, ExpertFiles, Place, Placed, Reading, Replacement, Residency, ABSENT, PAGE, STAGE_BYTES};
+use super::{Admission, Arrived, Counters, ExpertFiles, KeepAwake, Place, Placed, Reading, Replacement, ReplyUses, Residency, ABSENT, CHUNK, PAGE, STAGE_BYTES};
 use crate::memory::{EXPERT_BYTES, FEWEST_SLOTS};
 use crate::metal::{Buffer, Command, Device, Pipeline, Running, View};
 use crate::routing::store::{Load, Use};
 use crate::routing::KEYS;
 use std::cell::Cell;
 use std::io;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Slots that share a buffer. The last chunk can have fewer.
-pub const CHUNK: usize = 32;
 /// Experts that [`Slots::serve`] reads at once. A load with more takes turns.
 pub const STAGED: usize = 8;
 /// Experts of each of the two rooms of the first fill.
@@ -101,7 +100,7 @@ pub struct Slots {
     convert: Convert,
     /// Experts that `encode_staged` got and `publish` has not named yet.
     unpublished: Cell<usize>,
-    files: ExpertFiles,
+    files: Arc<ExpertFiles>,
     device: Device,
 }
 
@@ -124,7 +123,8 @@ impl Slots {
             staging: device.buffer(STAGED * STAGE_BYTES)?,
             convert: Convert::new(device)?,
             unpublished: Cell::new(0),
-            chunks, files, device: device.clone(),
+            files: Arc::new(files),
+            chunks, device: device.clone(),
         })
     }
 
@@ -148,8 +148,28 @@ impl Slots {
         self.residency.counters()
     }
 
+    /// See [`ExpertFiles::keep_awake`].
+    pub fn keep_awake(&self, every: Duration) -> io::Result<KeepAwake> {
+        self.files.keep_awake(every)
+    }
+
+    /// See [`Residency::take_uses`].
+    pub fn take_uses(&mut self) -> ReplyUses {
+        self.residency.take_uses()
+    }
+
+    /// The reader of the experts, for one that keeps them outside the store.
+    pub(crate) fn files(&self) -> Arc<ExpertFiles> {
+        self.files.clone()
+    }
+
     pub fn set_reading(&mut self, reading: Reading) -> io::Result<()> {
-        self.files.set_reading(reading)
+        Arc::get_mut(&mut self.files).expect("a prompt gives the reader back when it ends").set_reading(reading)
+    }
+
+    /// The slot of an expert, if it is in the store.
+    pub fn slot_of(&self, key: u32) -> Option<u32> {
+        self.residency.slot(key)
     }
 
     /// The bytes of an expert, if it is in the store.
@@ -163,11 +183,14 @@ impl Slots {
         self.chunks[slot / CHUNK].view(slot % CHUNK * SLOT, SLOT).expect("the account names slots of the store")
     }
 
-    /// Fills an empty store from the file, with as many experts of each block.
-    /// It takes 112 MB more until it returns.
-    pub fn fill(&mut self) -> io::Result<Filled> {
+    /// Fills an empty store from the file, with the first experts of `best` as far
+    /// as they go and then with as many of each block. [`SavedUses::best`] gives
+    /// such a list. It takes 112 MB more until it returns.
+    ///
+    /// [`SavedUses::best`]: super::SavedUses::best
+    pub fn fill(&mut self, best: &[u32]) -> io::Result<Filled> {
         let start = Instant::now();
-        let placed = self.residency.fill();
+        let placed = self.residency.fill(best);
         let rooms = [0; 2].map(|_| self.device.buffer(FILL_STAGED * STAGE_BYTES));
         let [first, second] = rooms;
         let rooms = [first?, second?];
@@ -236,6 +259,19 @@ impl Slots {
         change
     }
 
+    /// As `begin`, but only experts for which `may_leave` holds leave. An expert that
+    /// finds no slot is not in the result, and stays absent.
+    ///
+    /// # Safety
+    /// No running command uses the experts that may leave or reads the table, but one
+    /// that ends before the slots are written.
+    pub(crate) unsafe fn begin_among(&mut self, load: &Load, uses: &[Use], may_leave: &dyn Fn(u32) -> bool) -> Admission {
+        let change = self.residency.admit_among(load, uses, may_leave);
+        // SAFETY: the caller's promise.
+        unsafe { self.remove(&change.evicted) };
+        change
+    }
+
     /// Reads up to `STAGED` experts into the staging memory.
     ///
     /// # Safety
@@ -275,6 +311,22 @@ impl Slots {
         self.encode(command, experts, &self.staging)?;
         self.unpublished.set(self.unpublished.get() + experts.len());
         Ok(())
+    }
+
+    /// As `encode_staged`, for one expert that the caller has read with
+    /// [`ExpertFiles::read`] into a room of its own. `room` has its `STAGE_BYTES`.
+    /// So an expert that already ran from that room gets the slot that `begin`
+    /// gave it, without another read. `publish` then names it.
+    pub fn encode_from(&self, command: &mut Command, expert: Placed, room: &View) -> io::Result<()> {
+        self.convert.encode(command, room, self.files.place(expert.key), &self.slot(expert.slot))?;
+        self.unpublished.set(self.unpublished.get() + 1);
+        Ok(())
+    }
+
+    /// Takes back `count` conversions that failed or were never encoded in a command
+    /// that ran. The experts stay absent, and the next load that uses one reads it.
+    pub(crate) fn give_up(&mut self, count: usize) {
+        self.unpublished.set(self.unpublished.get().checked_sub(count).expect("`encode_from` got these experts"));
     }
 
     /// Names experts in the table.

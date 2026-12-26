@@ -222,6 +222,9 @@ fn summary(status: &Value) {
         if let Some(line) = prediction(&status["model"]["device"]["speculation"]) {
             println!("{line}")
         }
+        if let Some(line) = slower_step(&status["model"]["device"]["experts"]) {
+            println!("{line}")
+        }
     } else {
         println!("Idle. Load a model with lwie -m model.gguf.")
     }
@@ -237,6 +240,14 @@ fn prediction(speculation: &Value) -> Option<String> {
         speculation["reason"].as_str().unwrap_or("off")
     };
     Some(format!("Multi-token prediction · {state}"))
+}
+/// Why a loaded module runs the slower form of its step, if it does.
+fn slower_step(experts: &Value) -> Option<String> {
+    if experts["mechanism"].as_str()? != "host_step" {
+        return None;
+    }
+    let reason = experts["mechanism_reason"].as_str().unwrap_or("unknown");
+    Some(format!("Slower expert step · {reason}"))
 }
 fn detach(client: &Client) {
     if let Ok(status) = client.status() {
@@ -444,6 +455,16 @@ mod tests {
         assert_eq!(
             line(json!({"enabled":false,"reason":"No file"})).unwrap(),
             "Multi-token prediction · No file"
+        );
+    }
+    #[test]
+    fn status_says_why_a_step_is_slower() {
+        let line = |v| slower_step(&v);
+        assert_eq!(line(Value::Null), None);
+        assert_eq!(line(json!({"mechanism":"spin"})), None);
+        assert_eq!(
+            line(json!({"mechanism":"host_step","mechanism_reason":"The device is busy"})).unwrap(),
+            "Slower expert step · The device is busy"
         );
     }
     #[test]

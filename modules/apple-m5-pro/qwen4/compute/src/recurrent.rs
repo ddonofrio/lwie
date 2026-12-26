@@ -145,6 +145,22 @@ impl Tape {
         (!self.waiting.is_empty()).then(|| self.step(true))
     }
 
+    /// Where the raw inputs of the last three tokens are, the oldest first, 255 for
+    /// none, and whether the state is still the empty one. The state is up to date.
+    #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
+    pub(crate) fn last(&self) -> ([u8; BEFORE], bool) {
+        assert!(self.pass.is_empty() && self.waiting.is_empty(), "Kept rows still wait for the state");
+        (self.last, self.empty)
+    }
+
+    /// A prompt has brought the state up to date, and left the raw inputs of the
+    /// last three tokens in the first places.
+    #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
+    pub(crate) fn restart(&mut self) {
+        self.last();
+        (self.last, self.empty) = ([0, 1, 2], false);
+    }
+
     /// The part of a pass that brings the state up to date.
     fn step(&mut self, store: bool) -> Step {
         let store = store && !self.waiting.is_empty();
@@ -168,7 +184,7 @@ impl Tape {
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub use device::{Memory, Recurrent, Weights};
+pub use device::{Memory, Recurrent, Weights, SOURCE};
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
@@ -210,7 +226,7 @@ mod device {
             self.0[index].view(0, STATE).expect("the buffer starts with the state")
         }
 
-        fn tape(&self, index: usize) -> View {
+        pub(crate) fn tape(&self, index: usize) -> View {
             self.0[index].view(STATE, TAPE).expect("the tape follows the state")
         }
     }
@@ -252,6 +268,11 @@ mod device {
             Self::compile(device, 8, &[])
         }
 
+        /// The same with the output rows stored in BF16.
+        pub fn into_bf16(device: &Device) -> io::Result<Self> {
+            Self::compile(device, 8, &[("ROUNDED", 1)])
+        }
+
         /// With `simd_groups` in each group, 4 or 8, and the macros that the source lists.
         pub fn compile(device: &Device, simd_groups: usize, macros: &[(&str, i64)]) -> io::Result<Self> {
             let build = |rows: usize| {
@@ -263,7 +284,8 @@ mod device {
         }
 
         /// Runs `step` in the recurrent block `index` of `memory`. `projected` and
-        /// `gates` hold one row for each row of the step, and so does `output`.
+        /// `gates` hold one row for each row of the step, and so does `output`,
+        /// with room for f32 in either form.
         #[allow(clippy::too_many_arguments)]
         pub fn encode(
             &self, command: &mut Command, step: &Step, memory: &Memory, index: usize, weights: &Weights,

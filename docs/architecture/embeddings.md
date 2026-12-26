@@ -1,5 +1,7 @@
 # Embeddings from the resident model
 
+> **Speeds on this page are provisional.** [Why](../../benchmarks/results/README.md#speed-is-being-measured-again)
+
 **Decision.** LWIE serves embeddings from the weights that already serve generation. A module pools one vector per input inside its own execution path. The host carries the vectors to OpenAI-compatible clients on a second listener. One model, one process and one copy of the weights serve both.
 
 This record answers [issue 23](https://github.com/ddonofrio/lwie/issues/23). The investigation journal tracks it as [EMBED-01](../../.agents/investigations/embed-01.md). It has three parts: the host contract that shipped in 0.2.0-alpha, the Qwen3.5 module on Apple M5 Pro that follows in 0.4.0-alpha, and the [measurements](#results) on that machine. The findings below are readings of the code, first at `ea92652` and again at `930c5bf` before the module was written. The results name the commit they ran at.
@@ -110,7 +112,7 @@ A loaded [prediction head](../../modules/apple-m5-pro/qwen3.5/plugin/README.md#m
 
 ## Scheduling and isolation
 
-**Stage 1, in this contract: one queue.** Embedding and generation jobs share the worker's queue of 16. Both sockets accept requests at any time. Execution is serial on the engine thread, in arrival order. An embedding request behind a generation waits for that generation to finish. A generation behind a batch of embeddings waits for the batch. With the measured rates of the [v0.0.1 report](../../benchmarks/results/omnicoder-m5-pro-v2/report.md) (about 850 input tokens/s at 110K and about 88 generated tokens/s at 10K), a 1,024-token answer occupies the worker for roughly 12 s after its prompt, and that is the longest wait a default generation adds to an embedding. These figures come from generation runs. The [mixed load](#results) measured the wait.
+**Stage 1, in this contract: one queue.** Embedding and generation jobs share the worker's queue of 16. Both sockets accept requests at any time. Execution is serial on the engine thread, in arrival order. An embedding request behind a generation waits for that generation to finish. A generation behind a batch of embeddings waits for the batch. With the measured rates of the [v0.0.1 study](../../benchmarks/results/omnicoder-m5-pro-v2/README.md) (about 850 input tokens/s at 110K and about 88 generated tokens/s at 10K), a 1,024-token answer occupies the worker for roughly 12 s after its prompt, and that is the longest wait a default generation adds to an embedding. These figures come from generation runs. The [mixed load](#results) measured the wait.
 
 This stage needs no change to scheduling or the ABI, adds no memory and cannot affect generation when no embedding request arrives.
 

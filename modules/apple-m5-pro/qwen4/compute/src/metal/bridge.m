@@ -1,11 +1,15 @@
 // The Metal calls of mod.rs. A function that returns an object gives one
 // reference to the caller, who releases it with lwie_qwen4_release.
 #import <Metal/Metal.h>
+#include <libproc.h>
 #include <mach/mach.h>
 #include <mach/vm_page_size.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/resource.h>
+#include <time.h>
+#include <unistd.h>
 
 typedef struct {
     const void *buffer;
@@ -40,6 +44,10 @@ size_t lwie_qwen4_largest_buffer(const void *device) {
     return ((__bridge id<MTLDevice>)device).maxBufferLength;
 }
 
+uint64_t lwie_qwen4_working_set(const void *device) {
+    return ((__bridge id<MTLDevice>)device).recommendedMaxWorkingSetSize;
+}
+
 // The set of a queue's resident buffers, or null before macOS 15.
 const void *lwie_qwen4_residency(const void *device, const void *raw_queue) {
     if (@available(macOS 15.0, *)) {
@@ -56,6 +64,21 @@ const void *lwie_qwen4_residency(const void *device, const void *raw_queue) {
     return NULL;
 }
 
+// With the set on the queue, Metal checks all of its memory before every command.
+void lwie_qwen4_attach(const void *raw_queue, const void *raw_set, bool attached) {
+    if (@available(macOS 15.0, *)) {
+        @autoreleasepool {
+            id<MTLCommandQueue> queue = (__bridge id<MTLCommandQueue>)raw_queue;
+            id<MTLResidencySet> set = (__bridge id<MTLResidencySet>)raw_set;
+            if (attached) {
+                [queue addResidencySet:set];
+            } else {
+                [queue removeResidencySet:set];
+            }
+        }
+    }
+}
+
 void lwie_qwen4_residency_add(const void *raw_set, const void *buffer) {
     if (@available(macOS 15.0, *)) {
         @autoreleasepool {
@@ -64,6 +87,15 @@ void lwie_qwen4_residency_add(const void *raw_set, const void *buffer) {
             [set commit];
             // Without this the first command that commits would pay for it.
             [set requestResidency];
+        }
+    }
+}
+
+// Metal keeps this for about two seconds only.
+void lwie_qwen4_residency_request(const void *raw_set) {
+    if (@available(macOS 15.0, *)) {
+        @autoreleasepool {
+            [(__bridge id<MTLResidencySet>)raw_set requestResidency];
         }
     }
 }
@@ -133,14 +165,62 @@ const void *lwie_qwen4_library(const void *device, const uint8_t *source, size_t
     }
 }
 
-const void *lwie_qwen4_pipeline(const void *device, const void *library, const uint8_t *name, size_t length,
-                                size_t threads, char *error, size_t capacity) {
+const void *lwie_qwen4_compiled_library(const void *device, const uint8_t *path, size_t length, char *error,
+                                       size_t capacity) {
     @autoreleasepool {
-        id<MTLFunction> function = [(__bridge id<MTLLibrary>)library newFunctionWithName:string(name, length)];
-        if (!function) {
-            write_text(error, capacity, @"the source has no kernel of this name");
-            return NULL;
+        NSError *failure = nil;
+        NSURL *file = [NSURL fileURLWithPath:string(path, length)];
+        id<MTLLibrary> library = [(__bridge id<MTLDevice>)device newLibraryWithURL:file error:&failure];
+        if (!library) write_text(error, capacity, failure.localizedDescription);
+        return (__bridge_retained const void *)library;
+    }
+}
+
+// The kernel of a name, or nil and the reason.
+static id<MTLFunction> kernel(id<MTLLibrary> library, NSString *name, const uint32_t *constants, size_t count,
+                              char *error, size_t capacity) {
+    NSError *failure = nil;
+    id<MTLFunction> function;
+    if (count) {
+        MTLFunctionConstantValues *values = [MTLFunctionConstantValues new];
+        [values setConstantValues:constants type:MTLDataTypeUInt withRange:NSMakeRange(0, count)];
+        function = [library newFunctionWithName:name constantValues:values error:&failure];
+    } else {
+        function = [library newFunctionWithName:name];
+    }
+    if (!function) write_text(error, capacity, failure ? failure.localizedDescription : @"the source has no kernel of this name");
+    return function;
+}
+
+// The bytes of a file with the device's code of one kernel, or zero and the reason.
+uint64_t lwie_qwen4_code_bytes(const void *device, const void *library, const uint8_t *name, size_t length,
+                               char *error, size_t capacity, const uint32_t *constants, size_t count) {
+    @autoreleasepool {
+        id<MTLFunction> function = kernel((__bridge id<MTLLibrary>)library, string(name, length), constants, count, error, capacity);
+        if (!function) return 0;
+        NSError *failure = nil;
+        id<MTLBinaryArchive> archive = [(__bridge id<MTLDevice>)device newBinaryArchiveWithDescriptor:[MTLBinaryArchiveDescriptor new]
+                                                                                              error:&failure];
+        MTLComputePipelineDescriptor *descriptor = [MTLComputePipelineDescriptor new];
+        descriptor.computeFunction = function;
+        NSURL *file = [[NSURL fileURLWithPath:NSTemporaryDirectory()] URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
+        uint64_t bytes = 0;
+        if (archive && [archive addComputePipelineFunctionsWithDescriptor:descriptor error:&failure] &&
+            [archive serializeToURL:file error:&failure]) {
+            bytes = [NSFileManager.defaultManager attributesOfItemAtPath:file.path error:&failure].fileSize;
         }
+        if (!bytes) write_text(error, capacity, failure.localizedDescription);
+        [NSFileManager.defaultManager removeItemAtURL:file error:nil];
+        return bytes;
+    }
+}
+
+const void *lwie_qwen4_pipeline(const void *device, const void *library, const uint8_t *name, size_t length,
+                                size_t threads, char *error, size_t capacity, const uint32_t *constants,
+                                size_t count) {
+    @autoreleasepool {
+        id<MTLFunction> function = kernel((__bridge id<MTLLibrary>)library, string(name, length), constants, count, error, capacity);
+        if (!function) return NULL;
         NSError *failure = nil;
         id<MTLComputePipelineState> pipeline =
             [(__bridge id<MTLDevice>)device newComputePipelineStateWithFunction:function error:&failure];
@@ -170,9 +250,10 @@ bool lwie_qwen4_begin(const void *queue, const void **command, const void **enco
     }
 }
 
-// The number of groups comes from `groups`, or without a buffer there is its offset.
+// The number of groups comes from `groups`. Without a buffer there it is `lines` times
+// the offset.
 void lwie_qwen4_dispatch(const void *raw_encoder, const void *pipeline, const Binding *bindings, size_t count,
-                         const uint8_t *constants, size_t length, Binding groups, size_t threads) {
+                         const uint8_t *constants, size_t length, Binding groups, size_t threads, size_t lines) {
     id<MTLComputeCommandEncoder> encoder = (__bridge id<MTLComputeCommandEncoder>)raw_encoder;
     [encoder setComputePipelineState:(__bridge id<MTLComputePipelineState>)pipeline];
     for (size_t i = 0; i < count; ++i) {
@@ -185,14 +266,16 @@ void lwie_qwen4_dispatch(const void *raw_encoder, const void *pipeline, const Bi
                                    indirectBufferOffset:groups.offset
                                   threadsPerThreadgroup:size];
     } else {
-        [encoder dispatchThreadgroups:MTLSizeMake(groups.offset, 1, 1) threadsPerThreadgroup:size];
+        [encoder dispatchThreadgroups:MTLSizeMake(groups.offset, lines, 1) threadsPerThreadgroup:size];
     }
 }
 
-// Makes the dispatches that follow find the buffer through its address.
-void lwie_qwen4_use(const void *encoder, const void *buffer) {
-    [(__bridge id<MTLComputeCommandEncoder>)encoder useResource:(__bridge id<MTLBuffer>)buffer
-                                                          usage:MTLResourceUsageRead | MTLResourceUsageWrite];
+// Makes the dispatches that follow find the buffers through their addresses.
+void lwie_qwen4_use_all(const void *encoder, const void *const *buffers, size_t count) {
+    const __unsafe_unretained id<MTLResource> *resources = (const __unsafe_unretained id<MTLResource> *)(const void *)buffers;
+    [(__bridge id<MTLComputeCommandEncoder>)encoder useResources:resources
+                                                           count:count
+                                                           usage:MTLResourceUsageRead | MTLResourceUsageWrite];
 }
 
 void lwie_qwen4_barrier(const void *encoder) {
@@ -241,6 +324,18 @@ bool lwie_qwen4_wait(const void *raw_command, double *start, double *end, char *
     }
 }
 
+// When the host's part of Metal began and ended to schedule a command that has ended.
+void lwie_qwen4_scheduling(const void *raw_command, double *start, double *end) {
+    id<MTLCommandBuffer> command = (__bridge id<MTLCommandBuffer>)raw_command;
+    *start = command.kernelStartTime;
+    *end = command.kernelEndTime;
+}
+
+// Seconds on the clock of the times above, which does not run while the machine sleeps.
+double lwie_qwen4_now(void) {
+    return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) * 1e-9;
+}
+
 // Zero when the system does not answer.
 uint64_t lwie_qwen4_footprint(void) {
     task_vm_info_data_t info;
@@ -249,8 +344,15 @@ uint64_t lwie_qwen4_footprint(void) {
     return result == KERN_SUCCESS ? info.phys_footprint : 0;
 }
 
-// Compressed bytes of this process, then free, file-backed and compressor bytes
-// and swapped-out bytes since the start of the system.
+// What the system counts as the energy of this process, in nanojoules. Zero when
+// it does not answer.
+uint64_t lwie_qwen4_energy(void) {
+    struct rusage_info_v6 info;
+    return proc_pid_rusage(getpid(), RUSAGE_INFO_V6, (rusage_info_t *)&info) == 0 ? info.ri_energy_nj : 0;
+}
+
+// Compressed bytes of this process, then free, file-backed, compressor, wired and
+// anonymous bytes, and swapped-out bytes since the start of the system.
 bool lwie_qwen4_memory_use(uint64_t *values) {
     task_vm_info_data_t info;
     mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
@@ -265,7 +367,9 @@ bool lwie_qwen4_memory_use(uint64_t *values) {
     values[1] = (uint64_t)system.free_count * vm_kernel_page_size;
     values[2] = (uint64_t)system.external_page_count * vm_kernel_page_size;
     values[3] = (uint64_t)system.compressor_page_count * vm_kernel_page_size;
-    values[4] = system.swapouts * vm_kernel_page_size;
+    values[4] = (uint64_t)system.wire_count * vm_kernel_page_size;
+    values[5] = (uint64_t)system.internal_page_count * vm_kernel_page_size;
+    values[6] = system.swapouts * vm_kernel_page_size;
     return true;
 }
 

@@ -145,12 +145,59 @@ pub enum KeyValues {
     Int8Bf16,
 }
 
+/// Which of the experts that a row chose run. The best one always does.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Rule {
+    /// Those whose weight is at least this.
+    Under(f32),
+    /// This many, the best first.
+    Best(usize),
+    /// The fewest whose weights add up to this.
+    Share(f32),
+}
+
+/// Leaves the weakest experts of a row out, to measure what that costs. The model
+/// runs them all, so nothing else in the crate uses this.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Weakest {
+    pub rule: Rule,
+    /// Scales the weights that stay, so that they add up to one again.
+    pub scaled: bool,
+    /// The trunk's blocks that do so. `None` means all of them.
+    pub blocks: Option<Vec<usize>>,
+}
+
+impl Weakest {
+    /// Gives the experts that do not run a weight of zero. `weights` are one row's, the
+    /// best first, and add up to one.
+    pub fn apply(&self, weights: &mut [f32]) {
+        let kept = match self.rule {
+            Rule::Under(limit) => weights.iter().take_while(|&&weight| weight >= limit).count(),
+            Rule::Best(count) => count.min(weights.len()),
+            Rule::Share(share) => {
+                let mut before = 0.0;
+                weights.iter().take_while(|&&weight| {
+                    let needed = before < f64::from(share);
+                    before += f64::from(weight);
+                    needed
+                }).count()
+            }
+        }.max(1);
+        weights[kept..].fill(0.0);
+        if self.scaled {
+            let sum: f32 = weights.iter().sum();
+            weights.iter_mut().for_each(|weight| *weight /= sum);
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Reference<'a> {
     config: Config,
     trunk: Trunk<'a>,
     prediction: Prediction<'a>,
     weights: Weights,
+    weakest: Option<Weakest>,
 }
 
 /// What one run gives. Rows are in token order.
@@ -201,7 +248,12 @@ impl<'a> Reference<'a> {
         prediction: Prediction<'a>,
         files: &[P],
     ) -> io::Result<Self> {
-        Ok(Self { config, trunk, prediction, weights: Weights::open(files)? })
+        Ok(Self { config, trunk, prediction, weights: Weights::open(files)?, weakest: None })
+    }
+
+    /// Leaves the weakest experts out in every later run. The prediction block keeps all.
+    pub fn leave_out(&mut self, weakest: Option<Weakest>) {
+        self.weakest = weakest;
     }
 
     pub fn config(&self) -> &Config {
@@ -218,6 +270,34 @@ impl<'a> Reference<'a> {
 
     /// Runs a sequence from its start. `captures` lists blocks before the last one.
     pub fn run(&self, tokens: &[u32], key_values: KeyValues, captures: &[usize]) -> io::Result<Run> {
+        self.collect(tokens, key_values, captures, None, |_| Ok(()))
+    }
+
+    /// The same with given experts, as `Run::experts` lists them, in place of the best
+    /// ones. `see` gets every stage, as in `walk`.
+    pub fn run_through(
+        &self,
+        tokens: &[u32],
+        key_values: KeyValues,
+        captures: &[usize],
+        experts: &[Vec<u32>],
+        see: impl FnMut(Stage<'_>) -> io::Result<()>,
+    ) -> io::Result<Run> {
+        let used = tokens.len() * self.config.experts_used;
+        if experts.len() != self.blocks() || experts.iter().any(|block| block.len() != used) {
+            return Err(invalid(format!("Each of the {} blocks needs {used} experts", self.blocks())));
+        }
+        self.collect(tokens, key_values, captures, Some(experts), see)
+    }
+
+    fn collect(
+        &self,
+        tokens: &[u32],
+        key_values: KeyValues,
+        captures: &[usize],
+        given: Option<&[Vec<u32>]>,
+        mut see: impl FnMut(Stage<'_>) -> io::Result<()>,
+    ) -> io::Result<Run> {
         if let Some(block) = captures.iter().find(|&&block| block + 1 >= self.blocks()) {
             return Err(invalid(format!("Block {block} has no next block to capture from")));
         }
@@ -230,7 +310,8 @@ impl<'a> Reference<'a> {
             residual: Vec::new(),
             hidden: Vec::new(),
         };
-        self.walk(tokens, key_values, |stage| {
+        self.pass(tokens, key_values, given, |stage| {
+            see(stage)?;
             match stage {
                 Stage::MixerMix { block, mixed, .. } => {
                     for (capture, _) in run.captures.iter_mut().zip(captures).filter(|(_, at)| **at + 1 == block) {
@@ -263,37 +344,71 @@ impl<'a> Reference<'a> {
         &self,
         tokens: &[u32],
         key_values: KeyValues,
+        see: impl FnMut(Stage<'_>) -> io::Result<()>,
+    ) -> io::Result<()> {
+        self.pass(tokens, key_values, None, see)
+    }
+
+    fn pass(
+        &self,
+        tokens: &[u32],
+        key_values: KeyValues,
+        given: Option<&[Vec<u32>]>,
         mut see: impl FnMut(Stage<'_>) -> io::Result<()>,
     ) -> io::Result<()> {
         let mut streams = self.embed(tokens)?;
         see(Stage::Embedding { tokens, streams: &streams })?;
-        for (block, layer) in self.trunk.layers.iter().enumerate() {
-            if block == self.config.ngram_block {
-                let before = streams.clone();
-                self.add_ngrams(tokens, &mut streams)?;
-                see(Stage::Ngrams { tokens, before: &before, after: &streams })?;
-            }
-            let mixed = self.mix(&layer.mixer_mix, &streams)?;
-            see(Stage::MixerMix { block, streams: &streams, mixed: &mixed })?;
-            let output = self.mixer(block, &mixed.output, key_values)?;
-            see(Stage::Mixer { block, input: &mixed.output, output: &output })?;
-            self.combine(&mut streams, &mixed, &output);
-
-            let mixed = self.mix(&layer.expert_mix, &streams)?;
-            see(Stage::ExpertMix { block, streams: &streams, mixed: &mixed })?;
-            let experts = self.experts(block, &mixed.output)?;
-            see(Stage::Experts { block, input: &mixed.output, experts: &experts })?;
-            self.combine(&mut streams, &mixed, &experts.output);
-            if streams.iter().any(|value| !value.is_finite()) {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, format!("Block {block} gives a non-finite value")));
-            }
+        for block in 0..self.blocks() {
+            self.block(block, tokens, &mut streams, key_values, given.map(|given| &given[block][..]), &mut see)?;
         }
-        let hidden = self.mix(&self.trunk.output_mix, &streams)?.output;
+        let hidden = self.output_mix(&streams)?;
         see(Stage::OutputMix { streams: &streams, hidden: &hidden })
     }
 
+    /// Runs one block over `streams`, which are those before it for every token from the
+    /// start of the text on, and leaves those after it. `given` and `see` are those of
+    /// `run_through`.
+    pub fn block(
+        &self,
+        block: usize,
+        tokens: &[u32],
+        streams: &mut [f32],
+        key_values: KeyValues,
+        given: Option<&[u32]>,
+        mut see: impl FnMut(Stage<'_>) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let layer = &self.trunk.layers[block];
+        if block == self.config.ngram_block {
+            let before = streams.to_vec();
+            self.add_ngrams(tokens, streams)?;
+            see(Stage::Ngrams { tokens, before: &before, after: streams })?;
+        }
+        let mixed = self.mix(&layer.mixer_mix, streams)?;
+        see(Stage::MixerMix { block, streams, mixed: &mixed })?;
+        let output = self.mixer(block, &mixed.output, key_values)?;
+        see(Stage::Mixer { block, input: &mixed.output, output: &output })?;
+        self.combine(streams, &mixed, &output);
+
+        let mixed = self.mix(&layer.expert_mix, streams)?;
+        see(Stage::ExpertMix { block, streams, mixed: &mixed })?;
+        let weakest = self.weakest.as_ref()
+            .filter(|weakest| weakest.blocks.as_ref().is_none_or(|blocks| blocks.contains(&block)));
+        let experts = self.route(&layer.experts, &mixed.output, given, weakest)?;
+        see(Stage::Experts { block, input: &mixed.output, experts: &experts })?;
+        self.combine(streams, &mixed, &experts.output);
+        if streams.iter().any(|value| !value.is_finite()) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("Block {block} gives a non-finite value")));
+        }
+        Ok(())
+    }
+
+    /// The final mix over the streams after the last block.
+    pub fn output_mix(&self, streams: &[f32]) -> io::Result<Vec<f32>> {
+        Ok(self.mix(&self.trunk.output_mix, streams)?.output)
+    }
+
     /// The streams before the first block: copies of each token's embedding.
-    fn embed(&self, tokens: &[u32]) -> io::Result<Vec<f32>> {
+    pub fn embed(&self, tokens: &[u32]) -> io::Result<Vec<f32>> {
         let embeddings = self.embeddings(tokens)?;
         Ok(embeddings.chunks_exact(self.config.width)
             .flat_map(|row| row.repeat(self.config.streams))

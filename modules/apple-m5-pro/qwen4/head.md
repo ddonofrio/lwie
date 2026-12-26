@@ -1,6 +1,8 @@
 # The output head
 
-The head of Qwen4-35B-A3B is `output.weight`, a Q6_K matrix of 248,320 rows of 1,680 bytes, 417,177,600 bytes in all. The sampler of the [fixed launch](https://github.com/ddonofrio/lwie/issues/41) needs only the 20 best tokens. This note records how Splash selects them, what an exact selection has to keep, and the bounds that could avoid reading every row. [QWEN4-17](../../../.agents/investigations/qwen4-17.md) holds the question. **No bound has been measured on the real head yet.**
+> **Speeds on this page are provisional.** [Why](../../../benchmarks/results/README.md#speed-is-being-measured-again)
+
+The head of Qwen4-35B-A3B is `output.weight`, a Q6_K matrix of 248,320 rows of 1,680 bytes, 417,177,600 bytes in all. The sampler of the [fixed launch](https://github.com/ddonofrio/lwie/issues/41) needs only the 20 best tokens. This note records how Splash selects them, what an exact selection has to keep, and the bounds that could avoid reading every row. [QWEN4-17](../../../.agents/investigations/qwen4-17.md) holds the question. On recorded rows of the real model, the best bounds read [67% to 74% of the head](#results-on-the-real-head). The kernels that use them are the work of [issue #97](https://github.com/ddonofrio/lwie/issues/97).
 
 ## How Splash selects
 
@@ -61,7 +63,7 @@ A row that survives reads the bytes that the first pass left. A split into plane
 | 4 bits | 1,184 | 70.5% | 4 MB |
 | 5 bits | 1,440 | 85.7% | 4 MB |
 
-These are the least that each scheme can read. The rows that survive come on top, and only the real head can say how many they are.
+These are the least that each scheme can read. The rows that survive come on top.
 
 The schemes also work one after another. A row that survives two high bits can read a third or a fourth one next, get a tighter bound, and read its last bits only if it survives again. The planes hold each bit once, so a chain repeats no code byte. Each scheme of a chain adds its own stored norms.
 
@@ -84,6 +86,39 @@ Half of the sequences, the first ones, only give the directions. `--calibrate N`
 | `best` | The 20 best tokens themselves, the limit for any other source |
 
 The columns are the passes, the bytes stored beside the head, the median, 90th percentile and maximum of the rows that a pass reads in full, the mean bytes of a pass and their share of the head.
+
+## Results on the real head
+
+Measured on the Mac mini on 2026-12-24 at `d9fe5ed`, on rows that the [scalar reference](compute/REFERENCE.md) recorded with int8 keys and values. No scheme lost one of the 20 tokens, and every selection with a line in `top20.tsv` equals it.
+
+| Record | Fits the directions | Measured | Selections compared |
+| --- | --- | ---: | ---: |
+| Short | Two texts | 2,133 tokens of two texts | 2,055 |
+| Long | One code and one prose text, about 8,300 tokens each | 12,511 tokens: 8,312 of code and 4,199 of prose | 12,286 |
+
+Mean share of the head's bytes that a pass reads in the long record, with seeds from the first pass. Stored norms and products count as bytes read. The lowest of each column is in bold.
+
+| Route | 1 row | 4 rows | 8 rows | 16 rows | Memory beside the head |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 3 bits, 32 directions, then 4 bits | **67.2%** | 72.7% | 75.5% | 78.3% | 17 MB |
+| 3 bits, then 4, then 5 | 67.7% | **71.4%** | **72.9%** | **74.3%** | 12 MB |
+| 3 bits, then 4 | 68.1% | 72.4% | 74.5% | 76.8% | 8 MB |
+| 2 bits, then 3, then 4 | 71.0% | 76.1% | 79.0% | 82.3% | 12 MB |
+| 4 bits | 71.1% | 72.3% | 73.5% | 75.1% | 4 MB |
+| 2 bits, then 4 | 73.0% | 75.8% | 78.3% | 81.5% | 8 MB |
+| 3 bits, 32 directions | 82.8% | 94.2% | 98.2% | 100.7% | 13 MB |
+| 5 bits | 85.7% | 85.7% | 85.8% | 85.8% | 4 MB |
+| 3 bits | 89.2% | 97.4% | 99.3% | 100.2% | 4 MB |
+
+- **Short texts agree.** There the lowest shares are 66.2%, 70.7%, 72.1% and 73.4%, from the same two routes.
+- **What saves nothing.** Scales, norms, one or two bits, and 256 directions without codes keep nearly every row, so they read as much as full scoring or more.
+- **Why four bits.** Three bits leave a median of 196,073 of the 248,320 rows for one hidden row. Four leave 2,529, and five leave 137. The bytes of the fourth bit are therefore nearly always read, and they set the floor near 70%.
+- **The token before is a poor seed.** Only 3.3 of the 20 best tokens were among the best of the token before (2.8 in the short texts). With those seeds the best route still reads more than 94% of the head.
+- **Better seeds would add little.** With the 20 best tokens themselves as seeds, the lowest shares are 66.3%, 70.7%, 72.2% and 73.4%. What remains is the looseness of the bounds.
+
+So the best routes save 32.8%, 28.6%, 27.1% and 25.7% of the bytes for passes of 1, 4, 8 and 16 rows. If the full scoring reads at the 307 GB/s that Apple states, that is worth at most 0.45, 0.39, 0.37 and 0.35 ms, or 1.4% to 1.8% of a 24.4 ms cycle, the mean that Splash logged on 2026-12-22 in the uncontrolled run of [issue #41](https://github.com/ddonofrio/lwie/issues/41). A slower full kernel would leave more to save. These times are computed from bytes. The arithmetic of the bounds, the wait between stages and the scattered reads of the survivors come out of it.
+
+Four bits in one stage read 0.6 to 0.8 points more than the best route at 8 and 16 rows, and have two stages fewer. It is the simplest one to try first in a kernel.
 
 ## The head of the engine
 

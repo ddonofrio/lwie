@@ -44,7 +44,7 @@ Protect the released implementation as the regression control. Pin an independen
 
 Write the expected change in nanoseconds, microseconds, milliseconds or seconds. Target noise at most one fifth of that effect. For a 20 microsecond saving, build a measurement with at most 4 microseconds of noise. Measure a kernel or a batch of calls when a full request has coarser resolution. Include setup, barriers and consumption in a second test at the next level.
 
-**A/A.** Run the unchanged baseline against itself first. Capture raw clocks, power source, thermal state, memory pressure and drift. Isolate other heavy work. Verify the instrument can resolve the prediction. If the spread is larger than the budget, improve the instrument and give the next protocol a fresh ID.
+**A/A.** Hold the Mac at one speed with the [steady testbed](../benchmarks/steady.md) in this and every later timing. Run the unchanged baseline against itself first. Capture raw clocks, power source, thermal state, memory pressure and drift. Isolate other heavy work. Verify the instrument can resolve the prediction. If the spread is larger than the budget, improve the instrument and give the next protocol a fresh ID.
 
 **A/B.** Pin the builds in separate output directories and verify the loaded binaries. Use equal warm-ups. Alternate adjacent controls and candidates in mirrored orders such as `ABBA` then `BAAB`. Each process can serve a first request and a second after reset. Charge reset to the second request and analyze those visits separately. Retain every sample and the reason for any predeclared exclusion.
 

@@ -1,7 +1,6 @@
 //! The expert step against the scalar reference, on any Mac with Apple silicon.
-//! Only the M5 Pro runs `Spin`, the passes that run both products in one dispatch and
-//! lost passes, so GitHub's job does not cover them (issue 143). A change to those
-//! kernels needs a run on the Mac mini.
+//! GitHub's Mac runs every form, but no product in the matrix units, which only the
+//! M5 Pro has. A change to those needs a run on the Mac mini.
 #![cfg(all(target_os = "macos", target_arch = "aarch64"))]
 
 #[path = "fixtures/qwen4.rs"]
@@ -10,7 +9,7 @@ mod fixture;
 use lwie_qwen4_metal::check::difference;
 use lwie_qwen4_metal::decode::Format;
 use lwie_qwen4_metal::expert::MATRICES;
-use lwie_qwen4_metal::expert_step::{Chain, Chaining, Conversion, ExpertStep, Finished, Guesses, Matrices, Mechanism, Operands, Options, Pass};
+use lwie_qwen4_metal::expert_step::{Chain, Chaining, Conversion, ExpertStep, Finished, Form, Guesses, Matrices, Mechanism, Operands, Options, Output, Pass, Sharing};
 use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots, ABSENT, STAGED};
 use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::gguf::{self, Directory, Tensor};
@@ -74,12 +73,18 @@ fn write_weights(directory: &Directory, model: &qwen4::ModelLayout<'_>, numbers:
     for block in BLOCKS {
         let experts = &model.trunk.layers[block].experts;
         let mut router = Vec::new();
+        let mut preferred = Vec::new();
         for expert in 0..256 {
             let size = if (expert * 37 + block) % 256 < PREFERRED { 0.05 } else { 0.0001 };
             router.extend((0..WIDTH).map(|_| numbers.value() * size));
             if size < 0.01 {
                 continue;
             }
+            // Every fourth one has the scores of the one before, and the lower number goes first.
+            if let Some(&twin) = preferred.last().filter(|_| preferred.len() % 4 == 3) {
+                router.copy_within(twin * WIDTH..(twin + 1) * WIDTH, expert * WIDTH);
+            }
+            preferred.push(expert);
             for (tensor, matrix) in [experts.gate, experts.up, experts.down].into_iter().zip(MATRICES) {
                 write(tensor, expert * matrix.bytes(), &numbers.blocks(matrix.format, matrix.inputs * matrix.rows));
             }
@@ -92,6 +97,8 @@ fn write_weights(directory: &Directory, model: &qwen4::ModelLayout<'_>, numbers:
     }
 }
 
+const STREAM_WEIGHTS: [f32; 4] = [1.0, 0.5, 0.0, -2.0];
+
 /// A pass of the two blocks, each with its own rows.
 struct Case {
     rows: usize,
@@ -102,6 +109,8 @@ struct Case {
 struct Bench<'a> {
     device: &'a Device,
     matrices: Vec<Matrices>,
+    /// The output of each block. A chain can hold both forms.
+    outputs: [Output; 2],
 }
 
 impl Bench<'_> {
@@ -120,9 +129,9 @@ impl Bench<'_> {
             let mut chain: Chain = step.begin(Pass { rows: case.rows, session: 0, token: 0 }, mechanism)?;
             for (index, block) in BLOCKS.into_iter().enumerate() {
                 let input = self.device.buffer_of(&case.inputs[index])?.whole();
-                let stream_weights = self.device.buffer_of(&[1.0_f32, 0.5, 0.0, -2.0].repeat(case.rows))?.whole();
+                let stream_weights = self.device.buffer_of(&STREAM_WEIGHTS.repeat(case.rows))?.whole();
                 let output = self.device.buffer(case.rows * 4 * WIDTH * 4)?.whole();
-                let operands = Operands { input: &input, stream_weights: &stream_weights, streams: &output };
+                let operands = Operands { input: &input, stream_weights: &stream_weights, streams: &output, output: self.outputs[index] };
                 if route {
                     step.encode(&mut chain, store, block, &self.matrices[index], operands)?;
                 } else {
@@ -131,7 +140,18 @@ impl Bench<'_> {
                 chain.command().barrier();
                 streams.push(output);
             }
-            Ok((step.finish(chain, store)?, streams))
+            let finished = step.finish(chain, store)?;
+            for (output, form) in streams.iter_mut().zip(self.outputs) {
+                if form == Output::Row {
+                    // What the kernel after the step does.
+                    let rows = output.read::<f32>(0, case.rows * WIDTH);
+                    let added: Vec<f32> = rows.as_chunks::<WIDTH>().0.iter()
+                        .flat_map(|row| STREAM_WEIGHTS.iter().flat_map(move |weight| row.iter().map(move |value| 0.0 + weight * value)))
+                        .collect();
+                    *output = self.device.buffer_of(&added)?.whole();
+                }
+            }
+            Ok((finished, streams))
         }
     }
 
@@ -148,7 +168,7 @@ impl Bench<'_> {
             }
             // SAFETY: every command has ended.
             let found: Vec<f32> = unsafe { streams[index].read(0, case.rows * 4 * WIDTH) };
-            for (stream, weight) in [1.0, 0.5, 0.0, -2.0].into_iter().enumerate() {
+            for (stream, weight) in STREAM_WEIGHTS.into_iter().enumerate() {
                 let part = |row: usize| &found[(row * 4 + stream) * WIDTH..][..WIDTH];
                 let found: Vec<_> = (0..case.rows).flat_map(part).copied().collect();
                 let expected: Vec<_> = expected.output.iter().map(|value| value * weight).collect();
@@ -190,7 +210,7 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
     }).into();
     // The second block follows the first one here.
     matrices[0].next_router = Some(matrices[1].router.clone());
-    let bench = Bench { device: &device, matrices };
+    let mut bench = Bench { device: &device, matrices, outputs: [Output::Streams, Output::Row] };
     let cases = ROWS.map(|rows| {
         let mut inputs: Vec<Vec<f32>> = BLOCKS.iter().map(|_| (0..rows * WIDTH).map(|_| numbers.value()).collect()).collect();
         // The rows of the second block are alike, so most of them choose the same experts.
@@ -205,7 +225,7 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
     let store = || {
         let files = ExpertFiles::open(&directory, &model.trunk, Reading::default()).unwrap();
         let mut store = Slots::new(&device, files, SLOTS, Box::new(Recent::new(SLOTS))).unwrap();
-        store.fill().unwrap();
+        store.fill(&[]).unwrap();
         store
     };
 
@@ -222,6 +242,8 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
     for chaining in [Chaining::Never, Chaining::Always] {
         arms.extend(forms.iter().map(|options| Options { chaining, ..options.clone() }));
     }
+    // Its bits have to be those of the default.
+    arms.extend(forms.iter().map(|options| Options { sharing: Sharing::NONE, ..options.clone() }));
     arms.push(Options { joined: false, chaining: Chaining::Always, ..Options::default() });
 
     for guesses in [Guesses::SameBlock, Guesses::Both] {
@@ -262,6 +284,8 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
     }
 
     let mut most = 0;
+    // The bits of each case, which are the same for every form that converts first.
+    let mut alike: Vec<Option<Vec<Vec<u32>>>> = vec![None; cases.len()];
     for options in &arms {
         let mut step = ExpertStep::new(&device, &Options { scratches: 40, ..options.clone() }).unwrap();
         let mechanism = step.mechanism();
@@ -278,11 +302,16 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
                 most = most.max(finished.reads);
                 bench.check(&step, &BLOCKS, case, &streams, &label);
                 let before = bits(case, &streams);
+                // Each block takes both forms in turn, with the same bits.
+                bench.outputs.reverse();
                 let (again, streams) = bench.run(&mut step, &mut store, case, mechanism).unwrap();
                 assert_eq!((again.reads, again.waits), (0, 0), "{label}");
                 bench.check(&step, &BLOCKS, case, &streams, &label);
                 if options.conversion == Conversion::First {
                     assert!(before == bits(case, &streams), "{label}: other bits once the store has the experts");
+                    if options.chaining != Chaining::Never {
+                        assert!(*alike[index].get_or_insert_with(|| before.clone()) == before, "{label}: other bits than another form");
+                    }
                 }
                 let (_, streams) = bench.pass(&mut step, &mut store, case, mechanism, false).unwrap();
                 bench.check(&step, &BLOCKS, case, &streams, &format!("{label}, the passes alone"));
@@ -292,6 +321,60 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
         let mut step = ExpertStep::new(&device, options).unwrap();
         let (_, streams) = bench.run(&mut step, &mut store(), &cases[3], Mechanism::HostStep).unwrap();
         bench.check(&step, &BLOCKS[1..], &cases[3], &streams, "host step");
+    }
+    // The forms that change no arithmetic keep the bits, with the experts missing and there.
+    let quiet = Form { narrow: true, ahead: true, ..Form::PLAIN };
+    let usual = Form::default();
+    let first = arms.iter().rfind(|options| options.joined && options.chaining == Chaining::Resident && options.conversion == Conversion::First);
+    let changed = [(Conversion::First, Chaining::Resident), (Conversion::Later, Chaining::Always), (Conversion::First, Chaining::Always)];
+    for (conversion, chaining) in changed {
+        let options = Options { conversion, chaining, ..first.unwrap().clone() };
+        let longer = Form { short_route: false, ..usual };
+        let forms = [Form::PLAIN, quiet, longer, usual, Form { rounded: false, ..usual }];
+        let mut expected: Vec<Vec<Vec<u32>>> = Vec::new();
+        for form in forms {
+            let mut step = ExpertStep::new(&device, &Options { form, scratches: 40, ..options.clone() }).unwrap();
+            let mechanism = step.mechanism();
+            let mut store = store();
+            let mut last = None;
+            for index in [4, 0, 2, 3, 3] {
+                let case = &cases[index];
+                let label = format!("{options:?} with {form:?}, {} rows", case.rows);
+                let (_, streams) = bench.run(&mut step, &mut store, case, mechanism).unwrap();
+                bench.check(&step, &BLOCKS, case, &streams, &label);
+                let found = bits(case, &streams);
+                if let Some((_, before)) = last.replace((index, found.clone())).filter(|(before, _)| *before == index) {
+                    // `Later` computes a missing expert in the order of the file, which adds up in another order.
+                    assert!(conversion == Conversion::Later || before == found, "{label}: other bits once the store has the experts");
+                }
+                // `quiet` has the bits of `PLAIN`, and the shorter route those of the longer one.
+                if form == Form::PLAIN || form == longer {
+                    expected.push(found);
+                } else if form == quiet || form == usual {
+                    assert!(expected.remove(0) == found, "{label}: other bits");
+                }
+            }
+        }
+    }
+    // A step whose first probe failed waits on the host until a later one passes.
+    if default.mechanism() == Mechanism::Spin {
+        let mut step = ExpertStep::new(&device, &Options { fails_probe: true, scratches: 40, ..Options::default() }).unwrap();
+        assert!(step.unproven() && step.mechanism() == Mechanism::HostStep && step.reason().is_some());
+        let case = &cases[3];
+        let (_, streams) = bench.run(&mut step, &mut store(), case, Mechanism::HostStep).unwrap();
+        bench.check(&step, &BLOCKS, case, &streams, "before the second probe");
+        let before = bits(case, &streams);
+        // A probe that has to end at once passes, or leaves the step as it was.
+        step.start_probe();
+        if step.end_probe().is_none() {
+            assert!(step.unproven() && step.mechanism() == Mechanism::HostStep && step.reason().is_some());
+            step.probe_again().unwrap().unwrap();
+        }
+        assert!(!step.unproven() && step.mechanism() == Mechanism::Spin && step.reason().is_none());
+        let (finished, streams) = bench.run(&mut step, &mut store(), case, Mechanism::Spin).unwrap();
+        assert!(!finished.stalled);
+        bench.check(&step, &BLOCKS, case, &streams, "after the second probe");
+        assert!(before == bits(case, &streams), "other bits after the second probe");
     }
     // The kernels of one block do not look for its missing experts, so the pass is lost.
     if default.mechanism() == Mechanism::Spin {

@@ -1,5 +1,7 @@
 # The expert store
 
+> **Speeds on this page are provisional.** [Why](../../../benchmarks/results/README.md#speed-is-being-measured-again)
+
 [Back to the module](README.md) · Journal entry [QWEN4-35](../../../.agents/investigations/qwen4-35.md) · [Issue #83](https://github.com/ddonofrio/lwie/issues/83)
 
 The model has 10,240 routed experts of 1,703,936 bytes, and the [memory plan](compute/README.md#memory-plan) sets how many of them fit. The store keeps them in device memory, tells kernels where each one is, and brings a missing one from the SSD. [QWEN4-35](../../../.agents/investigations/qwen4-35.md) holds the measurements.
@@ -41,7 +43,27 @@ A read that fails leaves its expert absent, and the next load that uses it reads
 
 **Reads.** An expert is one span in each of three tensors of the first file. Each span is widened to whole pages, because an uncached read goes straight to memory only then. A piece of 1 MiB takes a whole span, and 8 threads help the caller. That reads 5% to 6% faster than pieces of 512 KiB, which is how Splash divides an expert ([QWEN4-35](../../../.agents/investigations/qwen4-35.md)).
 
-**First fill.** `fill` gives every slot an expert, as many of each block. They leave before any expert that has been used. It takes 2.3 s for 8,866 experts on the Mac mini. It takes 112 MB more while it runs, which the empty [room of the image model](compute/README.md#memory-plan) covers. The staging memory of `serve` stays, 14 MB.
+**First fill.** `fill(best)` gives every slot an expert: those of the list, and then as many of each block. They leave before any expert that has been used, and the best one last. [`SavedUses`](compute/src/expert_store/uses.rs) gives the list from the uses of earlier replies. It takes 2.3 s for 8,866 experts on the Mac mini. It takes 112 MB more while it runs, which the empty [room of the image model](compute/README.md#memory-plan) covers. The staging memory of `serve` stays, 14 MB.
+
+## The uses of earlier replies
+
+A new process does not know which experts a reply will ask for, and a store that is filled alike for every block reads many of them. `Settings::uses` names a small file, 41 KB, that holds for each expert the chance that a reply uses it within 256 tokens, summed over the earlier replies. `Engine::load` fills the store by it. `Engine::end_reply` adds the reply that has just ended and replaces the file in one step.
+
+- An expert ranks by that chance and not by its number of uses, because only the first use reads it.
+- Replies shorter than 256 tokens weigh less. Beyond a weight of 16 replies the earlier ones count half, so the file follows a person who turns to another kind of text.
+- Without the file, or with a damaged one or one of another model, the store starts as before, and the next reply replaces the file. `Engine::uses_at_start` tells how many experts the file named, and why a file was refused. `model_mark` tells the models apart.
+- A thread of its own writes the file, so no reply waits for it, and dropping the engine finishes the last write. A failed write is no failure of a reply. A later `end_reply` returns its error once, and nothing is written any more.
+- Two processes can share a file. The last to write wins, and the replies that only the other had counted are lost from it.
+- What the store holds changes the time of a cycle, and the time chooses the rows of the next one. So with the file or without it the same start of the random numbers can give another text, unless the request is [`repeatable`](speculation.md), as one whose client chose a seed is.
+- The file has no text. It does tell which experts the replies used, and so roughly what kind of text they were.
+
+Counted on eight recorded replies, each with a file of the other seven and with one-row passes: 185 experts read in the first 256 tokens instead of 1,092. With the experts of the prompt's last 64 tokens in the store it is 142 instead of 650 ([issue #131](https://github.com/ddonofrio/lwie/issues/131#issuecomment-8045465959)). [On the Mac mini](../../../benchmarks/results/qwen4-miss-cost/README.md) the first 256 tokens of a new process ran 6% to 12% faster on the four measured prompts, in two visits each, and the prompt took 0.11 to 0.17 s less. The file had seen only texts that answer other prompts. Its write took 0.3 to 0.6 ms, once 5.2 ms, and no longer holds up the reply.
+
+`encode_from` lets a prompt pass keep an expert that it has already read into a room of its own: `begin` gives the slot, the pass converts the expert into it, and `publish` names it.
+
+## An SSD that does not rest
+
+A read takes 0.06 ms longer when no other came in the 0.3 ms before it, and a pass often waits for one missing expert. So [a thread](compute/src/expert_store/awake.rs) reads one page of the model every 100 µs while a pass runs and for 20 ms after it. The bytes go nowhere, and an engine without a request reads nothing. [Two replies with equal texts](../../../benchmarks/results/qwen4-miss-cost/README.md#small-reads-that-keep-the-ssd-awake) took 0.7% and 1.7% less time with such reads in a new process, and 0.7% and 0.4% in one whose store hardly misses. **Their known cost is energy.** The process uses [about 8% more by the system's counter](../../../benchmarks/results/qwen4-miss-cost/README.md#what-the-small-reads-cost-in-energy), some 0.4 J of the 108 J that the whole machine takes for a reply of 256 tokens, and the machine shows no clear change (+0.5 ± 0.6%). `engine::Settings::awake` sets the time between the reads, or none.
 
 ## Replacement
 
@@ -70,12 +92,17 @@ It takes these times on the Mac mini, in milliseconds of 40 blocks:
 
 | Rows | Every expert in memory | 8,866 slots | Host step, every expert in memory |
 | ---: | ---: | ---: | ---: |
-| 1 | 3.48 | 4.0 | 9.48 |
-| 2 | 5.28 | | 7.98 |
-| 4 | 7.33 | 9.4 | 10.33 |
-| 8 | 11.00 | | 15.84 |
+| 1 | 3.51 | 4.0 | 9.48 |
+| 2 | 5.14 | | 7.98 |
+| 4 | 7.15 | 9.4 | 10.33 |
+| 8 | 10.18 | | 15.84 |
+| 16 | 15.24 | | |
 
-The column of 8,866 slots includes the reads of the experts that miss, 1.4 in a pass of 1 row and 5.8 in one of 4.
+The first column has every form of [QWEN4-56](../../../.agents/investigations/qwen4-56.md). The other two were timed before those, in [QWEN4-36](../../../.agents/investigations/qwen4-36.md), on slightly other routes. The column of 8,866 slots includes the reads of the experts that miss, 1.4 in a pass of 1 row and 5.8 in one of 4.
+
+`Options::sharing` divides the rows of a pass among threadgroups. From three rows on, a row goes into its streams once its last expert has ended. From five on, the router has threadgroups for each four rows, and up to eight rows it has 64 in all. On the M5 Pro this takes about 0.15 ms off a pass of 4 rows, 0.6 off one of 8 and 1.6 off one of 16, and changes no bit.
+
+`Operands::output` says for each block whether the step adds a row into the four streams or writes it as it is for the next mix to add. Adding is as fast up to 8 rows.
 
 `Options::chaining` sets which blocks take the single dispatch. `Resident` is the default, because `Always` was slower with many misses. `Always` also runs the missing experts that way, in a dispatch beside that of the resident ones. `Never` keeps the two passes.
 
@@ -90,7 +117,7 @@ Both ways take `Options::conversion`. `First` is the default and does what the t
 
 While a kernel runs, a plain pointer can read old bytes after the host has rewritten them. On the M5 Pro that happened in more than 98% of the vectors of the load test. So the kernels read the staging memory only through the same memory scope as the cell.
 
-`Spin` needs a memory scope that Metal's public headers leave out. So a new step first checks that a running kernel sees what the host writes, and takes `HostStep` if it does not. It does so on every device but the Apple M5 Pro, and there no block runs both products in one dispatch: the virtual GPU of GitHub's runners passed the check and then hung in such a pass, for a reason that is not known. `mechanism` and `reason` tell which one and why. A wait that reaches its bound loses the whole pass. `Finished::stalled` says so, and the caller runs the pass again with `HostStep`, from the state and the streams of before the pass: the kernels of the other stages have run on wrong rows.
+`Spin` needs a memory scope that Metal's public headers leave out. So a new step first checks that a running kernel sees what the host writes, and takes `HostStep` if it does not. `mechanism` and `reason` tell which one and why. A wait that reaches its bound loses the whole pass. `Finished::stalled` says so, and the caller runs the pass again with `HostStep`, from the state and the streams of before the pass: the kernels of the other stages have run on wrong rows.
 
 ```text
 chain = begin(pass, mechanism)

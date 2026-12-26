@@ -1,6 +1,6 @@
 //! Which expert is in which slot.
 
-use super::Replacement;
+use super::{Replacement, ReplyUses};
 use crate::memory::EXPERT_BYTES;
 use crate::qwen4::{EXPERTS, LAYERS};
 use crate::routing::store::{Load, Use};
@@ -66,6 +66,7 @@ pub struct Residency {
     free: Vec<u32>,
     loads: usize,
     counters: Counters,
+    uses: ReplyUses,
 }
 
 /// The experts of the first `slots` slots before any use: as many of each
@@ -88,6 +89,7 @@ impl Residency {
             free: (0..slots as u32).rev().collect(),
             loads: 0,
             counters: Counters::default(),
+            uses: ReplyUses::default(),
         }
     }
 
@@ -104,17 +106,29 @@ impl Residency {
         self.ready[key as usize].then(|| self.slot_of[key as usize])
     }
 
-    /// Gives every slot of an empty store its [first expert](first_fill). The
-    /// caller reads them and publishes them.
-    pub fn fill(&mut self) -> Vec<Placed> {
+    /// Gives every slot of an empty store an expert: the first ones of `best`,
+    /// which names each expert once, and then those that come first in the
+    /// [first fill](first_fill). The best ones leave last. The caller reads the
+    /// experts and publishes them.
+    pub fn fill(&mut self, best: &[u32]) -> Vec<Placed> {
         assert!(self.loads == 0 && self.free.len() == self.slots, "only an empty store is filled");
-        let placed = first_fill(self.slots);
-        self.policy.fill(&placed.iter().map(|one| one.key).collect::<Vec<_>>());
-        for one in &placed {
-            self.slot_of[one.key as usize] = one.slot;
-        }
+        let best = &best[..best.len().min(self.slots)];
+        let mut chosen = [false; KEYS];
+        best.iter().for_each(|&key| chosen[key as usize] = true);
+        let others = first_fill(KEYS).into_iter().map(|one| one.key).filter(|&key| !chosen[key as usize]);
+        let keys: Vec<_> = others.take(self.slots - best.len()).chain(best.iter().rev().copied()).collect();
+        assert_eq!(keys.len(), self.slots, "the best experts differ");
+        self.policy.fill(&keys);
         self.free.clear();
-        placed
+        keys.into_iter().zip(0..).map(|(key, slot)| {
+            self.slot_of[key as usize] = slot;
+            Placed { key, slot }
+        }).collect()
+    }
+
+    /// What the counted loads used since the last call.
+    pub fn take_uses(&mut self) -> ReplyUses {
+        std::mem::take(&mut self.uses)
     }
 
     /// Gives a slot to every expert that a block uses. Loads come in the order
@@ -122,6 +136,9 @@ impl Residency {
     /// the order of replacement.
     pub fn admit(&mut self, load: &Load, uses: &[Use]) -> Admission {
         assert!(uses.len() <= self.slots, "{} slots cannot hold a load of {} experts", self.slots, uses.len());
+        if load.counted {
+            self.uses.add(load, uses);
+        }
         let mut change = Admission::default();
         let mut missed = Vec::new();
         self.policy.load(self.loads, load, uses, &mut missed, &mut change.evicted);
@@ -137,6 +154,27 @@ impl Residency {
         self.counters.read += change.reads.len() as u64;
         self.counters.replaced += change.evicted.len() as u64;
         self.counters.waits += u64::from(!change.reads.is_empty());
+        change
+    }
+
+    /// As `admit`, but only experts for which `may_leave` holds leave. If they are
+    /// too few, some of `uses` get no slot and are not in the result.
+    pub fn admit_among(&mut self, load: &Load, uses: &[Use], may_leave: &dyn Fn(u32) -> bool) -> Admission {
+        let absent = uses.iter().filter(|one| !self.policy.holds(one.key)).count();
+        let mut evicted = Vec::new();
+        let may_leave = |key| may_leave(key) && uses.iter().all(|one| one.key != key);
+        self.policy.let_go(absent.saturating_sub(self.free.len()), &may_leave, &mut evicted);
+        self.leave(&evicted);
+        self.counters.replaced += evicted.len() as u64;
+        let mut free = self.free.len();
+        let fits: Vec<_> = uses.iter().filter(|one| {
+            let fits = self.policy.holds(one.key) || free > 0;
+            free -= usize::from(fits && !self.policy.holds(one.key));
+            fits
+        }).copied().collect();
+        let mut change = self.admit(load, &fits);
+        debug_assert!(change.evicted.is_empty());
+        change.evicted = evicted;
         change
     }
 
