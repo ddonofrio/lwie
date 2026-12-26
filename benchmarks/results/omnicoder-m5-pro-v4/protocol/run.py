@@ -178,7 +178,7 @@ def pilot(work):
                 engine["options"] = seen["options"]
             log[name] = dict(
                 options=seen["options"], settings=seen.get("settings"),
-                gpu_allocated_bytes=[r["gpu_allocated_bytes"] for r in rows],
+                gpu_allocated_bytes=[r.get("gpu_allocated_bytes") for r in rows],
                 seconds=[(r["batch_end_ns"] - r["batch_start_ns"]) / 1e9 for r in rows])
             print(utc(), name, log[name]["seconds"], flush=True)
     write(work / "builds.json", builds)

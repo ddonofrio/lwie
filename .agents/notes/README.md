@@ -153,4 +153,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Withdraw the speed reports of Qwen3.5](2026-12-25-withdraw-speed-reports.md)
 - [Run the DFlash2 draft of Qwen4 on the device and compile it in the CI](2026-12-24-qwen4-draft.md)
 - [Shorten the Qwen4 draft's attention and products](2026-12-25-qwen4-draft-forms.md)
-- [Measure Qwen3.5 beside llama.cpp again, on a Mac that keeps its speed](2026-12-25-third-benchmark-study.md)
+- [Prepare and start the Qwen3.5 measurements beside llama.cpp](2026-12-25-third-benchmark-study.md)

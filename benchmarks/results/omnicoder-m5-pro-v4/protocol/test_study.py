@@ -169,6 +169,38 @@ class Identity(unittest.TestCase):
     def test_published_files_are_accepted(self):
         self.assertEqual(self.pin()["engines"]["served"].keys(), {SERVED})
 
+    def test_pilot_reads_the_rows_of_both_adapters(self):
+        """The stock adapter records no Metal allocation."""
+        builds = self.pin()
+        lanes = {(study, f"code-{size}-lane1"): dict(tokens=dict(path="tokens.json"), reference=dict(path="reference.json"))
+                 for study in STUDIES for size in (run.SHORT, run.LONG)}
+
+        def capture(command, folder, timeout):
+            job = run.read(folder / "job.json")
+            served = "served" in job["model"]
+            row = dict(outputs=[[1]], requests=[dict(cache_hits=0)], batch_start_ns=1, batch_end_ns=2,
+                       observed=dict(options={}, dispatch=dict(speculation="adaptive" if served else "off")))
+            if any("lwie" in path for path in job["libraries"] if "liblwie" in path):
+                row["gpu_allocated_bytes"] = 1
+            for _ in range(2):
+                run.write(folder / "stdout.jsonl", row, "ab")
+            return 0
+
+        with contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()):
+            work = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+            for study in STUDIES:
+                (work / "source" / study).mkdir(parents=True)
+                (work / "source" / study / "reference.json").write_text("[1]")
+            run.write(work / "builds.json", builds)
+            for name, fake in (("inputs", lambda w: lanes), ("room", lambda *a: None), ("snapshot", lambda base: {}),
+                               ("exclusion", lambda a, b: None), ("capture", capture)):
+                stack.enter_context(patch.object(run, name, fake))
+            run.pilot(work)
+            checks = run.read(work / "pilot.json")["checks"]
+        self.assertEqual(len(checks), 10)
+        self.assertEqual(checks["single-llama-10k"]["gpu_allocated_bytes"], [None, None])
+        self.assertEqual(checks["served-lwie-served-110k"]["gpu_allocated_bytes"], [1, 1])
+
     def test_another_head_or_model_is_refused(self):
         with self.assertRaisesRegex(ValueError, "prediction head"):
             self.pin(head_gguf="1" * 64)
@@ -185,6 +217,23 @@ class Execution(unittest.TestCase):
     def test_no_process_starts_without_a_rule(self):
         with patch.object(run.conditions, "FILES", ("absent.py",)), self.assertRaisesRegex(ValueError, "Install the measuring rule"):
             run.execute(Path("/nonexistent"))
+
+    def test_the_tool_of_this_checkout_judges_both_requests(self):
+        from tools import steady
+
+        second = 10**9
+        self.assertEqual(run.conditions.rule().keys(), {"steady.py", "steady.c"})
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsInstance(run.conditions.tool(Path(tmp)), steady.Testbed)
+            bed = steady.Run(Path(tmp) / "process.samples.jsonl")
+            for k in range(80):
+                bed.samples += [dict(start_ns=k * second // 2, end_ns=(k + 1) * second // 2, mhz=1620 if k < 40 else 1500,
+                                     top_mhz=1620, busy=100, gpu_mw=1),
+                                dict(end_ns=(k + 1) * second // 2, gpu_c=90, rpm=4895, rpm_max=4900, held=True, system_w=70)]
+            pair = [dict(visit=v, status="completed", batch_start_ns=a * second, batch_end_ns=b * second)
+                    for v, a, b in (("first", 1, 19), ("reset", 21, 39))]
+            found = run.verdicts(bed, pair)
+        self.assertEqual({v: f["accepted"] for v, f in found.items()}, dict(first=True, reset=False))
 
     def test_noisy_process_repeats_its_whole_case_once(self):
         host = Host(lambda o, e: "noisy" if (o, e["case_id"], e["engine"], e["iteration"]) == ("served", SHORT, SERVED, 1)
