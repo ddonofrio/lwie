@@ -2,7 +2,7 @@
 
 ## Speed is being measured again
 
-**Treat every speed in this repository as provisional.** On 25 December 2026 the Mac mini with M5 Pro gave different speeds to the same binary depending on what had run before. With Qwen4 at 32,000 tokens, LWIE took 12.6 s to the first token after 180 s of rest, 14.2 s right after another LWIE process and 15.0 s right after a Splash process. Splash took 12.3, 13.9 and 14.9 s. The GPU ran at about 1,610 MHz after the rest and between 1,435 and 1,540 MHz after another process. Why the clock drops is unknown.
+**Treat every speed in this repository as provisional.** On 25 December 2026 the Mac mini with M5 Pro gave different speeds to the same binary depending on what had run before. With Qwen4 at 32,000 tokens, LWIE took 12.6 s to the first token after 180 s of rest, 14.2 s right after another LWIE process and 15.0 s right after a Splash process. Splash took 12.3, 13.9 and 14.9 s. The GPU ran at about 1,610 MHz after the rest and between 1,435 and 1,540 MHz after another process. The cause is heat: the GPU slows at about 101 °C, before the automatic fan speeds up. New figures come from the [steady testbed](../steady.md), which holds the clock and refuses the runs that slow down.
 
 The speed reports and charts of Qwen3.5 were withdrawn that day, because their runs controlled neither the rest nor the program before each process. Their raw data, checksums, methods and programs stay for the audit and for the repeated measurement. The Qwen4 figures stay beside the decisions they led to, marked as provisional. Token agreement and memory allocation compare or count, and use no clock.
 

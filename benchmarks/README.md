@@ -2,6 +2,8 @@
 
 Use [the module research method](../modules/research.md) to define a testable hypothesis and its falsifier, and record it in the [investigation journal](../.agents/investigations/README.md) before the first run. The external runner owns ordering, clocks, validation and reporting. An adapter measures the engine. Read the [development guide](DEVELOPMENT.md) before changing the protocol.
 
+**Time engines on a Mac only with the [steady testbed](steady.md).** It holds the fan at its maximum, records the GPU clock and refuses the runs that slowed down.
+
 ## Measured results
 
 **[Speed is being measured again](results/README.md#speed-is-being-measured-again).** The [results index](results/README.md) links the studies and their evidence.
