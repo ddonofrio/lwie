@@ -56,6 +56,16 @@ const EPSILON: f32 = 1e-6;
 /// place the pass size policy reads.
 pub const PASS_COST: [(usize, f64); 4] = [(1, 1.0), (2, 1.09), (4, 1.13), (8, 1.60)];
 
+/// The widest joint pass, in the matrix units only (`Scratch::matrix`).
+#[cfg(feature = "sequences")]
+pub(crate) const JOINT_WIDTH: usize = 16;
+
+/// `PASS_COST` of joint passes whose wide forms run in the matrix units.
+/// Eight and sixteen columns are predicted from the products of Qwen4 on this
+/// chip (SPEC-03), not measured.
+#[cfg(feature = "sequences")]
+pub(crate) const MATRIX_PASS_COST: [(usize, f64); 5] = [(1, 1.0), (2, 1.09), (4, 1.13), (8, 1.18), (JOINT_WIDTH, 1.35)];
+
 /// Expected tokens a pass emits when it carries `carried` proposals, each
 /// accepted with probability `p` once the ones before it were: the model's
 /// token plus the run of accepted proposals.
@@ -137,10 +147,12 @@ pub struct LaneDraft {
 /// Predicted cost of a pass in plain steps: `PASS_COST` of its width (a
 /// lone row is a plain step), plus each lane's `lane_cost`. `lanes` holds
 /// (context, rows) per lane.
-pub fn pass_cost(lanes: &[(usize, usize)]) -> f64 {
+pub fn pass_cost(lanes: &[(usize, usize)]) -> f64 { pass_cost_by(&PASS_COST, lanes) }
+
+fn pass_cost_by(table: &[(usize, f64)], lanes: &[(usize, usize)]) -> f64 {
     let rows: usize = lanes.iter().map(|l| l.1).sum();
     let width = if rows <= 1 { 1.0 } else {
-        PASS_COST.iter().find(|&&(w, _)| w >= rows).map_or(f64::INFINITY, |&(_, c)| c)
+        table.iter().find(|&&(w, _)| w >= rows).map_or(f64::INFINITY, |&(_, c)| c)
     };
     width + lanes.iter().map(|&(context, rows)| lane_cost(context, rows)).sum::<f64>()
 }
@@ -182,6 +194,38 @@ pub fn plan_lanes(lanes: &[LaneDraft]) -> Vec<usize> {
     if lanes.is_empty() || lanes.len() > MAX_WIDTH { return vec![0; lanes.len()]; }
     let mut best = (vec![0; lanes.len()], f64::NEG_INFINITY);
     search(lanes, 0, MAX_WIDTH - lanes.len(), &mut Vec::with_capacity(lanes.len()), &mut best);
+    best.0
+}
+
+/// `plan_lanes` for joint passes of up to `most` columns in the matrix units.
+/// Sixteen columns shared by eight lanes have too many plans to weigh each, so
+/// this one adds the proposal worth most again and again, and keeps the best
+/// plan on the way.
+#[cfg(feature = "sequences")]
+pub(crate) fn plan_wide(lanes: &[LaneDraft], most: usize) -> Vec<usize> {
+    let mut carried = vec![0; lanes.len()];
+    if lanes.is_empty() || lanes.len() > most.min(MAX_WIDTH) { return carried; }
+    let rate = |carried: &[usize]| {
+        let shape: Vec<(usize, usize)> = lanes.iter().zip(carried).map(|(l, &c)| (l.context, c + 1)).collect();
+        let made: f64 = lanes.iter().zip(carried).map(|(l, &c)| c as f64 * l.per_proposal).sum();
+        let tokens: f64 = lanes.iter().zip(carried).map(|(l, &c)| expected_tokens(c, l.p)).sum();
+        tokens / (pass_cost_by(&MATRIX_PASS_COST, &shape) + made)
+    };
+    let mut best = (carried.clone(), rate(&carried));
+    for _ in lanes.len()..most {
+        // What a further proposal of a lane brings, less what its row and its
+        // making cost at the best rate so far.
+        let gain = |s: usize| {
+            let (lane, c) = (&lanes[s], carried[s]);
+            lane.p.powi(c as i32 + 1)
+                - best.1 * (lane_cost(lane.context, c + 2) - lane_cost(lane.context, c + 1) + lane.per_proposal)
+        };
+        let Some(next) = (0..lanes.len()).filter(|&s| carried[s] < lanes[s].available.min(MAX_WIDTH - 1))
+            .max_by(|&a, &b| gain(a).total_cmp(&gain(b))) else { break };
+        carried[next] += 1;
+        let found = rate(&carried);
+        if found > best.1 { best = (carried.clone(), found); }
+    }
     best.0
 }
 
@@ -424,8 +468,10 @@ pub(crate) struct Scratch {
     archive_bytes: usize,
     /// One snapshot of every recurrent state and ring per sequence.
     snapshot: Slice,
-    /// Run the projections of joint passes eight columns wide in the matrix
-    /// units. The caller has compiled those kernels.
+    /// Columns of each plane.
+    rows: usize,
+    /// Run the projections of joint passes eight and sixteen columns wide in
+    /// the matrix units. The caller has compiled those kernels.
     #[cfg(feature = "sequences")]
     pub(crate) matrix: bool,
     pub(crate) len: usize,
@@ -433,9 +479,14 @@ pub(crate) struct Scratch {
 
 impl Scratch {
     /// Scratch for a workspace of `sequences` sequences: the planes are
-    /// shared, the snapshot is kept once per sequence.
+    /// shared, the snapshot is kept once per sequence. More than two sequences
+    /// can fill a pass of `JOINT_WIDTH`, about 2 MB a column.
     pub(crate) fn new(buffer: usize, sequences: usize) -> Self {
-        Self::layout(buffer, MAX_WIDTH, Some(sequences.max(1)))
+        #[cfg(feature = "sequences")]
+        let rows = if sequences > 2 { JOINT_WIDTH } else { MAX_WIDTH };
+        #[cfg(not(feature = "sequences"))]
+        let rows = MAX_WIDTH;
+        Self::layout(buffer, rows, Some(sequences.max(1)))
     }
 
     /// Scratch of `encode_prompt`: the trunk's planes for `PROMPT_WIDTH`
@@ -471,7 +522,7 @@ impl Scratch {
         let tiles = plane(full * output::TILES * 2);
         #[cfg(feature = "sampling")]
         let top_plane = plane(full * (crate::vocab_prune::TILE_CANDIDATE_BYTES + crate::vocab_prune::TOP_BYTES) / 4);
-        let tokens = place(full * MAX_WIDTH * 4);
+        let tokens = place(full * positions * 4);
         let archive_bytes = hidden.slice.byte_offset - qkv.slice.byte_offset;
         let archive = place(full * archive_bytes * RECURRENT_LAYERS);
         let snapshot = place((STATE_BYTES + HISTORY_BYTES) * RECURRENT_LAYERS * sequences.unwrap_or(0));
@@ -480,11 +531,15 @@ impl Scratch {
             top_plane,
             #[cfg(feature = "sampling")]
             top: None,
-            tokens, archive, archive_bytes, snapshot,
+            tokens, archive, archive_bytes, snapshot, rows: positions,
             #[cfg(feature = "sequences")]
             matrix: false,
             len }
     }
+
+    /// The most columns of a joint pass that keeps no journal.
+    #[cfg(feature = "sequences")]
+    pub(crate) fn joint_width(&self) -> usize { if self.matrix { self.rows } else { MAX_WIDTH } }
 
     /// Reuse these lanes only after both MTP catch-ups have consumed the trunk's final rows.
     #[cfg(all(feature = "mtp", feature = "sequences"))]
@@ -564,7 +619,7 @@ impl Scratch {
     pub(crate) fn encode_replay_lane(&self, e: &mut impl Encoder, b: &Bindings, sequence: usize, column: usize,
         start: usize, keep: usize) -> io::Result<()>
     {
-        if keep == 0 || column + keep > MAX_WIDTH {
+        if keep == 0 || column + keep > self.rows {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid replay"));
         }
         let mut r = 0;
@@ -863,7 +918,7 @@ impl Scratch {
         // One sequence's pass keeps the bits of its plain steps.
         let products = Products { width,
             #[cfg(feature = "sequences")]
-            matrix: self.matrix && lanes.len() > 1 && width == SpecWidth::Eight };
+            matrix: self.matrix && lanes.len() > 1 && width.positions() >= MAX_WIDTH };
         // Each lane's first column.
         let columns: Vec<usize> = lanes.iter().scan(0, |next, l| { let c = *next; *next += l.ids.len(); Some(c) }).collect();
         let first = b.layers().first().ok_or_else(|| io::Error::other("Empty model"))?;
@@ -1242,6 +1297,58 @@ mod tests {
         assert_eq!(pass_cost(&[(0, 1)]), 1.0);
         assert!(pass_cost(&[(50_000, 1), (50_000, 1)]) > pass_cost(&[(3000, 1), (3000, 1)]));
         assert!(plan_lanes(&[lane(10, 7, 0.9); 9]).iter().all(|&c| c == 0));
+    }
+
+    #[cfg(feature = "sequences")]
+    #[test]
+    fn the_wide_plan_is_near_the_best_of_all_plans() {
+        let rate = |lanes: &[LaneDraft], carried: &[usize]| {
+            let shape: Vec<_> = lanes.iter().zip(carried).map(|(l, &c)| (l.context, c + 1)).collect();
+            let made: f64 = lanes.iter().zip(carried).map(|(l, &c)| c as f64 * l.per_proposal).sum();
+            lanes.iter().zip(carried).map(|(l, &c)| expected_tokens(c, l.p)).sum::<f64>()
+                / (pass_cost_by(&MATRIX_PASS_COST, &shape) + made)
+        };
+        for contexts in [[13, 13, 13], [10_000, 10_000, 10_000], [100, 3000, 50_000]] {
+            for odds in [[0.1, 0.1, 0.1], [0.5, 0.7, 0.9], [0.95, 0.95, 0.95], [0.0, 1.0, 0.5]] {
+                for per_proposal in [0.0, 0.08] {
+                    let lanes: Vec<_> = contexts.iter().zip(odds)
+                        .map(|(&context, p)| LaneDraft { context, available: 7, p, per_proposal }).collect();
+                    let mut best = 0.0_f64;
+                    for code in 0..512 {
+                        let plan = [code & 7, code >> 3 & 7, code >> 6];
+                        if plan.iter().sum::<usize>() + 3 <= JOINT_WIDTH { best = best.max(rate(&lanes, &plan)); }
+                    }
+                    let plan = plan_wide(&lanes, JOINT_WIDTH);
+                    assert!(plan.iter().sum::<usize>() + 3 <= JOINT_WIDTH);
+                    assert!(rate(&lanes, &plan) >= 0.99 * best, "{contexts:?} {odds:?} {per_proposal} {plan:?}");
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "sequences")]
+    #[test]
+    fn eight_lanes_draft_in_a_wide_pass_only_where_it_repays() {
+        let plan = |p, available, most| {
+            plan_wide(&[LaneDraft { context: 10_000, available, p, per_proposal: 0.075 }; 8], most)
+        };
+        assert_eq!(plan(0.99, 4, JOINT_WIDTH), [1; 8]);
+        assert_eq!(plan(0.99, 0, JOINT_WIDTH), [0; 8]);
+        assert_eq!(plan(0.99, 4, MAX_WIDTH), [0; 8]);
+        assert_eq!(plan(0.05, 4, JOINT_WIDTH), [0; 8]);
+        // More lanes than a pass serves carry nothing.
+        assert_eq!(plan_wide(&[LaneDraft { context: 10, available: 7, p: 0.9, per_proposal: 0.0 }; 9], JOINT_WIDTH), [0; 9]);
+    }
+
+    #[test]
+    fn more_than_two_sequences_get_the_columns_of_a_wide_pass() {
+        let (two, eight) = (Scratch::new(3, 2), Scratch::new(3, 8));
+        assert_eq!((two.rows, eight.rows), (MAX_WIDTH, 16));
+        assert_eq!((two.joint_width(), eight.joint_width()), (MAX_WIDTH, MAX_WIDTH));
+        assert_eq!(Scratch { matrix: true, ..eight }.joint_width(), 16);
+        let snapshots = 6 * (STATE_BYTES + HISTORY_BYTES) * RECURRENT_LAYERS;
+        let columns = Scratch::new(3, 8).len - Scratch::new(3, 2).len - snapshots;
+        assert!(columns < 24 << 20, "{columns}");
     }
 
     #[test]

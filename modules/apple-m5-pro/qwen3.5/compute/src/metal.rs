@@ -232,7 +232,7 @@ pub enum Kernel { Q8MatVec, PrepareHeads, Attention, Convolution, DeltaInputs, D
     Spec(SpecLayout, SpecWidth),
     /// A projection of eight positions in the matrix units, which round.
     #[cfg(feature = "sequences")]
-    SpecMatrix(SpecLayout),
+    SpecMatrix(SpecLayout, SpecWidth),
     #[cfg(feature = "speculative")]
     SpecCopy,
     #[cfg(feature = "speculative")]
