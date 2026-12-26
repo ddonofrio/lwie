@@ -105,6 +105,15 @@ impl Bench {
                 out.len() != cancel
             },
         );
+        // A time, the one part of a result that no two equal requests share.
+        let result = result.map(|mut result| {
+            // Null answers a request that only checks settings.
+            if let Some(fields) = result.as_object_mut() {
+                let time = fields.remove("prepare_ms").unwrap();
+                assert!(time.as_f64().unwrap() >= 0.0);
+            }
+            result
+        });
         (out, result)
     }
 
