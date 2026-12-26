@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import run
-from analyze import Index, summarize_all
+from analyze import Index, summarize_all, join, shared_prefix
 from publish import acceptance, replace_section, staged
 from rehearse import BROKEN, FASTER, build
 from study import (CANDIDATE, ROUNDS, SERVED, STOCK, STUDIES, Study, attempts, groups, process_count,
@@ -332,7 +332,33 @@ class Values(unittest.TestCase):
     def test_divergent_output_leaves_the_values(self):
         rows = [r for r in self.summary["results"] if r["diagnostic"]]
         self.assertTrue(rows)
-        self.assertTrue(all(not r["stats"] for r in rows))
+        counts = {"accepted_per_verification", "occupied_at_first"}
+        self.assertTrue(all(r["stats"].keys() <= counts for r in rows))
+        for row in rows:
+            other = Index(self.summary).row(row["study"], row["case_id"], STOCK + "-mtp", row["visit"])
+            self.assertEqual(row["shared_tokens"], other["shared_tokens"])
+
+    def test_shared_prefix_counts_whole_verifications(self):
+        step = dict(proposed=4, accepted=2, rejected=2, fallback=1, bonus=0)
+        found = shared_prefix([step] * 5, 10)
+        self.assertEqual((found["verification_steps"], found["draft_tokens_accepted"]), (3, 6))
+
+    def test_joint_passes_replace_the_turns(self):
+        request = dict(arrival_ns=0, prefill_start_ns=0, prefill_end_ns=10**9, first_token_ns=10**9,
+                       last_token_ns=3 * 10**9, delivery_end_ns=4 * 10**9, actual_input=10_000, actual_output=1024)
+        visit = dict(same=[True, True], requests=[request, request])
+        case = "code-10000-1024-x2"
+        rows = [dict(study="scale", case_id=c, arm=CANDIDATE + "-mtp", visit=v, stats=dict(total_ns=1), experiment_id="x", issues=[])
+                for c in (case, "code-10000-1024-x4") for v in ("first", "reset")]
+        joint = [dict(study="scale", case_id=case, arm=CANDIDATE + "-mtp", round=1, attempt=1, accepted=True,
+                      visits=dict(first=visit, reset=visit))]
+        join(rows, joint)
+        self.assertEqual(rows[0]["stats"]["generation_tps"]["median"], 1023)
+        self.assertEqual(rows[0]["stats"]["requests_hour"]["median"], 1800)
+        self.assertEqual((rows[2]["stats"], len(rows[2]["issues"])), ({}, 1))
+        joint[0]["visits"]["first"] = dict(visit, same=[True, False])
+        with self.assertRaisesRegex(ValueError, "Outputs"):
+            join(rows, joint)
 
     def test_excluded_process_is_shown_and_replaced(self):
         rows = self.summary["excluded"]
@@ -358,7 +384,7 @@ class ParallelDriver(unittest.TestCase):
     @unittest.skipUnless((ROOT / "modules/apple-m5-pro/qwen3.5/compute/src/native_prefix.rs").is_file(),
                          "The installer targets versions with prefix reuse")
     def test_installs_into_this_version(self):
-        path = ROOT / "benchmarks/results/omnicoder-m5-pro-v3/parallel/install.py"
+        path = ROOT / "benchmarks/results/omnicoder-m5-pro-v4/parallel/install.py"
         spec = importlib.util.spec_from_file_location("current_install", path)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
@@ -369,9 +395,11 @@ class ParallelDriver(unittest.TestCase):
             with tarfile.open(fileobj=io.BytesIO(data)) as archive:
                 archive.extractall(tree, filter="data")
             module.install(tree)
+            driver = (tree / "modules/apple-m5-pro/qwen3.5/plugin/src/parallel.rs").read_text()
             metal = (tree / "modules/apple-m5-pro/qwen3.5/plugin/src/metal.rs").read_text()
         self.assertIn("load_sequences(reader, len, s.context, s.sequences)", metal)
         self.assertEqual(metal.count("self.batch(input, max, emit)"), 1)
+        self.assertIn("speculate_emitting(", driver)
 
 
 class Readme(unittest.TestCase):

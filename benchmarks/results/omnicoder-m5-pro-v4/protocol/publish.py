@@ -342,7 +342,16 @@ def report(root):
     lines += ["- [Summary](data/results/summary.json) and [every value by arm and visit](data/results/cells.csv)",
               "- [Evidence volumes](data/evidence/volumes.json), with the state of the machine around each process, and [checksums](data/SHA256SUMS)",
               "- [Method](method.md) and [reproduction commands](reproduce.md)", ""]
-    return "\n".join(lines)
+    return "\n".join(charts_first(lines))
+
+
+def charts_first(lines):
+    """Open with the charts. The tables about the runs follow."""
+    starts = [i for i, line in enumerate(lines) if line.startswith("## ")] + [len(lines)]
+    sections = [lines[a:b] for a, b in zip(starts, starts[1:])]
+    late = ("Side by side", "Scope", "Observed timings", "Output parity", "Repeatability", "The machine", "Excluded requests", "Evidence")
+    ranked = sorted(sections, key=lambda part: late.index(part[0][3:]) + 1 if part[0][3:] in late else 0)
+    return lines[:starts[0]] + [line for part in ranked for line in part]
 
 
 # README ---------------------------------------------------------------------

@@ -4,141 +4,6 @@
 
 [Method](method.md) · [Reproduction](reproduce.md) · [Evidence](#evidence) · [Issue #210](https://github.com/ddonofrio/lwie/issues/210)
 
-## Scope
-
-The test host was a Mac mini Mac17,16 · M5 Pro with a 15-core Apple M5 Pro CPU, a 16-core GPU, 24 GiB of unified memory and macOS 27.2.1 (26B131). It ran in High Power mode with its fan at the maximum. LWIE used rustc 1.100.1 (20ddd0171 2026-11-25), LLVM 23.1.5. Results apply to these frozen inputs, capacities, builds and settings. The Qwen3.5 engine and the SDK have the same code from this LWIE revision to 0.46.1-alpha, apart from the version number.
-
-| Engine | Revision | Date (UTC) | Rounds |
-| --- | --- | --- | ---: |
-| llama.cpp | `7b923e60` | 2026-12-26 | 2 |
-| LWIE 0.41.0-alpha | `a79cfe8e` | 2026-12-26 | 2 |
-
-| Study | Experiment | Visits | Excluded | Divergent |
-| --- | --- | ---: | ---: | ---: |
-| Single request | `m5-omnicoder-v4` | 192 | 0 | 4 |
-| 50K · 1 or 2 requests | `m5-omnicoder-v4-parallel-51200` | 32 | 0 | 0 |
-| 10K · 1 to 8 requests | `m5-omnicoder-v4-scaling-12288` | 64 | 0 | 0 |
-| Single request · ordinary load | `m5-omnicoder-v4-served` | 44 | 0 | 0 |
-
-Each value is the midpoint of two rounds, unless its row or chart says otherwise.
-
-## Side by side
-
-**MTP off, first request.** Request time favours LWIE when the change is negative, and the rates when it is positive.
-
-| Study | Input × lanes | llama.cpp (s) | LWIE (s) | Request time | Prefill | Generation |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Single request | 10K × 1 | 43.17 | 39.40 | -8.7% | +33.4% | +4.3% |
-| Single request | 20K × 1 | 55.56 | 47.70 | -14.1% | +44.6% | +4.6% |
-| Single request | 30K × 1 | 69.67 | 57.33 | -17.7% | +46.7% | +5.3% |
-| Single request | 40K × 1 | 85.57 | 67.04 | -21.7% | +53.0% | +6.0% |
-| Single request | 50K × 1 | 103.09 | 78.05 | -24.3% | +55.7% | +6.6% |
-| Single request | 60K × 1 | 122.63 | 89.22 | -27.2% | +60.5% | +7.5% |
-| Single request | 70K × 1 | 143.60 | 101.68 | -29.2% | +62.8% | +8.3% |
-| Single request | 80K × 1 | 166.63 | 114.30 | -31.4% | +66.8% | +9.2% |
-| Single request | 90K × 1 | 191.08 | 128.59 | -32.7% | +68.0% | +10.0% |
-| Single request | 100K × 1 | 217.46 | 142.73 | -34.4% | +71.0% | +11.0% |
-| Single request | 110K × 1 | 245.72 | 161.49 | -34.3% | +67.9% | +12.2% |
-| 50K · 1 or 2 requests | 50K × 1 | 103.13 | 77.84 | -24.5% | +56.2% | +6.8% |
-| 50K · 1 or 2 requests | 50K × 2 | 177.06 | 125.88 | -28.9% | +55.6% | +13.7% |
-| 10K · 1 to 8 requests | 10K × 1 | 43.20 | 39.46 | -8.7% | +34.0% | +4.1% |
-| 10K · 1 to 8 requests | 10K × 2 | 57.75 | 48.20 | -16.5% | +33.3% | +14.2% |
-| 10K · 1 to 8 requests | 10K × 4 | 81.02 | 69.06 | -14.8% | +33.1% | +6.4% |
-| 10K · 1 to 8 requests | 10K × 8 | 128.08 | 119.26 | -6.9% | +32.3% | -15.2% |
-
-**MTP on, first request.** Request time favours LWIE when the change is negative, and the rates when it is positive.
-
-| Study | Input × lanes | llama.cpp (s) | LWIE (s) | Request time | Prefill | Generation |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| Single request | 10K × 1 | 23.39 | 18.88 | -19.3% | +45.0% | +11.0% |
-| Single request | 20K × 1 | 36.49 | 26.65 | -27.0% | +57.3% | +13.5% |
-| Single request | 30K × 1 | 51.38 | 35.61 | -30.7% | +60.9% | +15.8% |
-| Single request | 40K × 1 | 68.13 | 44.67 | -34.4% | +67.9% | +18.0% |
-| Single request | 50K × 1 | 86.74 | 55.14 | -36.4% | +70.8% | +19.7% |
-| Single request | 60K × 1 | 107.27 | 67.48 | -37.1% | +69.8% | +21.8% |
-| Single request | 70K × 1 | 129.85 | 81.56 | -37.2% | +67.9% | +23.5% |
-| Single request | 80K × 1 | 154.38 | 96.10 | -37.8% | +68.0% | +25.4% |
-| Single request | 90K × 1 | 180.77 | 111.95 | -38.1% | +67.9% | +26.7% |
-| Single request | 100K × 1 | 208.92 | 128.55 | -38.5% | +68.1% | +28.3% |
-| Single request | 110K × 1 | 239.31 | 147.09 | -38.5% | +67.6% | +29.3% |
-| 50K · 1 or 2 requests | 50K × 1 | 86.83 | — | — | — | — |
-| 50K · 1 or 2 requests | 50K × 2 | 165.67 | — | — | — | — |
-| 10K · 1 to 8 requests | 10K × 1 | 23.49 | — | — | — | — |
-| 10K · 1 to 8 requests | 10K × 2 | 38.75 | — | — | — | — |
-| 10K · 1 to 8 requests | 10K × 4 | 74.56 | — | — | — | — |
-| 10K · 1 to 8 requests | 10K × 8 | 123.04 | — | — | — | — |
-
-## Repeatability
-
-The distance between the two rounds of each point, on the first request.
-
-| Metric | Points | Median | Largest | Largest at |
-| --- | ---: | ---: | ---: | ---: |
-| Request time | 76 | 0.8% | 1.5% | LWIE 0.41.0-alpha · default load, 10K × 1 |
-| Prefill | 76 | 0.8% | 1.6% | LWIE 0.41.0-alpha, 100K × 1 |
-| Generation | 76 | 0.6% | 2.0% | LWIE 0.41.0-alpha · default load, 10K × 1 |
-
-## The machine
-
-Lowest and highest value over the accepted processes of the main schedule.
-
-| Engine | Request | Requests | GPU at the start (°C) | GPU clock (MHz) | Covered by the clock | Hottest GPU (°C) | Slowest fan (rpm) |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| LWIE | First request | 94 | 30 to 65 | 1,619 to 1,620 | 93% to 99% | 83 to 96 | 4,890 to 4,896 |
-| LWIE | Second request, without a pause | 94 | 30 to 65 | 1,620 to 1,620 | 91% to 100% | 85 to 98 | 4,890 to 4,895 |
-| llama.cpp | First request | 72 | 36 to 65 | 1,619 to 1,620 | 74% to 100% | 77 to 89 | 4,889 to 4,894 |
-| llama.cpp | Second request, without a pause | 72 | 36 to 65 | 1,619 to 1,620 | 77% to 100% | 81 to 88 | 4,889 to 4,895 |
-
-## Excluded requests
-
-No process broke a rule.
-
-## Observed timings
-
-| Input × lanes | Visit | Arm | Rounds | Request (s) | First token (s) | Generation (s) |
-| --- | --- | --- | ---: | ---: | ---: | ---: |
-| 10K × 1 | First request | llama.cpp | 2 | 43.168 (42.901 to 43.436) | 9.544 (9.476 to 9.613) | 33.624 (33.425 to 33.823) |
-| 10K × 1 | First request | LWIE 0.41.0-alpha | 2 | 39.402 (39.254 to 39.550) | 7.152 (7.117 to 7.188) | 32.250 (32.137 to 32.362) |
-| 10K × 1 | First request | llama.cpp · MTP | 2 | 23.395 (23.318 to 23.471) | 10.405 (10.382 to 10.428) | 12.990 (12.936 to 13.043) |
-| 10K × 1 | First request | LWIE 0.41.0-alpha · MTP | 2 | 18.878 (18.821 to 18.936) | 7.176 (7.140 to 7.211) | 11.701 (11.679 to 11.723) |
-| 10K × 1 | First request | LWIE 0.41.0-alpha · default load | 2 | 15.620 (15.501 to 15.739) | 7.153 (7.116 to 7.189) | 8.467 (8.385 to 8.550) |
-| 10K × 1 | Second request, without a pause | llama.cpp | 2 | 43.072 (42.896 to 43.249) | 9.521 (9.483 to 9.558) | 33.552 (33.413 to 33.690) |
-| 10K × 1 | Second request, without a pause | LWIE 0.41.0-alpha | 2 | 39.309 (39.171 to 39.447) | 7.058 (7.041 to 7.075) | 32.251 (32.130 to 32.372) |
-| 10K × 1 | Second request, without a pause | llama.cpp · MTP | 2 | 23.327 (23.256 to 23.397) | 10.368 (10.345 to 10.391) | 12.959 (12.911 to 13.006) |
-| 10K × 1 | Second request, without a pause | LWIE 0.41.0-alpha · MTP | 2 | 18.798 (18.761 to 18.836) | 7.097 (7.069 to 7.125) | 11.700 (11.690 to 11.710) |
-| 10K × 1 | Second request, without a pause | LWIE 0.41.0-alpha · default load | 2 | 15.479 (15.423 to 15.536) | 7.081 (7.045 to 7.118) | 8.398 (8.378 to 8.418) |
-| 100K × 1 | First request | llama.cpp | 2 | 217.456 (216.515 to 218.397) | 168.238 (167.485 to 168.991) | 49.218 (49.030 to 49.405) |
-| 100K × 1 | First request | LWIE 0.41.0-alpha | 2 | 142.726 (141.778 to 143.673) | 98.375 (97.605 to 99.144) | 44.348 (44.173 to 44.523) |
-| 100K × 1 | First request | llama.cpp · MTP | 2 | 208.917 (207.955 to 209.879) | 185.730 (184.868 to 186.591) | 23.187 (23.087 to 23.288) |
-| 100K × 1 | First request | LWIE 0.41.0-alpha · MTP | 2 | 128.550 (128.086 to 129.015) | 110.470 (110.043 to 110.896) | 18.079 (18.042 to 18.117) |
-| 100K × 1 | First request | LWIE 0.41.0-alpha · default load | 2 | 112.646 (111.972 to 113.320) | 98.260 (97.621 to 98.899) | 14.386 (14.351 to 14.421) |
-| 100K × 1 | Second request, without a pause | llama.cpp | 2 | 217.437 (216.429 to 218.445) | 168.207 (167.404 to 169.010) | 49.230 (49.024 to 49.435) |
-| 100K × 1 | Second request, without a pause | LWIE 0.41.0-alpha | 2 | 142.586 (141.696 to 143.476) | 98.223 (97.506 to 98.939) | 44.363 (44.190 to 44.536) |
-| 100K × 1 | Second request, without a pause | llama.cpp · MTP | 2 | 208.785 (207.832 to 209.738) | 185.631 (184.770 to 186.493) | 23.154 (23.062 to 23.245) |
-| 100K × 1 | Second request, without a pause | LWIE 0.41.0-alpha · MTP | 2 | 128.541 (128.126 to 128.955) | 110.467 (110.084 to 110.851) | 18.072 (18.041 to 18.103) |
-| 100K × 1 | Second request, without a pause | LWIE 0.41.0-alpha · default load | 2 | 112.565 (111.881 to 113.250) | 98.213 (97.554 to 98.872) | 14.352 (14.327 to 14.378) |
-| 50K × 2 | First request | llama.cpp | 2 | 177.061 (176.381 to 177.741) | 126.027 (125.692 to 126.363) | 51.034 (50.689 to 51.378) |
-| 50K × 2 | First request | LWIE 0.41.0-alpha | 2 | 125.879 (125.309 to 126.448) | 80.977 (80.787 to 81.166) | 44.902 (44.522 to 45.281) |
-| 50K × 2 | First request | llama.cpp · MTP | 2 | 165.667 (165.193 to 166.140) | 138.730 (138.301 to 139.159) | 26.937 (26.892 to 26.981) |
-| 50K × 2 | Second request, without a pause | llama.cpp | 2 | 176.864 (176.397 to 177.332) | 125.866 (125.716 to 126.017) | 50.998 (50.681 to 51.315) |
-| 50K × 2 | Second request, without a pause | LWIE 0.41.0-alpha | 2 | 125.700 (125.201 to 126.200) | 80.835 (80.721 to 80.950) | 44.865 (44.480 to 45.250) |
-| 50K × 2 | Second request, without a pause | llama.cpp · MTP | 2 | 165.401 (165.146 to 165.657) | 138.500 (138.268 to 138.732) | 26.902 (26.878 to 26.926) |
-| 10K × 8 | First request | llama.cpp | 2 | 128.077 (128.064 to 128.091) | 75.116 (75.075 to 75.157) | 52.962 (52.934 to 52.990) |
-| 10K × 8 | First request | LWIE 0.41.0-alpha | 2 | 119.256 (118.987 to 119.526) | 56.795 (56.565 to 57.024) | 62.462 (62.422 to 62.501) |
-| 10K × 8 | First request | llama.cpp · MTP | 2 | 123.039 (122.956 to 123.121) | 81.955 (81.876 to 82.034) | 41.085 (41.081 to 41.088) |
-| 10K × 8 | Second request, without a pause | llama.cpp | 2 | 128.062 (128.048 to 128.077) | 75.101 (75.053 to 75.149) | 52.962 (52.928 to 52.996) |
-| 10K × 8 | Second request, without a pause | LWIE 0.41.0-alpha | 2 | 119.165 (118.966 to 119.365) | 56.694 (56.551 to 56.836) | 62.472 (62.415 to 62.529) |
-| 10K × 8 | Second request, without a pause | llama.cpp · MTP | 2 | 122.963 (122.925 to 123.001) | 81.881 (81.846 to 81.916) | 41.082 (41.079 to 41.086) |
-
-## Output parity
-
-These outputs differ from the stock reference. Their timings stay out of the charts ([PARITY-01](../../../.agents/investigations/parity-01.md)).
-
-| Input × lanes | Arm | Visit | Divergent rounds | First difference |
-| --- | --- | --- | ---: | ---: |
-| 10K × 1 conversation | LWIE 0.41.0-alpha · MTP | First request | 2 of 2 | token 770 |
-| 10K × 1 conversation | LWIE 0.41.0-alpha · MTP | Second request, without a pause | 2 of 2 | token 770 |
-
 ## Single-request generation
 
 <details open>
@@ -435,6 +300,141 @@ LWIE as an application loads it, without options. llama.cpp with MTP proposes fo
 ## Memory
 
 Still to be measured in the same way for both engines.
+
+## Side by side
+
+**MTP off, first request.** Request time favours LWIE when the change is negative, and the rates when it is positive.
+
+| Study | Input × lanes | llama.cpp (s) | LWIE (s) | Request time | Prefill | Generation |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Single request | 10K × 1 | 43.17 | 39.40 | -8.7% | +33.4% | +4.3% |
+| Single request | 20K × 1 | 55.56 | 47.70 | -14.1% | +44.6% | +4.6% |
+| Single request | 30K × 1 | 69.67 | 57.33 | -17.7% | +46.7% | +5.3% |
+| Single request | 40K × 1 | 85.57 | 67.04 | -21.7% | +53.0% | +6.0% |
+| Single request | 50K × 1 | 103.09 | 78.05 | -24.3% | +55.7% | +6.6% |
+| Single request | 60K × 1 | 122.63 | 89.22 | -27.2% | +60.5% | +7.5% |
+| Single request | 70K × 1 | 143.60 | 101.68 | -29.2% | +62.8% | +8.3% |
+| Single request | 80K × 1 | 166.63 | 114.30 | -31.4% | +66.8% | +9.2% |
+| Single request | 90K × 1 | 191.08 | 128.59 | -32.7% | +68.0% | +10.0% |
+| Single request | 100K × 1 | 217.46 | 142.73 | -34.4% | +71.0% | +11.0% |
+| Single request | 110K × 1 | 245.72 | 161.49 | -34.3% | +67.9% | +12.2% |
+| 50K · 1 or 2 requests | 50K × 1 | 103.13 | 77.84 | -24.5% | +56.2% | +6.8% |
+| 50K · 1 or 2 requests | 50K × 2 | 177.06 | 125.88 | -28.9% | +55.6% | +13.7% |
+| 10K · 1 to 8 requests | 10K × 1 | 43.20 | 39.46 | -8.7% | +34.0% | +4.1% |
+| 10K · 1 to 8 requests | 10K × 2 | 57.75 | 48.20 | -16.5% | +33.3% | +14.2% |
+| 10K · 1 to 8 requests | 10K × 4 | 81.02 | 69.06 | -14.8% | +33.1% | +6.4% |
+| 10K · 1 to 8 requests | 10K × 8 | 128.08 | 119.26 | -6.9% | +32.3% | -15.2% |
+
+**MTP on, first request.** Request time favours LWIE when the change is negative, and the rates when it is positive.
+
+| Study | Input × lanes | llama.cpp (s) | LWIE (s) | Request time | Prefill | Generation |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Single request | 10K × 1 | 23.39 | 18.88 | -19.3% | +45.0% | +11.0% |
+| Single request | 20K × 1 | 36.49 | 26.65 | -27.0% | +57.3% | +13.5% |
+| Single request | 30K × 1 | 51.38 | 35.61 | -30.7% | +60.9% | +15.8% |
+| Single request | 40K × 1 | 68.13 | 44.67 | -34.4% | +67.9% | +18.0% |
+| Single request | 50K × 1 | 86.74 | 55.14 | -36.4% | +70.8% | +19.7% |
+| Single request | 60K × 1 | 107.27 | 67.48 | -37.1% | +69.8% | +21.8% |
+| Single request | 70K × 1 | 129.85 | 81.56 | -37.2% | +67.9% | +23.5% |
+| Single request | 80K × 1 | 154.38 | 96.10 | -37.8% | +68.0% | +25.4% |
+| Single request | 90K × 1 | 180.77 | 111.95 | -38.1% | +67.9% | +26.7% |
+| Single request | 100K × 1 | 208.92 | 128.55 | -38.5% | +68.1% | +28.3% |
+| Single request | 110K × 1 | 239.31 | 147.09 | -38.5% | +67.6% | +29.3% |
+| 50K · 1 or 2 requests | 50K × 1 | 86.83 | — | — | — | — |
+| 50K · 1 or 2 requests | 50K × 2 | 165.67 | — | — | — | — |
+| 10K · 1 to 8 requests | 10K × 1 | 23.49 | — | — | — | — |
+| 10K · 1 to 8 requests | 10K × 2 | 38.75 | — | — | — | — |
+| 10K · 1 to 8 requests | 10K × 4 | 74.56 | — | — | — | — |
+| 10K · 1 to 8 requests | 10K × 8 | 123.04 | — | — | — | — |
+
+## Scope
+
+The test host was a Mac mini Mac17,16 · M5 Pro with a 15-core Apple M5 Pro CPU, a 16-core GPU, 24 GiB of unified memory and macOS 27.2.1 (26B131). It ran in High Power mode with its fan at the maximum. LWIE used rustc 1.100.1 (20ddd0171 2026-11-25), LLVM 23.1.5. Results apply to these frozen inputs, capacities, builds and settings. The Qwen3.5 engine and the SDK have the same code from this LWIE revision to 0.46.1-alpha, apart from the version number.
+
+| Engine | Revision | Date (UTC) | Rounds |
+| --- | --- | --- | ---: |
+| llama.cpp | `7b923e60` | 2026-12-26 | 2 |
+| LWIE 0.41.0-alpha | `a79cfe8e` | 2026-12-26 | 2 |
+
+| Study | Experiment | Visits | Excluded | Divergent |
+| --- | --- | ---: | ---: | ---: |
+| Single request | `m5-omnicoder-v4` | 192 | 0 | 4 |
+| 50K · 1 or 2 requests | `m5-omnicoder-v4-parallel-51200` | 32 | 0 | 0 |
+| 10K · 1 to 8 requests | `m5-omnicoder-v4-scaling-12288` | 64 | 0 | 0 |
+| Single request · ordinary load | `m5-omnicoder-v4-served` | 44 | 0 | 0 |
+
+Each value is the midpoint of two rounds, unless its row or chart says otherwise.
+
+## Observed timings
+
+| Input × lanes | Visit | Arm | Rounds | Request (s) | First token (s) | Generation (s) |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| 10K × 1 | First request | llama.cpp | 2 | 43.168 (42.901 to 43.436) | 9.544 (9.476 to 9.613) | 33.624 (33.425 to 33.823) |
+| 10K × 1 | First request | LWIE 0.41.0-alpha | 2 | 39.402 (39.254 to 39.550) | 7.152 (7.117 to 7.188) | 32.250 (32.137 to 32.362) |
+| 10K × 1 | First request | llama.cpp · MTP | 2 | 23.395 (23.318 to 23.471) | 10.405 (10.382 to 10.428) | 12.990 (12.936 to 13.043) |
+| 10K × 1 | First request | LWIE 0.41.0-alpha · MTP | 2 | 18.878 (18.821 to 18.936) | 7.176 (7.140 to 7.211) | 11.701 (11.679 to 11.723) |
+| 10K × 1 | First request | LWIE 0.41.0-alpha · default load | 2 | 15.620 (15.501 to 15.739) | 7.153 (7.116 to 7.189) | 8.467 (8.385 to 8.550) |
+| 10K × 1 | Second request, without a pause | llama.cpp | 2 | 43.072 (42.896 to 43.249) | 9.521 (9.483 to 9.558) | 33.552 (33.413 to 33.690) |
+| 10K × 1 | Second request, without a pause | LWIE 0.41.0-alpha | 2 | 39.309 (39.171 to 39.447) | 7.058 (7.041 to 7.075) | 32.251 (32.130 to 32.372) |
+| 10K × 1 | Second request, without a pause | llama.cpp · MTP | 2 | 23.327 (23.256 to 23.397) | 10.368 (10.345 to 10.391) | 12.959 (12.911 to 13.006) |
+| 10K × 1 | Second request, without a pause | LWIE 0.41.0-alpha · MTP | 2 | 18.798 (18.761 to 18.836) | 7.097 (7.069 to 7.125) | 11.700 (11.690 to 11.710) |
+| 10K × 1 | Second request, without a pause | LWIE 0.41.0-alpha · default load | 2 | 15.479 (15.423 to 15.536) | 7.081 (7.045 to 7.118) | 8.398 (8.378 to 8.418) |
+| 100K × 1 | First request | llama.cpp | 2 | 217.456 (216.515 to 218.397) | 168.238 (167.485 to 168.991) | 49.218 (49.030 to 49.405) |
+| 100K × 1 | First request | LWIE 0.41.0-alpha | 2 | 142.726 (141.778 to 143.673) | 98.375 (97.605 to 99.144) | 44.348 (44.173 to 44.523) |
+| 100K × 1 | First request | llama.cpp · MTP | 2 | 208.917 (207.955 to 209.879) | 185.730 (184.868 to 186.591) | 23.187 (23.087 to 23.288) |
+| 100K × 1 | First request | LWIE 0.41.0-alpha · MTP | 2 | 128.550 (128.086 to 129.015) | 110.470 (110.043 to 110.896) | 18.079 (18.042 to 18.117) |
+| 100K × 1 | First request | LWIE 0.41.0-alpha · default load | 2 | 112.646 (111.972 to 113.320) | 98.260 (97.621 to 98.899) | 14.386 (14.351 to 14.421) |
+| 100K × 1 | Second request, without a pause | llama.cpp | 2 | 217.437 (216.429 to 218.445) | 168.207 (167.404 to 169.010) | 49.230 (49.024 to 49.435) |
+| 100K × 1 | Second request, without a pause | LWIE 0.41.0-alpha | 2 | 142.586 (141.696 to 143.476) | 98.223 (97.506 to 98.939) | 44.363 (44.190 to 44.536) |
+| 100K × 1 | Second request, without a pause | llama.cpp · MTP | 2 | 208.785 (207.832 to 209.738) | 185.631 (184.770 to 186.493) | 23.154 (23.062 to 23.245) |
+| 100K × 1 | Second request, without a pause | LWIE 0.41.0-alpha · MTP | 2 | 128.541 (128.126 to 128.955) | 110.467 (110.084 to 110.851) | 18.072 (18.041 to 18.103) |
+| 100K × 1 | Second request, without a pause | LWIE 0.41.0-alpha · default load | 2 | 112.565 (111.881 to 113.250) | 98.213 (97.554 to 98.872) | 14.352 (14.327 to 14.378) |
+| 50K × 2 | First request | llama.cpp | 2 | 177.061 (176.381 to 177.741) | 126.027 (125.692 to 126.363) | 51.034 (50.689 to 51.378) |
+| 50K × 2 | First request | LWIE 0.41.0-alpha | 2 | 125.879 (125.309 to 126.448) | 80.977 (80.787 to 81.166) | 44.902 (44.522 to 45.281) |
+| 50K × 2 | First request | llama.cpp · MTP | 2 | 165.667 (165.193 to 166.140) | 138.730 (138.301 to 139.159) | 26.937 (26.892 to 26.981) |
+| 50K × 2 | Second request, without a pause | llama.cpp | 2 | 176.864 (176.397 to 177.332) | 125.866 (125.716 to 126.017) | 50.998 (50.681 to 51.315) |
+| 50K × 2 | Second request, without a pause | LWIE 0.41.0-alpha | 2 | 125.700 (125.201 to 126.200) | 80.835 (80.721 to 80.950) | 44.865 (44.480 to 45.250) |
+| 50K × 2 | Second request, without a pause | llama.cpp · MTP | 2 | 165.401 (165.146 to 165.657) | 138.500 (138.268 to 138.732) | 26.902 (26.878 to 26.926) |
+| 10K × 8 | First request | llama.cpp | 2 | 128.077 (128.064 to 128.091) | 75.116 (75.075 to 75.157) | 52.962 (52.934 to 52.990) |
+| 10K × 8 | First request | LWIE 0.41.0-alpha | 2 | 119.256 (118.987 to 119.526) | 56.795 (56.565 to 57.024) | 62.462 (62.422 to 62.501) |
+| 10K × 8 | First request | llama.cpp · MTP | 2 | 123.039 (122.956 to 123.121) | 81.955 (81.876 to 82.034) | 41.085 (41.081 to 41.088) |
+| 10K × 8 | Second request, without a pause | llama.cpp | 2 | 128.062 (128.048 to 128.077) | 75.101 (75.053 to 75.149) | 52.962 (52.928 to 52.996) |
+| 10K × 8 | Second request, without a pause | LWIE 0.41.0-alpha | 2 | 119.165 (118.966 to 119.365) | 56.694 (56.551 to 56.836) | 62.472 (62.415 to 62.529) |
+| 10K × 8 | Second request, without a pause | llama.cpp · MTP | 2 | 122.963 (122.925 to 123.001) | 81.881 (81.846 to 81.916) | 41.082 (41.079 to 41.086) |
+
+## Output parity
+
+These outputs differ from the stock reference. Their timings stay out of the charts ([PARITY-01](../../../.agents/investigations/parity-01.md)).
+
+| Input × lanes | Arm | Visit | Divergent rounds | First difference |
+| --- | --- | --- | ---: | ---: |
+| 10K × 1 conversation | LWIE 0.41.0-alpha · MTP | First request | 2 of 2 | token 770 |
+| 10K × 1 conversation | LWIE 0.41.0-alpha · MTP | Second request, without a pause | 2 of 2 | token 770 |
+
+## Repeatability
+
+The distance between the two rounds of each point, on the first request.
+
+| Metric | Points | Median | Largest | Largest at |
+| --- | ---: | ---: | ---: | ---: |
+| Request time | 76 | 0.8% | 1.5% | LWIE 0.41.0-alpha · default load, 10K × 1 |
+| Prefill | 76 | 0.8% | 1.6% | LWIE 0.41.0-alpha, 100K × 1 |
+| Generation | 76 | 0.6% | 2.0% | LWIE 0.41.0-alpha · default load, 10K × 1 |
+
+## The machine
+
+Lowest and highest value over the accepted processes of the main schedule.
+
+| Engine | Request | Requests | GPU at the start (°C) | GPU clock (MHz) | Covered by the clock | Hottest GPU (°C) | Slowest fan (rpm) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| LWIE | First request | 94 | 30 to 65 | 1,619 to 1,620 | 93% to 99% | 83 to 96 | 4,890 to 4,896 |
+| LWIE | Second request, without a pause | 94 | 30 to 65 | 1,620 to 1,620 | 91% to 100% | 85 to 98 | 4,890 to 4,895 |
+| llama.cpp | First request | 72 | 36 to 65 | 1,619 to 1,620 | 74% to 100% | 77 to 89 | 4,889 to 4,894 |
+| llama.cpp | Second request, without a pause | 72 | 36 to 65 | 1,619 to 1,620 | 77% to 100% | 81 to 88 | 4,889 to 4,895 |
+
+## Excluded requests
+
+No process broke a rule.
 
 ## Evidence
 

@@ -14,3 +14,4 @@ The [report](../../benchmarks/results/omnicoder-m5-pro-v4/report.md) followed th
 
 The maintainer found charts that misled. The parallel driver verified the drafts of one LWIE request at a time, while the engine has a loop that puts every request in the same pass. The [new driver](../../benchmarks/results/omnicoder-m5-pro-v4/parallel/install.py) uses that loop, and [joint.py](../../benchmarks/results/omnicoder-m5-pro-v4/protocol/joint.py) measures it beside one llama.cpp process.
 The memory efficiency charts are gone: they divided by the resident memory, which leaves out most of what LWIE holds on the GPU. The conversation now counts its drafts over the 770 tokens that both engines share, so its point is no longer missing.
+The report now opens with the charts and leaves out the paragraphs around them. [memory.py](../../benchmarks/results/omnicoder-m5-pro-v4/protocol/memory.py) reads the wired memory of the whole Mac, the same measure for both engines.

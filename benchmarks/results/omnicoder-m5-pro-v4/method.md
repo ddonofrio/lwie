@@ -16,7 +16,17 @@ The first two rows use the same settings, so their differences come from the eng
 
 LWIE finds a prediction head beside the model and behind links. Its MTP-off and fixed-depth arms therefore read an APFS clone of the model in a folder without one. Prefix reuse stays off in every arm, so the second request processes its whole prompt. The pilot requires zero reused positions.
 
-With several requests, the parallel driver of LWIE runs one joint pass with MTP off. With MTP on it verifies one request per pass, in turns, while llama.cpp puts all requests in one batch.
+## Several requests at once
+
+llama.cpp puts all requests in one batch. LWIE runs one joint pass too: with MTP off in the main schedule, and with MTP on in the [joint passes](protocol/joint.py), which ran after it on the same day. That program uses the [engine's own loop](parallel/install.py) and compares every token with the stock reference. The loop holds eight rows per pass, shared by the last token and the drafts of every request, and chooses how many drafts each one gets from the head and from repeated text. With eight requests it has no room for drafts. llama.cpp proposes four per request.
+
+Each round of the joint passes includes one llama.cpp process, which ties them to the main schedule. The main schedule also ran the LWIE arm with MTP in turns, one request per pass. Those values stay in the evidence and out of the report.
+
+All of this happens in the benchmark driver. The LWIE service answers one request at a time.
+
+## Drafts of the conversation
+
+Two tokens nearly tie at output token 770 of the 10K conversation, and each engine takes another one. The acceptance chart therefore counts the verifications of both engines up to that token.
 
 ## Starting condition
 
