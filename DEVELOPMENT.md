@@ -54,7 +54,7 @@ The designer of a change is its Git author. Use the person's configured name and
 
 ## Releases
 
-LWIE has one version across its components, currently `0.46.0-alpha`. Increment it in every change merged to `main`: raise minor for a feature and patch for a fix, documentation or maintenance. Keep the current [stage suffix](#version-stages) in every increment. Update the workspace and compute manifests, every lock file, the [README](README.md) and the [installation guide](docs/install.md) together. Before stability, implement the current contract directly and reset saved development data when formats change.
+LWIE has one version across its components, currently `0.46.1-alpha`. Increment it in every change merged to `main`: raise minor for a feature and patch for a fix, documentation or maintenance. Keep the current [stage suffix](#version-stages) in every increment. Update the workspace and compute manifests, every lock file, the [README](README.md) and the [installation guide](docs/install.md) together. Before stability, implement the current contract directly and reset saved development data when formats change.
 
 ### Version stages
 
