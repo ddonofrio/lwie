@@ -31,11 +31,13 @@
 
 - [The kernels](../../modules/apple-m5-pro/qwen3.5/compute/src/spec_matrix.metal), [their shapes](../../modules/apple-m5-pro/qwen3.5/compute/src/spec_matrix.rs) and [the checks](../../modules/apple-m5-pro/qwen3.5/compute/src/spec_matrix_check.rs)
 - **Emulated on Linux, 2026-12-26.** 93 kernels, every layout with 2 to 48 rows, against sums in FP64 over made matrices of 32 by 512 and 96 by 1,024. The root mean square of the error is at most 4.6e-3 of the size of a row with BF16 and 5.9e-4 with FP16, both for gate times up. The emulator places the operands as earlier runs found them on the M5 Pro and says nothing about speed.
-- **Missing.** Everything on the device: the compiler, the places of the operands, the distance on the real weights, every time and the first choices.
+- **The exact products on the Mac, 2026-12-26**, `measure_multi_position_projections_in_place`, one process, without the steady testbed, so provisional: 29.8, 29.8, 30.7, 45.5 and 89.2 ms at 1, 2, 4, 8 and 16 rows. From 4 to 8 rows they add 14.7 ms, as the constants said, of the 21 that a step adds.
+- **Missing.** Everything about the new kernels on the device: the compiler, the places of the operands, the distance on the real weights, every time and the first choices.
 
 ## History
 
 - 2026-12-26 · Opened with the kernels, off by default. No device has run them.
+- 2026-12-26 · The exact products take 14.7 ms more at 8 rows than at 4, so they are the main cause of the slow step.
 
 ## Next step
 
