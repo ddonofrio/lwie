@@ -5,6 +5,7 @@
 //   expert_pass convert SOURCE FOLDER [--rounds N]
 //   expert_pass time   SOURCE FOLDER [--rounds N] [--slots N] [--only NAME,...] [--cases NAME,...]
 //   expert_pass compare SOURCE FOLDER METALLIB [--rounds N] [--only NAME,...] [--cases NAME,...]
+//   With --only forms: the chosen kernel and what may bring it closer to the bandwidth.
 //   expert_pass beside SOURCE FOLDER MODEL [--rounds N] [--cases NAME,...]
 //
 // MODEL is any large file, best the model's: `beside` reads it from the SSD
@@ -38,6 +39,9 @@ struct Variant {
     /// Threadgroups for each tile of gate and up, and of down.
     var gateUpGroups: Int { inner / 32 * (macros["PIECES"] ?? 1) / simds }
     var downGroups: Int { width / 32 / simds }
+    /// The output rows are BF16.
+    var narrow: Bool { macros["OUTPUT_BF16"] == 1 }
+    var sharedTiles: Bool { macros["SHARED_TILES"] == 1 }
     /// Both products in one dispatch.
     var chained: Bool { (macros["CHAINED"] ?? 0) > 0 }
     /// The largest error, over the root mean square of the scalar result.
@@ -111,6 +115,18 @@ func variants() -> [Variant] {
         result.append(Variant(name: "\(name)-walk-chained-once-split2-shared", layout: layout,
                               macros: joined.merging(["CHAINED": 2, "PIECES": 2, "SIMDS": 2, "METHOD": 1, "SHARED": 1, "STAGED": 1,
                                                       "ROW_ONCE": 1]) { $1 }))
+    }
+    // The last of those is the chosen form. One choice changed at a time, and then together.
+    let once = joined.merging(["CHAINED": 2, "PIECES": 2, "SIMDS": 2, "METHOD": 1, "SHARED": 1, "STAGED": 1, "ROW_ONCE": 1]) { $1 }
+    let usual = ["NARROW": 1, "STEP": 32, "AHEAD": 1]
+    let forms: [(String, [String: Int])] = [
+        ("narrow", ["NARROW": 1]), ("shared-tiles", ["SHARED_TILES": 1]), ("ahead", ["AHEAD": 1]),
+        ("step32", ["STEP": 32]), ("output16", ["OUTPUT_BF16": 1]), ("narrow-step32", ["NARROW": 1, "STEP": 32]), ("usual", usual),
+        ("usual-output16", usual.merging(["OUTPUT_BF16": 1]) { $1 }),
+        ("every", usual.merging(["OUTPUT_BF16": 1, "SHARED_TILES": 1]) { $1 }),
+    ]
+    for (name, more) in forms {
+        result.append(Variant(name: "tiles-once-\(name)-shared", layout: 4, macros: once.merging(more) { $1 }))
     }
     // One choice changed at a time, on the file's order.
     result += [
@@ -326,6 +342,7 @@ func step(_ item: Case, _ slots: Int, _ seed: UInt64) throws -> Step {
 struct Inputs {
     let stores: [MTLBuffer?]
     let shared: MTLBuffer
+    let sharedTiles: MTLBuffer
     let input: MTLBuffer
     let pairs: MTLBuffer
     let hidden: MTLBuffer
@@ -372,7 +389,7 @@ func dispatch(_ encoder: MTLComputeCommandEncoder, gateUp: Bool, _ kernels: Kern
               _ inputs: Inputs, _ routes: MTLBuffer, _ tiles: MTLBuffer, _ first: Int, _ count: Int) {
     encoder.setComputePipelineState(gateUp ? kernels.gateUp : kernels.down)
     encoder.setBuffer(store, offset: 0, index: 0)
-    encoder.setBuffer(inputs.shared, offset: 0, index: 1)
+    encoder.setBuffer(variant.sharedTiles ? inputs.sharedTiles : inputs.shared, offset: 0, index: 1)
     encoder.setBuffer(tiles, offset: first * MemoryLayout<Tile>.stride, index: 2)
     if gateUp {
         encoder.setBuffer(routes, offset: 0, index: 3)
@@ -397,7 +414,7 @@ func pass(_ kernels: Kernels, _ variant: Variant, _ step: Step, _ inputs: Inputs
         memset(inputs.states.contents(), 0, step.first[blocks] * words * 4)
         return try run { encoder in
             encoder.setComputePipelineState(kernels.gateUp)
-            for (index, item) in [store, inputs.shared, step.tiles, step.routes, inputs.input, inputs.hidden, inputs.pairs,
+            for (index, item) in [store, variant.sharedTiles ? inputs.sharedTiles : inputs.shared, step.tiles, step.routes, inputs.input, inputs.hidden, inputs.pairs,
                                   inputs.output, inputs.states].enumerated() {
                 encoder.setBuffer(item, offset: 0, index: index)
             }
@@ -449,6 +466,15 @@ func readPass(_ kernel: MTLComputePipelineState, _ step: Step, _ inputs: Inputs)
                                          threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
             encoder.memoryBarrier(scope: .buffers)
         }
+    }
+}
+
+/// Widens BF16 outputs where they lie, from the last on, for `error`.
+func widen(_ variant: Variant, _ step: Step, _ inputs: Inputs) {
+    guard variant.narrow else { return }
+    let count = step.routeCount * width, bytes = inputs.output.contents()
+    for index in stride(from: count - 1, through: 0, by: -1) {
+        bytes.storeBytes(of: UInt32(bytes.load(fromByteOffset: index * 2, as: UInt16.self)) << 16, toByteOffset: index * 4, as: UInt32.self)
     }
 }
 
@@ -525,6 +551,7 @@ func check(_ source: String, _ inputs: Inputs, _ exact: Data, _ rounded: Data, _
                 for grouping in [Grouping.all, .each, .sorted, .free] {
                     memset(inputs.output.contents(), 0xFF, inputs.output.length)
                     _ = try pass(kernels, variant, step, inputs, grouping)
+                    widen(variant, step, inputs)
                     worst = max(worst, error(step, inputs, variant.bf16 ? rounded : exact))
                     exactError = max(exactError, error(step, inputs, exact))
                 }
@@ -776,9 +803,10 @@ func compare(_ source: String, _ inputs: Inputs, _ rounded: Data, _ splashRounde
             guard worst <= 5e-3 else { throw Failure(details: "Splash's kernel does not match the scalar decoders") }
         }
         for (variant, kernels) in compiled {
-            for grouping in [Grouping.all, .leading] {
+            for grouping in [Grouping.all, .leading, .sorted] {
                 memset(inputs.output.contents(), 0xFF, inputs.output.length)
                 _ = try pass(kernels, variant, step, inputs, grouping)
+                widen(variant, step, inputs)
                 let worst = error(step, inputs, rounded)
                 guard worst <= variant.limit else { throw Failure(details: "\(variant.name) at \(item.name): error \(worst)") }
             }
@@ -796,10 +824,17 @@ func compare(_ source: String, _ inputs: Inputs, _ rounded: Data, _ splashRounde
         }
         var arms = [Arm(name: "read only") { try readPass(reader, $0, inputs) }, splashArm("splash-chained", true)]
         for (variant, kernels) in compiled {
-            arms.append(Arm(name: variant.name) { try pass(kernels, variant, $0, inputs, .all) })
+            let form = variant.name.hasPrefix("tiles-once-"), chosen = variant.name == "tiles-walk-chained-once-split2-shared"
+            if !form && !chosen { arms.append(Arm(name: variant.name) { try pass(kernels, variant, $0, inputs, .all) }) }
             arms.append(Arm(name: variant.name + " leading") { try pass(kernels, variant, $0, inputs, .leading) })
+            // The shared expert first and then those with the most rows, so that short tiles end a block.
+            if chosen || variant.name == "tiles-once-every-shared" {
+                arms.append(Arm(name: variant.name + " sorted") { try pass(kernels, variant, $0, inputs, .sorted) })
+                arms.append(Arm(name: variant.name + " free") { try pass(kernels, variant, $0, inputs, .free) })
+            }
         }
         arms.append(splashArm("splash-apart", false))
+        let also = compiled.contains { $0.0.name.hasPrefix("tiles-once-") } ? "tiles-walk-chained-once-split2-shared leading" : "splash-apart"
         // What a wait costs: no waits between blocks, and more of them. An
         // extra dispatch does almost nothing, and each waits for the last.
         arms.append(splashArm("splash-chained free", true, free: true))
@@ -818,7 +853,7 @@ func compare(_ source: String, _ inputs: Inputs, _ rounded: Data, _ splashRounde
                 })
             }
         }
-        try measure(item, arms, splash.slots, rounds, also: "splash-apart")
+        try measure(item, arms, splash.slots, rounds, also: also)
     }
 }
 
@@ -1161,6 +1196,7 @@ func main() throws {
         if missing {
             return ["file-split4-shared", "nibbles-split4-from1-shared", "tiles-walk-split4-shared", "tiles-walk-split4-from1-shared"].contains(variant.name)
         }
+        if only == ["forms"] { return variant.name.hasPrefix("tiles-once-") || variant.name == "tiles-walk-chained-once-split2-shared" }
         if let only { return only.contains(variant.name) }
         return !comparing || variant.name.hasPrefix("tiles-walk-split") && variant.name.hasSuffix("-shared")
     }
@@ -1171,6 +1207,7 @@ func main() throws {
             all.contains { $0.layout == index } ? try store(read(folder, "experts." + name), slots) : nil
         },
         shared: try upload(read(folder, "shared.file")),
+        sharedTiles: try upload(read(folder, "shared.tiles")),
         input: try upload(read(folder, "input.bf16")),
         pairs: try buffer((0..<256).flatMap { [values[$0 & 15], values[$0 >> 4]] }),
         // The largest step has 72 routes a block. Hidden rows can be FP32, and

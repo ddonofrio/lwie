@@ -1,6 +1,6 @@
 # QWEN4-53 · Do guesses copied from the request's own text make generation faster?
 
-**Status.** Open · **Stage.** Prototype · **Scope.** Qwen4-35B-A3B UD-IQ4_XS, the host's part of the speculation loop · **Opened.** 2026-12-24
+**Status.** Confirmed · **Stage.** Prototype · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, replies that repeat their text · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -26,7 +26,7 @@
 - Code: [the index](../../modules/apple-m5-pro/qwen4/compute/src/speculation/lookup.rs), [the chances](../../modules/apple-m5-pro/qwen4/compute/src/speculation/copies.rs) and [the tree](../../modules/apple-m5-pro/qwen4/compute/src/speculation/tree.rs)
 - [Tests](../../modules/apple-m5-pro/qwen4/compute/tests/speculation.rs) over every draw, and [the count over recorded texts](../../modules/apple-m5-pro/qwen4/compute/examples/lookup/main.rs)
 - [Explanation](../../modules/apple-m5-pro/qwen4/speculation.md#guesses-copied-from-the-text)
-- **Missing.** Recorded replies that repeat, every run on a device and the text that repeats a file.
+- **Missing at that point.** Recorded replies that repeat, every run on a device and the text that repeats a file.
 
 ## How often a copied token is right
 
@@ -62,11 +62,35 @@ The other columns are made texts, because no record repeats yet. Each reply is w
 
 The settings were chosen on these same texts.
 
+## On the Mac mini
+
+Measured on 25 December 2026 in the joined engine at 45ec8830, temperature 1, all pieces of the engine that won switched on. The arms took turns. Swap stood still.
+
+| Request | Arm | Tokens per second, median | Range | Tokens a cycle |
+| --- | --- | ---: | --- | ---: |
+| An edit that repeats a long file, 4 visits, 632 to 748 tokens | No copies | 315.8 | 273.9 to 330.7 | 7.05 |
+| | Match of 3, once the text repeats | **435.7** | 405.1 to 448.0 | 11.09 |
+| | Match of 6, from the start | 390.7 | 357.3 to 442.9 | 9.51 |
+| Four ordinary texts, 2 visits each, 511 tokens | No copies | 150.3 | 122.5 to 202.4 | 2.83 |
+| | Match of 3, once the text repeats | 149.7 | 132.3 to 199.3 | 2.77 |
+
+- **An edit comes 38% faster with a match of 3**, and every visit with it beats every visit without copies.
+- **Ordinary replies show no difference.** Copies were guesses in 1 cycle of each reply to one of the four texts, and in none to the others. Two visits of the same arm differ by up to 46 tokens per second, so these runs could not show a small loss. The replay models none when sampling and 0.16% at temperature 0.
+- **The match of 6 is not clearly apart** from the match of 3: two of its four replies were longer, and slower.
+- **Decision.** A match of 3, once the text repeats, is on in the service.
+- **Missing.** Edits at temperature 0, and other lengths than 16 tokens for the match that turns copies on by itself. Splash copies too, and no run has compared the two on such a request.
+
+Two doubts of the review about the average that turns copies on:
+
+- **A short copy that is wholly right would count against the text.** It cannot occur: a copy always has 15 tokens, because it goes on over its own tokens where the earlier run reaches the end of the text.
+- **The way out is slow.** From an average near 15, copies stay guesses for five copies in a row that fail at once, unless the match has 16 tokens. The rows spent in those cycles have not been counted, so the weight of 1/4 and the 4 tokens rest on the replay alone.
+
 ## History
 
 - 2026-12-24 · Opened with the index, the copied guesses and their tests. The enumeration confirms the odds of the text on small models. Two deliberate errors, a draft that keeps the copied token and a refusal that leaves it half of the odds, made it fail.
 - 2026-12-24 · Copies wait until the text repeats, after the replay showed that they lose on ordinary replies from a match of 3.
+- 2026-12-25 · Measured on the Mac mini. The match of 3 goes on in the service.
 
 ## Next step
 
-Score the arms on the replies that repeat, which issue #121 records on the Mac mini. Then time the best arm against none there, on a reply that repeats and on an ordinary one.
+In the comparison with Splash on requests that repeat, both at temperature 0 and when sampling: run 8, 16 and 32 tokens for the match that turns copies on by itself, keep the match of 6 from the start as an arm, and count the rows spent after a copy stopped being right.

@@ -5,7 +5,7 @@
 use lwie_qwen4_metal::check::Report;
 use lwie_qwen4_metal::decode::Format;
 use lwie_qwen4_metal::embedding::{Embedding, ROW_BYTES};
-use lwie_qwen4_metal::metal::{footprint, memory_use, Device, Library};
+use lwie_qwen4_metal::metal::{footprint, memory_use, now, Device, Library};
 
 const Q5_K: &[u8] = include_bytes!("fixtures/decode/q5_k.blocks.bin");
 
@@ -41,19 +41,35 @@ fn dispatches_and_commands_run_in_order() {
 }
 
 #[test]
+fn the_host_reads_the_clock_of_the_commands() {
+    let device = Device::open().unwrap();
+    let add = device.library(ADD, &[("MACRO", 1)]).unwrap().pipeline("add", 32).unwrap();
+    let numbers = device.buffer_of(&[0_u32; 128]).unwrap().whole();
+    let before = now();
+    let mut command = device.command().unwrap();
+    command.dispatch(&add, &[&numbers, &numbers], &[1_u32], 4);
+    let times = command.commit().wait().unwrap();
+    let after = now();
+    assert!(before <= times.start && times.start <= times.end && times.end <= after, "{before} {times:?} {after}");
+}
+
+#[test]
 fn memory_goes_back_when_its_last_view_drops() {
     let device = Device::open().unwrap();
     assert!(!device.name().is_empty());
+    // The other tests of this file share the device, and hold and drop small buffers meanwhile.
+    const OTHERS: u64 = 16 << 20;
     let before = device.allocated();
     let view = device.buffer(64 << 20).unwrap().view(5, 10).unwrap();
-    assert!(device.allocated() >= before + (64 << 20));
+    assert!(device.allocated() >= before + (64 << 20) - OTHERS);
     assert!(footprint().unwrap() > 0);
     assert!(memory_use().unwrap().free > 0);
     drop(view);
-    assert!(device.allocated() < before + (64 << 20));
+    assert!(device.allocated() < before + OTHERS);
 }
 
-/// Also on a device without a residency set, as the virtual one of the CI.
+/// With the residency set on the queue and without it, and on a device that has
+/// none, as the virtual one of the CI.
 #[test]
 fn a_kernel_finds_buffers_by_their_addresses() {
     const COPY: &str = "
@@ -68,14 +84,16 @@ fn a_kernel_finds_buffers_by_their_addresses() {
     let output = device.buffer(4 * 32).unwrap().whole();
     let first = device.buffer_of(&(0..64).collect::<Vec<u32>>()).unwrap();
     // The second buffer changes from one command to the next, and the old one goes away.
-    for start in [100, 200] {
+    for (start, attached) in [(100, true), (200, true), (300, false), (400, false), (500, true)] {
+        assert!(!device.attach(attached) || attached);
         let second = device.buffer_of(&(start..start + 32).collect::<Vec<u32>>()).unwrap();
         // The view starts inside its buffer.
         let views = [first.view(16, 128).unwrap(), second.whole()];
         let places = device.buffer_of(&views.each_ref().map(|view| view.address().unwrap())).unwrap();
         let mut command = device.command().unwrap();
         command.dispatch::<u32>(&copy, &[&places.whole(), &output], &[], 1);
-        command.commit().wait().unwrap();
+        let times = command.commit().wait().unwrap();
+        assert!(times.start <= times.end);
         // SAFETY: the command has ended.
         let found: Vec<u32> = unsafe { output.read(0, 32) };
         assert_eq!(found, (0..32).map(|i| if i % 2 == 0 { i + 4 } else { start + i }).collect::<Vec<_>>());

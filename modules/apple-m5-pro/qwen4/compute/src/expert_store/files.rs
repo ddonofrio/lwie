@@ -5,6 +5,7 @@
 //! the file and in memory. So each span is widened to whole pages, and its
 //! bytes start inside the first one.
 
+use super::KeepAwake;
 use crate::files::ModelFiles;
 use crate::gguf::{Directory, Tensor};
 use crate::memory::EXPERT_BYTES;
@@ -34,7 +35,7 @@ pub type Place = [usize; 3];
 /// Takes the index of an expert that has arrived.
 pub type Arrived = Box<dyn Fn(usize) + Send + Sync>;
 
-/// How a request is divided. QWEN4-35 compares the defaults with others.
+/// How a request is divided. The defaults won the comparison of QWEN4-35.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Reading {
     /// Threads beside the one that asks.
@@ -44,9 +45,9 @@ pub struct Reading {
 }
 
 impl Default for Reading {
-    /// Pieces of 512 KiB, as Splash reads its experts (`ExpertStore.cpp:44`).
+    /// A piece takes a whole span. More threads gain nothing, and fewer lose from two experts on.
     fn default() -> Self {
-        Self { threads: 8, piece: 512 << 10 }
+        Self { threads: 8, piece: 1024 << 10 }
     }
 }
 
@@ -79,6 +80,24 @@ impl ExpertFiles {
         self.readers = Readers::new(reading.threads)?;
         self.piece = Self::pages(reading.piece);
         Ok(())
+    }
+
+    /// A thread that, while a pass holds it, reads one page of the experts and
+    /// sleeps for `every`, so that the SSD does not rest between two reads of
+    /// experts. The bytes go nowhere.
+    pub fn keep_awake(&self, every: Duration) -> io::Result<KeepAwake> {
+        let source = self.source.clone();
+        let mut memory = vec![0; 2 * PAGE];
+        let start = memory.as_ptr().align_offset(PAGE);
+        KeepAwake::new(every, move |count| {
+            // Steps of the golden ratio come near no recent place.
+            let place = (count + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            let tensor = &source.tensors[(place % source.tensors.len() as u64) as usize][0];
+            // Whole pages that lie inside the tensor.
+            let pages = tensor.bytes / PAGE as u64 - 1;
+            let offset = (tensor.offset / PAGE as u64 + 1 + (place >> 32) % pages) * PAGE as u64;
+            source.files.read_pages(tensor.part, offset, &mut memory[start..][..PAGE], PAGE)
+        })
     }
 
     fn pages(bytes: usize) -> usize {
@@ -321,7 +340,12 @@ mod tests {
         })).unwrap_err();
         assert!(error.to_string().contains("panicked"));
         assert_eq!(ran.load(Ordering::Relaxed), 64);
-        assert_eq!(Arc::strong_count(&ran), 1, "no batch stays in the queue");
+        // A thread can still be about to drop the batch whose last task it ended.
+        let start = Instant::now();
+        while Arc::strong_count(&ran) > 1 {
+            assert!(start.elapsed() < Duration::from_secs(10), "no batch stays in the queue");
+            std::thread::yield_now();
+        }
         readers.run(64, Box::new(|_| Ok(()))).unwrap();
     }
 }

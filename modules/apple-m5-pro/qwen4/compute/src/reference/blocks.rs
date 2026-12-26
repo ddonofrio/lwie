@@ -66,6 +66,8 @@ impl Place {
 #[derive(Debug)]
 pub struct AttentionOutput {
     pub output: Vec<f32>,
+    /// The gated rows of all heads, which the output matrix multiplies.
+    pub gated: Vec<f32>,
     /// The positions that each token attends to, in order.
     pub selected: Vec<Vec<usize>>,
 }
@@ -146,6 +148,12 @@ fn round_to_int8(row: &mut [f32]) {
     for value in row {
         *value = (*value * 127.0 / highest).round_ties_even().clamp(-127.0, 127.0) * scale;
     }
+}
+
+/// The nearest BF16 value, the even one from the middle.
+fn round_to_bf16(value: &mut f32) {
+    let bits = value.to_bits();
+    *value = f32::from_bits((bits + 0x7fff + ((bits >> 16) & 1)) & 0xffff_0000);
 }
 
 /// The table rows of the token at `position`: for 2 and then 3 tokens, one row
@@ -418,7 +426,7 @@ impl Reference<'_> {
             .collect();
         let selected = match seen {
             Some(seen) => seen,
-            None => self.select(tensors, stored, input, places, &rotations)?,
+            None => self.select(tensors, stored, input, places, &rotations, key_values)?,
         };
 
         let mut queries = self.multiply(tensors.q, input)?;
@@ -438,7 +446,7 @@ impl Reference<'_> {
                 rotation.apply(key);
             }
         }
-        if key_values == KeyValues::Int8 {
+        if key_values != KeyValues::F32 {
             keys.chunks_exact_mut(size).chain(values.chunks_exact_mut(size)).for_each(round_to_int8);
         }
         stored.keys.extend(keys);
@@ -467,7 +475,7 @@ impl Reference<'_> {
             }
             Ok(())
         })?;
-        Ok(AttentionOutput { output: self.multiply(tensors.output, &joined)?, selected })
+        Ok(AttentionOutput { output: self.multiply(tensors.output, &joined)?, gated: joined, selected })
     }
 
     /// The positions that each row attends to: those of its best complete blocks,
@@ -479,6 +487,7 @@ impl Reference<'_> {
         input: &[f32],
         places: &[Place],
         rotations: &[Rotation],
+        key_values: KeyValues,
     ) -> io::Result<Vec<Vec<usize>>> {
         let config = &self.config;
         let (heads, size, pool) = (config.indexer_heads, config.indexer_head, config.pool);
@@ -503,6 +512,9 @@ impl Reference<'_> {
             key.iter_mut().for_each(|value| *value *= 1.0 / pool as f32);
             rms_norm(&mut key, &norm, config.epsilon);
             rotations[block * pool].apply(&mut key);
+            if key_values == KeyValues::Int8Bf16 {
+                key.iter_mut().for_each(round_to_bf16);
+            }
             key
         };
         for place in places.iter().filter(|place| place.drafted.is_empty() && (place.position + 1) % pool == 0) {
@@ -533,7 +545,7 @@ impl Reference<'_> {
 
     /// The routed experts and the shared one.
     pub fn experts(&self, block: usize, input: &[f32]) -> io::Result<ExpertsOutput> {
-        self.route(&self.trunk.layers[block].experts, input, &Form::default())
+        self.route(&self.trunk.layers[block].experts, input, &Form::default(), None)
     }
 
     /// The `count` experts that a block's router scores highest for each row, best
@@ -555,7 +567,8 @@ impl Reference<'_> {
         Ok((chosen, best_scores))
     }
 
-    pub(super) fn route(&self, tensors: &Experts, input: &[f32], form: &Form) -> io::Result<ExpertsOutput> {
+    /// With `given`, those experts of each token run in place of the ones that `form` chooses.
+    pub(super) fn route(&self, tensors: &Experts, input: &[f32], form: &Form, given: Option<&[u32]>) -> io::Result<ExpertsOutput> {
         let (width, used, inner) = (self.config.width, self.config.experts_used, self.config.expert_width);
         let tokens = input.len() / width;
         let count = tensors.router.dimensions[1] as usize;
@@ -563,11 +576,20 @@ impl Reference<'_> {
         // A row that runs fewer experts has empty places at the end, of weight 0.
         let (mut chosen, mut weights) = (vec![NO_EXPERT; tokens * used], vec![0.0; tokens * used]);
         for (row, scores) in self.multiply(tensors.router, input)?.chunks_exact(count).enumerate() {
+            let slots = row * used..(row + 1) * used;
+            if let Some(given) = given {
+                chosen[slots.clone()].copy_from_slice(&given[slots.clone()]);
+                for slot in slots.clone() {
+                    weights[slot] = scores[given[slot] as usize];
+                }
+                softmax(&mut weights[slots]);
+                continue;
+            }
             let mut order: Vec<usize> = (0..count).collect();
             order.sort_unstable_by(best_first(scores));
             let (experts, shares) = form.choose(scores, order, used);
-            for (place, (expert, share)) in experts.into_iter().zip(shares).enumerate() {
-                (chosen[row * used + place], weights[row * used + place]) = (expert as u32, share);
+            for (slot, (expert, share)) in slots.zip(experts.into_iter().zip(shares)) {
+                (chosen[slot], weights[slot]) = (expert as u32, share);
             }
         }
 

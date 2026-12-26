@@ -12,4 +12,4 @@
 
 ## Validation and open work
 
-The tests go over every draw of small models with copied tokens that are candidates and others that are not, and compare the index with a plain search. A device test keeps all 16 rows of a pass. It compiles for Apple silicon and has not run.
+The tests go over every draw of small models with copied tokens that are candidates and others that are not, and compare the index with a plain search. A device test keeps all 16 rows of a pass and copies from a prompt that repeats. It passes in the emulator that runs the Mac code on Linux, and has not run on Metal.

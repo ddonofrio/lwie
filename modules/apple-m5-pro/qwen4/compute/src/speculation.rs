@@ -14,6 +14,7 @@ mod cycle;
 mod device;
 mod lookup;
 mod pace;
+mod record;
 pub mod replay;
 mod tree;
 
@@ -24,6 +25,7 @@ pub use cycle::{Engine, Generation, Guesses, Reply};
 pub use device::{read_prompt, DFlash, Guesser, Joined, Nothing, Spent};
 pub use lookup::{Lookup, Match, LONGEST, SHORTEST};
 pub use pace::{Costs, Pace, SIZES};
+pub use record::{Cycle, Doing, Recorder, Span};
 pub use tree::{accept, Child, Kept, Lattice, Node, Shape, Start, Tree};
 
 use std::io;
@@ -108,8 +110,9 @@ pub struct Counts {
 
 /// The choices of a request, from its first cycle to its last.
 ///
-/// `read` finds the guesses that the text itself gives. Before the draft runs, `size` gives the pass to encode. Then `grow` picks its
-/// rows, `accept` reads the target's odds, and `finish` learns from the cycle.
+/// `read` finds the guesses that the text itself gives. Before the draft runs, `size`
+/// gives the pass to encode. Then `grow` picks its rows, `accept` reads the target's
+/// odds, and `finish` learns from the cycle.
 #[derive(Debug, Clone)]
 pub struct Speculation<D> {
     shape: Shape,
@@ -164,9 +167,10 @@ impl<D: Draws> Speculation<D> {
     /// The tree after `token`, the last one of the text. At most `left` tokens are
     /// still wanted, and none after one of `stops`.
     pub fn grow(&mut self, token: u32, guesses: &Lattice, left: usize, stops: &[u32]) -> Tree {
+        self.shape.beside = self.pace.less();
         let start = Start { token, copied: &self.copied, left, stops };
         let mut tree = Tree::grow(&start, guesses, &self.shape, (&self.chances, &self.copies), &mut self.draws);
-        tree.cut(self.size(), self.pace.cut());
+        tree.cut(self.size(), &self.pace.cut());
         tree
     }
 

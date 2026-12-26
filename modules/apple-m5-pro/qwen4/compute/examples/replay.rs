@@ -143,7 +143,14 @@ fn plan(arm: &Value, temperature: f64, table: &Table, whole: bool) -> Result<Pla
         other => return Err(format!("{other} does not say which rows to check").into()),
     };
     let steps = if whole { size_costs(table) } else { [0.0; SIZES.len()] };
-    let row = if whole { 0.0 } else { (table.pass[8] - table.pass[1]) / 7.0 };
+    let rate = number("rate").unwrap_or(2.7 / (table.pass[4] + table.draft + table.rest));
+    // The loop's own table, unless the arm gives one cost for every row.
+    let costs = match number("row") {
+        None if !whole => Costs {
+            pass: std::array::from_fn(|row| table.pass[row + 1]), alone: table.alone, beside: table.beside, rate, sizes: steps,
+        },
+        row => Costs { sizes: steps, ..Costs::line(row.unwrap_or(0.0), rate) },
+    };
     Ok(Plan {
         arm: Arm {
             shape: Shape {
@@ -152,11 +159,7 @@ fn plan(arm: &Value, temperature: f64, table: &Table, whole: bool) -> Result<Pla
                 trust: number("trust").unwrap_or(Shape::new(temperature).trust), by_place: true,
                 beside: places(&arm["beside"]),
             },
-            rows, whole,
-            costs: Costs {
-                row: number("row").unwrap_or(row), sizes: steps,
-                rate: number("rate").unwrap_or(2.7 / (table.pass[4] + table.draft + table.rest)),
-            },
+            rows, whole, costs,
             saving: Saving { leftover: number("leftover"), poor: number("poor") },
         },
         drafts: match &arm["draft"] {

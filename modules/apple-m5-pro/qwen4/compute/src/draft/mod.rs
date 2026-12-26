@@ -5,6 +5,7 @@
 //! and the rounding of the weights. The run needs Apple silicon.
 
 mod folder;
+pub mod list;
 pub mod pack;
 mod sizes;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -13,7 +14,7 @@ mod run;
 pub use folder::Folder;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub use run::{Dispatch, Draft, Guesses, Request, Tuning};
-pub use sizes::Sizes;
+pub use sizes::{Sizes, Window};
 
 use crate::qwen4;
 
@@ -41,12 +42,17 @@ const QKV: usize = ATTENTION + KV;
 /// Two convolutions of two taps, for groups of 16 columns.
 const DYNAMIC: usize = 4 * WIDTH / 16;
 const RANK: usize = 256;
+/// Outputs side by side in a matrix, also in the head.
+pub const TILE: usize = pack::TILE;
 
 /// The tokens that a run guesses from. A smaller head takes less time to read,
 /// and text that stays in one rarely leaves it (Splash 4250b866,
 /// `runtime/model/DFlashDraft.hpp`, `proposesFrom`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Vocabulary {
+    /// The lowest IDs, which are the most frequent tokens because they follow the
+    /// order of the merges. It goes with a [`list::List`] only.
+    Listed,
     Narrow,
     Middle,
     Whole,
@@ -58,24 +64,30 @@ impl Vocabulary {
     /// How many of the last tokens decide, the known one included.
     pub const RECENT: usize = 64;
 
-    /// The smallest one that holds the last tokens of `tokens`.
+    /// Splash's choice without a list: the smallest one that holds the last tokens
+    /// of `tokens`.
     pub fn of(tokens: &[u32]) -> Self {
         let recent = &tokens[tokens.len().saturating_sub(Self::RECENT)..];
         [Self::Narrow, Self::Middle].into_iter()
-            .find(|own| recent.iter().all(|&token| token < own.limit() || token >= Self::SPECIAL))
+            .find(|own| recent.iter().all(|&token| own.contains(token)))
             .unwrap_or(Self::Whole)
     }
 
     /// The tokens below this one and the special ones belong to it.
     pub const fn limit(self) -> u32 {
         match self {
+            Self::Listed => 32_768,
             Self::Narrow => 95_744,
             Self::Middle => 148_288,
             Self::Whole => Self::SPECIAL,
         }
     }
 
-    /// Rows of the head that a run reads.
+    pub const fn contains(self, token: u32) -> bool {
+        token < self.limit() || token >= Self::SPECIAL
+    }
+
+    /// Rows of the head that a run reads, without those of a list.
     pub const fn rows(self) -> usize {
         self.limit() as usize + (qwen4::VOCABULARY as u32 - Self::SPECIAL) as usize
     }

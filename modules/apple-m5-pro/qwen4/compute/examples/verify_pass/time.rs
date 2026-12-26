@@ -1,35 +1,36 @@
 use crate::trees::{line, pass, Kind};
 use lwie_qwen4_metal::dense::Layout;
-use lwie_qwen4_metal::dense_product::MOST_ROWS;
-use lwie_qwen4_metal::engine::{Engine, Form, Session, Settings, Stepped};
+use lwie_qwen4_metal::dense_product::{Choice, MOST_ROWS};
+use lwie_qwen4_metal::engine::{Engine, Form, Part, Plain, Session, Settings, Stepped};
 use lwie_qwen4_metal::memory::{Limits, Parts, Plan};
 use lwie_qwen4_metal::metal::footprint;
 use lwie_qwen4_metal::model::Model;
 use lwie_qwen4_metal::output::Candidate;
 use lwie_qwen4_metal::qwen4::{self, LAYERS};
+use lwie_qwen4_metal::stream_mix::{Half, Norm, StreamMixes};
 use lwie_qwen4_metal::gguf;
-use std::{error::Error, fs, io, path::Path};
+use std::{collections::BTreeMap, error::Error, fs, io, path::Path, time::Instant};
 
 /// Tokens that the store leaves room for.
 const CONTEXT: u64 = 4096;
 /// Passes at the start of a visit that no figure counts.
-const FIRST: usize = 8;
+pub const FIRST: usize = 8;
 
 type Verified = Stepped<Vec<Vec<Candidate>>>;
 
-struct Text {
-    tokens: Vec<u32>,
+pub struct Text {
+    pub tokens: Vec<u32>,
     /// For each token, the best ones to follow it.
-    best: Vec<Vec<u32>>,
-    from: usize,
-    passes: usize,
+    pub best: Vec<Vec<u32>>,
+    pub from: usize,
+    pub passes: usize,
 }
 
 /// The figures of a visit: medians in milliseconds, and means of the counts.
-struct Visit {
-    total: f64,
+pub struct Visit {
+    pub total: f64,
     mean: f64,
-    device: f64,
+    pub device: f64,
     empty: f64,
     encode: f64,
     fetch: f64,
@@ -40,15 +41,17 @@ struct Visit {
     /// Reads of n-gram rows from the SSD.
     groups: f64,
     repeated: usize,
+    /// The commit of the kept rows, as a command of its own that the host waits for.
+    commit: f64,
 }
 
-const COLUMNS: &str = "total\ttotal mean\tdevice\tempty\tencode\tfetch\texperts\tmissing\twaits\tn-gram reads\trepeated";
+pub const COLUMNS: &str = "total\ttotal mean\tdevice\tempty\tencode\tfetch\texperts\tmissing\twaits\tn-gram reads\trepeated\tcommit";
 
 impl std::fmt::Display for Visit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let Self { total, mean, device, empty, encode, fetch, experts, reads, waits, groups, repeated } = self;
+        let Self { total, mean, device, empty, encode, fetch, experts, reads, waits, groups, repeated, commit } = self;
         write!(f, "{total:.3}\t{mean:.3}\t{device:.3}\t{empty:.3}\t{encode:.3}\t{fetch:.3}\t")?;
-        write!(f, "{experts:.2}\t{reads:.2}\t{waits:.2}\t{groups:.1}\t{repeated}")
+        write!(f, "{experts:.2}\t{reads:.2}\t{waits:.2}\t{groups:.1}\t{repeated}\t{commit:.3}")
     }
 }
 
@@ -57,13 +60,13 @@ fn number(arguments: &[String], name: &str, default: usize) -> Result<usize, Box
     Ok(arguments.get(at + 1).ok_or_else(|| format!("{name} needs a value"))?.parse()?)
 }
 
-fn median(mut values: Vec<f64>) -> f64 {
+pub fn median(mut values: Vec<f64>) -> f64 {
     values.sort_unstable_by(f64::total_cmp);
     let middle = values.len() / 2;
     if values.len() % 2 == 1 { values[middle] } else { (values[middle - 1] + values[middle]) / 2.0 }
 }
 
-fn keep(engine: &Engine, session: &mut Session, kept: &[usize]) -> io::Result<()> {
+pub fn keep(engine: &Engine, session: &mut Session, kept: &[usize]) -> io::Result<()> {
     let mut command = engine.device().command()?;
     // SAFETY: the command ends here, before another pass.
     unsafe { engine.keep(&mut command, session, kept)? };
@@ -71,7 +74,7 @@ fn keep(engine: &Engine, session: &mut Session, kept: &[usize]) -> io::Result<()
 }
 
 /// Reads tokens in chains, and gives the best ones to follow each.
-fn read(engine: &mut Engine, session: &mut Session, tokens: &[u32]) -> io::Result<Vec<Vec<u32>>> {
+pub fn read(engine: &mut Engine, session: &mut Session, tokens: &[u32]) -> io::Result<Vec<Vec<u32>>> {
     let mut best = Vec::with_capacity(tokens.len());
     for part in tokens.chunks(MOST_ROWS) {
         let parents: Vec<_> = (0..part.len()).map(|row| row.checked_sub(1)).collect();
@@ -82,13 +85,18 @@ fn read(engine: &mut Engine, session: &mut Session, tokens: &[u32]) -> io::Resul
     Ok(best)
 }
 
-fn visit(engine: &mut Engine, text: &Text, kind: Kind, rows: usize, form: Form) -> io::Result<Visit> {
+pub fn visit(engine: &mut Engine, text: &Text, kind: Kind, rows: usize, form: Form) -> io::Result<Visit> {
+    run(engine, text, kind, rows, form).map(|(visit, _)| visit)
+}
+
+fn run(engine: &mut Engine, text: &Text, kind: Kind, rows: usize, form: Form) -> io::Result<(Visit, Vec<Verified>)> {
     // The tape takes its patience when the session starts.
     engine.form = form;
     let mut session = engine.session()?;
     // This brings the store to the same state in every visit.
     read(engine, &mut session, &text.tokens[..text.from])?;
     let mut passes: Vec<Verified> = Vec::with_capacity(text.passes);
+    let mut commits = Vec::with_capacity(text.passes);
     let mut before = engine.counters().routed;
     for index in 0..FIRST + text.passes {
         if index == FIRST {
@@ -96,8 +104,10 @@ fn visit(engine: &mut Engine, text: &Text, kind: Kind, rows: usize, form: Form) 
         }
         let own = pass(kind, &text.tokens, &text.best, session.tokens() as usize, rows);
         let stepped = engine.verify(&mut session, &own.tokens, &own.parents)?;
+        let start = Instant::now();
         keep(engine, &mut session, &own.kept)?;
         if index >= FIRST {
+            commits.push(start.elapsed().as_secs_f64());
             passes.push(stepped);
         }
     }
@@ -105,7 +115,8 @@ fn visit(engine: &mut Engine, text: &Text, kind: Kind, rows: usize, form: Form) 
     let of = |part: fn(&Verified) -> f64| passes.iter().map(part).collect::<Vec<_>>();
     let mean = |part: fn(&Verified) -> f64| of(part).iter().sum::<f64>() / passes.len() as f64;
     let milliseconds = |part: fn(&Verified) -> f64| 1e3 * median(of(part));
-    Ok(Visit {
+    let visit = Visit {
+        commit: 1e3 * median(commits),
         total: milliseconds(|one| one.total.as_secs_f64()),
         mean: 1e3 * mean(|one| one.total.as_secs_f64()),
         device: milliseconds(|one| one.times[one.times.len() - 1].end - one.times[0].start),
@@ -117,13 +128,14 @@ fn visit(engine: &mut Engine, text: &Text, kind: Kind, rows: usize, form: Form) 
         waits: mean(|one| one.waits as f64),
         groups: mean(|one| one.groups as f64),
         repeated: passes.iter().filter(|one| one.repeated).count(),
-    })
+    };
+    Ok((visit, passes))
 }
 
 pub fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     let [path, mode, sequences, rest @ ..] = arguments.as_slice() else {
-        return Err("Pass the first file of the model, `rows` or `forms`, and a file of sequences".into());
+        return Err("Pass the first file of the model, `rows`, `forms`, `parts`, `mixes`, `bf16`, `kernels`, `experts` or `short-mixes`, and a file of sequences".into());
     };
     let index = number(rest, "--line", 0)?;
     let tokens = fs::read_to_string(sequences)?.lines().nth(index).ok_or_else(|| format!("There is no line {index}"))?
@@ -137,7 +149,12 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     let directory = gguf::open(Path::new(path))?;
     let dense = Layout::new(&qwen4::bind(&directory)?.trunk).total();
     let plan = Plan::new(Limits::default(), Parts::planned(dense))?;
-    let mut engine = Engine::load(Model::load(directory, plan)?, CONTEXT, Settings::default())?;
+    let model = Model::load(directory, plan)?;
+    let mut settings = Settings::default();
+    if mode == "kernels" {
+        super::kernels::prepare(&mut settings);
+    }
+    let mut engine = Engine::load(model, CONTEXT, settings)?;
     println!("# {} expert slots, {:?} {:?}", engine.slots(), engine.experts().mechanism(), engine.experts().reason());
     let mut session = engine.session()?;
     let best = read(&mut engine, &mut session, &tokens)?;
@@ -146,6 +163,12 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     match mode.as_str() {
         "rows" => sizes(&mut engine, &text)?,
         "forms" => forms(&mut engine, &text)?,
+        "mixes" => mixes(&mut engine, &text, number(rest, "--rounds", 4)?, number(rest, "--least", 1)?)?,
+        "bf16" => super::bf16::run(&mut engine, &text)?,
+        "kernels" => super::kernels::run(&mut engine, &text)?,
+        "parts" => parts(&mut engine, &text)?,
+        "experts" => super::experts::run(&mut engine, &text, rest)?,
+        "short-mixes" => super::short_mixes::run(&mut engine, &text, rest)?,
         _ => return Err(format!("Unknown mode {mode}").into()),
     }
     println!("# Footprint {} bytes. {:?}", footprint()?, engine.counters());
@@ -175,9 +198,101 @@ fn sizes(engine: &mut Engine, text: &Text) -> io::Result<()> {
     Ok(())
 }
 
+/// The time of each part of a pass, whose commands run one after another. Their sum is
+/// more than a pass takes, but it shows which part grows from one size to the next.
+fn parts(engine: &mut Engine, text: &Text) -> io::Result<()> {
+    println!("kind\trows\tround\tpart\tcommands\tms");
+    for round in 0..2 {
+        let mut sizes = vec![1, 2, 3, 4, 6, 8, 9, 12, 16];
+        if round == 1 {
+            sizes.reverse();
+        }
+        for kind in [Kind::Tree, Kind::Copies] {
+            for &rows in &sizes {
+                let (_, passes) = run(engine, text, kind, rows, Form { apart: true, ..Form::default() })?;
+                let mut sums: BTreeMap<Part, (usize, Vec<f64>)> = BTreeMap::new();
+                let mut lost = 0;
+                for pass in &passes {
+                    // A lost pass ran again with the host between the blocks.
+                    if pass.repeated {
+                        lost += 1;
+                        continue;
+                    }
+                    if pass.times.len() != pass.parts.len() {
+                        return Err(io::Error::other("The parts have times only where the kernels wait for the experts"));
+                    }
+                    let mut own: BTreeMap<Part, (usize, f64)> = BTreeMap::new();
+                    for (part, times) in pass.parts.iter().zip(&pass.times) {
+                        let (count, sum) = own.entry(*part).or_default();
+                        *count += 1;
+                        *sum += (times.end - times.start) * 1e3;
+                    }
+                    for (part, (count, sum)) in own {
+                        let entry = sums.entry(part).or_default();
+                        entry.0 = count;
+                        entry.1.push(sum);
+                    }
+                }
+                let mut all = 0.0;
+                for (part, (count, times)) in sums {
+                    let time = median(times);
+                    all += time;
+                    println!("{}\t{rows}\t{round}\t{part:?}\t{count}\t{time:.3}", kind.name());
+                }
+                println!("{}\t{rows}\t{round}\tall\t\t{all:.3}", kind.name());
+                if lost > 0 {
+                    println!("# {lost} of these passes were lost and do not count");
+                }
+            }
+        }
+    }
+    engine.form = Form::default();
+    Ok(())
+}
+
+/// The mixes that norm in a dispatch of their own, with and without outputs that they
+/// add, against those that norm as they multiply.
+fn mixes(engine: &mut Engine, text: &Text, rounds: usize, least: usize) -> io::Result<()> {
+    let own = Form::default();
+    let arms = [
+        ("usual", false, Plain::None),
+        ("usual again", false, Plain::None),
+        ("before", true, Plain::None),
+        ("before, mixers plain", true, Plain::Mixers),
+        ("before, all plain", true, Plain::All),
+    ];
+    // The kernels that the engine does not use at the moment.
+    let before = |rounded| {
+        let choose = |half: Half, norm, rows| Choice { rounded: rounded && half == Half::Up, ..half.choice(norm, rows) };
+        StreamMixes::with(engine.device(), choose, |_| Norm::Before)
+    };
+    let mut other = [before(false)?, before(true)?];
+    let mut norms_first = false;
+    println!("rows\tround\tarm\t{COLUMNS}");
+    for rows in [1, 4, 8, 12, 16].into_iter().filter(|&rows| rows >= least) {
+        for round in 0..rounds {
+            for turn in 0..arms.len() {
+                // Odd rounds go the other way.
+                let place = if round % 2 == 0 { turn } else { arms.len() - 1 - turn };
+                let (name, first, plain) = arms[(round / 2 + place) % arms.len()];
+                if norms_first != first {
+                    other = engine.replace_mixes(other);
+                    norms_first = first;
+                }
+                println!("{rows}\t{round}\t{name}\t{}", visit(engine, text, Kind::Tree, rows, Form { plain, ..own })?);
+            }
+        }
+    }
+    if norms_first {
+        engine.replace_mixes(other);
+    }
+    engine.form = own;
+    Ok(())
+}
+
 fn forms(engine: &mut Engine, text: &Text) -> io::Result<()> {
-    let one = Form::default();
-    let early = Form { early: true, ..one };
+    let one = Form { early: false, ..Form::default() };
+    let early = Form::default();
     let arms = [
         ("one", one),
         ("again", one),
@@ -204,6 +319,6 @@ fn forms(engine: &mut Engine, text: &Text) -> io::Result<()> {
             }
         }
     }
-    engine.form = one;
+    engine.form = early;
     Ok(())
 }

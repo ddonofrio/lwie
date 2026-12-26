@@ -271,15 +271,14 @@ pub fn replay(text: &Text, mut draft: impl FnMut(usize, &Tally) -> Run, table: &
             _ => (draft(start, &tally), 0),
         };
         let (run, age) = run;
-        let shape = Shape { levels: if plain { 0 } else { arm.shape.levels.min(run.levels) }, ..arm.shape };
+        let beside = if matches!(arm.rows, Rows::Floors(_)) { arm.shape.beside } else { pace.less() };
+        let shape = Shape { levels: if plain { 0 } else { arm.shape.levels.min(run.levels) }, beside, ..arm.shape };
         let size = if arm.rows == Rows::Sized { pace.size(shape.rows, &copies.ahead(&copied)) } else { shape.rows };
         let cut = pace.cut();
-        let row = |nodes: &[Node], node: &Node| match &arm.rows {
-            _ if nodes.is_empty() => true,
-            Rows::Floors(floors) => {
-                node.chance >= floors[nodes.len()] - if node.beside { shape.beside[nodes.len()] } else { 0.0 }
-            }
-            _ => nodes.len() < size && node.chance >= cut,
+        let row = |nodes: &[Node], node: &Node| {
+            let floors = if let Rows::Floors(floors) = &arm.rows { floors } else { &cut };
+            let place = nodes.len();
+            place == 0 || place < size && node.chance - floors[place] + if node.beside { shape.beside[place] } else { 0.0 } >= 0.0
         };
         let mut follow = Follow {
             random: &mut random, text, start, run: &run, shape, row, closed: false, tip: None, pending: None,

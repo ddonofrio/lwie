@@ -96,7 +96,7 @@ Both adapters use pretokenized input, a greedy sampler, the named model profile,
 
 ## Draft models on Qwen4
 
-[The protocol](qwen4-drafts.md) compares the guesses of two drafts on the same recorded text. [dflash.py](dflash.py) computes the DFlash2 draft and [drafts.py](drafts.py) counts what each pass keeps. [compare_drafts.py](compare_drafts.py) compares two records of one draft, such as LWIE's kernels against dflash.py.
+[The protocol](qwen4-drafts.md) compares the guesses of two drafts on the same recorded text. [dflash.py](dflash.py) computes the DFlash2 draft and [drafts.py](drafts.py) counts what each pass keeps. [draft_lists.py](draft_lists.py) prepares a score of the draft's [short lists](../.agents/investigations/qwen4-62.md#score-the-lists-again). [compare_drafts.py](compare_drafts.py) compares two records of one draft, such as LWIE's kernels against dflash.py.
 
 [The replay](qwen4-replay.md) runs the engine's speculation loop over the same records and scores a way to guess in modeled time per token.
 
@@ -117,3 +117,7 @@ For `--reference`, serve the same GGUF with the pinned stock `llama-server`, sta
 [SDK and service overhead, 20 December 2026](results/sdk-2026-12-20.md) records the standalone Metal, embedded and HTTP delivery timings for OmniCoder at 102,400 capacity. It reports 32 real visits and their resolution limits. The stock comparison uses its own protocol and evidence.
 
 [Paired generation, 21 December 2026](results/paired-0.0.1/report.md) records the first projection cache and five-bit vocabulary screen on one native two-sequence session. The report separates exact output checks, observed timings and the maintainer's decision to keep both defaults.
+
+## Power of the machine
+
+[system_power.py](system_power.py) logs the power of the whole Mac 20 times a second without administrator rights, and compares the energy of paired Qwen4 replies. [QWEN4-57](../.agents/investigations/qwen4-57.md) is its first use.

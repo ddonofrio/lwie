@@ -28,9 +28,10 @@ fn a_block_takes_its_share_of_an_extent() {
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
     use lwie_qwen4_metal::attention::{
-        Cache, Kernels, Products, Rows, Step, BLOCKS, INDEX_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH, ROWS,
+        Cache, Form, Kernels, Products, Rows, Step, ATTENDED, BLOCKS, INDEX_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH, ROWS,
     };
     use lwie_qwen4_metal::check::Report;
+    use lwie_qwen4_metal::decode::{from_bf16, to_bf16};
     use lwie_qwen4_metal::metal::{Buffer, Device, HARDWARE};
 
     const HEAD: usize = 256;
@@ -93,6 +94,8 @@ mod device {
         kernels: Kernels,
         norms: [Vec<f32>; 3],
         norm_buffers: [Buffer; 3],
+        /// Whether the kernels store the attended rows in BF16.
+        rounded: bool,
     }
 
     impl Bench {
@@ -102,7 +105,11 @@ mod device {
             let norms = [(1, HEAD), (2, HEAD), (3, INDEX_WIDTH)]
                 .map(|(seed, count)| noise(900 + seed, count, 0.5).iter().map(|value| 1.0 + value).collect::<Vec<_>>());
             let norm_buffers = norms.each_ref().map(|norm| device.buffer_of(norm).unwrap());
-            Self { device, kernels, norms, norm_buffers }
+            Self { device, kernels, norms, norm_buffers, rounded: macros.contains(&("ROUNDED", 1)) }
+        }
+
+        fn always(self, form: Form) -> Self {
+            Self { kernels: self.kernels.always(form), ..self }
         }
 
         /// Runs one pass, keeps the path of `last` and gives the output of every row.
@@ -128,8 +135,13 @@ mod device {
             }
             self.kernels.keep(&mut command, cache, rows, last);
             command.commit().wait().unwrap();
+            let count = rows.count() * OUTPUT_WIDTH;
+            if self.rounded {
+                // SAFETY: the command has ended.
+                return unsafe { output.read(0, count) }.into_iter().map(from_bf16).collect();
+            }
             // SAFETY: the command has ended.
-            unsafe { output.read(0, rows.count() * OUTPUT_WIDTH) }
+            unsafe { output.read(0, count) }
         }
 
         /// Stores `tokens` in chains.
@@ -160,10 +172,7 @@ mod device {
                     open.iter_mut().for_each(|value| *value *= 0.25);
                     scalar::norm(&mut open, &self.norms[2]);
                     scalar::rotate(&mut open, position - 3);
-                    stored[2].extend(open.iter().map(|value| {
-                        let bits = value.to_bits();
-                        f32::from_bits((bits + 0x7fff + ((bits >> 16) & 1)) & 0xffff_0000)
-                    }));
+                    stored[2].extend(open.iter().map(|value| from_bf16(to_bf16(*value))));
                     open.fill(0.0);
                 }
             }
@@ -172,9 +181,17 @@ mod device {
 
         /// The output of the last token of a text, with sums in f64.
         fn attended(&self, text: &[u64]) -> Vec<f32> {
+            self.attended_within(text).0
+        }
+
+        /// The same, and for each value the most that queries and weights in BF16 move
+        /// it. A rounded query moves each score by `HALF` of the sizes of its terms,
+        /// and the weights by twice that, against the others. A weight rounds as well.
+        fn attended_within(&self, text: &[u64]) -> (Vec<f32>, Vec<f32>) {
+            const HALF: f64 = 1.0 / 256.0;
             let [keys, values, _] = self.stored(text);
             let [mut queries, ..] = products(text[text.len() - 1]);
-            let mut output = Vec::new();
+            let (mut output, mut bounds) = (Vec::new(), Vec::new());
             for (head, pair) in queries.as_chunks_mut::<{ 2 * HEAD }>().0.iter_mut().enumerate() {
                 let (query, gates) = pair.split_at_mut(HEAD);
                 scalar::norm(query, &self.norms[0]);
@@ -185,14 +202,23 @@ mod device {
                 }).collect();
                 let highest = scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
                 let total: f64 = scores.iter().map(|score| (score - highest).exp()).sum();
-                let mut sums = [0.0_f64; HEAD];
+                let moved = (0..text.len()).map(|token| {
+                    query.iter().zip(row(&keys, token)).map(|(a, b)| (f64::from(*a) * f64::from(b)).abs()).sum::<f64>() / 16.0 * HALF
+                }).fold(0.0, f64::max);
+                let share = HALF + (2.0 * moved).exp_m1();
+                let (mut sums, mut sizes) = ([0.0_f64; HEAD], [0.0_f64; HEAD]);
                 for (token, score) in scores.iter().enumerate() {
                     let weight = (score - highest).exp() / total;
-                    sums.iter_mut().zip(row(&values, token)).for_each(|(sum, value)| *sum += weight * f64::from(value));
+                    for (at, value) in row(&values, token).into_iter().enumerate() {
+                        sums[at] += weight * f64::from(value);
+                        sizes[at] += weight * f64::from(value).abs();
+                    }
                 }
-                output.extend(sums.iter().zip(gates).map(|(sum, gate)| (sum / (1.0 + (-f64::from(*gate)).exp())) as f32));
+                let gate = |at: usize| 1.0 / (1.0 + (-f64::from(gates[at])).exp());
+                output.extend(sums.iter().enumerate().map(|(at, sum)| (sum * gate(at)) as f32));
+                bounds.extend(sizes.iter().enumerate().map(|(at, size)| (size * gate(at) * share) as f32));
             }
-            output
+            (output, bounds)
         }
 
         fn compare_stored(&self, cache: &Cache, text: &[u64], report: &mut Report) {
@@ -207,8 +233,8 @@ mod device {
 
     const TREE: [Option<usize>; 9] = [None, Some(0), Some(0), Some(1), Some(2), Some(2), None, Some(6), Some(4)];
 
-    fn agrees_with_the_scalar_form(macros: &[(&str, i64)]) -> Report {
-        let bench = Bench::new(macros);
+    fn agrees_with_the_scalar_form(macros: &[(&str, i64)], heads: usize) -> Report {
+        let bench = Bench::new(macros).always(Form::Registers { heads });
         let mut report = Report::default();
         let mut cache = Cache::new(&bench.device).unwrap();
         let mut text: Vec<u64> = Vec::new();
@@ -233,11 +259,11 @@ mod device {
 
     #[test]
     fn stored_codes_and_outputs_equal_the_scalar_form() {
-        for macros in [&[][..], &[("QUERIES", 2)], &[("SIMDS", 16)], &[("SIMDS", 8), ("QUERIES", 2)]] {
-            let report = agrees_with_the_scalar_form(macros);
-            assert!(report.passed(), "{macros:?}\n{report}");
+        for (macros, heads) in [(&[][..], 1), (&[], 2), (&[("SIMDS", 16)], 1), (&[("SIMDS", 8)], 2)] {
+            let report = agrees_with_the_scalar_form(macros, heads);
+            assert!(report.passed(), "{macros:?}, {heads} heads\n{report}");
         }
-        assert!(!agrees_with_the_scalar_form(&[("ZEROS", 1)]).passed());
+        assert!(!agrees_with_the_scalar_form(&[("ZEROS", 1)], 1).passed());
     }
 
     #[test]
@@ -250,14 +276,15 @@ mod device {
 
     #[test]
     fn a_row_of_a_tree_has_the_bits_of_plain_steps() {
-        let bench = Bench::new(&[]);
+        let bench = Bench::new(&[]).always(Form::Registers { heads: 1 });
+        let pairs = Bench::new(&[]).always(Form::Registers { heads: 2 });
         // The rows cross a page of 32 tokens, and the last page of all.
         for start in [30, 2045] {
             let mut cache = Cache::new(&bench.device).unwrap();
             bench.fill(&mut cache, 0..start);
             let read: Vec<_> = (5000..5009).collect();
             let rows = Rows::new(start as u32, &TREE);
-            let tree = bench.pass(&mut cache, &rows, &read, 8, true);
+            let tree = pairs.pass(&mut cache, &rows, &read, 8, true);
             for row in [3, 5, 7, 8] {
                 let mut plain = Cache::new(&bench.device).unwrap();
                 bench.fill(&mut plain, 0..start);
@@ -270,9 +297,83 @@ mod device {
         }
     }
 
+    /// Parts of the history in the matrix units, and tokens before the rows.
+    const UNITS: [(usize, u64); 9] = [(1, 1), (1, 30), (1, 255), (2, 256), (4, 700), (8, 2040), (8, 100), (2, 1500), (1, 2042)];
+
+    /// Rows of trees and chains in the matrix units, after histories that end inside
+    /// a page and cover from one turn of eight pages to all.
+    #[test]
+    fn matrix_units_agree_with_the_scalar_form() {
+        for (parts, start) in UNITS {
+            let bench = Bench::new(&[]);
+            if bench.device.name() != HARDWARE {
+                return;
+            }
+            let bench = bench.always(Form::Units { parts });
+            let mut cache = Cache::new(&bench.device).unwrap();
+            bench.fill(&mut cache, 0..start);
+            let (mut text, mut report): (Vec<_>, _) = ((0..start).collect(), Report::default());
+            let sixteen: Vec<_> = (0..ROWS).map(|row| (row / 2).checked_sub(1).map(|depth| 2 * depth + 1)).collect();
+            // No row sees more than the longest history that is attended whole.
+            for (parents, last) in [(&[None][..], 0), (&TREE[..2], 0), (&TREE[..5], 4), (&TREE[..8], 7), (&sixteen, 0)] {
+                let rows = Rows::new(text.len() as u32, parents);
+                if rows.longest() > ATTENDED || parts * rows.count() > 64 {
+                    continue;
+                }
+                let read: Vec<_> = (5000..5000 + parents.len() as u64).collect();
+                let output = bench.pass(&mut cache, &rows, &read, last, true);
+                for (row, output) in output.as_chunks::<OUTPUT_WIDTH>().0.iter().enumerate() {
+                    let path: Vec<_> = text.iter().copied().chain(rows.path(row).iter().map(|&row| read[row])).collect();
+                    let (expected, bounds) = bench.attended_within(&path);
+                    report.compare_bounded(format!("{} rows, row {row}", rows.count()), 5e-3, &expected, output, &bounds);
+                }
+                text.extend(rows.path(last).iter().map(|&row| read[row]));
+            }
+            assert!(report.passed(), "{parts} parts after {start} tokens\n{report}");
+        }
+    }
+
+    /// Passes whose size changes, each in the form that the module chooses for it.
+    #[test]
+    fn chosen_forms_follow_each_other() {
+        let bench = Bench::new(&[]);
+        let mut cache = Cache::new(&bench.device).unwrap();
+        bench.fill(&mut cache, 0..500);
+        let (mut text, mut report): (Vec<_>, _) = ((0..500).collect(), Report::default());
+        for parents in [&[None][..], &TREE[..2], &TREE, &TREE[..5], &TREE[..2], &[None]] {
+            let rows = Rows::new(text.len() as u32, parents);
+            let read: Vec<_> = (0..parents.len()).map(|row| 6000 + (text.len() + row) as u64).collect();
+            let last = parents.len() - 1;
+            let output = bench.pass(&mut cache, &rows, &read, last, true);
+            text.extend(rows.path(last).iter().map(|&row| read[row]));
+            let (expected, bounds) = bench.attended_within(&text);
+            report.compare_bounded(format!("{} rows", parents.len()), 5e-3, &expected, &output[last * OUTPUT_WIDTH..], &bounds);
+        }
+        bench.compare_stored(&cache, &text, &mut report);
+        assert!(report.passed(), "{report}");
+    }
+
+    #[test]
+    fn rows_stored_in_bf16_are_the_rounded_rows() {
+        let read: Vec<_> = (5000..5009).collect();
+        let forms = [Form::Registers { heads: 1 }, Form::Registers { heads: 2 }, Form::Units { parts: 1 }, Form::Units { parts: 2 }];
+        for form in forms {
+            if matches!(form, Form::Units { .. }) && Device::open().unwrap().name() != HARDWARE {
+                continue;
+            }
+            let [exact, stored] = [&[][..], &[("ROUNDED", 1)]].map(|macros| {
+                let bench = Bench::new(macros).always(form);
+                let mut cache = Cache::new(&bench.device).unwrap();
+                bench.fill(&mut cache, 0..40);
+                bench.pass(&mut cache, &Rows::new(40, &TREE), &read, 8, true)
+            });
+            assert!(exact.into_iter().map(|value| from_bf16(to_bf16(value))).eq(stored), "{form:?}");
+        }
+    }
+
     #[test]
     fn a_long_history_agrees() {
-        let bench = Bench::new(&[]);
+        let bench = Bench::new(&[]).always(Form::Registers { heads: 1 });
         let mut cache = Cache::new(&bench.device).unwrap();
         bench.fill(&mut cache, 0..2047);
         let output = bench.pass(&mut cache, &Rows::chain(2047, 4), &[2047, 2048, 2049, 2050], 3, true);

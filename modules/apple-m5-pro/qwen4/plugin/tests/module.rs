@@ -2,9 +2,10 @@
 
 use compute::memory::{Limits, Parts, Plan};
 use lwie_module_api::Instance;
-use lwie_module_qwen4::{find_draft, lwie_module_v1, report};
+use lwie_module_qwen4::{find_draft, lwie_module_v1, report, uses_file};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::path::Path;
 
 #[path = "../../compute/tests/fixtures/qwen4.rs"]
 mod fixture;
@@ -24,7 +25,7 @@ fn the_module_describes_itself() {
     assert_eq!(found["hardware"], "Apple M5 Pro");
     assert_eq!(found["architecture"], "qwen4exp");
     assert_eq!(found["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(found["options"].as_object().unwrap().len(), 4);
+    assert_eq!(found["options"].as_object().unwrap().len(), 6);
     let context = &found["options"]["context"];
     assert_eq!(context["default"], 131072);
     assert_eq!(context["minimum"], 2);
@@ -34,6 +35,8 @@ fn the_module_describes_itself() {
         ("memory_ceiling", json!(20_030_000_000_u64)),
         ("image_reserve", json!(901_939_200)),
         ("draft", json!("auto")),
+        ("expert_uses", json!("auto")),
+        ("lookup", json!(3)),
     ];
     for (name, value) in defaults {
         assert_eq!(found["options"][name]["default"], value);
@@ -83,7 +86,7 @@ fn a_report_holds_the_parts_and_the_slots() {
     assert_eq!(found["key_value_extent_bytes"], 45_219_840);
     assert_eq!(
         found["expert_slots"],
-        json!({"empty_context":8866,"full_context":8292})
+        json!({"empty_context":9375,"full_context":8526})
     );
 }
 
@@ -138,6 +141,20 @@ fn a_draft_is_found_beside_the_model_or_by_name() {
 }
 
 #[test]
+fn the_uses_stay_in_the_directory_of_the_service() {
+    let (service, header) = (std::env::temp_dir(), "0123456789abcdef".repeat(4));
+    let missing = service.join("missing-service");
+    let file = |setting, folder| uses_file(setting, folder, &header);
+    let kept = service.join("qwen4-0123456789abcdef.uses");
+    assert_eq!(file("auto", Some(&service)), Some(kept));
+    assert_eq!(file("auto", Some(&missing)), None);
+    assert_eq!(file("auto", Some(Path::new("."))), None);
+    assert_eq!(file("auto", None), None);
+    assert_eq!(file("off", Some(&service)), None);
+    assert_eq!(file("uses.bin", None), Some("uses.bin".into()));
+}
+
+#[test]
 fn settings_are_checked_first() {
     for (settings, needle) in [
         (json!({"context":1}), "context between 2 and 1048576"),
@@ -146,6 +163,9 @@ fn settings_are_checked_first() {
         (json!({"memory_ceiling":0}), "memory_ceiling between 1"),
         (json!({"image_reserve":-1}), "integer `-1`"),
         (json!({"draft":""}), "auto, off or a folder"),
+        (json!({"expert_uses":""}), "auto, off or a file"),
+        (json!({"lookup":2}), "0 or 3 to 64 for lookup"),
+        (json!({"lookup":65}), "0 or 3 to 64 for lookup"),
         (json!({"typo":1}), "typo"),
         (json!(null), "Expected module settings"),
     ] {
@@ -157,7 +177,6 @@ fn settings_are_checked_first() {
             assert!(error.contains(needle), "{error}");
         }
     }
-    let accepted =
-        json!({"context":4096,"memory_ceiling":20_000_000_000_u64,"image_reserve":0,"draft":"off"});
+    let accepted = json!({"context":4096,"memory_ceiling":20_000_000_000_u64,"image_reserve":0,"draft":"off","expert_uses":"uses.bin","lookup":3});
     call(json!({"op":"validate","settings":accepted,"template":"qwen4"})).unwrap();
 }

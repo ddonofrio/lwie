@@ -1,15 +1,18 @@
 //! The cycle on the device: the engine's passes and the DFlash2 draft.
 
-use super::{Engine, Guesses, Lattice, Share, CANDIDATES, LEVELS};
+use super::{Cycle, Doing, Engine, Guesses, Lattice, Recorder, Share, CANDIDATES, LEVELS};
 use crate::draft::{Draft, Request, Vocabulary};
 use crate::engine::{self, Session};
-use crate::metal::{Command, Device, Running, Times, View};
+use crate::metal::{now, Command, Device, Running, Times, View};
 use crate::output::sampler::Settings;
 use crate::output::Candidate;
 use std::io;
 
 /// What gives the guesses of a cycle.
 pub trait Guesser {
+    /// Takes the text before a run, and the target's best tokens after each row of
+    /// the pass before it. Those may come soon, also after a refused guess.
+    fn follow(&mut self, _text: &[u32], _best: &[Vec<Candidate>]) {}
     /// Adds a run to `command`, after the last token of `text`. `captures` has the
     /// target's rows of the tokens before it that no run has read, at the places
     /// `rows` and in the order of the text. Without a barrier, the run starts
@@ -42,10 +45,29 @@ impl Guesser for Nothing {
 /// A draft as one request uses it.
 #[derive(Debug)]
 pub struct DFlash<'a> {
-    pub draft: &'a mut Draft,
+    draft: &'a mut Draft,
+    /// Whether the runs guess from the list.
+    listed: bool,
+    /// Tokens of the text that the list has, once it has started on this request.
+    followed: Option<usize>,
 }
 
-impl DFlash<'_> {
+impl<'a> DFlash<'a> {
+    /// The form that wins at the temperature of a request (`../../../draft.md`).
+    pub fn new(draft: &'a mut Draft, temperature: f64) -> Self {
+        if temperature > 0.0 { Self::with_list(draft) } else { Self::with_ranges(draft) }
+    }
+
+    /// Guesses from the most frequent tokens and those that the request suggests.
+    pub fn with_list(draft: &'a mut Draft) -> Self {
+        Self { draft, listed: true, followed: None }
+    }
+
+    /// Guesses from the ranges of Splash.
+    pub fn with_ranges(draft: &'a mut Draft) -> Self {
+        Self { draft, listed: false, followed: None }
+    }
+
     fn prepare(&mut self, token: u32, known: usize, rows: &[usize]) -> io::Result<()> {
         let rows: Vec<_> = rows.iter().map(|&row| row as u32).collect();
         // The loop computes the odds itself, from the scores.
@@ -56,12 +78,27 @@ impl DFlash<'_> {
 }
 
 impl Guesser for DFlash<'_> {
+    fn follow(&mut self, text: &[u32], best: &[Vec<Candidate>]) {
+        if !self.listed {
+            return;
+        }
+        let list = self.draft.list();
+        list.go_on(text, self.followed);
+        self.followed = Some(text.len());
+        list.offer(best.iter().flatten().map(|candidate| candidate.id));
+    }
+
     fn encode(&mut self, command: &mut Command, text: &[u32], captures: &View, rows: &[usize]) -> io::Result<()> {
         let Some((&token, before)) = text.split_last() else {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "the draft needs a known token"));
         };
         self.prepare(token, before.len(), rows)?;
-        self.draft.encode(command, captures, rows.len(), Vocabulary::of(text));
+        let span = if self.listed { self.draft.list().span() } else { Vocabulary::of(text).into() };
+        if span.tiles > 0 {
+            // SAFETY: as in `prepare`.
+            unsafe { self.draft.prepare_list() };
+        }
+        self.draft.encode(command, captures, rows.len(), span);
         Ok(())
     }
 
@@ -110,6 +147,7 @@ pub struct Joined<'a, G> {
     rows: (Vec<u32>, Vec<Option<usize>>),
     best: Vec<Vec<Candidate>>,
     spent: Spent,
+    record: Option<Recorder>,
 }
 
 impl<'a, G: Guesser> Joined<'a, G> {
@@ -120,12 +158,29 @@ impl<'a, G: Guesser> Joined<'a, G> {
         sampler.validate()?;
         Ok(Self {
             device: device.clone(), engine, session, guesser, sampler, running: None, open: false,
-            rows: Default::default(), best: Vec::new(), spent: Spent::default(),
+            rows: Default::default(), best: Vec::new(), spent: Spent::default(), record: None,
         })
     }
 
     pub fn spent(&self) -> Spent {
         self.spent
+    }
+
+    /// Notes when the device and the host work, from the next cycle on. It adds
+    /// about a dozen clock readings to a cycle, and one for each edge of a wait.
+    pub fn record(&mut self) {
+        self.record = Some(Recorder::default());
+    }
+
+    /// The cycles since `record` that have ended.
+    pub fn cycles(self) -> Vec<Cycle> {
+        self.record.map_or(Vec::new(), Recorder::cycles)
+    }
+
+    fn mark(&mut self, doing: Doing) {
+        if let Some(record) = &mut self.record {
+            record.mark(doing, now());
+        }
     }
 
     /// Commits the kept rows, beside what `more` adds, in one command.
@@ -167,6 +222,12 @@ pub fn read_prompt(
 
 impl<G: Guesser> Engine for Joined<'_, G> {
     fn draft(&mut self, text: &[u32], kept: &[usize]) -> io::Result<()> {
+        if let Some(record) = &mut self.record {
+            let at = now();
+            record.end(kept, at);
+            record.start(at);
+        }
+        self.guesser.follow(text, &self.best);
         let running = self.keep(kept, |own, command| {
             let read = own.session.tokens() as usize;
             if read + 1 != text.len() {
@@ -177,36 +238,62 @@ impl<G: Guesser> Engine for Joined<'_, G> {
             own.guesser.encode(command, text, own.session.captures(), kept)
         })?;
         self.running = Some(running);
+        self.mark(Doing::Commit);
         Ok(())
     }
 
     /// The engine encodes a pass when it starts.
     fn prepare(&mut self, _: usize) -> io::Result<()> {
+        self.mark(Doing::Learn);
         Ok(())
     }
 
     fn guesses(&mut self) -> io::Result<Guesses> {
+        self.mark(Doing::Caller);
         if let Some(running) = self.running.take() {
-            self.spent.draft += seconds(&[running.wait()?]);
+            let times = running.wait()?;
+            self.spent.draft += seconds(&[times]);
+            if let Some(cycle) = self.record.as_mut().and_then(Recorder::running) {
+                cycle.draft.push((times.start, times.end));
+            }
         }
+        self.mark(Doing::AwaitDraft);
         self.guesser.guesses()
     }
 
     fn verify(&mut self, tokens: &[u32], parents: &[Option<usize>]) -> io::Result<()> {
         self.rows = (tokens.to_vec(), parents.to_vec());
+        self.mark(Doing::Tree);
         Ok(())
     }
 
     fn finish(&mut self) -> io::Result<u64> {
+        self.engine.form.clocked = self.record.is_some();
         let stepped = self.engine.verify(self.session, &self.rows.0, &self.rows.1)?;
         self.open = true;
-        self.best = stepped.best;
         let spent = &mut self.spent;
         spent.passes += stepped.total.as_secs_f64();
         spent.encode += stepped.encode.as_secs_f64();
         spent.fetch += stepped.fetch.as_secs_f64();
         spent.device += seconds(&stepped.times);
         spent.repeated += u64::from(stepped.repeated);
+        if let (Some(record), Some(clock)) = (&mut self.record, &stepped.clock) {
+            if stepped.repeated {
+                record.mark(Doing::Lost, clock.began);
+            }
+            record.mark(Doing::Encode, clock.encoded);
+            record.mark(Doing::Fetch, clock.ready);
+            record.mark(Doing::AwaitPass, now());
+            if let Some(cycle) = record.running() {
+                (cycle.tokens, cycle.parents) = self.rows.clone();
+                (cycle.missing, cycle.waits) = (stepped.reads, stepped.waits);
+                cycle.lost = stepped.repeated;
+                cycle.pass = stepped.times.iter().map(|times| (times.start, times.end)).collect();
+                cycle.served.clone_from(&clock.served);
+                cycle.fetch = stepped.fetch.as_secs_f64();
+            }
+        }
+        self.best = stepped.best;
         Ok(stepped.reads as u64)
     }
 
@@ -215,6 +302,9 @@ impl<G: Guesser> Engine for Joined<'_, G> {
     }
 
     fn settle(&mut self, kept: &[usize]) -> io::Result<()> {
+        if let Some(record) = &mut self.record {
+            record.end(kept, now());
+        }
         self.keep(kept, |_, _| Ok(()))?.wait().map(|_| ())
     }
 }

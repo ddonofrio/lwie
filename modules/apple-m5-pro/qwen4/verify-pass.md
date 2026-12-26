@@ -2,7 +2,7 @@
 
 [Back to the module](README.md) · Investigation [QWEN4-40](../../../.agents/investigations/qwen4-40.md) · [The plain step](plain-step.md)
 
-A verify pass reads up to 16 tokens at once and gives the best ones to follow each. The first one is the last known token of the text and the others are guesses. **Nothing here has run on a device yet.**
+A verify pass reads up to 16 tokens at once and gives the best ones to follow each. The first one is the last known token of the text and the others are guesses. On the M5 Pro a tree of 8 rows takes 22.3 ms and one row 12.7. [The results](../../../benchmarks/results/qwen4-verify-pass/README.md) have every size.
 
 ## Its rows
 
@@ -24,8 +24,8 @@ A plain step is a pass of one row that keeps itself. If an expert comes too late
 
 ## Rounding
 
-Passes of different sizes use different kernels, and some round their rows to BF16. So a kept row differs from a plain step within the limit of those kernels. It has the same bits when the same kernels ran, and a refused row changes nothing. `Settings::registers` leaves out the matrix units and gives every size the choices of one row, so the number of rows changes neither the rounding nor the order of the sums. It also stops the chaining of the [expert step](expert-store.md), because a block that misses an expert sums in another order than one that chains. Checks for equal results load the engine that way. It is slower and never the default.
+Passes of different sizes use different kernels, and some round their rows to BF16. So a kept row differs from a plain step within the limit of those kernels. It has the same bits when the same kernels ran, and a refused row changes nothing. `Settings::registers` leaves out the matrix units and gives every size the same compiled kernels and every expert tile the same form in them, because fast math can order the same sums in another way in each. So the rows beside a path do not change a bit of it. Other groups of the same tokens do: the recurrent step takes the rows before an output into its products, in an order that follows their places. So plain steps and a chain differ in the last bits also there, and a BF16 rounding after them can make that 1e-3 of a row. Checks for equal results load the engine that way. It is slower and never the default.
 
-## Open measurements
+## Measurements
 
-[The timing program](compute/DEVELOPMENT.md#time-the-verify-pass) gives the cost by rows and compares the forms of a pass. [The fidelity protocol](../../../benchmarks/qwen4-fidelity.md) reads the reference texts in chains of every compiled size, and once in trees, where refused rows stand beside the text. The same program replays the passes of a recorded generation.
+Passes of 1, 2, 4, 8 and 16 rows and trees all reach the fidelity marks. Their first choices differ from those of one-row passes in about 3% of the positions, so a reply can depend on the sizes of its passes. [The timing program](compute/DEVELOPMENT.md#time-the-verify-pass) gives the cost by rows and compares the forms of a pass. [The fidelity protocol](../../../benchmarks/qwen4-fidelity.md) reads the reference texts in chains of every compiled size, and once in trees, where refused rows stand beside the text. The same program replays the passes of a recorded generation.

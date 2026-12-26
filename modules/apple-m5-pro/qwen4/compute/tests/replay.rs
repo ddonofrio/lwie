@@ -71,7 +71,7 @@ impl Models {
 }
 
 fn arm(shape: Shape, floor: f64) -> Arm {
-    Arm { shape, rows: Rows::Floors([floor; ROWS]), whole: false, costs: Costs { row: 1.0, rate: 0.1, sizes: [0.0; 5] }, saving: Saving::default() }
+    Arm { shape, rows: Rows::Floors([floor; ROWS]), whole: false, costs: Costs::line(1.0, 0.1), saving: Saving::default() }
 }
 
 fn table() -> Table {

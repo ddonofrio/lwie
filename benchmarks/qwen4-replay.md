@@ -67,7 +67,9 @@ The folder `replay/` holds the cost tables, such as [the middle one](replay/cost
 | `more` | Milliseconds more for a run of the draft |
 | `lookup`, `carry` | The shortest match that is copied, and whether the counts of the texts before go on |
 | `beside` | A list like that of `rows`: how much lower the floor of a row is if a sibling stands before it |
-| `row`, `rate` | The first cost of a row and the first tokens per millisecond |
+| `row`, `rate` | One cost for every row in place of the times of COSTS, and the first tokens per millisecond. Both matter only for `"sized"` and `"free"`, which price the rows as the loop does |
+
+The tables of the note written before 25 December 2026 compare with a loop that had one cost for every row. To repeat them, give the first arm a `row` of a seventh of the time from 1 to 8 rows, 1.37 with [the measured table](replay/costs-measured.json).
 
 ## Fit other odds
 
@@ -81,7 +83,7 @@ It judges one guess and not a tree. What it finds best can lose in the replay ([
 
 ## Score cheaper forms of the model's own block
 
-A form runs fewer experts, keeps fewer of them in memory, or lets its attention see fewer rows. [`forms-block.json`](replay/forms-block.json) lists those of [QWEN4-64](../.agents/investigations/qwen4-64.md), and the head of [the program](../modules/apple-m5-pro/qwen4/compute/examples/second_opinion.rs) explains the fields. It needs the model and no device. It runs the trunk once for each text, about 25 tokens a second on the Mac mini, and then each form in seconds:
+A form runs fewer experts, keeps fewer of them in memory, or lets its attention see fewer rows. [`forms-block.json`](replay/forms-block.json) lists those of [QWEN4-92](../.agents/investigations/qwen4-92.md), and the head of [the program](../modules/apple-m5-pro/qwen4/compute/examples/second_opinion.rs) explains the fields. It needs the model and no device. It runs the trunk once for each text, about 25 tokens a second on the Mac mini, and then each form in seconds:
 
 ```sh
 cargo run --release --example second_opinion -- MODEL TEXTS LATTICES FORMS.json OUT

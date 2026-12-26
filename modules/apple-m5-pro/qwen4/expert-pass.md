@@ -2,9 +2,9 @@
 
 [Back to the module](README.md) · Journal entries [QWEN4-18](../../../.agents/investigations/qwen4-18.md), [19](../../../.agents/investigations/qwen4-19.md), [20](../../../.agents/investigations/qwen4-20.md), [21](../../../.agents/investigations/qwen4-21.md), [22](../../../.agents/investigations/qwen4-22.md), [23](../../../.agents/investigations/qwen4-23.md), [24](../../../.agents/investigations/qwen4-24.md), [25](../../../.agents/investigations/qwen4-25.md), [26](../../../.agents/investigations/qwen4-26.md) and [27](../../../.agents/investigations/qwen4-27.md) · [Issue #52](https://github.com/ddonofrio/lwie/issues/52)
 
-Store each expert in the `tiles` layout, encode the shared expert first, and pick the kernel by the rows of the step: `tiles-walk-split4-from3` at one row and `tiles-walk-split4-from1` from two. When an expert is missing, run it in the file's order and convert it beside the down products. The kernels match the scalar decoders within the limits below, and the layout takes the bytes of the file. Every result here is about isolated kernels, not about an engine.
+Store each expert in the `tiles` layout, encode the shared expert first, and run both products in one dispatch with `tiles-walk-chained-once-split2`, at every number of rows. When an expert is missing, run it in the file's order and convert it beside the down products. The kernels match the scalar decoders within the limits below, and the layout takes the bytes of the file. Every result here is about isolated kernels, not about an engine, and the chained kernel is not measured with missing experts.
 
-**Splash's pass is faster from two rows when it chains both products, by 1% to 8%.** It does so only for a store that holds every expert it needs. Against the form that it runs while experts stream from the SSD, the medians of the same run put ours [1% to 7% ahead](#against-splash) up to 6 rows and level at 8. At 1 and 6 rows that lead is under 0.1 ms, which is as much as a run moves.
+**Against Splash's fastest pass, ours is 6% to 7% faster at one row, level at two and 2% to 5% slower from three.** Splash runs that pass only with every expert resident. Against the form that it runs while experts stream from the SSD, ours is [4% to 12% faster](#against-splash) at every number of rows.
 
 GPU time of 40 blocks, without the shared expert, on 2026-12-24:
 
@@ -60,7 +60,8 @@ With `nibbles` and `tiles`, every method reads down in another way: the matrix u
 | `walk-split4` | The same, with `walk` in place of `rows` for one and two rows |
 | `from2`, `from3` | Tiles below that many rows compute down with `rows` and not with the matrix units |
 | `chained` | Both products in one dispatch. Down waits for the hidden rows of its own expert only |
-| `chained-loaded` | `chained` without the copy of the hidden rows. The lanes load them, so the matrix units take every weight of down from registers. Not measured yet |
+| `chained-loaded` | `chained` without the copy of the hidden rows. The lanes load them, so the matrix units take every weight of down from registers |
+| `chained-staged`, `chained-once` | The two changes to it that [the results](#both-products-in-one-dispatch) describe |
 | `direct` | The matrix units read the int8 codes of the shared expert from the file's blocks |
 | `shared` | With the shared expert. With pieces, `nibbles` and `tiles` then compute down as `from3` does |
 
@@ -172,22 +173,55 @@ One program runs Splash's own kernels, from the library of its build at `4250b86
 
 Ours is `tiles-walk-split4` in its form `from3` at one row and `from1` from two. The one-row time without the shared expert first is of the second run only. The same kernel twice in a round differed by at most 0.02 ms, and by 0.09 at 8 rows in the first run.
 
-- **Chaining is what wins.** Splash's chained pass takes 0.05 to 0.63 ms less than our best from two rows. Without waits between dispatches, both kernels take the same time at 5 to 8 rows, 7.21 and 7.22 ms at 8, and ours takes less below. The difference is our wait between gate and up and down, not the arithmetic.
+- **Chaining is what wins.** Splash's chained pass takes 0.05 to 0.63 ms less than our two dispatches from two rows. Without waits between dispatches, both kernels take the same time at 5 to 8 rows, 7.21 and 7.22 ms at 8, and ours takes less below. The difference is our wait between gate and up and down, not the arithmetic.
 - **At one row ours leads by 2% to 5%.** In the second run single rounds went both ways, so the lead is small.
-- **Splash does not chain while experts stream from the SSD** (`runtime/ops/MoE.cpp:308`). It then runs the two dispatches of the third column, in which ours is 1% to 7% faster up to 6 rows. At 8 rows the first two runs give ours 1% and a third gives Splash 0.4%, so they are level. This compares medians of the same run, not pairs of a round. The program now prints those pairs, for its next run.
+- **Splash does not chain while experts stream from the SSD** (`runtime/ops/MoE.cpp:308`). It then runs the two dispatches of the third column, in which ours is 1% to 7% faster up to 6 rows. At 8 rows the first two runs give ours 1% and a third gives Splash 0.4%, so they are level. This compares medians of the same run, not pairs of a round. [The chained form](#both-products-in-one-dispatch) is compared by pairs.
 - **The shared expert first always helps ours**, by 0.08 to 0.34 ms in the forms of the table.
 - **Errors.** Splash rounds gate, up, the hidden rows and the output to BF16. Against a reference that rounds the same, it differs by at most 3.9e-3, under the limit of 5e-3.
 
-**Our own chained kernels do not close the gap.** A third run timed them beside the others, with the shared expert first:
+### Both products in one dispatch
 
-| Rows | Splash, chained | `tiles-walk-split4-from1` | `tiles-walk-chained` | `columns-walk-chained` |
-| ---: | ---: | ---: | ---: | ---: |
-| 1 | 2.46 | 2.50 | 2.71 | **2.39** |
-| 2 | **3.82** | 3.95 | 4.32 | 3.93 |
-| 4 | **5.41** | 5.74 | 6.28 | 6.02 |
-| 8 | **7.65** | 8.37 | 9.23 | 8.94 |
+Our first chained kernels were slower than two dispatches from three rows, 9.23 against 8.37 ms at 8. They copy the hidden rows to threadgroup memory. Three changes followed, each timed on the device:
 
-They copy the hidden rows to threadgroup memory, where Splash loads them through its lanes and uses smaller threadgroups. [A form without that copy](../../../.agents/investigations/qwen4-24.md) is the open way to gain up to 0.3 ms at 4 rows and 0.6 at 8.
+| Form | Change | Behind Splash at 4 rows | At 8 rows |
+| --- | --- | ---: | ---: |
+| `tiles-walk-split4-from1` | Two dispatches | 0.32 / 0.31 | 0.70 / 0.64 |
+| `chained-loaded` | The lanes load the hidden rows, in threadgroups of two SIMD groups | 0.36 / 0.36 | 0.66 / 0.62 |
+| `chained-staged` | Each lane decodes the scales of one column of down for the four that use them, as Splash does | 0.19 / 0.20 | 0.38 / 0.34 |
+| `chained-once` | A lane finds its row and clears the unused rows once, not at every step | **0.11 / 0.19** | **0.42 / 0.33** |
+
+Milliseconds behind Splash's chained pass, medians of the differences in each round. The first three forms ran together and the last ran later, beside `chained-staged`. There it gained 0.06 to 0.08 ms at 3 and 4 rows, and at most 0.07 at the others, where the noise is as large.
+
+The last form with the shared expert first, GPU ms of 40 blocks in two runs on 2026-12-24, and its difference in each round:
+
+| Rows | `tiles-walk-chained-once-split2` | Against Splash, chained | Against Splash, two dispatches |
+| ---: | ---: | ---: | ---: |
+| 1 | 2.33 / 2.32 | **-0.18 / -0.15** | **-0.14 / -0.15** |
+| 2 | 3.84 / 3.82 | -0.01 / -0.02 | **-0.19 / -0.22** |
+| 3 | 4.87 / 4.91 | 0.17 / 0.21 | **-0.18 / -0.26** |
+| 4 | 5.54 / 5.66 | 0.11 / 0.19 | **-0.63 / -0.74** |
+| 5 | 6.31 / 6.39 | 0.10 / 0.22 | **-0.54 / -0.49** |
+| 6 | 6.99 / 6.96 | 0.19 / 0.24 | **-0.36 / -0.39** |
+| 8 | 8.20 / 8.07 | 0.42 / 0.33 | **-0.52 / -0.53** |
+
+Splash's chained kernel twice in a round differed by up to 0.10 ms, and by 0.14 at 8 rows. The same form over `columns` is level with `tiles`. What still separates ours from Splash's from three rows is not known.
+
+### What may close the gap
+
+Read side by side, Splash's chained kernel (`runtime/metal/kernels/shared/moe_gguf.metal:466` and `common/moe_matrix_tile.h` at `4250b866`) and ours take the same tiles, threadgroups and products. These differences remained. [The kernel](compute/src/expert_pass.metal) got a macro for each, and [whole passes](../../../benchmarks/results/qwen4-expert-forms/README.md) decided. [QWEN4-67](../../../.agents/investigations/qwen4-67.md) keeps the record.
+
+| Form | Change | Splash has it | Bits | State |
+| --- | --- | --- | --- | --- |
+| `narrow` | The 4-bit codes of down stay the low bits of FP16 numbers, which saves their conversion, and Q8_0 weights are scaled in FP16 | Yes | Same | **On** |
+| `wide`, arm `step32` | The matrix units take 32 inputs at a time, with half as many products | Not here | Same on the M5 Pro | **On**, counts from 3 rows |
+| `ahead` | A lane loads the next 64 codes before it multiplies | Yes | Same | **On** |
+| `rounded`, arm `output16` | The outputs are BF16: half the bytes to write and for the sum to read | Yes | Each output rounds once more | **On**. Passes of 1, 2, 4 and 8 rows stay within the fidelity marks |
+| `tiled_shared`, arm `shared-tiles` | The shared expert has 32 rows side by side, and a lane loads eight codes at once in place of four loads of two | Yes | Same | Off. It wins 0.05 to 0.15 ms of a whole pass at 2 and 4 rows and loses up to 0.08 at one. All sizes read the same matrices, and a second copy takes 134 MB |
+| `lean` | The parts of a pass share threadgroup memory: 4.2 KB a threadgroup in place of 8.3 | In part, 6 KB or less | Same | Out. It loses 0.1 to 0.2 ms from 4 rows on |
+| `turns2` | A threadgroup of down computes 128 outputs, so half as many start and wait | Only in two dispatches | Same | Out. It loses at every size |
+| `sorted` | The shared expert first, then the experts with most rows, so that short tiles end the block | No | Same | Not built into the route: no clear gain |
+
+**`narrow`, `wide`, `ahead` and `rounded` together save 0.21, 0.27, 0.53 and 0.62 ms of a whole pass at 1, 2, 4 and 8 rows, on the engine with every later piece.** Alone, with `tiled_shared`, the pass is 4% to 9% faster than Splash's chained kernel at every size. The engine's expert step has the forms in `Form`.
 
 ## Where the opening is
 
@@ -216,7 +250,8 @@ Extra milliseconds over the same step of `tiles` with no expert missing, for 40 
 
 - **Run the missing expert in the file's order and convert it beside down.** It is the cheapest form at 4 and 8 rows, in two runs. It was not predicted, so an engine has to repeat it. No block waits for a conversion.
 - **Do not convert beside the resident experts.** That is dearer than before the block at 4 and 8 rows, against the prediction.
-- **At one row the file's order costs least.** With 14 missing experts it beats the best form of `tiles` by 0.1 to 0.2 ms. A slot has one order, but the conversion can wait for a command after the step. The program now times that form, and it has not run yet.
+- **At one row the file's order costs least.** With 14 missing experts it beats the best form of `tiles` by 0.1 to 0.2 ms. A slot has one order, but the conversion can wait for a command after the step. Two later runs of that form were too noisy at one row, with rounds of 4 to 5.6 ms around medians of 3, to order the arms.
+- **A conversion after the step pays only on an idle GPU.** At 4 rows with 14 misses the step alone costs 0.02 to 0.09 ms, against 0.10 to 0.16 when it converts beside down. Both commands together cost 0.23 to 0.28.
 - **`nibbles` gains nothing here.** Its best form costs 0.24 to 0.46 ms, more than the third column at 4 and 8 rows.
 - **Reads are nearly free for the GPU.** At 2 GB/s a step without missing experts takes up to 1.5% longer at 4 and 8 rows, and at full speed, 7.8 GB/s, 3% to 4%. The one-row steps vary by more than that between the runs.
 
@@ -244,8 +279,16 @@ swiftc -O tests/expert_pass_metal.swift -o "$OUT/expert_pass"
 "$OUT/expert_pass" compare src/expert_pass.metal "$OUT/fixture" SPLASH/build/splash.metallib | tee "$OUT/compare.txt"
 LOADED=columns-walk-chained-loaded-split2-shared,columns-walk-chained-loaded-split4-shared
 LOADED=$LOADED,tiles-walk-chained-loaded-split2-shared,tiles-walk-chained-loaded-split4-shared
-LOADED=$LOADED,tiles-walk-chained-loaded-split4-from3-shared,tiles-walk-split4-from1-shared,tiles-walk-split4-shared
-"$OUT/expert_pass" compare src/expert_pass.metal "$OUT/fixture" SPLASH/build/splash.metallib --only "$LOADED" | tee "$OUT/compare-loaded.txt"
+LOADED=$LOADED,tiles-walk-chained-staged-split2-shared,tiles-walk-chained-once-split2-shared,tiles-walk-split4-from1-shared,tiles-walk-split4-shared
+"$OUT/expert_pass" compare src/expert_pass.metal "$OUT/fixture" SPLASH/build/splash.metallib --only "$LOADED" | tee "$OUT/compare-chained.txt"
+```
+
+The forms of [the gap](#what-may-close-the-gap) run beside Splash's kernel, and [`verify_pass experts`](compute/DEVELOPMENT.md) times them in whole passes. Write the fixture again first, because it now also holds the shared expert in tiles:
+
+```sh
+cargo test --release --locked --test expert_forms -- --nocapture | tee "$OUT/forms-check.txt"
+"$OUT/expert_pass" compare src/expert_pass.metal "$OUT/fixture" SPLASH/build/splash.metallib --only forms | tee "$OUT/forms-1.txt"
+"$OUT/expert_pass" compare src/expert_pass.metal "$OUT/fixture" SPLASH/build/splash.metallib --only forms | tee "$OUT/forms-2.txt"
 ```
 
 Each layout named takes a store of 1,536 experts, 2.6 GB. The last line uses one store of 6,000, 10.2 GB, close to the size that the engine will hold. The raw logs of 2026-12-24 stay on the maintainer's Mac, in `.build/qwen4-expert-evidence`. Swap did not grow in any run.
