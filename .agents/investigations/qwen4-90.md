@@ -27,6 +27,8 @@ Splash reads a prompt of 100,000 tokens in 42.9 s and LWIE in 45.5 ([the report]
 
 ## Evidence
 
+**These times came before [the rule for timing](../../benchmarks/steady.md) and do not count as results.** They ran in 20 seconds, with the forms in turns in one process. They say which forms are worth the rule.
+
 Kernels alone at `9dc8d9f0`, two blocks and four chunks, medians of eight rounds, milliseconds of the device for a block and a chunk. The two runs of 2,048 rows are given one after the other.
 
 | Rows | From rooms | Stage | Control | `advance` | `eights` | Both | Splash |
@@ -43,7 +45,7 @@ Kernels alone at `9dc8d9f0`, two blocks and four chunks, medians of eight rounds
 - The control again differs from itself by up to 1.0% over all stages together, so the stages decide and not the totals.
 - In a prompt of 99,000 tokens 20.7% of the tiles come from rooms, and a block runs in 2.1 parts on average (*counts of one run*). The first product takes 5.58 s there, the second one 2.72 and the sum 0.93.
 
-## Results
+## First reading, to confirm under the rule
 
 - **`advance` takes 1.0% to 1.5% off both products** at 2,048 rows, in both runs. That is a fifth of Splash's lead on gate and up. The rest is not explained.
 - **`eights` takes 1% to 3% off the sum.**
@@ -51,4 +53,4 @@ Kernels alone at `9dc8d9f0`, two blocks and four chunks, medians of eight rounds
 
 ## Next step
 
-Whole prompts of 4,000, 32,000 and 99,000 tokens with the stages timed, `one_sum` and the form in which each lane decodes its scales among them. The estimate for all together is 0.2 to 0.3 s of a prompt of 99,000 tokens.
+Kernels and prompts of 32,000 tokens under the rule, with the stages timed, `one_sum` and the form in which each lane decodes its scales among them. The estimate for all together is 0.2 to 0.3 s of a prompt of 99,000 tokens.
