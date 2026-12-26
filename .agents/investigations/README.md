@@ -173,3 +173,4 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-82](qwen4-82.md) | What makes a prompt chunk of 17 to 512 rows slow outside its routed experts? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 16 to 2,048 rows |
 | [QWEN4-83](qwen4-83.md) | Can a prompt tell by its first blocks how to read its experts? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, prompts of 65 to 1,025 tokens |
 | [QWEN4-86](qwen4-86.md) | Do the routed experts run faster from Splash's order of the codes? | Rejected | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, replies of 1 to 8 rows and prompt chunks |
+| [QWEN4-91](qwen4-91.md) | What keeps the router of a Qwen4 prompt from the rate of the matrix units? | Open | Prompt pass of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows |

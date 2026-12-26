@@ -391,16 +391,38 @@ impl Reader {
 enum RouterForm {
     /// In their operands, for that many sets of 16 rows. With 0 each set writes its own.
     Held(usize),
-    /// In threadgroup memory, for that many SIMD groups, 1 or 4.
-    Staged(usize),
+    /// In threadgroup memory.
+    Staged(StagedRouter),
+}
+
+/// How `lwie_prompt_route_tiles` runs with the weights in threadgroup memory. The fields
+/// are the switches of `router.metal`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StagedRouter {
+    /// SIMD groups that share the weights, 1 or 4.
+    simds: usize,
+    near: bool,
+    direct: bool,
+    joined: bool,
+    small_rows: bool,
+}
+
+impl StagedRouter {
+    const fn new(simds: usize) -> Self {
+        Self { simds, near: false, direct: false, joined: false, small_rows: true }
+    }
 }
 
 impl RouterForm {
     fn of(forms: Forms) -> Self {
         if forms.has(Forms::ROUTER_SHARED) {
-            Self::Staged(4)
+            let small_rows = !forms.has(Forms::ROUTER_ROUNDED);
+            Self::Staged(StagedRouter {
+                near: forms.has(Forms::ROUTER_NEAR), direct: forms.has(Forms::ROUTER_DIRECT),
+                joined: small_rows && forms.has(Forms::ROUTER_JOINED), small_rows, ..StagedRouter::new(4)
+            })
         } else if forms.has(Forms::ROUTER_STAGED) {
-            Self::Staged(1)
+            Self::Staged(StagedRouter::new(1))
         } else if forms.has(Forms::ROUTER_TWO) {
             Self::Held(2)
         } else {
@@ -409,11 +431,13 @@ impl RouterForm {
     }
 
     fn library(self, device: &Device) -> io::Result<Library> {
-        let (held, staged) = match self {
-            Self::Held(sets) => (sets, 0),
-            Self::Staged(simds) => (0, simds),
-        };
-        device.library(prompt::ROUTER_SOURCE, &[("HELD_SETS", held as i64), ("STAGED", staged as i64)])
+        match self {
+            Self::Held(sets) => device.library(prompt::ROUTER_SOURCE, &[("HELD_SETS", sets as i64)]),
+            Self::Staged(StagedRouter { simds, near, direct, joined, small_rows }) => device.library(prompt::ROUTER_SOURCE, &[
+                ("STAGED", simds as i64), ("NEAR", near.into()), ("DIRECT", direct.into()), ("JOINED", joined.into()),
+                ("SMALL_ROWS", small_rows.into()),
+            ]),
+        }
     }
 }
 
@@ -421,21 +445,21 @@ impl RouterForm {
 struct RouteTiles {
     form: RouterForm,
     scores: Pipeline,
-    /// Splits the rows for `RouterForm::Staged`.
+    /// Splits the rows for `RouterForm::Staged`, if its tiles do not.
     halves: Option<Pipeline>,
 }
 
 impl RouteTiles {
     fn new(device: &Device, form: RouterForm) -> io::Result<Self> {
         let library = form.library(device)?;
-        let (threads, staged) = match form {
+        let (threads, splits) = match form {
             RouterForm::Held(_) => (256, false),
-            RouterForm::Staged(simds) => (32 * simds, true),
+            RouterForm::Staged(StagedRouter { simds, direct, .. }) => (32 * simds, !direct),
         };
         Ok(Self {
             form,
             scores: library.pipeline("lwie_prompt_route_tiles", threads)?,
-            halves: staged.then(|| library.pipeline("lwie_prompt_halves", 256)).transpose()?,
+            halves: splits.then(|| library.pipeline("lwie_prompt_halves", 256)).transpose()?,
         })
     }
 
@@ -444,16 +468,23 @@ impl RouteTiles {
     fn encode(&self, command: &mut Command, scales: &[f32; 3], views: &[&View; 3], room: &View, rows: usize) -> io::Result<()> {
         let [weights, factor, back] = scales.map(f32::to_bits);
         let constants = [rows as u32, weights, factor, back];
-        match (self.form, &self.halves) {
-            (RouterForm::Staged(simds), Some(halves)) => {
-                let half = rows.next_multiple_of(64) * ROW * ROUNDED;
-                let (large, small) = (room.part(0, half)?, room.part(half, half)?);
-                command.dispatch(halves, &[views[1], &large, &small], &constants, (rows * ROW / 4).div_ceil(256));
-                command.barrier();
-                command.dispatch(&self.scores, &[views[0], &large, &small, views[2]], &constants, rows.div_ceil(if simds == 1 { 48 } else { 16 * simds }) * EXPERTS as usize / 32);
+        let staged = match self.form {
+            RouterForm::Held(sets) => {
+                command.dispatch(&self.scores, views, &constants, rows.div_ceil(if sets == 0 { 64 } else { 16 * sets }));
+                return Ok(());
             }
-            (RouterForm::Held(sets), _) => command.dispatch(&self.scores, views, &constants, rows.div_ceil(if sets == 0 { 64 } else { 16 * sets })),
-            (RouterForm::Staged(_), None) => unreachable!("The staged router has both kernels"),
+            RouterForm::Staged(staged) => staged,
+        };
+        let groups = rows.div_ceil(if staged.simds == 1 { 48 } else { 16 * staged.simds }) * EXPERTS as usize / 32;
+        if let Some(halves) = &self.halves {
+            let half = rows.next_multiple_of(64) * ROW * ROUNDED;
+            // The joined parts begin at the first view and take the memory of both.
+            let (large, small) = (room.part(0, 2 * half)?, room.part(half, half)?);
+            command.dispatch(halves, &[views[1], &large, &small], &constants, (rows * ROW / 4).div_ceil(256));
+            command.barrier();
+            command.dispatch(&self.scores, &[views[0], &large, &small, views[2]], &constants, groups);
+        } else {
+            command.dispatch(&self.scores, &[views[0], views[1], views[1], views[2]], &constants, groups);
         }
         Ok(())
     }
@@ -1947,7 +1978,7 @@ mod tests {
         for layout in [4, 0] {
             PromptExperts::library(&device, prompt::ExpertForm::BEST, layout).unwrap();
         }
-        for form in (0..=4).map(RouterForm::Held).chain([1, 4].map(RouterForm::Staged)) {
+        for form in (0..=4).map(RouterForm::Held).chain(staged_routers().map(RouterForm::Staged)) {
             form.library(&device).unwrap();
         }
         for form in StateForm::ALL {
@@ -2051,6 +2082,14 @@ mod tests {
         }
     }
 
+    /// Every form of the staged router that a prompt can take.
+    fn staged_routers() -> impl Iterator<Item = StagedRouter> {
+        let shared = (0..16_u8).map(|form| StagedRouter {
+            near: form & 1 != 0, direct: form & 2 != 0, joined: form & 4 != 0, small_rows: form & 8 == 0, ..StagedRouter::new(4)
+        });
+        [StagedRouter::new(1)].into_iter().chain(shared.filter(|form| form.small_rows || !form.joined))
+    }
+
     /// Every form sums the exact products with the rounding of FP32. On average none may
     /// err by more than that of one sum, and none by more than 16 of them.
     #[test]
@@ -2082,9 +2121,9 @@ mod tests {
         let largest = weights.iter().fold(0.0_f32, |most, value| most.max(value.abs()));
         let scales = [power(largest), power(bound), 1.0 / (power(largest) * power(bound))];
         let first = device.library(prompt::ROWS_SOURCE, &[]).unwrap().pipeline("lwie_prompt_route", 256).unwrap();
-        let mut errors = Vec::new();
+        let (mut errors, mut shared_bits) = (Vec::new(), HashMap::new());
         let room = device.buffer(ROWS.next_multiple_of(64) * ROW * FLOAT).unwrap().whole();
-        for form in [None, Some(RouterForm::Held(0)), Some(RouterForm::Held(1)), Some(RouterForm::Held(2)), Some(RouterForm::Held(4)), Some(RouterForm::Staged(1)), Some(RouterForm::Staged(4))] {
+        for form in [None].into_iter().chain([0, 1, 2, 4].map(RouterForm::Held).into_iter().chain(staged_routers().map(RouterForm::Staged)).map(Some)) {
             let scores = device.buffer(ROWS.next_multiple_of(64) * SCORES * FLOAT).unwrap().whole();
             let mut command = device.command().unwrap();
             if let Some(form) = form {
@@ -2099,7 +2138,18 @@ mod tests {
             let all: Vec<f64> = (0..exact.len()).map(error).collect();
             let (mean, most) = (all.iter().sum::<f64>() / all.len() as f64, all.iter().copied().fold(0.0, f64::max));
             println!("Router {form:?}: mean error {mean:.2e} of the sum of sizes, largest {most:.2e}");
-            errors.push((mean, most));
+            match form {
+                // Rows of one FP16 value err by up to 2^-11 of each product.
+                Some(RouterForm::Staged(StagedRouter { small_rows: false, .. })) => assert!(most <= 2.0_f64.powi(-11), "{form:?}"),
+                _ => errors.push((mean, most)),
+            }
+            if let Some(RouterForm::Staged(staged @ StagedRouter { simds: 4, joined, small_rows, .. })) = form {
+                // The order of the tiles and the place of the split change no bit.
+                let bits: Vec<u32> = (0..ROWS * EXPERTS as usize)
+                    .map(|at| found[at / EXPERTS as usize * SCORES + at % EXPERTS as usize].to_bits()).collect();
+                let same = shared_bits.entry((joined, small_rows)).or_insert_with(|| bits.clone());
+                assert!(*same == bits, "{staged:?}");
+            }
         }
         // Each form has 32 short chains of sums. One chain over all inputs loses more.
         for (mean, most) in &errors {

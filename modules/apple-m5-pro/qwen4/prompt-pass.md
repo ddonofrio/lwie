@@ -30,6 +30,8 @@ The router reads its rows in FP32, and the matrix units take no such numbers. So
 
 `router_shared`, on by default, splits the rows once into a buffer and keeps the weights in threadgroup memory, where four SIMD groups with 16 rows each share them. Splash's router divides its work in the same way. It takes [10 ms off a prompt of 4,000 tokens](../../../benchmarks/results/qwen4-prompt-products/README.md#four-simd-groups-that-share-the-weights) against `router_two`, the default before, which writes the weights into the operands of the matrix units once for two sets of 16 rows. `router_two` runs without `router_shared`. `router_staged` gives one SIMD group 48 rows. It is off.
 
+Four more forms change `router_shared` ([QWEN4-91](../../../.agents/investigations/qwen4-91.md)). `router_near` runs the tiles of the same rows side by side, and `router_direct` lets each tile split its own rows. Neither changes a bit, and both are on. `router_joined` takes both products with a small part in one run, and lost. `router_rounded` keeps one FP16 value of a row and two of the three products. It chooses other experts for a few rows, so both are off.
+
 ## Attention
 
 **Past 2,051 tokens** replies keep the fidelity mark after prompts of 8,000 and 32,000 tokens, and so do the prompt's own rows ([report](../../../benchmarks/results/qwen4-long-context/README.md)). A row attends to the whole history up to 2,051 tokens. Past that, [the choice of blocks](attention.md) gives each row a list of 512 blocks of four tokens, for up to 64 rows at a time.
