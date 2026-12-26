@@ -81,4 +81,4 @@
 
 ## Next step
 
-Eight requests with MTP stay behind llama.cpp, since a pass has no room for their drafts. [Issue #224](https://github.com/ddonofrio/lwie/issues/224) widens it. `stored` with FP16 values in place of BF16 would join the finer rounding to the fastest form. It isn't written.
+Eight requests with MTP stay behind llama.cpp, where a pass has no room for their drafts. [SPEC-04](spec-04.md) widens it. `stored` with FP16 values in place of BF16 would join the finer rounding to the fastest form. It isn't written.

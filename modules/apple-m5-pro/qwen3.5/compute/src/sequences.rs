@@ -613,7 +613,7 @@ fn speculate_from_inner(model: &mut NativeModel, prompts: &[&[u32]], firsts: &[u
         // The matrix units take a wide pass for little more than a narrow one,
         // so there each lane's offer is all it can draft and the plan weighs
         // what the drafts cost.
-        let matrix = live.len() > 1 && model.speculation.as_ref().is_some_and(|s| s.scratch.matrix);
+        let matrix = live.len() > 1 && model.joint_width() > MAX_WIDTH;
         #[cfg(feature = "mtp")]
         let per_grouped = head.as_deref_mut().map_or(0.0, |h| {
             if live.len() > 2 { h.group_draft_cost(live.len()) } else { h.draft_cost() }
@@ -899,8 +899,8 @@ fn head_tails(model: &mut NativeModel, head: &mut Head, tails: &[HeadTail<'_>],
             }
             _ => None,
         };
-        // More than two sequences share every read of the head's weights.
-        let grouped = crate::attention_inputs::KV_FP16_ENABLED && tails.len() > 2;
+        // Sessions of wide passes share every read of the head's weights.
+        let grouped = crate::attention_inputs::KV_FP16_ENABLED && tails.len() > 2 && spec.joint_width() > MAX_WIDTH;
         #[cfg(feature = "kv-fp16")]
         if grouped {
             let group: Vec<_> = tails.iter().map(|t| super::mtp::GroupTail { sequence: t.lane, start: t.start,

@@ -59,13 +59,17 @@ pub const PASS_COST: [(usize, f64); 4] = [(1, 1.0), (2, 1.09), (4, 1.13), (8, 1.
 /// The widest joint pass, in the matrix units only (`Scratch::matrix`).
 #[cfg(feature = "sequences")]
 pub(crate) const JOINT_WIDTH: usize = 16;
+/// Sessions of at least this many sequences run passes of `JOINT_WIDTH` and
+/// draft for all sequences together. Eight are measured, fewer are not (SPEC-04).
+#[cfg(feature = "sequences")]
+const WIDE_SEQUENCES: usize = 8;
 
 /// `PASS_COST` of joint passes whose wide forms run in the matrix units.
-/// Eight and sixteen columns come from whole steps of eight sequences of 10,000
-/// tokens, 50.0 ms with one row each and 54.0 with two (SPEC-03), less what
-/// `lane_cost` gives their attentions, plus the rollback.
+/// Eight and sixteen columns are the prediction that the measured runs of
+/// eight requests used. Whole steps at 10,000 tokens ask for 1.31 and 1.42,
+/// which nobody has timed as a policy (SPEC-04).
 #[cfg(feature = "sequences")]
-pub(crate) const MATRIX_PASS_COST: [(usize, f64); 5] = [(1, 1.0), (2, 1.09), (4, 1.13), (8, 1.31), (JOINT_WIDTH, 1.42)];
+pub(crate) const MATRIX_PASS_COST: [(usize, f64); 5] = [(1, 1.0), (2, 1.09), (4, 1.13), (8, 1.18), (JOINT_WIDTH, 1.35)];
 
 /// Expected tokens a pass emits when it carries `carried` proposals, each
 /// accepted with probability `p` once the ones before it were: the model's
@@ -485,11 +489,11 @@ pub(crate) struct Scratch {
 
 impl Scratch {
     /// Scratch for a workspace of `sequences` sequences: the planes are
-    /// shared, the snapshot is kept once per sequence. More than two sequences
-    /// can fill a pass of `JOINT_WIDTH`, about 2 MB a column.
+    /// shared, the snapshot is kept once per sequence. `WIDE_SEQUENCES` get
+    /// the columns of a pass of `JOINT_WIDTH`, about 2 MB each.
     pub(crate) fn new(buffer: usize, sequences: usize) -> Self {
         #[cfg(feature = "sequences")]
-        let rows = if sequences > 2 { JOINT_WIDTH } else { MAX_WIDTH };
+        let rows = if sequences >= WIDE_SEQUENCES { JOINT_WIDTH } else { MAX_WIDTH };
         #[cfg(not(feature = "sequences"))]
         let rows = MAX_WIDTH;
         Self::layout(buffer, rows, Some(sequences.max(1)))
@@ -940,10 +944,12 @@ impl Scratch {
         };
         #[cfg(not(all(feature = "sequences", feature = "attention-chunked", feature = "kv-fp16")))]
         let short_pair: Option<[u32; 2]> = None;
-        // One sequence's pass keeps the bits of its plain steps.
+        // One sequence's pass keeps the bits of its plain steps, and so does a
+        // pass that verifies drafts, except in a session of wide passes.
         let products = Products { width,
             #[cfg(feature = "sequences")]
-            matrix: self.matrix && lanes.len() > 1 && width.positions() >= MAX_WIDTH };
+            matrix: self.matrix && lanes.len() > 1 && width.positions() >= MAX_WIDTH
+                && (self.joint_width() > MAX_WIDTH || lanes.iter().all(|l| l.ids.len() == 1)) };
         // Each lane's first column.
         let columns: Vec<usize> = lanes.iter().scan(0, |next, l| { let c = *next; *next += l.ids.len(); Some(c) }).collect();
         let first = b.layers().first().ok_or_else(|| io::Error::other("Empty model"))?;
@@ -1366,10 +1372,11 @@ mod tests {
     }
 
     #[test]
-    fn more_than_two_sequences_get_the_columns_of_a_wide_pass() {
-        let (two, eight) = (Scratch::new(3, 2), Scratch::new(3, 8));
-        assert_eq!((two.rows, eight.rows), (MAX_WIDTH, 16));
-        assert_eq!((two.joint_width(), eight.joint_width()), (MAX_WIDTH, MAX_WIDTH));
+    fn eight_sequences_get_the_columns_of_a_wide_pass() {
+        let (seven, eight) = (Scratch::new(3, 7), Scratch::new(3, 8));
+        assert_eq!((seven.rows, eight.rows), (MAX_WIDTH, 16));
+        assert_eq!((seven.joint_width(), eight.joint_width()), (MAX_WIDTH, MAX_WIDTH));
+        assert_eq!(Scratch { matrix: true, ..seven }.joint_width(), MAX_WIDTH);
         assert_eq!(Scratch { matrix: true, ..eight }.joint_width(), 16);
         let snapshots = 6 * (STATE_BYTES + HISTORY_BYTES) * RECURRENT_LAYERS;
         let columns = Scratch::new(3, 8).len - Scratch::new(3, 2).len - snapshots;

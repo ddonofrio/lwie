@@ -32,7 +32,9 @@ Read `pair_optimization_counts()` before and after each request. The differences
 
 `NativeModel::set_matrix_products(true)` runs the projections of a pass over five to eight sequences, one token each, [in the matrix units of the M5](src/spec_matrix.metal). `enable_speculation()` turns it on in sessions of five sequences or more on the M5 Pro. `LWIE_SPEC_MATRIX=0` keeps the exact kernels, and `set_matrix_products(false)` returns to them. `matrix_products()` says which ones serve. A step of eight requests of 10K takes 49.7 ms in place of 60.7 ([SPEC-03](../../../../.agents/investigations/spec-03.md)).
 
-The units round, so a greedy reply can depend on the requests beside it. In 4,096 positions the first choice was that of plain steps in all but three. Passes of one sequence, passes that verify drafts, plain steps and every narrower pass keep the exact kernels.
+A session of eight sequences also runs passes of sixteen columns there, so its requests carry drafts. The prediction head catches all of them up and drafts for all in one read of its weights. Eight requests of 10K generate at 235.6 tokens/s with MTP ([SPEC-04](../../../../.agents/investigations/spec-04.md)).
+
+The units round, so a greedy reply can depend on the requests beside it. In 4,096 positions the first choice was that of plain steps in all but three. Passes of one sequence, plain steps and every narrower pass keep the exact kernels. So do passes that verify drafts in sessions of fewer than eight sequences.
 
 The checks need the model and the Mac alone. Take the times [on the steady testbed](../../../../benchmarks/steady.md):
 
