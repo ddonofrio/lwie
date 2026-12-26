@@ -10,6 +10,7 @@ A cycle draws guesses at random and tests them at random. A recorded text is one
 
 The tree, the test of the guesses, the learned chances, the choice of rows and the copied guesses are the engine's functions. Only the draft, the target and the clock are replaced.
 
+- **The recorded odds must be the ones that the text was sampled from**, after the sampler's cuts. With odds from another engine or form, the cycles are those of a slightly different request. The texts here and their odds both come from Splash, but from two runs, so rounding differs between them. Where the odds do not list the text's token, `replay_record.py` gives it all of them and counts it as `outside` in `record.json`. That count should be near zero. In a finished record, a sampled token with a share under one in a million is an error.
 - **Off the text** the record has no odds of the target. The replay needs none, because the loop never goes on from a refused guess.
 - **The draft** is known at every start, with the scores of its 16 candidates after each of the 16 before them. So a guess after a refused candidate has its true odds.
 - **Limits.** The texts are four sampled and four greedy replies of 1,024 tokens, all of them reasoning. The table charges the same for every pass of a size, so a pass that misses more experts than another is not seen.

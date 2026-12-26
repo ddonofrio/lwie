@@ -182,3 +182,19 @@ fn a_row_beside_a_sibling_has_its_own_price() {
     // One child of a row never stands beside another.
     assert_eq!(run(Shape { children: 1, ..plain }, &table()).beside, 0);
 }
+
+#[test]
+fn a_text_that_its_odds_cannot_give_is_an_error() {
+    let models = Models::new();
+    let (mut text, ..) = models.write(Shape::new(1.0), 0.2, 3);
+    let token = text.tokens[100];
+    let run = |text: &Text, temperature| {
+        let draft = |known: usize, _: &Tally| models.run(known, text.tokens[known - 1]);
+        replay(text, draft, &table(), &arm(Shape::new(temperature), 0.2), &mut Copies::new(0.0), 5)
+    };
+    text.odds[100].iter_mut().find(|share| share.0 == token).unwrap().1 = 0.0;
+    let error = run(&text, 1.0).unwrap_err().to_string();
+    assert!(error.contains("small") && error.contains("100"), "{error}");
+    text.odds[100].retain(|share| share.0 != token);
+    assert!(run(&text, 1.0).is_err());
+}

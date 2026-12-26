@@ -8,6 +8,8 @@
 
 ## Answers
 
+**How far the model is from the Mac:** within 4% on three prompts and 10% low on the fourth ([below](#against-the-first-run-on-the-mac)). Every comparison is paired on the same texts and draws. That removes the noise of the draws and not an error in the table of costs, so a difference under 1% is a hint and not a result.
+
 Speed is tokens per millisecond. "The loop" is four children, every candidate of the draft and any number of rows up to 16.
 
 | Question | Answer |
@@ -18,8 +20,8 @@ Speed is tokens per millisecond. "The loop" is four children, every candidate of
 | **Any number of rows, or a size before the draft?** | The same within 0.2% |
 | **What is one more point of the first guess worth?** | About 0.6% of speed when sampling and 0.95% at temperature 0. With Splash's line it is 0.9% and more, so the first guess carries less of the gain here |
 | **The model's own block for the first guess?** | 3.4% faster when sampling and 4.3% at temperature 0 before its cost, for 5 points more of first guesses kept. It takes 594 MB. With 0.4 ms for its run nothing is left when sampling, and [cheaper forms](../../../benchmarks/results/qwen4-own-block/README.md) lose more than they save ([#144](https://github.com/ddonofrio/lwie/issues/144)) |
-| **Switching between the two drafts?** | −0.4% to +0.3%. **No ticket** |
-| **Leftover guesses, or no draft after poor cycles?** ([#124](https://github.com/ddonofrio/lwie/issues/124)) | Every rule loses or does nothing |
+| **Switching between the two drafts?** | −0.4% to +0.3%, and [no kind of text gains](#the-rules-that-are-out). **No ticket** |
+| **Leftover guesses, or no draft after poor cycles?** ([#124](https://github.com/ddonofrio/lwie/issues/124)) | Every rule loses or does nothing, [for each kind of text](#the-rules-that-are-out) |
 | **Guesses copied from the text?** ([#122](https://github.com/ddonofrio/lwie/issues/122)) | A file written again with an edit: +44% to +49%. Prose with an edit: +18% to +24%. Nothing on text that does not repeat |
 
 ## A change that gains: the chances of a drawn guess
@@ -83,6 +85,22 @@ Three of four are within 4%. The replies are not the same ones, and code-new dif
 
 **Prose against code.** On the Mac prose keeps as many tokens a cycle as Splash, 2.08, and code 15% more. Splash checks 3.8 rows a cycle in prose and 3.5 in code, and the loop 3.6 and 4.6. At Splash's rows the replay gives the same gaps, 0% and 14%. So the gain in code comes from more rows, and in prose more of them would not pay. [Issue #54](https://github.com/ddonofrio/lwie/issues/54#issuecomment-8048993526) has the four causes apart and what would raise prose.
 
+## The rules that are out
+
+Speed against the loop, modeled with [whole cycles](../../../benchmarks/replay/costs-paired.json), 256 replays of each text. The first figure of a cell is for short contexts. The second is with the costs of 97,000 tokens, misses included. Its texts are the same short ones, because no long text was recorded.
+
+| Rule | Code, sampled | Prose, sampled | Code, temperature 0 | Prose, temperature 0 |
+| --- | ---: | ---: | ---: | ---: |
+| Leftover guesses from 0.9 | −4.7%, −4.3% | −3.7%, −3.3% | −6.2%, −6.5% | −3.8%, −3.8% |
+| Leftover guesses from 0.99 | −2.2%, −2.1% | −1.5%, −1.3% | −2.8%, −3.6% | −1.4%, −1.9% |
+| No draft under 0.5 kept guesses | 0.0%, 0.0% | 0.0%, 0.0% | 0.0%, 0.0% | 0.0%, 0.0% |
+| No draft under 1 | 0.0%, −0.1% | −0.2%, −0.4% | 0.0%, 0.0% | 0.0%, −0.3% |
+| No draft under 1.5 | −0.7%, −1.1% | −2.9%, −3.3% | 0.0%, −0.3% | −2.8%, −1.8% |
+| Switch drafts, trial every 8 cycles | −0.4%, −0.7% | −0.4%, −0.3% | −1.1%, −0.1% | −1.2%, −0.8% |
+| Switch drafts, trial every 32 cycles | −0.5%, −0.5% | −0.3%, −0.3% | +0.5%, −1.3% | −0.9%, −0.6% |
+
+Each cell is the mean of two texts. The one gain, +0.5%, comes from one text at temperature 0 and turns into a loss with the other costs, so it is noise. "Out" stands for what was tested: replies of 1,024 tokens to short prompts.
+
 ## Better odds for the guesses
 
 [Issue #140](https://github.com/ddonofrio/lwie/issues/140) asks whether other odds on the draft's 16 candidates keep more guesses. **All speeds are modeled** ([QWEN4-61](../../../.agents/investigations/qwen4-61.md)), with the misses and 0.11 tokens a ms.
@@ -105,6 +123,8 @@ What is best for one guess is not best for a tree. One guess wants the scores ti
 | 1.5 | −2.2% | | Product with the block and 0.75 | +3.9% |
 
 **The row after a refused guess adds nothing.** The pass also computes the target's odds after a guess that it refuses, and the loop throws them away. They stand at the place of the next cycle's first guess, but after another token. At 80 such places of the four texts, the draft alone keeps 56.6% of one guess with a factor of 1, the largest tried here. With those odds mixed in, fitted on the other texts, it keeps 56.1%. Alone they keep 23.4%, and in 58% of the places they do not list the text's token at all. 80 places cannot show a gain under about 3 points, and even the best mix in hindsight has only 1.1 points over the draft.
+
+**0.75 was chosen on the four texts that score it.** Chosen on three texts and scored on the fourth, with the whole cycles, the factor gives 0.6% on average, as much as on all four, but nothing on one of them. The share of 0.9 of the learned rate and the long match of 16 were chosen on their own texts too and have no such check.
 
 At temperature 0 the odds only order the guesses, and 0.75 loses 0.7%. The loop therefore takes 0.75 at temperature 1, less of it below, and none at 0. The part for temperatures between 0 and 1 is a choice that no record tests.
 

@@ -161,7 +161,8 @@ struct Follow<'a, R> {
 /// A row's draws and tests, repeated until they give `token`. The rule is that of
 /// `accept`. A copied guess is tested before the ones drawn from `odds`, which has
 /// no share of it. Returns the places drawn, the picks of the tests, and whether a
-/// guess was kept.
+/// guess was kept. It takes about as many tries as the token's share goes into one,
+/// so `possible` comes first.
 fn conditioned(
     random: &mut Seeded, (copied, odds, ids): (Option<u32>, &[f64], &[u32; CANDIDATES]), children: usize, target: &[Share], token: u32,
 ) -> (Vec<usize>, Vec<usize>, bool) {
@@ -204,6 +205,24 @@ fn conditioned(
             return (places, tests, false);
         }
     }
+}
+
+/// The least share of the target's odds that a token of a sampled text may have.
+const LEAST: f64 = 1e-6;
+
+/// Whether the recorded odds can have given the text. Those of another run may not.
+fn possible(text: &Text) -> io::Result<()> {
+    for start in text.starts.clone() {
+        let (token, odds) = (text.tokens[start], &text.odds[start]);
+        let total: f64 = odds.iter().map(|share| share.1).sum();
+        let own = odds.iter().find(|share| share.0 == token).map_or(0.0, |share| share.1 / total);
+        if own.is_nan() || own < LEAST {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, format!(
+                "{}: token {token} at {start} has a share of {own:e} in the recorded odds, so the text was not sampled from them", text.name
+            )));
+        }
+    }
+    Ok(())
 }
 
 impl<R> Follow<'_, R> {
@@ -252,6 +271,9 @@ const RECENT: f64 = 8.0;
 /// draft after a number of known tokens, and can look at the cycles so far. `copies` has
 /// what earlier replies showed about copied guesses, and learns from this one.
 pub fn replay(text: &Text, mut draft: impl FnMut(usize, &Tally) -> Run, table: &Table, arm: &Arm, copies: &mut Copies, seed: u64) -> io::Result<Tally> {
+    if arm.shape.temperature != 0.0 {
+        possible(text)?;
+    }
     let mut random = Seeded::new(seed);
     let mut pace = Pace::new(arm.costs, false);
     // Leftover guesses are kept less often than those of a new run.
