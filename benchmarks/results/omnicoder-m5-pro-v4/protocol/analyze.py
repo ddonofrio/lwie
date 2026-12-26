@@ -2,6 +2,8 @@
 
 import csv
 
+from statistics import median
+
 from study import CANDIDATE, ROUNDS, SERVED, STOCK, STUDIES, VISITS, groups
 from tools.aggregate import source_key, summarize
 from tools.metrics import require
@@ -10,8 +12,9 @@ from tools.validate import HOME, digest, read, validate, write
 
 FIGURE_STUDY = {"sweep": "individual", "mtp": "individual",
                 "parallel": "pair", "scaling": "scale"}
-# 9 plots energy, which this study does not measure. 11 compares versions of LWIE.
-LEFT_OUT = (9, 11)
+# 8 divides by the resident memory, which leaves out most of what LWIE holds on the GPU. 9 plots energy,
+# which this study does not measure. 11 compares versions of LWIE.
+LEFT_OUT = (8, 9, 11)
 METRICS = ("prefill_ns", "prefill_tps", "ttft_ns", "first_interval_ns", "generation_ns", "generation_tps",
            "total_ns", "requests_hour", "speedup", "generation_peak_bytes", "gpu_allocated_bytes",
            "tokens_per_gib", "metal_gib", "accepted_per_verification", "occupied_at_first")
@@ -22,7 +25,6 @@ DEFAULT = (
     ("prefill", "Prefill", "prefill_tps"),
     ("generation", "Generation", "generation_tps"),
     ("request", "Completed requests per hour", "requests_hour"),
-    ("memory", "Metal memory", "metal_gib"),
 )
 UNITS = {"metal_gib": ["Metal allocation / 2^30", "Metal allocation (GiB)"]}
 
@@ -69,6 +71,84 @@ def measured(bundles, records):
                         row["drafts"] = {f: sum(q["mtp"][f] for r in own for q in r["requests"]) for f in DRAFTS}
                 out.append(row)
     return out
+
+
+# Joint passes ---------------------------------------------------------------
+
+def timings(visit):
+    """The metrics of one visit, with the definitions of the main schedule."""
+    rows = visit["requests"]
+    start, first = min(r["arrival_ns"] for r in rows), min(r["first_token_ns"] for r in rows)
+    generation = max(r["last_token_ns"] for r in rows) - first
+    total = max(r["delivery_end_ns"] for r in rows) - start
+    prefill = max(r["prefill_end_ns"] for r in rows) - min(r["prefill_start_ns"] for r in rows)
+    return dict(total_ns=total, requests_hour=3600e9 * len(rows) / total, ttft_ns=first - start,
+                generation_ns=generation, generation_tps=1e9 * sum(r["actual_output"] - 1 for r in rows) / generation,
+                prefill_ns=prefill, prefill_tps=1e9 * sum(r["actual_input"] for r in rows) / prefill,
+                occupied_at_first=rows[0]["actual_input"])
+
+
+def described(values):
+    return dict(n=len(values), median=median(values), minimum=min(values), maximum=max(values), ci95=None)
+
+
+def join(rows, joint):
+    """Put the joint passes of LWIE in place of the turns of the main schedule. Return the control's values."""
+    kept = {}
+    for r in joint:
+        if r["accepted"]:
+            require(all(all(v["same"]) for v in r["visits"].values()), f"Outputs of {r['case_id']} in the joint pass")
+            kept.setdefault((r["study"], r["case_id"], r["arm"]), []).append(r)
+    found = {(r["study"], r["case_id"], r["arm"], r["visit"]): r for r in rows}
+    for row in rows:
+        if row["study"] in ("pair", "scale") and row["arm"] == CANDIDATE + "-mtp" and (row["study"], row["case_id"], row["arm"]) not in kept:
+            row.update(stats={}, drafts=None, issues=["Still to be measured in one joint pass"])
+    control = []
+    for (study, case_id, arm), runs in sorted(kept.items()):
+        for visit in VISITS:
+            values = [timings(r["visits"][visit]) for r in sorted(runs, key=lambda r: r["round"])]
+            stats = {m: described([v[m] for v in values]) for m in values[0]}
+            row = found[study, case_id, arm, visit]
+            if arm == STOCK + "-mtp":
+                control.append(dict(case_id=case_id, visit=visit, values=stats["total_ns"],
+                                    schedule=row["stats"]["total_ns"]))
+                continue
+            row.update(stats=stats, drafts=None, joint=True, rounds=[r["round"] for r in runs],
+                       runs=[dict(experiment=row["experiment_id"], run=f"joint-{r['round']}-{r['attempt']}", pair="", trial="")
+                             for r in runs])
+    return control
+
+
+def shared_prefix(steps, limit):
+    """Draft counts of the verifications that end within the first `limit` output tokens."""
+    at, out = 1, dict.fromkeys(DRAFTS, 0)
+    for s in steps:
+        at += s["accepted"] + s["bonus"] + s["fallback"]
+        if at > limit:
+            break
+        for field, value in zip(DRAFTS, (1, s["proposed"], s["accepted"], s["rejected"], s["fallback"], s["bonus"]), strict=True):
+            out[field] += value
+    return out
+
+
+def compare_prefix(rows, records):
+    """Where the texts part, compare the drafts over the tokens that both engines share."""
+    ledger = {r["run_id"]: r for rs in records.values() for r in rs}
+    for row in rows:
+        if not row["diagnostic"] or not row["arm"].endswith("-mtp"):
+            continue
+        limit = min(d["first_mismatch"]["index"] for d in row["diagnostic"])
+        for other in rows:
+            if (other["case_id"], other["study"], other["visit"]) != (row["case_id"], row["study"], row["visit"]):
+                continue
+            runs = [ledger[k["run"]] for k in other["runs"]]
+            counts = [shared_prefix(q["mtp"]["steps"], limit) for r in runs for q in r["requests"]]
+            ratios = [c["draft_tokens_accepted"] / c["verification_steps"] for c in counts]
+            other["shared_tokens"] = limit
+            other["drafts"] = {f: sum(c[f] for c in counts) for f in DRAFTS}
+            estimate = other["drafts"]["draft_tokens_accepted"] / other["drafts"]["verification_steps"]
+            other["stats"] = dict(other["stats"], accepted_per_verification=dict(described(ratios), estimate=estimate),
+                                  occupied_at_first=described([runs[0]["requests"][0]["actual_input"]]))
 
 
 # Summary --------------------------------------------------------------------
@@ -142,16 +222,18 @@ def left_out(bundles, records):
     return found
 
 
-def summarize_all(bundles):
+def summarize_all(bundles, joint=()):
     records = {k: validate(b) for k, b in bundles.items()}
     rows = measured(bundles, records)
+    compare_prefix(rows, records)
+    control = join(rows, joint)
     finish(rows)
     engines = dict(bundles["individual"].m["engines"], **bundles["served"].m["engines"])
     return dict(
         schema_version=1, rounds=ROUNDS, synthetic=any(b.m["synthetic"] for b in bundles.values()),
         dates=sorted({r["started_at"][:10] for rs in records.values() for r in rs}),
         repeatability=repeatability(rows), machine=machine(bundles, records),
-        excluded=left_out(bundles, records),
+        excluded=left_out(bundles, records), control=control,
         studies={k: dict(experiment_id=b.m["experiment_id"], manifest_sha256=b.sha,
                          ledger_sha256=digest(b.root / "runs.jsonl"), visits=len(records[k]),
                          excluded=sum(r["excluded"] for r in records[k]),
@@ -221,7 +303,7 @@ def panel_records(bundles, index, spec, visit):
         x = axis(case, spec["subset"])
         for metric in spec["metrics"]:
             stat = r["stats"].get(metric)
-            if r["issues"]:
+            if r["issues"] and stat is None:
                 gaps.append(dict(case=case_id, arm=arm, x=x, metric=metric, reason=" | ".join(r["issues"])))
             if stat is None:
                 continue
@@ -238,8 +320,13 @@ def panel_records(bundles, index, spec, visit):
 
 
 def sample_note(summary, records):
-    counts = " or ".join(map(str, sorted({r["n"] for r in records})))
-    return f"n = {counts}, " + " to ".join(dict.fromkeys(summary["dates"][:1] + summary["dates"][-1:]))
+    """The rounds behind the points, and the points that rest on fewer."""
+    most = max(r["n"] for r in records)
+    fewer = sorted({(r["label"].split(" ")[0], r["x"], r["n"]) for r in records if r["n"] < most})
+    note = f"n = {most}, " + " to ".join(dict.fromkeys(summary["dates"][:1] + summary["dates"][-1:]))
+    if fewer:
+        note += " · n = 1: " + ", ".join(f"{name} at {x}" for name, x, _ in fewer)
+    return note
 
 
 def figures(bundles, summary, out):
@@ -254,6 +341,12 @@ def figures(bundles, summary, out):
             note = sample_note(summary, records)
             seen = {r["x"] for r in records}
             labels = [x for x in AXES[spec["subset"]] if spec["subset"] != "mtp" or x in seen]
+            if spec["subset"] == "mtp":
+                shared = {r["case_id"]: r["shared_tokens"] for r in summary["results"] if r.get("shared_tokens")}
+                for r in records:
+                    if r["case_id"] in shared:
+                        r["x"] = f"{r['x']}\n(first {shared[r['case_id']]} tokens)"
+                labels = list(dict.fromkeys(r["x"] for x in labels for r in records if r["x"].split("\n")[0] == x))
             render(dict(spec, axis=f"{spec['axis']}\n{note}"), units, order, out / visit, records, gaps, labels,
                    summary["synthetic"], "standard")
             write(out / visit / (spec["output"] + ".missing.json"),
@@ -275,9 +368,9 @@ def cells(summary, path):
                              r["experiment_id"], " ".join(x["run"] for x in r["runs"])])
 
 
-def generate(bundles, out):
+def generate(bundles, out, joint=()):
     out.mkdir(parents=True)
-    summary = summarize_all(bundles)
+    summary = summarize_all(bundles, joint)
     write(out / "summary.json", summary)
     cells(summary, out / "cells.csv")
     figures(bundles, summary, out / "figures")

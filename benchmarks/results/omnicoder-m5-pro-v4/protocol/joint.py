@@ -11,6 +11,7 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -25,7 +26,7 @@ from tools.validate import digest, lines, read, utc, write
 
 ARM = CANDIDATE + "-mtp"
 CONTROL = STOCK + "-mtp"
-CASES = [("scale", 2), ("scale", 4), ("scale", 8), ("pair", 2)]
+CASES = [("scale", 2), ("scale", 4), ("scale", 8), ("pair", 2), ("scale", 1), ("pair", 1)]
 ROUNDS = 2
 TRIES = 3
 
@@ -150,11 +151,30 @@ def measure(work, rounds):
                             break
 
 
+def export(work, folder):
+    """Copy the evidence of these processes without the names of the programs that ran beside them."""
+    from archive import pack
+    from publish import staged
+
+    require(not folder.exists(), "Fresh output directory")
+    members = [work / "joint-build.json"]
+    members += [p for part in ("joint", "conditions/joint") for p in (work / part).rglob("*") if p.is_file()]
+    with tempfile.TemporaryDirectory() as tmp:
+        stage = Path(tmp).resolve()
+        pack(stage, folder, staged(work, members, stage))
+
+
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("work", type=Path)
-    cli.add_argument("action", choices=("build", "measure"))
+    cli.add_argument("action", choices=("build", "measure", "export"))
+    cli.add_argument("--to", type=Path, help="Folder of the exported evidence")
     cli.add_argument("--rounds", type=int, nargs="+", default=[1, 2])
     args = cli.parse_args()
     root = args.work.resolve()
-    build(root) if args.action == "build" else measure(root, args.rounds)
+    if args.action == "build":
+        build(root)
+    elif args.action == "export":
+        export(root, args.to)
+    else:
+        measure(root, args.rounds)

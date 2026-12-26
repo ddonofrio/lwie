@@ -238,27 +238,6 @@ z
      <use xlink:href="#mf391f84aa8" x="623.769231" y="125.47788" style="fill: #ffffff; stroke: #006a96; stroke-linejoin: miter"/>
     </g>
    </g>
-   <g id="line2d_22">
-    <path d="M 150.230769 276.859339 
-L 308.076923 276.665353 
-L 465.923077 276.948649 
-L 623.769231 276.901461 
-" clip-path="url(#pe4081febe6)" style="fill: none; stroke-dasharray: 7.4,3.2; stroke-dashoffset: 0; stroke: #b74b09; stroke-width: 2"/>
-    <defs>
-     <path id="m7e10a6a3eb" d="M -3 3 
-L 3 3 
-L 3 -3 
-L -3 -3 
-z
-" style="stroke: #b74b09; stroke-linejoin: miter"/>
-    </defs>
-    <g clip-path="url(#pe4081febe6)">
-     <use xlink:href="#m7e10a6a3eb" x="150.230769" y="276.859339" style="fill: #ffffff; stroke: #b74b09; stroke-linejoin: miter"/>
-     <use xlink:href="#m7e10a6a3eb" x="308.076923" y="276.665353" style="fill: #ffffff; stroke: #b74b09; stroke-linejoin: miter"/>
-     <use xlink:href="#m7e10a6a3eb" x="465.923077" y="276.948649" style="fill: #ffffff; stroke: #b74b09; stroke-linejoin: miter"/>
-     <use xlink:href="#m7e10a6a3eb" x="623.769231" y="276.901461" style="fill: #ffffff; stroke: #b74b09; stroke-linejoin: miter"/>
-    </g>
-   </g>
    <g id="patch_3">
     <path d="M 79.2 314.496 
 L 79.2 100.8 
@@ -289,26 +268,6 @@ L 465.923077 229.028167
 L 623.769231 125.457231 
 " clip-path="url(#pe4081febe6)" style="fill: none; stroke: #006a96; stroke-width: 2"/>
    </g>
-   <g id="LineCollection_5">
-    <path d="M 150.230769 276.974397 
-L 150.230769 276.74428 
-" clip-path="url(#pe4081febe6)" style="fill: none; stroke: #b74b09; stroke-width: 2"/>
-   </g>
-   <g id="LineCollection_6">
-    <path d="M 308.076923 276.714625 
-L 308.076923 276.616082 
-" clip-path="url(#pe4081febe6)" style="fill: none; stroke: #b74b09; stroke-width: 2"/>
-   </g>
-   <g id="LineCollection_7">
-    <path d="M 465.923077 276.959242 
-L 465.923077 276.938057 
-" clip-path="url(#pe4081febe6)" style="fill: none; stroke: #b74b09; stroke-width: 2"/>
-   </g>
-   <g id="LineCollection_8">
-    <path d="M 623.769231 276.922257 
-L 623.769231 276.880664 
-" clip-path="url(#pe4081febe6)" style="fill: none; stroke: #b74b09; stroke-width: 2"/>
-   </g>
   </g>
   <g id="text_15">
    <text style="font-weight: 700; font-size: 17px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #182738" x="39.6" y="31.0464" transform="rotate(-0 39.6 31.0464)">Scalability · MTP on</text>
@@ -320,29 +279,17 @@ L 623.769231 276.880664
    <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #344d63" x="39.6" y="76.608" transform="rotate(-0 39.6 76.608)">12,288 capacity per sequence   ·   10000 input   ·   1,024 output   ·   1, 2, 4, 8 concurrent</text>
   </g>
   <g id="legend_1">
-   <g id="line2d_23">
-    <path d="M 222.172656 382.572313 
-L 232.172656 382.572313 
-L 242.172656 382.572313 
+   <g id="line2d_22">
+    <path d="M 306.386719 382.572313 
+L 316.386719 382.572313 
+L 326.386719 382.572313 
 " style="fill: none; stroke-dasharray: 7.4,3.2; stroke-dashoffset: 0; stroke: #006a96; stroke-width: 2"/>
     <g>
-     <use xlink:href="#mf391f84aa8" x="232.172656" y="382.572313" style="fill: #ffffff; stroke: #006a96; stroke-linejoin: miter"/>
+     <use xlink:href="#mf391f84aa8" x="316.386719" y="382.572313" style="fill: #ffffff; stroke: #006a96; stroke-linejoin: miter"/>
     </g>
    </g>
    <g id="text_18">
-    <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: start" x="250.172656" y="386.072313" transform="rotate(-0 250.172656 386.072313)">llama.cpp · MTP</text>
-   </g>
-   <g id="line2d_24">
-    <path d="M 349.399219 382.572313 
-L 359.399219 382.572313 
-L 369.399219 382.572313 
-" style="fill: none; stroke-dasharray: 7.4,3.2; stroke-dashoffset: 0; stroke: #b74b09; stroke-width: 2"/>
-    <g>
-     <use xlink:href="#m7e10a6a3eb" x="359.399219" y="382.572313" style="fill: #ffffff; stroke: #b74b09; stroke-linejoin: miter"/>
-    </g>
-   </g>
-   <g id="text_19">
-    <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: start" x="377.399219" y="386.072313" transform="rotate(-0 377.399219 386.072313)">LWIE 0.41.0-alpha · MTP</text>
+    <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: start" x="334.386719" y="386.072313" transform="rotate(-0 334.386719 386.072313)">llama.cpp · MTP</text>
    </g>
   </g>
  </g>
