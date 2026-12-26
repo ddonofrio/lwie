@@ -14,10 +14,11 @@ use lwie_qwen4_metal::speculation::conversation::{Conversation, Prompt};
 use lwie_qwen4_metal::speculation::{Costs, Generation, Joined, Nothing, Reply, Seeded, Shape};
 use small::{engine, Small, VOCABULARY};
 
-/// Chunks of 64 rows in groups of two.
+/// Chunks of 64 rows in groups of two. The state goes row by row, so a copy can lie at
+/// any multiple of four. The default form takes blocks and has tests of its own below.
 const OPTIONS: Options = Options {
     width: 64, group: 2, products: Selection::ByMatrix, rooms: 2, ahead_from: 100, probe: Probe::NONE, borrow: false, window: 100, prime: 0, hand_over: true,
-    experts: ExpertForm::COPIED, apart: false, forms: Forms::BEST, checks: false, mixes: Staged::BEST, room: ROOM,
+    experts: ExpertForm::COPIED, apart: false, forms: Forms::BEST.without(Forms::STATE_JOINED), checks: false, mixes: Staged::BEST, room: ROOM,
     few: Few::NONE,
 };
 
@@ -358,4 +359,20 @@ fn the_few_tokens_after_a_copy_have_the_bits_of_a_whole_prompt() {
     let (reused, found, _) = again(false);
     assert_eq!(reused, 300);
     assert!(found != cold, "the form of few tokens rounds as the other one, so this test shows nothing");
+}
+
+/// The default forms copy the state only at multiples of 64 tokens.
+#[test]
+fn a_conversation_with_the_default_forms_goes_back_to_a_copy() {
+    let Some((mut bench, text)) = bench() else { return };
+    bench.options.forms = Forms::BEST;
+    assert_eq!(bench.options.copy_step(), 64);
+    let next = [&text[..305], &text[400..460]].concat();
+    let (_, cold, _) = bench.turn(&mut Conversation::new(3), ask(&next, true), 2);
+    let mut own = Conversation::new(3);
+    bench.turn(&mut own, ask(&text[..310], false), 2);
+    assert_eq!(own.copies().collect::<Vec<_>>(), [256]);
+    let (reused, found, _) = bench.turn(&mut own, ask(&next, true), 2);
+    assert_eq!(reused, 256);
+    assert_same("an exact request", &cold, &found);
 }

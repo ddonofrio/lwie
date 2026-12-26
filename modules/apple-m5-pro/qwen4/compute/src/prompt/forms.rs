@@ -24,8 +24,7 @@ impl Forms {
     pub const BEST: Self = Self(
         Self::SORT.0 | Self::ROUTER.0 | Self::ROUTER_TWO.0 | Self::ROUTER_SHARED.0 | Self::EXPERTS.0
             | Self::GROUPED.0 | Self::STATE_SUMS.0 | Self::STATE_JOINED.0 | Self::NEAR_BLOCKS.0 | Self::MIXES.0
-            | Self::MIX_ONCE.0
-            | Self::ATTENTION_TILES.0 | Self::PAIR_LISTS.0,
+            | Self::MIX_ONCE.0 | Self::ATTENTION_TILES.0 | Self::PAIR_LISTS.0,
     );
     /// A mix takes three dispatches: the small step after each product runs in its
     /// kernel, `staged.metal` with `MIX`.
@@ -85,6 +84,11 @@ impl Forms {
     /// The same for four SIMD groups with 16 rows each, which share the weights. It goes
     /// before `ROUTER_STAGED` and needs `ROUTER` too.
     pub const ROUTER_SHARED: Self = Self(1 << 22);
+
+    /// This set without the forms of `other`.
+    pub const fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
 
     /// Whether every form of `other` is in this set.
     pub const fn has(self, other: Self) -> bool {
