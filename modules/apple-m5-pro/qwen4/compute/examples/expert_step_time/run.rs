@@ -299,12 +299,15 @@ fn resident(setup: &Setup<'_>, bench: &Bench<'_>, session: &Session, all_rows: &
             used.extend((0..BLOCKS).map(|block| {
                 (pass.token..pass.token + rows).flat_map(|token| session.chosen(token, block)).collect::<HashSet<_>>().len() as f64
             }));
-            // This brings the experts, and leaves the routes for `PassesAlone`.
+            // The first pass brings the experts. The second one leaves the routes for
+            // `PassesAlone`, where no expert is missing any more.
             for (index, step) in steps.iter_mut().enumerate().filter_map(|(index, step)| Some((index, step.as_mut()?))) {
                 if index == ONE_BUFFER {
                     copy_used(&store, session, pass, &one_buffer)?;
                 }
-                bench.pass(step, &mut store, &inputs, pass, Way::Whole)?;
+                for _ in 0..2 {
+                    bench.pass(step, &mut store, &inputs, pass, Way::Whole)?;
+                }
             }
             let mut order = chosen.clone();
             if round % 2 == 1 {
