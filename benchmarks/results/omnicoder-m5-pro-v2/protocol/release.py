@@ -198,6 +198,24 @@ def build(work, release, pilot_only):
     (release / "SHA256SUMS").write_text(checksums(release))
 
 
+def compare(published, rebuilt):
+    """Require equal data files. A summary also names the digests of the tools that wrote it, which
+    change with the repository, so those stay out of the comparison."""
+    expected, actual = inventory(published), inventory(rebuilt)
+    require(expected.keys() == actual.keys(), "Matching data paths")
+    other = []
+    for path in expected:
+        if expected[path] == actual[path]:
+            continue
+        require(Path(path).name == "summary.json", "Numerical reproduction " + path)
+        a, b = (read(root / path) for root in (published, rebuilt))
+        require(a.pop("source_digests", None) != b.pop("source_digests", None) and a == b, "Numerical reproduction " + path)
+        other.append(path)
+    print(f"{len(expected) - len(other)} of {len(expected)} data files are byte-identical.")
+    for path in other:
+        print(f"{path} has equal values and other tool versions.")
+
+
 def reproduce(release, destination):
     require(
         (release / "SHA256SUMS").read_text() == checksums(release), "Release checksums"
@@ -218,12 +236,7 @@ def reproduce(release, destination):
             shutil.copyfile(public / "experiment.json", folder / "experiment.json")
             restore_records(public / "runs.jsonl.gz", folder / "runs.jsonl")
         generate(work, destination)
-    expected = inventory(release / "results")
-    actual = inventory(destination)
-    require(expected.keys() == actual.keys(), "Matching data paths")
-    for path in expected:
-        require(expected[path] == actual[path], "Numerical reproduction " + path)
-    print(f"All {len(expected)} data files are byte-identical.")
+    compare(release / "results", destination)
 
 
 if __name__ == "__main__":

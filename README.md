@@ -14,7 +14,7 @@ During prompt processing, a block of tokens shares the cost of staging the weigh
 
 ## Performance
 
-Every speed figure is being measured again. The clock of the Mac's GPU depends on what ran before, so the earlier reports and charts were withdrawn. [What happened and what stays](benchmarks/results/README.md#speed-is-being-measured-again)
+The [Qwen3.5 report](benchmarks/results/omnicoder-m5-pro-v4/report.md) compares LWIE 0.41.0-alpha with llama.cpp on a Mac that holds its GPU clock. Every other speed figure is being measured again, because that clock depends on what ran before. [What happened and what stays](benchmarks/results/README.md#speed-is-being-measured-again)
 
 ## Try a local model
 

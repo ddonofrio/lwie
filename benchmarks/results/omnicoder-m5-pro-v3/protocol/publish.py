@@ -459,4 +459,5 @@ if __name__ == "__main__":
     elif args.action == "report":
         args.target.write_text(report(args.source), encoding="utf-8")
     else:
+        require((args.source / "report.md").is_file(), "The report and charts of this section were withdrawn")
         args.target.write_text(replace_section(args.target.read_text(encoding="utf-8"), front(args.source)), encoding="utf-8")
