@@ -123,6 +123,7 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-25](qwen4-25.md) | What do missing experts cost a step, beside SSD reads? | Confirmed | Routed and shared experts of Qwen4-35B-A3B, isolated kernels. The layout only: the predicted place of the conversion failed |
 | [QWEN4-26](qwen4-26.md) | Is the expert pass faster than Splash's in one program? | Rejected | Routed and shared experts of Qwen4-35B-A3B, isolated kernels |
 | [QWEN4-27](qwen4-27.md) | What do waits between dependent dispatches cost? | Rejected | Routed and shared experts of Qwen4-35B-A3B, isolated kernels |
+| [QWEN4-28](qwen4-28.md) | Where does 1 GB above Splash's memory gain the most tokens per second? | Confirmed | Splash 1.9.1 with Qwen4-35B-A3B on Apple M5 Pro, temperature 0. LWIE's own loop stays open |
 | [QWEN4-30](qwen4-30.md) | Is the memory plan of the first Qwen4 version livable? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS, resident memory without inference, with the engine's own expert store |
 | [QWEN4-42](qwen4-42.md) | Does the speculation loop generate faster than Splash with the text the target would give? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS, one sequence, sampled and greedy |
 | [QWEN4-66](qwen4-66.md) | Where does a decode cycle of LWIE spend its time on Qwen4? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, 1 to 16 rows |
