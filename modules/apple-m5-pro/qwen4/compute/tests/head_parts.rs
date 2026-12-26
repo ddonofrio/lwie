@@ -108,7 +108,7 @@ mod device {
     use super::{code_unit, matrix, Random};
     use lwie_qwen4_metal::decode::Format;
     use lwie_qwen4_metal::dense_product::{arrange::arrange, Bits, Choice, Decode, Kernel, Rows, Shape};
-    use lwie_qwen4_metal::metal::{Device, View, HARDWARE};
+    use lwie_qwen4_metal::metal::{ByteOrder, Device, View, HARDWARE};
     use lwie_qwen4_metal::output::{best_of, parts::split, Candidate, Head, Scored, Selection, MOST_KEPT, MOST_SKIPPING};
 
     const INPUTS: usize = 2048;
@@ -124,6 +124,7 @@ mod device {
     /// Rows that lean towards one token each, as those of a model do. The second has
     /// no lean, and its scores are close. The third is what the low bits of one token
     /// leave out, so that nearly its whole score comes from them and reaches the bound.
+    /// The squares of the fourth are zero in f32, and those of the fifth infinite.
     fn rows(random: &mut Random, matrix: &[u8], weights: &[f32], outputs: usize) -> Vec<f32> {
         let mut rows: Vec<f32> = (0..MOST).flat_map(|row| {
             let token = random.next() as usize % outputs;
@@ -137,6 +138,9 @@ mod device {
             let factor = f32::from(block[192 + input % 256 / 16] as i8);
             let code = weights[hard * INPUTS + input] / factor / code_unit(block);
             rows[2 * STRIDE + input] = if factor == 0.0 { 0.0 } else { ((code.round() as i32 + 32) % 4) as f32 * factor - 1.5 * factor };
+        }
+        for (row, power) in [(3, -100), (4, 80)] {
+            rows[row * STRIDE..][..INPUTS].iter_mut().for_each(|value| *value *= 2_f32.powi(power));
         }
         rows
     }
@@ -267,6 +271,20 @@ mod device {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_head_in_another_order_is_refused() {
+        let device = Device::open().unwrap();
+        let shape = Shape { format: Format::Q6_K, inputs: INPUTS, outputs: 32 };
+        let mut bytes = matrix(&mut Random(5), INPUTS, shape.outputs);
+        split(&mut bytes, INPUTS, 1).unwrap();
+        let matrix = device.buffer_of(&bytes).unwrap().whole().in_file_order();
+        for (order, taken) in [(ByteOrder::File, false), (ByteOrder::Tiles, false), (ByteOrder::Parts, true)] {
+            matrix.mark(order);
+            // SAFETY: no command uses the matrix.
+            assert_eq!(unsafe { Head::new(&device, &matrix, shape, 1, false) }.is_ok(), taken, "{order:?}");
         }
     }
 

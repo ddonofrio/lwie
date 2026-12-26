@@ -142,6 +142,8 @@ The four high bits of each code with its scales are 70% of the head. A product w
 | Passes with more rows or tokens, and `encode_scores` | Both parts in one product, with the bits that the arranged matrix gives |
 | [The draft](draft.md) | Both parts. `Tuning::low_bits` leaves out the low ones, which makes its scores estimates. Without them the run takes 1.44 ms and not 1.55, but guesses change, and what that costs in kept tokens is not counted. So it stays on |
 
+**Two formulas by the size of a pass.** While a pass can skip, a score is its estimate plus the sum over its low bits. A larger pass sums both parts at once. The two round differently in the last bits. So when two scores nearly tie, a position can get another 20th token in a pass of 9 rows than in one of 8. An engine with the head in registers uses the first formula at every size.
+
 `Engine::scores` needs `Form::scored` at `Scored::All`, which gives every token its exact score by the same formula and is slow.
 
 Milliseconds that the head and its selection add behind 90 other products of a pass, on the Mac mini at f451b2c4, medians of 64 passes over recorded texts. "Whole head" is the arranged one in a copy of its own:
@@ -182,11 +184,11 @@ Milliseconds that the head and its selection add behind 90 other products of a p
 
 The runs went base, new, new, base. The first run of the base was slower as the machine warmed up, so the table takes the second, which gives the smaller gain. The draft's run takes 0.02 to 0.04 ms longer with two parts. In the replay of the loop over recorded texts ([issue #121](https://github.com/ddonofrio/lwie/issues/121)) these times give 1.7% to 1.8% less time a token. That is modeled, not a measured rate.
 
-**Passes of 9 to 16 rows keep the small loss.** They already skip nothing. Their older form is a product over tiles that hold the four high bits and the two low ones of 32 tokens side by side, and the parts hold them up to 290 MB apart. One copy has one of the two orders. Both would take 417 MB more, about 190 expert slots, and moving 127 MB between passes would take longer than the 0.04 to 0.22 ms that a pass loses. Low bits in tiles would not serve the smaller passes, which read them for single tokens. Such passes are rare: 66 of 17,659 cycles, 0.4%, in [the replies of the comparison with Splash](../../../benchmarks/results/qwen4-speculation/README.md#a-cycle). A reply that repeats its prompt makes more of them, because copied guesses fill them. Nobody has counted how many. The loss is 0.4% of a pass at 16 rows and 1% at 12, the worst size.
+**Passes of 9 to 16 rows keep the small loss.** They already skip nothing. Their older form is a product over tiles that hold the four high bits and the two low ones of 32 tokens side by side, and the parts hold them up to 290 MB apart. One copy has one of the two orders. Both would take 417 MB more, about 190 expert slots, and moving 127 MB between passes would take longer than the 0.04 to 0.22 ms that a pass loses. Low bits in tiles would not serve the smaller passes, which read them for single tokens. Such passes are rare: 66 of 17,659 cycles, 0.4%, in [the replies of the comparison with Splash](../../../benchmarks/results/qwen4-speculation/README.md#a-cycle). A reply that repeats its prompt makes more of them, because copied guesses fill them. [Issue #220](https://github.com/ddonofrio/lwie/issues/220) counts them again on the loop of today. The loss is 0.4% of a pass at 16 rows and 1% at 12, the worst size.
 
 Splitting the head takes 150 MB for a moment while the engine loads, in a Metal buffer that goes back at once. When it was memory of the process, the allocator kept it, and the engine ended with 18.88 GB against 18.73. With the buffer it ends with 18.68 GB, with 9,349 expert slots.
 
-**Fidelity.** On the Mac mini at f451b2c4, over 4,096 positions, with the scores of the two parts. Both sizes pass [the gate](../../../benchmarks/qwen4-fidelity.md):
+**Fidelity.** On the Mac mini at f451b2c4, over 4,096 positions, with the scores of the two parts. Both sizes used the first formula, so the gate has not run in passes of 9 to 16 rows. The second gives the bits of the arranged head. Both sizes pass [the gate](../../../benchmarks/qwen4-fidelity.md):
 
 | Rows of a pass | Same first choice | Overlap of the odds |
 | ---: | ---: | ---: |

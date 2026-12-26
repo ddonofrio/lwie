@@ -39,7 +39,7 @@ use super::parts::{Norms, HIGH_BYTES, MOST_INPUTS, NORMS};
 use super::{Selection, BLOCK, MOST_KEPT};
 use crate::decode::Format;
 use crate::dense_product::{Bits, DenseProducts, Rows, Shape, MOST_ROWS};
-use crate::metal::{Command, Device, Pipeline, View, HARDWARE};
+use crate::metal::{ByteOrder, Command, Device, Pipeline, View, HARDWARE};
 use std::io;
 
 pub const SOURCE: &str = include_str!("skip.metal");
@@ -49,7 +49,7 @@ pub const SOURCE: &str = include_str!("skip.metal");
 pub const MOST_SKIPPING: usize = 8;
 
 /// The most tokens that such a pass selects over all its rows, for the same reason. 160
-/// won on the Mac mini and 256 did not, and the limit lies between them.
+/// won on the Mac mini and 256 did not. Nothing between them is measured.
 pub const MOST_SOUGHT: usize = 240;
 
 const WORD: usize = size_of::<u32>();
@@ -123,6 +123,10 @@ impl Head {
     pub unsafe fn new(device: &Device, matrix: &View, shape: Shape, rows: usize, alike: bool) -> io::Result<Self> {
         if shape.format != Format::Q6_K || shape.inputs > MOST_INPUTS || matrix.length() != shape.bytes() || !(1..=MOST_ROWS).contains(&rows) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("No head of {rows} rows of {shape:?}")));
+        }
+        // In another order the bounds would be wrong, and tokens would be lost unseen.
+        if matches!(matrix.order(), Some(ByteOrder::File | ByteOrder::Tiles)) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "The head is not in two parts: is `parts::prepare` missing?"));
         }
         let threads = std::thread::available_parallelism().map_or(1, usize::from);
         // SAFETY: the caller leaves the matrix alone.
