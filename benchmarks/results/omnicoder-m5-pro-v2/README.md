@@ -10,7 +10,7 @@ Every measured lane had to match the stock reference in all its token IDs and by
 
 ## Memory
 
-Metal allocation of LWIE 0.0.1 after the first request, GB. The stock adapter records no Metal allocation. The summaries hold the process memory of both engines.
+Metal allocation of LWIE 0.0.1 after the first request, GB. The stock adapter records no Metal allocation. The summaries hold the process memory of both engines. Each value is `stats.gpu_allocated_bytes.median` of the first visit in the [individual](data/results/summary.json), [50K](parallel-data/results/pair/summary.json) and [10K](parallel-data/results/scale/summary.json) summaries.
 
 | Workload | Capacity per lane | MTP off | MTP on |
 | --- | ---: | ---: | ---: |
