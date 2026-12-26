@@ -318,25 +318,33 @@ class Charts(unittest.TestCase):
     def test_a_point_needs_the_same_visits_in_both_engines_and_two_rounds(self):
         rows = session({"splash": 100.0, "lwie": 120.0}, visits=2)
         chart, gaps = versus_charts.points(rows, "generation", "short-sampled")
-        self.assertEqual((gaps, versus_charts.behind(chart, "generation")), ([], []))
+        self.assertEqual((gaps, {versus_charts.standing(sides, "splash", "generation") for sides in chart.values()}), ([], {"LWIE ahead"}))
         self.assertEqual((chart["code"]["lwie"]["processes"], chart["code"]["lwie"]["visits"]), (8, 16))
         self.assertEqual(versus_charts.points(rows[1:], "generation", "short-sampled")[1], ["code: Splash 1.9.1 has 15 visits in 8 processes, LWIE has 16 visits in 8 processes"])
         once = [row for row in rows if row["process"].endswith("-1")]
         self.assertIn("code: 1 rounds of LWIE", versus_charts.points(once, "generation", "short-sampled")[1])
         self.assertIn("code: 0 rounds of LWIE", versus_charts.points(rows, "wired", "short-sampled")[1])
 
-    def test_a_point_behind_splash_is_named(self):
+    def test_a_point_behind_splash_is_in_the_report_and_a_level_one_is_not(self):
         rows = session({"splash": 100.0, "lwie": 90.0}, visits=2)
-        chart, _ = versus_charts.points(rows, "generation", "short-greedy")
-        self.assertEqual([(prompt, arm) for prompt, arm, *_ in versus_charts.behind(chart, "generation")], [(prompt, "splash") for prompt in versus_report.SHORT])
+        for row in rows:  # The first token of one prompt differs by less than its processes do
+            row["ttft_s"] = 0.5 + int(row["process"][-1]) / 100 + (0.001 if row["engine"] == "lwie" and row["prompt"] == "code" else 0)
+        with tempfile.TemporaryDirectory() as folder:
+            _, lost = versus_charts.make(judge(rows), "T", Path(folder))
+            text = (Path(folder) / "report.md").read_text()
+        part = text.partition("## Where Splash is ahead")[2].partition("## Side by side")[0]
+        self.assertEqual((part.count("| Generation, tokens/s |"), part.count("First token")), (8, 0))
+        self.assertEqual(sum("first-token" in one and one.endswith("level") for one in lost), 2)
 
     def test_only_whole_charts_are_drawn(self):
         rows = session({"splash": 100.0, "lwie": 120.0}, visits=2)
         with tempfile.TemporaryDirectory() as folder:
-            gaps, worse = versus_charts.make(judge(rows), "T", Path(folder))
+            gaps, lost = versus_charts.make(judge(rows), "T", Path(folder))
             text = (Path(folder) / "report.md").read_text()
             drawn = {file.stem for file in (Path(folder) / "charts").iterdir()}
-        self.assertEqual(worse, [])
+        self.assertEqual(lost, [])
+        self.assertIn("- generation-length-long: code-4k: 0 rounds of LWIE.", text)
+        self.assertNotIn("Where Splash is ahead", text)
         self.assertEqual(drawn, {f"{measure}-{group}" for measure in ("generation", "first-token", "request") for group in ("short-sampled", "short-greedy")} | {"memory-short-sampled"})
         self.assertTrue(all(f"charts/{name}.png" in text for name in drawn))
         self.assertIn("generation-length-long: code-4k: 0 rounds of LWIE", gaps)

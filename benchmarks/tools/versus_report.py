@@ -1004,7 +1004,7 @@ def report(args):
     print(f"The version: {MARK[found['result']]}")
     from tools import versus_charts  # It needs matplotlib, which the runs do not
 
-    gaps, worse = versus_charts.make(found, args.title, args.to)
-    for words, own in (("No chart, because a point is missing", gaps), ("LWIE is behind here. Measure it again", worse)):
+    gaps, lost = versus_charts.make(found, args.title, args.to)
+    for words, own in (("No chart, because a point is missing", gaps), ("LWIE's median is worse here. If it is measured again, then with every point of its stage", lost)):
         print(*(f"{words}: {one}" for one in own), sep="\n")
     return {True: 0, False: 1, None: 2}[found["result"]]

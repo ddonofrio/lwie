@@ -86,11 +86,17 @@ def points(rows, measure, group):
     return found, gaps
 
 
-def behind(chart, measure):
-    """The points of a chart whose median is worse for LWIE than for an arm of Splash."""
-    better = MEASURES[measure][4]
-    return [(prompt, arm, sides[LWIE]["median"], sides[arm]["median"]) for prompt, sides in chart.items() for arm in sides
-            if arm != LWIE and better * (sides[LWIE]["median"] - sides[arm]["median"]) < 0]
+def standing(sides, arm, measure):
+    """Where LWIE stands against an arm of Splash. Two engines whose processes overlap in their medians are level."""
+    ours, theirs = sides[LWIE], sides[arm]
+    if ours["low"] <= theirs["high"] and theirs["low"] <= ours["high"]:
+        return "level"
+    return "LWIE ahead" if MEASURES[measure][4] * (ours["median"] - theirs["median"]) > 0 else "Splash ahead"
+
+
+def worse(sides, arm, measure):
+    """Whether LWIE's median is the worse one, also at a level point."""
+    return MEASURES[measure][4] * (sides[LWIE]["median"] - sides[arm]["median"]) < 0
 
 
 def number_of(counts):
@@ -135,19 +141,22 @@ def draw(file, chart, measure, group):
             lines.writerows([prompt, NAMES[arm], *(f"{side[name]:.4f}" for name in ("median", "low", "high")), side["processes"], side["visits"]] for arm, side in one.items())
 
 
-def side_by_side(charts):
-    """Every point of every chart as a line of a table."""
+def side_by_side(charts, only=None):
+    """Every point of every chart as a line of a table, or those of one standing."""
     body = []
     for (measure, group), chart in charts.items():
         _, title, axis, digits, _ = MEASURES[measure]
         unit = re.search(r"\((.+)\)$", axis)[1]
         for prompt, sides in chart.items():
             for arm in arms(group)[:-1]:
+                stands = standing(sides, arm, measure)
+                if only not in (None, stands):
+                    continue
                 theirs, ours = sides[arm], sides[LWIE]
                 shown = [f"{one['median']:.{digits}f} ({one['low']:.{digits}f} to {one['high']:.{digits}f})" for one in (theirs, ours)]
-                body.append([f"{title}{', wired' if measure == 'wired' else ''}, {unit}", f"`{prompt}`, {GROUPS[group][4]}", NAMES[arm].removeprefix("Splash 1.9.1, ") if arm == ALL else "as launched",
-                             *shown, f"{ours['median'] / theirs['median'] - 1:+.1%}", ours["processes"], ours["visits"]])
-    return tables.table(["Figure", "Request", "Splash", "Splash 1.9.1", "LWIE", "LWIE against Splash", "Processes", "Replies"], body, right=(3, 4, 5, 6, 7))
+                change = f"{ours['median'] - theirs['median']:+.2f} GB" if unit == "GB" else f"{ours['median'] / theirs['median'] - 1:+.1%}"  # The allowance of memory is 1 GB and not a share
+                body.append([f"{TITLES.get(measure, title)}, {unit}", f"`{prompt}`, {GROUPS[group][4]}", "all rows verified" if arm == ALL else "as launched", *shown, change, stands, ours["processes"], ours["visits"]])
+    return tables.table(["Figure", "Request", "Splash", "Splash 1.9.1", "LWIE", "LWIE against Splash", "Standing", "Processes", "Replies"], body, right=(3, 4, 5, 7, 8)) if body else []
 
 
 def swap(processes):
@@ -158,13 +167,13 @@ def swap(processes):
 
 
 def make(found, title, folder):
-    """Draws the charts and writes `report.md`. Returns the gaps and the points where LWIE is behind."""
+    """Draws the charts and writes `report.md`. Returns the gaps and the points where LWIE's median is worse."""
     images = folder / "charts"
     images.mkdir(parents=True, exist_ok=True)
     for old in images.iterdir():
         if old.suffix in (".svg", ".png", ".csv"):
             old.unlink()
-    charts, gaps, worse = {}, [], []
+    charts, gaps, lost = {}, [], []
     for measure in MEASURES:
         for group, (stage, *_) in GROUPS.items():
             if stage not in found["plan"]["stages"] or MEASURES[measure][1] == "Memory" and group not in MEMORY:
@@ -174,7 +183,8 @@ def make(found, title, folder):
                 gaps += [f"{measure}-{group}: {one}" for one in missing]
                 continue
             charts[measure, group] = chart
-            worse += [f"{measure}-{group}: {prompt}, LWIE {ours:.3f} against {theirs:.3f} of {NAMES[arm]}" for prompt, arm, ours, theirs in behind(chart, measure)]
+            lost += [f"{measure}-{group}: {prompt}, LWIE {sides[LWIE]['median']:.3f} against {sides[arm]['median']:.3f} of {NAMES[arm]}, {standing(sides, arm, measure)}"
+                     for prompt, sides in chart.items() for arm in arms(group)[:-1] if worse(sides, arm, measure)]
             draw(images / f"{measure}-{group}", chart, measure, group)
     text = [f"# {title}", "", "[Method](../../qwen4-comparison.md) · [All tables](README.md) · [Every reply](visits.tsv)", ""]
     for section in dict.fromkeys(one[1] for one in MEASURES.values()):
@@ -185,8 +195,12 @@ def make(found, title, folder):
             name = f"{measure}-{group}"
             words = f"{GROUPS[group][3]}, {GROUPS[group][4]}" + (", wired memory of the Mac" if measure == "wired" else ", memory of the process" if measure == "memory" else "")
             text += [f"**{words}** · [CSV](charts/{name}.csv) · [SVG](charts/{name}.svg)", "", f"![{section}. {words}](charts/{name}.png)", ""]
+    if gaps:
+        text += ["## Charts that are missing", "", *(f"- {one}." for one in gaps), ""]
+    if behind := side_by_side(charts, "Splash ahead"):
+        text += ["## Where Splash is ahead", "", *behind, ""]
     if charts:
-        text += ["## Side by side", "", "The median of the replies, and in parentheses the lowest and the highest median of a process.", "", *side_by_side(charts), ""]
+        text += ["## Side by side", "", "The median of the replies, and in parentheses the lowest and the highest median of a process. Level: these ranges overlap.", "", *side_by_side(charts), ""]
     text += ["## Swap", "", *swap(found["processes"]), ""]
     (folder / "report.md").write_text("\n".join(text), encoding="utf-8")
-    return gaps, worse
+    return gaps, lost
