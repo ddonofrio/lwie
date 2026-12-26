@@ -80,6 +80,7 @@ The three cases that the review asked for, at `b933f9e5` on the [steady testbed]
 
 - **After another text the default chooses the faster way in every visit**: the medians are 19 and 34 ms sooner at 449 and 511 tokens. Its probe costs 3 to 4 ms against reading ahead from the start.
 - At 257 tokens it gains 14 ms from a cold store. The 2 ms that it loses elsewhere are inside the range of its visits, 11 to 31 ms.
+- **The default is not equal to the better fixed way.** By the medians it is 2 to 4 ms behind it in every row of this table, 0.8% to 1.2%. That is what the choice costs.
 - At 2,498 and 8,642 tokens nothing changes: 948.6 and 943.0 ms, 3,295 and 3,297 ms (three visits), with the same blocks read ahead.
 - No arm changed a token, and all 14 device tests of `prompt` and `prompt_product` pass. The largest footprint is 18.83 GB.
 
