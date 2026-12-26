@@ -14,7 +14,7 @@ use crate::decode::{from_bf16, Format};
 use crate::dense_product::{self, Choice, Rows, Shape, MOST_ROWS};
 use crate::embedding::ROW_BYTES;
 use crate::expert_step::Matrices;
-use crate::expert_store::{self, KeepAwake, Placed, Slots, CHUNK, STAGE_BYTES};
+use crate::expert_store::{self, Placed, Slots, CHUNK, STAGE_BYTES};
 use crate::memory::EXPERT_BYTES;
 use crate::metal::{Buffer, Command, Device, Library, Pipeline, Running, Times, View};
 use crate::ngram::history::REACH;
@@ -821,7 +821,6 @@ impl Engine {
         let read = borrowed.and_then(|()| {
             session.broken = true;
             begun = start.elapsed();
-            let _held = self.awake.as_ref().map(KeepAwake::hold);
             self.read_groups(session, tokens, options, &spans, rows, count, see)
         });
         let ended = start.elapsed();
