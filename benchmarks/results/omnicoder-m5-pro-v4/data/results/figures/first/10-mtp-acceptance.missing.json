@@ -1,0 +1,1 @@
+{"gaps":[{"arm":"lwie-mtp","case":"conversation-10000-1024-x1","metric":"accepted_per_verification","reason":"Output differs from the stock reference","x":"conversation"}],"samples":"n = 2, 2026-12-26","status":"incomplete","synthetic":false,"whiskers":"Smallest and largest observation"}
