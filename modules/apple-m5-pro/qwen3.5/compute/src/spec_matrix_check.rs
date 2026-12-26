@@ -12,7 +12,6 @@ use crate::{
     metal::{Encoder, Slice, SpecLayout, SpecWidth},
     native_encoder::raw,
     spec_matrix::{instance, Hold, Shape, ROUND_ENTRY, SOURCE},
-    speculate::Pass,
 };
 use std::{collections::HashMap, env, fs::File, io::BufReader, time::Instant};
 
@@ -293,34 +292,43 @@ fn eight(context: usize, following: usize) -> (NativeModel, Vec<Vec<u32>>) {
     (model, ids)
 }
 
-/// The model's first choice after each ID of eight texts, with the matrix
-/// products and with the exact ones, whose choices are those of plain steps.
-/// Prints the share that agrees, and asks for 98%.
+/// The model's first choice after each ID of eight texts, by the way the
+/// texts share the passes: alone in plain steps, four and eight at a time with
+/// the exact products, and eight with the matrix products. Prints the share of
+/// each that agrees with the plain steps, so the exact products give the noise
+/// that the number of requests brings by itself. Asks 98% of the matrix ones.
 #[test]
 #[ignore = "loads OmniCoder and runs thousands of positions; requires exclusive machine access"]
 fn matrix_products_keep_the_first_choices_of_plain_steps() {
-    let (context, steps) = (number("LWIE_MATRIX_CONTEXT", 512), number("LWIE_MATRIX_STEPS", 512));
+    let (context, steps) = (number("LWIE_MATRIX_CONTEXT", 512), number("LWIE_MATRIX_STEPS", 256));
     let (mut model, ids) = eight(context, steps);
-    let mut choices = Vec::new();
-    for on in [false, true] {
+    let mut plain = Vec::new();
+    for (name, group, on) in [("plain", 1, false), ("exact", 4, false), ("exact", 8, false), ("matrix", 8, true)] {
         model.set_matrix_products(on).unwrap();
+        let mut run = vec![vec![0; steps]; 8];
         for (s, ids) in ids.iter().enumerate() {
             model.select(s).unwrap();
             model.reset().unwrap();
             model.greedy(&ids[..context]).unwrap();
         }
-        let mut run = Vec::with_capacity(steps * 8);
-        for step in 0..steps {
-            let lanes: Vec<(usize, &[u32])> = ids.iter().enumerate().map(|(s, ids)| (s, &ids[context + step..][..1])).collect();
-            run.extend(model.run_lanes(&lanes, Pass::Tokens).unwrap());
+        for first in (0..8).step_by(group) {
+            for step in 0..steps {
+                if group == 1 {
+                    model.select(first).unwrap();
+                    run[first][step] = model.greedy(&[ids[first][context + step]]).unwrap();
+                    continue;
+                }
+                let lanes: Vec<(usize, u32)> = (first..first + group).map(|s| (s, ids[s][context + step])).collect();
+                for (&(s, _), token) in lanes.iter().zip(model.step_sequences(&lanes).unwrap()) { run[s][step] = token; }
+            }
         }
-        choices.push(run);
+        if plain.is_empty() { plain = run.clone(); }
+        let each: Vec<usize> = plain.iter().zip(&run).map(|(a, b)| a.iter().zip(b).filter(|(a, b)| a == b).count()).collect();
+        let share = each.iter().sum::<usize>() as f64 / (steps * 8) as f64;
+        println!("MATRIX_CHOICES arm={name} requests={group} context={context} positions={} same={share:.4} by_sequence={each:?}",
+            steps * 8);
+        assert!(!on || share >= 0.98, "{share}");
     }
-    let same = |s: usize| (0..steps).filter(|step| choices[0][step * 8 + s] == choices[1][step * 8 + s]).count();
-    let each: Vec<usize> = (0..8).map(same).collect();
-    let share = each.iter().sum::<usize>() as f64 / (steps * 8) as f64;
-    println!("MATRIX_CHOICES context={context} positions={} same={share:.4} by_sequence={each:?}", steps * 8);
-    assert!(share >= 0.98, "{share}");
 }
 
 /// The time of a whole joint step of eight sequences, exact and with the

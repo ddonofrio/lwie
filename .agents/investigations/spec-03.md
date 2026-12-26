@@ -19,7 +19,7 @@
 | Invariants | A pass of one sequence keeps the exact kernels and the bits of plain steps. The memory stays the same, but for the code of four kernels |
 | Falsifier | The products at 8 rows save under 9.3 ms, what a tie with llama.cpp needs. Or `Exact(8)` less `Exact(4)` is far from 14.6 ms, and then the products were not the cause |
 | Measurement | `matrix_products_measured_in_place` and `matrix_products_measured_in_whole_steps` in at least four processes on the [steady testbed](../../benchmarks/steady.md). Only runs with its accepted verdict count |
-| Decision | On by default for joint passes of five to eight rows if whole steps gain in every process and 98% of the first choices are those of plain steps. Then the battery's eight requests run beside llama.cpp again |
+| Decision | On by default for joint passes of five to eight rows if whole steps gain in every process and 98% of the first choices are those of plain steps, beside what the exact products give with four and eight requests. The answers of eight requests are compared with the stored reference before any result is published. Then the battery's eight requests run beside llama.cpp again |
 
 **Why the matrix units and not llama.cpp's form.** llama.cpp multiplies 8×8 SIMD-group matrices (`mul_mv_mma.metal` at `7b923e60`). The products of Qwen4 on this chip already run in the matrix units, where Q8_0 of 4,096 inputs and 2,048 outputs took 1.277, 1.336 and 1.370 ms at 1, 8 and 16 rows ([QWEN4-51](qwen4-51.md)). So 8 rows should cost near one, and 16 little more.
 
