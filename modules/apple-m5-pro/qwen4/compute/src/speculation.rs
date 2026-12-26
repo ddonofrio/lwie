@@ -8,20 +8,24 @@
 //! odds under any choice of rows made here.
 
 mod chances;
+mod copies;
 mod cycle;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device;
+mod lookup;
 mod pace;
 mod record;
 mod tree;
 
 pub use chances::{Chances, Label};
+pub use copies::{Agreement, Copied, Copier, Copies};
 pub use cycle::{Engine, Generation, Guesses, Reply};
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub use device::{read_prompt, DFlash, Guesser, Joined, Nothing, Spent};
+pub use lookup::{Lookup, Match, LONGEST, SHORTEST};
 pub use pace::{Costs, Pace, SIZES};
 pub use record::{Cycle, Doing, Recorder, Span};
-pub use tree::{accept, Child, Kept, Lattice, Node, Shape, Tree};
+pub use tree::{accept, Child, Kept, Lattice, Node, Shape, Start, Tree};
 
 use std::io;
 
@@ -85,7 +89,10 @@ pub struct Counts {
     pub rows: u64,
     pub pass_rows: u64,
     /// Guesses kept, by their place after the last token of the text.
-    pub kept: [u64; LEVELS],
+    pub kept: [u64; ROWS - 1],
+    /// Cycles with copied guesses, and those of `kept` that were copied.
+    pub matches: u64,
+    pub copied: [u64; ROWS - 1],
     pub missing_experts: u64,
     /// Without the time in which the caller had the tokens.
     pub milliseconds: f64,
@@ -93,12 +100,16 @@ pub struct Counts {
 
 /// The choices of a request, from its first cycle to its last.
 ///
-/// Before the draft runs, `size` gives the pass to encode. Then `grow` picks its
-/// rows, `accept` reads the target's odds, and `finish` learns from the cycle.
+/// `read` finds the guesses that the text itself gives. Before the draft runs, `size`
+/// gives the pass to encode. Then `grow` picks its rows, `accept` reads the target's
+/// odds, and `finish` learns from the cycle.
 #[derive(Debug, Clone)]
 pub struct Speculation<D> {
     shape: Shape,
     chances: Chances,
+    copier: Copier,
+    copied: Copied,
+    copies: Copies,
     pace: Pace,
     draws: D,
     counts: Counts,
@@ -108,19 +119,47 @@ impl<D: Draws> Speculation<D> {
     /// With `repeatable` no choice reads a clock, so a seed gives the same rows.
     pub fn new(shape: Shape, costs: Costs, repeatable: bool, draws: D) -> Self {
         let chances = Chances::new(if shape.by_place { shape.temperature } else { 0.0 });
-        Self { shape, chances, pace: Pace::new(costs, repeatable), draws, counts: Counts::default() }
+        // Splash's chances fit the texts that turn copies on, also when sampling.
+        let copies = Copies::new(if shape.trust > 0.0 { 0.0 } else { shape.temperature });
+        Self {
+            shape, chances, copier: Copier::default(), copied: Copied::default(), copies,
+            pace: Pace::new(costs, repeatable), draws, counts: Counts::default(),
+        }
     }
 
-    /// The rows of the next pass, used or not. It reads finished cycles only.
+    /// Goes on from what the copied guesses of earlier replies showed. Replies at
+    /// temperature 0 keep a copied token more often than sampled ones, so each kind
+    /// has its own. A repeatable reply starts afresh, or its rows would depend on
+    /// the replies before it.
+    pub fn learned(mut self, copies: Copies) -> Self {
+        if !self.pace.repeatable() {
+            self.copies = copies;
+        }
+        self
+    }
+
+    pub fn copies(&self) -> &Copies {
+        &self.copies
+    }
+
+    /// Finds the copied guesses of the next cycle. `text` is the prompt and the
+    /// reply so far.
+    pub fn read(&mut self, text: &[u32]) {
+        let Some(shortest) = self.shape.lookup else { return };
+        self.copied = self.copier.read(text, (shortest, self.shape.trust), &mut self.copies);
+    }
+
+    /// The rows of the next pass, used or not. It reads finished cycles and the text.
     pub fn size(&self) -> usize {
-        self.pace.size(self.shape.rows)
+        self.pace.size(self.shape.rows, &self.copies.ahead(&self.copied))
     }
 
     /// The tree after `token`, the last one of the text. At most `left` tokens are
     /// still wanted, and none after one of `stops`.
     pub fn grow(&mut self, token: u32, guesses: &Lattice, left: usize, stops: &[u32]) -> Tree {
         self.shape.beside = self.pace.less();
-        let mut tree = Tree::grow(token, guesses, &self.shape, &self.chances, left, stops, &mut self.draws);
+        let start = Start { token, copied: &self.copied, left, stops };
+        let mut tree = Tree::grow(&start, guesses, &self.shape, (&self.chances, &self.copies), &mut self.draws);
         tree.cut(self.size(), &self.pace.cut());
         tree
     }
@@ -135,6 +174,7 @@ impl<D: Draws> Speculation<D> {
     pub fn finish(&mut self, tree: &Tree, kept: &Kept, missing_experts: u64, milliseconds: f64) {
         let size = self.size();
         self.chances.learn(tree, kept);
+        self.copies.learn(tree, kept);
         self.pace.observe(tree, size, kept.tokens.len(), milliseconds);
         let counts = &mut self.counts;
         counts.cycles += 1;
@@ -142,6 +182,11 @@ impl<D: Draws> Speculation<D> {
         counts.rows += tree.rows as u64;
         counts.pass_rows += size as u64;
         counts.kept[..kept.guesses].iter_mut().for_each(|count| *count += 1);
+        counts.matches += u64::from(!self.copied.tokens.is_empty());
+        for (level, (&row, &token)) in kept.rows.iter().zip(&kept.tokens).enumerate() {
+            let own = tree.nodes[row].children.first().is_some_and(|child| child.copied.is_some() && child.token == token);
+            counts.copied.get_mut(level).into_iter().for_each(|count| *count += u64::from(own));
+        }
         counts.missing_experts += missing_experts;
         counts.milliseconds += milliseconds;
     }
