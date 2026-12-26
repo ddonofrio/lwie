@@ -1,7 +1,7 @@
 //! The selection of the best tokens and the sampler.
 
 use lwie_qwen4_metal::output::sampler::{draw, Settings, Share, Uniforms};
-use lwie_qwen4_metal::output::{best_of, MOST_KEPT, Candidate};
+use lwie_qwen4_metal::output::{best_of, Candidate, MOST_KEPT};
 
 /// Scores with ties, zeros of both signs, infinities and NaNs.
 fn scores(count: usize, seed: u64) -> Vec<f32> {

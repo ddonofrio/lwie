@@ -66,13 +66,23 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
-struct Header<R> {
+/// A bounded read of the header region. The [tokenizer](crate::tokenizer) walks it too.
+pub(crate) struct Header<R> {
     reader: R,
     position: u64,
     limit: u64,
 }
 
 impl<R: Read + Seek> Header<R> {
+    /// Reads from `position`, where `reader` stands.
+    pub(crate) fn new(reader: R, position: u64, file_bytes: u64) -> Self {
+        Self { reader, position, limit: file_bytes.min(MAX_DIRECTORY) }
+    }
+
+    pub(crate) fn position(&self) -> u64 {
+        self.position
+    }
+
     fn advance(&mut self, count: u64) -> io::Result<()> {
         self.position = self.position.checked_add(count)
             .filter(|&end| end <= self.limit)
@@ -87,11 +97,11 @@ impl<R: Read + Seek> Header<R> {
         Ok(bytes)
     }
 
-    fn u32(&mut self) -> io::Result<u32> {
+    pub(crate) fn u32(&mut self) -> io::Result<u32> {
         Ok(u32::from_le_bytes(self.read()?))
     }
 
-    fn u64(&mut self) -> io::Result<u64> {
+    pub(crate) fn u64(&mut self) -> io::Result<u64> {
         Ok(u64::from_le_bytes(self.read()?))
     }
 
@@ -109,7 +119,7 @@ impl<R: Read + Seek> Header<R> {
         Ok(length)
     }
 
-    fn string(&mut self) -> io::Result<String> {
+    pub(crate) fn string(&mut self) -> io::Result<String> {
         let length = self.length()?;
         self.advance(length)?;
         let mut bytes = vec![0; length as usize];
@@ -117,7 +127,7 @@ impl<R: Read + Seek> Header<R> {
         String::from_utf8(bytes).map_err(|_| invalid("Invalid UTF-8 in GGUF directory"))
     }
 
-    fn value(&mut self, kind: u32) -> io::Result<Value> {
+    pub(crate) fn value(&mut self, kind: u32) -> io::Result<Value> {
         let signed = |value: i64| u64::try_from(value).map_or(Value::Skipped, Value::Integer);
         Ok(match kind {
             0 | 7 => Value::Integer(self.read::<1>()?[0].into()),
@@ -234,7 +244,7 @@ fn read_part<R: Read + Seek>(
     index: usize,
 ) -> io::Result<(Metadata, u64, Vec<Tensor>)> {
     reader.seek(SeekFrom::Start(0))?;
-    let mut header = Header { reader, position: 0, limit: file_bytes.min(MAX_DIRECTORY) };
+    let mut header = Header::new(reader, 0, file_bytes);
     if header.read::<4>()? != *b"GGUF" || header.u32()? != 3 {
         return Err(invalid("LWIE requires a little-endian GGUF v3 file"));
     }
