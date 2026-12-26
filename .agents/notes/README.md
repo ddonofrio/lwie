@@ -169,3 +169,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Read the draft counts of the 0.5.0-alpha report by name](2026-12-25-draft-acceptance-columns.md)
 - [Withdraw the speed reports of Qwen3.5](2026-12-25-withdraw-speed-reports.md)
 - [Choose the experts of small Qwen4 passes with less code](2026-12-25-qwen4-short-route.md)
+- [Let a short Qwen4 prompt decide by its first blocks how it reads its experts](2026-12-25-qwen4-prompt-probe.md)
