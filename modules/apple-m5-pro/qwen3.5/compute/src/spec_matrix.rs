@@ -16,6 +16,12 @@ pub(crate) enum Hold {
     Fp16,
     /// The units read BF16 values that `ROUND_ENTRY` stored.
     Stored,
+    /// The units take FP32 values, so only the weights round.
+    #[cfg(test)]
+    Fp32,
+    /// SIMD-group matrices of 8 by 8 take FP32 values, in place of the units.
+    #[cfg(test)]
+    Simd,
 }
 
 /// Outputs of a threadgroup, and of a SIMD group's product.
@@ -45,9 +51,14 @@ impl Shape {
     /// Whether the kernel exists and its sums fit a threadgroup's memory.
     pub(crate) const fn fits(self, layout: SpecLayout) -> bool {
         let planes = if matches!(layout, SpecLayout::GateUp) { 2 } else { 1 };
-        matches!(self.positions, 2 | 4 | 8 | 16) && self.lanes >= 1 && self.parts.is_power_of_two() && self.parts <= 32
+        // SIMD-group matrices hold eight positions, and the weights beside the sums.
+        #[cfg(test)]
+        let beside = if matches!(self.hold, Hold::Simd) { self.parts * self.lanes * OUTPUTS * 32 * 2 } else { 0 };
+        #[cfg(not(test))]
+        let beside = 0;
+        matches!(self.positions, 2 | 4 | 8 | 16) && (beside == 0 || self.positions >= 8) && self.lanes >= 1 && self.parts.is_power_of_two() && self.parts <= 32
             && self.threads() <= 1024
-            && self.parts * self.total() * planes * OUTPUTS * 4 <= THREADGROUP_BYTES
+            && self.parts * self.total() * planes * OUTPUTS * 4 + beside <= THREADGROUP_BYTES
     }
 
     /// Threadgroups for `rows` outputs, if they are whole tiles.
@@ -69,6 +80,10 @@ pub(crate) fn instance(name: &str, layout: SpecLayout, shape: Shape) -> String {
         Hold::Bf16 => "float, HELD, 2",
         Hold::Fp16 => "float, HELD, 3",
         Hold::Stored => "ushort, STORED, 4",
+        #[cfg(test)]
+        Hold::Fp32 => "float, HELD, 5",
+        #[cfg(test)]
+        Hold::Simd => "float, SIMD, 6",
     };
     format!("LWIE_MATRIX_{layout}_KERNEL({name}, {positions}, {parts}, {lanes}, {form})\n")
 }
@@ -106,11 +121,16 @@ pub(crate) const fn kernels(width: SpecWidth) -> Option<&'static [(&'static str,
 }
 
 /// The source of the engine's library.
-pub(crate) fn library() -> String {
+pub(crate) fn library() -> String { library_with(None) }
+
+/// The same with the positions of every kernel in the form `hold`.
+pub(crate) fn library_with(hold: Option<Hold>) -> String {
     let mut source = String::from(SOURCE);
     for kernels in [EIGHT, SIXTEEN] {
         for (layout, (name, shape)) in SpecLayout::ALL.into_iter().zip(kernels) {
-            source.push_str(&instance(name, layout, shape));
+            // SIMD-group matrices need more memory, so some wide shapes keep their form.
+            let other = Shape { hold: hold.unwrap_or(shape.hold), ..shape };
+            source.push_str(&instance(name, layout, if other.fits(layout) { other } else { shape }));
         }
     }
     source
@@ -152,6 +172,9 @@ mod tests {
         assert!(shape(16, 4, 3).fits(SpecLayout::RowBlocks));
         assert!(!shape(12, 4, 1).fits(SpecLayout::RowBlocks));
         assert!(!shape(8, 3, 1).fits(SpecLayout::RowBlocks));
+        let simd = |positions, parts| Shape::new(positions, Hold::Simd, parts, 1);
+        assert!(simd(8, 8).fits(SpecLayout::GateUp) && !simd(8, 16).fits(SpecLayout::GateUp));
+        assert!(simd(16, 8).fits(SpecLayout::RowBlocks) && !simd(4, 8).fits(SpecLayout::RowBlocks));
     }
 
     #[test]

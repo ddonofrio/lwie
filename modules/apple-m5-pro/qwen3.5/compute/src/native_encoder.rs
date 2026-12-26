@@ -1203,7 +1203,23 @@ impl Pipelines {
     #[cfg(feature = "sequences")]
     pub(crate) unsafe fn enable_spec_matrix(&mut self, device: *const c_void, queue: *const c_void) -> io::Result<()> {
         if self.spec_matrix.is_some() { return Ok(()); }
-        let source = crate::spec_matrix::library();
+        unsafe { self.compile_spec_matrix(device, queue, &crate::spec_matrix::library()) }
+    }
+
+    /// The same shapes with the positions in the form `hold`.
+    ///
+    /// # Safety
+    /// As `enable_spec_matrix`. No command that uses the kernels before may be live.
+    #[cfg(all(test, feature = "sequences"))]
+    pub(crate) unsafe fn replace_spec_matrix(&mut self, device: *const c_void, queue: *const c_void,
+        hold: crate::spec_matrix::Hold) -> io::Result<()>
+    {
+        self.spec_matrix = None;
+        unsafe { self.compile_spec_matrix(device, queue, &crate::spec_matrix::library_with(Some(hold))) }
+    }
+
+    #[cfg(feature = "sequences")]
+    unsafe fn compile_spec_matrix(&mut self, device: *const c_void, queue: *const c_void, source: &str) -> io::Result<()> {
         let mut error = [0; 1024];
         let library = OwnedMetal(unsafe {
             lwie_metal_library(device, source.as_ptr(), source.len(), error.as_mut_ptr(), error.len())

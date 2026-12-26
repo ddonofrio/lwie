@@ -30,9 +30,9 @@ Read `pair_optimization_counts()` before and after each request. The differences
 
 ## Matrix products of joint passes
 
-`NativeModel::set_matrix_products(true)` runs the projections of a pass over several sequences, five to eight columns wide, [in the matrix units of the M5](src/spec_matrix.metal). Call it after `enable_speculation()`. `LWIE_SPEC_MATRIX=1` does it for every session with two sequences or more. **It is off by default and has no timing yet** ([SPEC-03](../../../../.agents/investigations/spec-03.md)).
+`NativeModel::set_matrix_products(true)` runs the projections of a pass over five to eight sequences, one token each, [in the matrix units of the M5](src/spec_matrix.metal). Call it after `enable_speculation()`. `LWIE_SPEC_MATRIX=1` does it for every session with two sequences or more. **It is off by default and has no timing yet** ([SPEC-03](../../../../.agents/investigations/spec-03.md)).
 
-The units round, so a sequence can get other tokens than it gets alone. Passes of one sequence, plain steps and every narrower pass keep the exact kernels.
+The units round, so a sequence can get other tokens than it gets alone. Passes of one sequence, passes that verify drafts, plain steps and every narrower pass keep the exact kernels.
 
 The checks need the model and the Mac alone. Take the times [on the steady testbed](../../../../benchmarks/steady.md):
 
@@ -44,4 +44,4 @@ LWIE_MATRIX_CONTEXT=10000 cargo test --release --lib -- --ignored --nocapture ma
 cargo test --release --lib -- --ignored --nocapture matrix_products_keep_the_first_choices
 ```
 
-`LWIE_MATRIX_SWEEP` names the shapes to check and time, as `positions:hold:parts:lanes`, for example `8:bf16:8:1,8:stored:8:1`.
+`LWIE_MATRIX_SWEEP` names the shapes to check and time, as `positions:hold:parts:lanes`, for example `8:bf16:8:1,8:stored:8:1`. The holds are `bf16`, `fp16`, `stored`, `fp32` (FP32 positions in the units) and `simd` (SIMD-group matrices of 8 by 8, as llama.cpp multiplies). `LWIE_MATRIX_HOLDS` names the forms whose first choices are counted beside the engine's.

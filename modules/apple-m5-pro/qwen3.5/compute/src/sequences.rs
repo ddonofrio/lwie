@@ -99,6 +99,15 @@ impl NativeModel {
     /// The most columns of a joint pass with the eager rollback.
     fn joint_width(&self) -> usize { self.speculation.as_ref().map_or(MAX_WIDTH, |s| s.scratch.joint_width()) }
 
+    /// The matrix products with the positions in another form, to compare them.
+    /// The next call of `set_matrix_products` keeps it.
+    #[cfg(test)]
+    pub(crate) fn set_matrix_hold(&mut self, hold: crate::spec_matrix::Hold) -> io::Result<()> {
+        self.set_matrix_products(false)?;
+        unsafe { self.pipelines.replace_spec_matrix(self.device.0, self.queue.0, hold)?; }
+        self.set_matrix_products(true)
+    }
+
     /// Requested optimizations. Each dispatch also checks its runtime eligibility.
     pub fn pair_options(&self) -> PairOptions { self.pair_options }
 

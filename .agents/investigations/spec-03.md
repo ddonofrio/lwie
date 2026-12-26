@@ -23,22 +23,23 @@
 
 **Why the matrix units and not llama.cpp's form.** llama.cpp multiplies 8×8 SIMD-group matrices (`mul_mv_mma.metal` at `7b923e60`). The products of Qwen4 on this chip already run in the matrix units, where Q8_0 of 4,096 inputs and 2,048 outputs took 1.277, 1.336 and 1.370 ms at 1, 8 and 16 rows ([QWEN4-51](qwen4-51.md)). So 8 rows should cost near one, and 16 little more.
 
-**What it gives up.** The units round. A position becomes BF16 or FP16, and a weight (code times scale) FP16. The sums stay FP32. So a joint pass no longer gives the bits of plain steps, and a reply can differ from the one its request gets alone.
+**What it gives up.** The units round. In the forms that the engine can use, a position becomes BF16 or FP16, and in every form a weight (code times scale) FP16. The sums stay FP32. So a joint pass no longer gives the bits of plain steps, and a reply can differ from the one its request gets alone.
 
-**The shapes.** A shape is `positions:hold:parts:lanes` in the sweep. *Hold* is how the units get the rows: `bf16` and `fp16` round them in registers, `stored` reads BF16 from memory after a rounding dispatch, which the timing includes. *Parts* are the SIMD groups that split the inputs, and *lanes* the groups of 16 rows. The sweep times 4, 8, 16, 32 and 48 rows, since [issue #224](https://github.com/ddonofrio/lwie/issues/224) depends on the wide ones.
+**The shapes.** A shape is `positions:hold:parts:lanes` in the sweep. *Hold* is how the units get the rows: `bf16` and `fp16` round them in registers, `stored` reads BF16 from memory after a rounding dispatch, which the timing includes. Two more forms keep the FP32 positions and round the weights alone: `fp32` in the units, if Metal takes that type, and `simd` with SIMD-group matrices of 8 by 8, llama.cpp's way. The turn counts the first choices of every form, so speed and choices decide together. *Parts* are the SIMD groups that split the inputs, and *lanes* the groups of 16 rows. The sweep times 4, 8, 16, 32 and 48 rows, since [issue #224](https://github.com/ddonofrio/lwie/issues/224) depends on the wide ones.
 
 ## Evidence
 
 - [The kernels](../../modules/apple-m5-pro/qwen3.5/compute/src/spec_matrix.metal), [their shapes](../../modules/apple-m5-pro/qwen3.5/compute/src/spec_matrix.rs) and [the checks](../../modules/apple-m5-pro/qwen3.5/compute/src/spec_matrix_check.rs)
-- **Emulated on Linux, 2026-12-26.** 93 kernels, every layout with 2 to 48 rows, against sums in FP64 over made matrices of 32 by 512 and 96 by 1,024. The root mean square of the error is at most 4.6e-3 of the size of a row with BF16 and 5.9e-4 with FP16, both for gate times up. The emulator places the operands as earlier runs found them on the M5 Pro and says nothing about speed.
+- **Emulated on Linux, 2026-12-26.** 142 kernels, every layout with 2 to 48 rows, against sums in FP64 over made matrices of 32 by 512 and 96 by 1,024. The root mean square of the error is at most 4.6e-3 of the size of a row with BF16 and 5.9e-4 with FP16, both for gate times up. With FP32 positions it is at most 4.1e-4 in the units and 3.1e-4 in SIMD-group matrices, which comes from the weights. The emulator places the operands as earlier runs found them on the M5 Pro and says nothing about speed.
 - **The exact products on the Mac, 2026-12-26**, `measure_multi_position_projections_in_place`, one process, without the steady testbed, so provisional: 29.8, 29.8, 30.7, 45.5 and 89.2 ms at 1, 2, 4, 8 and 16 rows. From 4 to 8 rows they add 14.7 ms, as the constants said, of the 21 that a step adds.
 - **Missing.** Everything about the new kernels on the device: the compiler, the places of the operands, the distance on the real weights, every time and the first choices.
 
 ## History
 
 - 2026-12-26 · Opened with the kernels, off by default. No device has run them.
+- 2026-12-26 · The review of pull request #225 asked for the forms that round less, and that a pass which verifies drafts keep the exact products until its accepted drafts are measured. Both are in.
 - 2026-12-26 · The exact products take 14.7 ms more at 8 rows than at 4, so they are the main cause of the slow step.
 
 ## Next step
 
-Run on the Mac, about 25 minutes: the distance, the times of the shapes, whole steps and the first choices ([commands](../../modules/apple-m5-pro/qwen3.5/compute/README.md#matrix-products-of-joint-passes)). Put the fastest shape of each layout in `spec_matrix::EIGHT`.
+Run on the Mac, about 25 minutes: the distance, the times of the shapes, whole steps and the first choices ([commands](../../modules/apple-m5-pro/qwen3.5/compute/README.md#matrix-products-of-joint-passes)). Put in `spec_matrix::EIGHT` the shape of each layout that is fastest among the forms that keep 98% of the first choices.
