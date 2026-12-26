@@ -1,0 +1,286 @@
+//! Joins a request to the speculation loop of the compute library.
+
+use crate::serve::Sampling;
+use compute::speculation::{Costs, Counts, Draws, Engine, Generation, Reply, Shape};
+use compute::tokenizer::{END_OF_TEXT, IM_END};
+use serde_json::{json, Value};
+use std::{
+    io,
+    time::{Duration, Instant},
+};
+
+/// Gives `first` and the tokens after it to `deliver`, up to `budget` of them or until
+/// `deliver` returns false. The prompt's last row gave `first`, and no pass has read it.
+///
+/// The text it returns is the prompt and the reply, whose last token no pass has read. After
+/// a cancellation it can be longer than what was delivered.
+pub fn reply<E: Engine, D: Draws>(
+    engine: E,
+    prompt: &[u32],
+    first: u32,
+    sampling: &Sampling,
+    budget: usize,
+    draws: D,
+    deliver: &mut dyn FnMut(u32) -> bool,
+) -> io::Result<(E, Vec<u32>, Counts)> {
+    let mut more = deliver(first);
+    let asked = Reply {
+        shape: Shape::new(sampling.temperature),
+        costs: Costs::MEASURED,
+        repeatable: sampling.repeatable,
+        tokens: if more { budget - 1 } else { 0 },
+        stops: vec![END_OF_TEXT, IM_END],
+    };
+    let mut generation = Generation::start(engine, [prompt, &[first]].concat(), asked, draws)?;
+    while more {
+        let Some(tokens) = generation.next_tokens()? else {
+            break;
+        };
+        more = tokens.into_iter().all(&mut *deliver);
+    }
+    generation.end()
+}
+
+/// What a result says about the cycles of its reply, and the costs that the first one used.
+pub fn report(counts: &Counts) -> Value {
+    json!({"cycles":counts.cycles,"tokens":counts.tokens,"rows":counts.rows,"pass_rows":counts.pass_rows,
+        "kept":counts.kept,"missing_experts":counts.missing_experts,"milliseconds":counts.milliseconds,
+        "start_costs":{"pass_ms":Costs::MEASURED.pass,"tokens_per_ms":Costs::MEASURED.rate}})
+}
+
+/// When to try again something that failed at the load. The pauses double, because a try
+/// that fails keeps the device busy.
+#[derive(Debug, Clone, Copy)]
+pub struct Retries {
+    next: Instant,
+    pause: Duration,
+}
+
+impl Retries {
+    pub const FIRST_PAUSE: Duration = Duration::from_secs(10);
+
+    /// The first try is due at once.
+    pub fn new(now: Instant) -> Self {
+        Self {
+            next: now,
+            pause: Self::FIRST_PAUSE,
+        }
+    }
+
+    pub fn due(&self, now: Instant) -> bool {
+        now >= self.next
+    }
+
+    /// Counts a try that ended at `now`.
+    pub fn failed(&mut self, now: Instant) {
+        self.next = now + self.pause;
+        self.pause *= 2;
+    }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub use device::Loaded;
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod device {
+    use super::{reply, report, Retries};
+    use crate::serve::{Engine, Sampling};
+    use crate::{report as report_plan, Found};
+    use compute::attention::ATTENDED;
+    use compute::draft::Draft;
+    use compute::engine::{self, Settings};
+    use compute::expert_step::Mechanism;
+    use compute::gguf::Directory;
+    use compute::memory::Plan;
+    use compute::model::Model;
+    use compute::output::{sampler, MOST_KEPT};
+    use compute::speculation::{read_prompt, DFlash, Draws, Guesser, Joined, Nothing, Seeded};
+    use lwie_module_api::Result;
+    use serde_json::{json, Value};
+    use std::{io, path::PathBuf, time::Instant};
+
+    /// The engine and the draft of a loaded model.
+    pub struct Loaded {
+        engine: engine::Engine,
+        draft: Option<Draft>,
+        plan: Plan,
+        /// What `status` says about the draft.
+        speculation: Value,
+        capacity: usize,
+        /// The file that keeps which experts the replies used.
+        uses: Option<PathBuf>,
+        /// Of the probe that lets the kernels wait for missing experts.
+        probes: Retries,
+    }
+
+    impl Loaded {
+        pub fn load(
+            directory: Directory,
+            plan: Plan,
+            found: Found,
+            uses: Option<PathBuf>,
+        ) -> io::Result<Self> {
+            let mut model = Model::load(directory, plan)?;
+            let speculation = match found {
+                Ok((path, folder)) => {
+                    model.add_draft(&folder)?;
+                    json!({"enabled":true,"head":path,"head_bytes":plan.parts.draft})
+                }
+                Err(reason) => json!({"enabled":false,"reason":reason}),
+            };
+            // Longer conversations come with the prompt pass (issue #94). The store takes the
+            // slots that a full context leaves, because it gives none back while one grows.
+            let capacity = plan.limits.context.min(ATTENDED.into());
+            let draft = model.draft.take();
+            // The engine stores the head in the order that the draft reads, so it comes first.
+            let engine = engine::Engine::load(
+                model,
+                capacity,
+                Settings {
+                    uses: uses.clone(),
+                    ..Settings::default()
+                },
+            )?;
+            // A load without the file only costs reads.
+            let refused = engine
+                .uses_at_start()
+                .and_then(|start| start.refused.as_ref());
+            if let Some(reason) = refused {
+                eprintln!("expert_uses: {reason}");
+            }
+            if let Some(reason) = engine.experts().reason() {
+                eprintln!("expert_step: this load runs the slower host step: {reason}");
+            }
+            let mut loaded = Self {
+                engine,
+                draft,
+                plan,
+                speculation,
+                capacity: capacity as usize,
+                uses,
+                probes: Retries::new(Instant::now()),
+            };
+            // What held the device can have ended while the rest was read.
+            let ended = loaded.engine.experts_mut().probe_again();
+            loaded.note(ended);
+            Ok(loaded)
+        }
+
+        /// Logs how a repeated probe of the expert step ended, if one did.
+        fn note(&mut self, ended: Option<io::Result<()>>) {
+            match ended {
+                Some(Ok(())) => eprintln!("expert_step: the faster step runs from now on"),
+                Some(Err(reason)) => {
+                    self.probes.failed(Instant::now());
+                    eprintln!("expert_step: still the slower host step: {reason}");
+                }
+                None => (),
+            }
+        }
+
+        pub fn status(&self) -> Value {
+            let used = self.engine.counters();
+            let step = self.engine.experts();
+            let (mechanism, reason) = match step.mechanism() {
+                Mechanism::HostStep if !step.proven() => ("host_step", step.reason()),
+                _ => ("spin", None),
+            };
+            json!({"context":self.capacity,"metal_bytes":self.engine.device().allocated(),
+                "plan":report_plan(&self.plan),"speculation":self.speculation,
+                "ngram_cache_bytes":self.plan.parts.ngram_cache,
+                "experts":{"mechanism":mechanism,"mechanism_reason":reason,"slots":self.engine.slots(),"routed":used.routed,"read":used.read,
+                    "read_bytes":used.bytes,"waits":used.waits,"uses":self.uses,"remembered":self.engine.uses_at_start().map(|start| start.experts)}})
+        }
+    }
+
+    impl Engine for Loaded {
+        fn capacity(&self) -> usize {
+            self.capacity
+        }
+
+        fn generate(
+            &mut self,
+            prompt: &[u32],
+            sampling: &Sampling,
+            budget: usize,
+            deliver: &mut dyn FnMut(u32) -> bool,
+        ) -> Result<Value> {
+            // A probe that still runs gives way to the request.
+            let ended = self.engine.experts_mut().end_probe();
+            self.note(ended);
+            let engine = &mut self.engine;
+            let result = match &mut self.draft {
+                Some(draft) => {
+                    let guesser = DFlash::new(draft, sampling.temperature);
+                    generate(engine, guesser, prompt, sampling, budget, deliver)
+                }
+                None => generate(engine, Nothing, prompt, sampling, budget, deliver),
+            };
+            // Also after a failure, so that no reply counts the uses of an earlier one.
+            if let Err(error) = engine.end_reply() {
+                eprintln!("expert_uses: {error}");
+            }
+            // The engine rests now, so a probe that failed can run beside the end of the reply.
+            if self.probes.due(Instant::now()) {
+                self.engine.experts_mut().start_probe();
+            }
+            result.map_err(|e| e.to_string())
+        }
+    }
+
+    fn generate(
+        engine: &mut engine::Engine,
+        mut guesser: impl Guesser,
+        prompt: &[u32],
+        sampling: &Sampling,
+        budget: usize,
+        deliver: &mut dyn FnMut(u32) -> bool,
+    ) -> io::Result<Value> {
+        let settings = sampler::Settings {
+            temperature: sampling.temperature,
+            top_k: sampling.top_k,
+            top_p: sampling.top_p,
+            min_p: sampling.min_p,
+        };
+        settings.validate()?;
+        let keep = settings.kept().ok_or_else(|| {
+            let message = format!("Set top_k between 1 and {MOST_KEPT}");
+            io::Error::new(io::ErrorKind::InvalidInput, message)
+        })?;
+        engine.set_keep(keep)?;
+        let device = engine.device().clone();
+        let start = Instant::now();
+        let mut session = engine.session()?;
+        let made = start.elapsed();
+        let best = read_prompt(&device, engine, &mut session, &mut guesser, prompt)?;
+        let read = start.elapsed() - made;
+        let odds = settings.odds(&best)?;
+        let weights: Vec<_> = odds.iter().map(|share| share.odds).collect();
+        let mut draws = Seeded::new(sampling.seed);
+        let first = odds[draws.pick(&weights)].id;
+        let joined = Joined::new(&device, engine, &mut session, guesser, settings)?;
+        let (_, _, counts) = reply(joined, prompt, first, sampling, budget, draws, deliver)?;
+        let ms = |time: std::time::Duration| time.as_secs_f64() * 1e3;
+        Ok(json!({"speculation":report(&counts),"session_ms":ms(made),"prompt_ms":ms(read)}))
+    }
+}
+
+/// No other machine loads the model.
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+pub enum Loaded {}
+
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+impl crate::serve::Engine for Loaded {
+    fn capacity(&self) -> usize {
+        match *self {}
+    }
+    fn generate(
+        &mut self,
+        _: &[u32],
+        _: &Sampling,
+        _: usize,
+        _: &mut dyn FnMut(u32) -> bool,
+    ) -> lwie_module_api::Result<Value> {
+        match *self {}
+    }
+}
