@@ -42,6 +42,29 @@ LOOSE = ("admission.jsonl", "builds.json", "revisions.json", "pilot.json", "comp
          "current-instrument.sha256", "conditions.json")
 
 
+# What other programs did on the Mac before a process. Their names stay on the Mac.
+PRIVATE = ("busiest", "disturbing", "engines")
+
+
+def without_programs(state):
+    return {k: v for k, v in state.items() if k not in PRIVATE}
+
+
+def staged(work, members, folder):
+    """A copy of the evidence without the names of the programs that ran beside the study."""
+    for path in members:
+        target = folder / path.relative_to(work)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if path.name == "judged.json":
+            state = read(path)
+            write(target, dict(state, start=without_programs(state["start"])))
+        elif path.name.endswith(".before.json"):
+            write(target, without_programs(read(path)))
+        else:
+            shutil.copyfile(path, target)
+    return [folder / path.relative_to(work) for path in members]
+
+
 def package(work, release):
     require(not release.exists(), "Fresh output directory")
     for study, facts in read(work / "complete.json")["studies"].items():
@@ -59,7 +82,9 @@ def package(work, release):
         compress_records(folder / "runs.jsonl", public / "runs.jsonl.gz")
         members += [folder / p for p in ("manifest.sha256", "figures-v1.json", "decisions.jsonl") if (folder / p).exists()]
         members += [p for part in ("evidence", "inputs") for p in (folder / part).rglob("*") if p.is_file()]
-    pack(work, evidence, members)
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp).resolve()
+        pack(folder, evidence, staged(work, members, folder))
     write(evidence / "release.json", dict(version=1, study=ID, experiments=list(STUDIES.values())))
     generate({k: Study(work / "experiments" / v) for k, v in STUDIES.items()}, release / "results")
     (release / "SHA256SUMS").write_text(checksums(release))

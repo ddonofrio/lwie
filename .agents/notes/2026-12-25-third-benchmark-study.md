@@ -1,4 +1,4 @@
-# Prepare and start the Qwen3.5 measurements beside llama.cpp
+# Measure Qwen3.5 beside llama.cpp on the steady testbed
 
 The GPU clock of the test Mac falls under sustained work, so the earlier Qwen3.5 speed figures depended on what ran before. The maintainer asked for the whole set again, with the current version and llama.cpp only ([#210](https://github.com/ddonofrio/lwie/issues/210)).
 
@@ -6,8 +6,8 @@ The [new study](../../benchmarks/results/omnicoder-m5-pro-v4/README.md) kept the
 
 The first try on the Mac stopped at the check of the prediction head, which read the published engines as a list. A test now runs that check with the published digests. The first pilot then stopped because it asked the stock adapter for a Metal allocation that it does not record. A test now runs the whole pilot with rows of both adapters.
 
-The study tests passed on Linux, and the rehearsal produced the report, the figures and the README section from synthetic values. Nothing ran on the Mac.
+The study tests passed on Linux, and the rehearsal produced the report, the figures and the README section from synthetic values. Both rounds then ran on the Mac on 26 December: 166 processes, none refused. The evidence leaves out the names of the other programs that ran on that Mac.
 
 The replay of the v0.0.1 packages stopped at a summary whose numbers were equal, because it also compared the digests of the tools. It now compares the values apart from those digests. The README command of the second study stops, because its report and charts are gone.
 
-Open work: run the pilot and both rounds, then publish the report. [STOCK-03](../investigations/stock-03.md) follows it.
+Open work: publish the report. [STOCK-03](../investigations/stock-03.md) follows it.

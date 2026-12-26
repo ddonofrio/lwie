@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 import run
 from analyze import Index, summarize_all
-from publish import acceptance, replace_section
+from publish import acceptance, replace_section, staged
 from rehearse import BROKEN, FASTER, build
 from study import (CANDIDATE, ROUNDS, SERVED, STOCK, STUDIES, Study, attempts, groups, process_count,
                    round_events)
@@ -293,6 +293,20 @@ class Execution(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Three processes"):
             host.execute()
         self.assertEqual(len(host.launched), 3)
+
+
+class Evidence(unittest.TestCase):
+    def test_names_of_other_programs_stay_out(self):
+        state = dict(gpu_c=60, busiest=[[1, 2.0, "program"]], disturbing="program 70%", engines="program")
+        with tempfile.TemporaryDirectory() as tmp:
+            work, copy = Path(tmp) / "work", Path(tmp) / "copy"
+            run.write(work / "a/judged.json", dict(rule=None, start=state))
+            run.write(work / "a/process.before.json", state)
+            run.write(work / "a/process.samples.jsonl", dict(gpu_c=60))
+            files = staged(work, [p for p in work.rglob("*") if p.is_file()], copy)
+            self.assertEqual(len(files), 3)
+            self.assertFalse(any("program" in p.read_text() for p in files))
+            self.assertEqual(run.read(copy / "a/judged.json"), dict(rule=None, start=dict(gpu_c=60)))
 
 
 class Values(unittest.TestCase):
