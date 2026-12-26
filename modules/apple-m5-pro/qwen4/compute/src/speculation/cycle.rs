@@ -39,6 +39,7 @@ pub trait Engine {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Reply {
     pub shape: Shape,
+    /// For a short text. The loop adds what the length of its text costs.
     pub costs: Costs,
     /// Chooses the same rows in every run of a seed.
     pub repeatable: bool,
@@ -71,7 +72,7 @@ impl<E: Engine, D: Draws> Generation<E, D> {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "a reply needs a known token"));
         };
         let ends = reply.tokens == 0 || reply.stops.contains(last);
-        let choices = Speculation::new(reply.shape, reply.costs, reply.repeatable, draws);
+        let choices = Speculation::new(reply.shape, reply.costs.at(text.len()), reply.repeatable, draws);
         let began = Instant::now();
         if !ends {
             engine.draft(&text, &[])?;
