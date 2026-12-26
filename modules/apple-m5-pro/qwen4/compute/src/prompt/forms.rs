@@ -84,14 +84,14 @@ impl Forms {
     pub const ROUTER_SHARED: Self = Self(1 << 22);
     /// The tiles of the same rows run side by side, so they can find the rows in the cache.
     /// This form and the next three need `ROUTER_SHARED`. This one and the next keep its bits.
-    pub const ROUTER_NEAR: Self = Self(1 << 25);
+    pub const ROUTER_NEAR: Self = Self(1 << 28);
     /// A tile splits its rows into FP16 values itself, and no kernel writes them before.
-    pub const ROUTER_DIRECT: Self = Self(1 << 26);
+    pub const ROUTER_DIRECT: Self = Self(1 << 29);
     /// Both products with a small part take one run of the matrix units.
-    pub const ROUTER_JOINED: Self = Self(1 << 27);
+    pub const ROUTER_JOINED: Self = Self(1 << 30);
     /// The rows are one FP16 value, and two products remain of three. It rounds the rows, as
     /// Splash's router does, and goes before `ROUTER_JOINED`.
-    pub const ROUTER_ROUNDED: Self = Self(1 << 28);
+    pub const ROUTER_ROUNDED: Self = Self(1 << 31);
 
     /// Whether every form of `other` is in this set.
     pub const fn has(self, other: Self) -> bool {
