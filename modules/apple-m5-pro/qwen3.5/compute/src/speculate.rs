@@ -537,7 +537,7 @@ impl Scratch {
         let archive = place(full * archive_bytes * RECURRENT_LAYERS);
         let snapshot = place((STATE_BYTES + HISTORY_BYTES) * RECURRENT_LAYERS * sequences.unwrap_or(0));
         #[cfg(all(test, feature = "sequences"))]
-        let peaks = place(16);
+        let peaks = place(full * 16);
         Self { hidden, norm, qkv, alpha, beta, z, gates, mixed, projected, activated, key, value, logits, tiles,
             #[cfg(feature = "sampling")]
             top_plane,

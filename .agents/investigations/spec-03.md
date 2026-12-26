@@ -68,9 +68,20 @@
 
   LWIE generates 3.4% faster than llama.cpp, where it was 15% slower, and the whole request takes 16% less time.
 
+- **With positions cut at the largest FP16**, revision `2eaced1c`, 2026-12-26, every process accepted. Whole steps at 10,000 tokens, two processes for each number of requests:
+
+| Requests | Exact, ms | Matrix units, ms |
+| ---: | ---: | ---: |
+| 5 | 55.288 and 55.262 | 44.536 and 44.437 |
+| 8 | 60.717 and 60.711 | 50.079 and 50.006 |
+
+  The cut takes about 0.35 ms of the step of eight. The first choices keep their 99.85% and 100%.
+- **How far the inputs stay from 65,504**, same revision, 6,400 positions that cover both texts: at most 121.9 in the row blocks, 51.1 for gate and up, 351.6 for the down projection and 51.9 for the vocabulary. The smallest margin is 186 times. A value past the limit gives the products of 65,504, bit for bit.
+- **The default by itself**, same revision: with no variable set, one process of eight requests takes 50.3 ms a step, generates 158.9 tokens/s and gives eight replies equal to the reference. The exact products take 61.1.
+
 ## History
 
-- 2026-12-26 · The final review of pull request #225 asked how far the inputs stay from the largest FP16. The kernels now cut at it, so no pass turns infinite, and `matrix_inputs_stay_far_below_the_largest_fp16` measures the margin.
+- 2026-12-26 · The final review of pull request #225 asked how far the inputs stay from the largest FP16. The kernels now cut at it, so no pass turns infinite, and `matrix_inputs_stay_far_below_the_largest_fp16` measures the margin: 186 times. Five requests gain 11 ms a step, as eight do.
 - 2026-12-26 · **Confirmed.** Eight requests without MTP pass llama.cpp in both pairs of processes. The predicted step of 45 to 48 ms was too low: it takes 49.6 to 50.1.
 - 2026-12-26 · On by default in sessions of five sequences or more on the M5 Pro: whole steps gain 11 ms in every process, and the choices pass the mark.
 - 2026-12-26 · The form with FP32 positions in the units is out of the source.
