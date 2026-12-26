@@ -146,4 +146,6 @@
 
 ## Next step
 
-Two ideas are open. A form of `lwie_choice_near` for prompts alone could leave out the peaks, which cost a prompt 14 ms at 32,000 tokens and save it 18 in the choice. And the order in fours could be taken up again if both orders can take turns in one process, because separate processes differ by more than the gain looked for.
+Time near against exact scores again on the [steady testbed](../../benchmarks/steady.md), with [scorings.py](../../benchmarks/results/qwen4-long-context/scorings.py): both ways on the same tokens inside one process, 4, 6 and 8 rows at six lengths from 24,000 to 97,000 tokens. The limits of `scoring_for` follow from that run.
+
+Two more ideas are open. A form of `lwie_choice_near` for prompts alone could leave out the peaks, which cost a prompt 14 ms at 32,000 tokens and save it 18 in the choice. And the order in fours could be taken up again if both orders can take turns in one process, because separate processes differ by more than the gain looked for.

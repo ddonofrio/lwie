@@ -1,3 +1,4 @@
+use lwie_qwen4_metal::attention::choice::Scoring;
 use lwie_qwen4_metal::dense::Layout;
 use lwie_qwen4_metal::engine::{Engine, Form, Part, Session, Settings, Stepped};
 use lwie_qwen4_metal::memory::{Limits, Parts, Plan};
@@ -34,6 +35,46 @@ fn pass(engine: &mut Engine, session: &mut Session, tokens: &[u32]) -> io::Resul
     unsafe { engine.keep(&mut command, session, &(0..tokens.len()).collect::<Vec<_>>())? };
     command.commit().wait()?;
     Ok(stepped)
+}
+
+/// Runs a chain and leaves the text as it was.
+fn trial(engine: &mut Engine, session: &mut Session, tokens: &[u32]) -> io::Result<Verified> {
+    let parents: Vec<_> = (0..tokens.len()).map(|row| row.checked_sub(1)).collect();
+    let stepped = engine.verify(session, tokens, &parents)?;
+    let mut command = engine.device().command()?;
+    // SAFETY: the command ends before the next pass.
+    unsafe { engine.keep(&mut command, session, &[])? };
+    command.commit().wait()?;
+    Ok(stepped)
+}
+
+/// Times both ways to score the blocks on the same tokens, in mirrored turns. The first
+/// pass over them brings their experts and is not timed. `begin` and `end` go out at
+/// once, so that a program that reads them can date the interval.
+fn scorings(engine: &mut Engine, session: &mut Session, text: &[u32], passes: usize, rows: usize) -> io::Result<()> {
+    const WAYS: [Scoring; 2] = [Scoring::Exact, Scoring::Near];
+    let tokens = session.tokens();
+    println!("begin\t{tokens}\t{rows}");
+    for place in 0..passes {
+        let from = session.tokens() as usize;
+        let own = &text[from..from + rows];
+        trial(engine, session, own)?;
+        let (mut total, mut device, mut reads) = ([0.0; 2], [0.0; 2], 0);
+        for turn in 0..4 {
+            // Near, exact, exact, near, and the other way around at the next place.
+            let way = usize::from((turn == 0 || turn == 3) == (place % 2 == 0));
+            engine.form.scoring = Some(WAYS[way]);
+            let one = trial(engine, session, own)?;
+            total[way] += one.total.as_secs_f64() * 1e3 / 2.0;
+            device[way] += (one.times[one.times.len() - 1].end - one.times[0].start) * 1e3 / 2.0;
+            reads += one.reads;
+        }
+        engine.form.scoring = None;
+        println!("scoring\t{tokens}\t{rows}\t{place}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{reads}", total[0], total[1], device[0], device[1]);
+        pass(engine, session, own)?;
+    }
+    println!("end\t{tokens}\t{rows}");
+    Ok(())
 }
 
 /// Brings the session to `end` tokens, and prints each change of the store.
@@ -143,8 +184,13 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     let stops = option(rest, "--at", "1000,32000,100000")?.split(',').map(str::parse).collect::<Result<Vec<usize>, _>>()?;
     let text = fs::read_to_string(sequences)?.lines().nth(line).ok_or_else(|| format!("There is no line {line}"))?
         .split_whitespace().map(str::parse).collect::<Result<Vec<u32>, _>>()?;
-    // The visits run twice, whole and in parts.
-    let timed = 2 * passes * order.iter().sum::<usize>();
+    // Each count of rows takes two visits, which run whole and in parts. The ways to score
+    // take one, and keep its tokens once.
+    let ways = rest.iter().any(|argument| argument == "--scorings");
+    if ways {
+        order.truncate(half);
+    }
+    let timed = if ways { 1 } else { 2 } * passes * order.iter().sum::<usize>();
     if passes == 0 || stops[0] == 0 || stops.windows(2).any(|pair| pair[1] < pair[0] + timed) {
         return Err(format!("The lengths have to rise by {timed} tokens or more, which their passes read").into());
     }
@@ -161,6 +207,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     println!("# room\ttokens\tslots before\tslots after\tms\tmissing in {NEAR} tokens before\tms of a pass\tmissing after\tms of a pass");
     println!("# pass\ttokens\tvisit\trows\ttotal\tdevice\tmissing\twaits");
     println!("# part\ttokens\tvisit\trows\tpart\tms");
+    println!("# scoring\ttokens\trows\tplace\texact\tnear\tdevice, exact\tdevice, near\tmissing");
     println!("# memory\ttokens\tslots\tfootprint");
     let mut session = engine.session()?;
     let by_prompt = rest.iter().any(|argument| argument == "--prompt");
@@ -170,11 +217,17 @@ pub fn main() -> Result<(), Box<dyn Error>> {
             engine.prompt(&mut session, &text[from..stop - SETTLE], &Options::default())?;
         }
         read(&mut engine, &mut session, &text, stop)?;
-        visits(&mut engine, &mut session, &text, passes, &order)?;
+        if ways {
+            for &rows in &order {
+                scorings(&mut engine, &mut session, &text, passes, rows)?;
+            }
+        } else {
+            visits(&mut engine, &mut session, &text, passes, &order)?;
+        }
         memory(&engine, &session)?;
     }
 
-    if by_prompt {
+    if by_prompt || ways {
         return Ok(());
     }
     // A new text gives the experts their memory back. Its passes tell whether a
