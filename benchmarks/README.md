@@ -2,6 +2,8 @@
 
 Use [the module research method](../modules/research.md) to define a testable hypothesis and its falsifier, and record it in the [investigation journal](../.agents/investigations/README.md) before the first run. The external runner owns ordering, clocks, validation and reporting. An adapter measures the engine. Read the [development guide](DEVELOPMENT.md) before changing the protocol.
 
+**Time engines on a Mac only with the [steady testbed](steady.md).** It holds the fan at its maximum, records the GPU clock and refuses the runs that slowed down.
+
 ## Measured results
 
 **[Speed is being measured again](results/README.md#speed-is-being-measured-again).** The [results index](results/README.md) links the studies and their evidence.
@@ -94,7 +96,7 @@ Both adapters use pretokenized input, a greedy sampler, the named model profile,
 
 ## Draft models on Qwen4
 
-[The protocol](qwen4-drafts.md) compares the guesses of two drafts on the same recorded text. [dflash.py](dflash.py) computes the DFlash2 draft and [drafts.py](drafts.py) counts what each pass keeps.
+[The protocol](qwen4-drafts.md) compares the guesses of two drafts on the same recorded text. [dflash.py](dflash.py) computes the DFlash2 draft and [drafts.py](drafts.py) counts what each pass keeps. [draft_lists.py](draft_lists.py) prepares a score of the draft's [short lists](../.agents/investigations/qwen4-62.md#score-the-lists-again). [compare_drafts.py](compare_drafts.py) compares two records of one draft, such as LWIE's kernels against dflash.py.
 
 ## Embedding measurements
 
@@ -113,3 +115,7 @@ For `--reference`, serve the same GGUF with the pinned stock `llama-server`, sta
 [SDK and service, 20 December 2026](results/sdk-2026-12-20/README.md) records the output checks and the memory of the standalone Metal, embedded and HTTP paths for OmniCoder at 102,400 capacity.
 
 [Paired generation, 21 December 2026](results/paired-0.0.1/README.md) records the output checks of the first projection cache and the five-bit vocabulary screen on one native two-sequence session, and the maintainer's decision to keep both defaults.
+
+## Power of the machine
+
+[system_power.py](system_power.py) logs the power of the whole Mac 20 times a second without administrator rights, and compares the energy of paired Qwen4 replies. [QWEN4-57](../.agents/investigations/qwen4-57.md) is its first use.
