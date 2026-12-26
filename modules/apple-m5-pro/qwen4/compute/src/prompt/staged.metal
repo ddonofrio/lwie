@@ -25,6 +25,8 @@
 //            the streams, silu(sum / 4) and 2 sigmoid(sum / 4)
 //            2 is the second one, and gives the mean of the streams, each normed and
 //            gated with sigmoid(sum)
+//   INJECTED  1 leaves the weights of the streams out of the first product, because
+//            mix_norm.metal has computed them
 //   EXACT    what those gates multiply: 1 the streams in FP32, with their scales and
 //            the norm, 0 the normed rows in BF16
 //   PEAK     only measurements use it, and the outputs are then wrong.
@@ -53,6 +55,9 @@
 #endif
 #ifndef MIX
 #define MIX 0
+#endif
+#ifndef INJECTED
+#define INJECTED 0
 #endif
 #ifndef EXACT
 #define EXACT 0
@@ -290,9 +295,7 @@ inline uint2 walk(uint group, constant Shape &shape, uint outputs) {
     return uint2(within / across, band * beside + within % across);
 }
 
-#if MIX
 constant constexpr uint MIX_RANK = 256;
-#endif
 #if MIX == 2
 constant constexpr uint MIX_WIDTH = 2048;
 
@@ -344,7 +347,7 @@ kernel void lwie_prompt_product(device const uchar *matrix [[buffer(0)]],
     constant Shape &shape = pass.shape;
     const uint outputs = MIX_WIDTH;
 #else
-    const uint outputs = shape.outputs;
+    const uint outputs = INJECTED ? MIX_RANK : shape.outputs;
 #endif
     const uint2 at = walk(group, shape, outputs);
     const uint first = at.x * COLUMNS + (SHARES > 1 ? 0 : simd * 32), first_row = at.y * HEIGHT;

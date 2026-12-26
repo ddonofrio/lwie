@@ -18,7 +18,7 @@ struct Store(Slots);
 pub fn check(setup: &Setup<'_>) -> io::Result<Box<dyn Check>> {
     let files = ExpertFiles::open(setup.directory, &setup.model.trunk, Reading::default())?;
     let mut store = Slots::new(setup.device, files, SLOTS, Box::new(Recent::new(SLOTS)))?;
-    store.fill()?;
+    store.fill(&[])?;
     Ok(Box::new(Store(store)))
 }
 

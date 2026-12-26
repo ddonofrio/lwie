@@ -1,12 +1,15 @@
 // The Metal calls of mod.rs. A function that returns an object gives one
 // reference to the caller, who releases it with lwie_qwen4_release.
 #import <Metal/Metal.h>
+#include <libproc.h>
 #include <mach/mach.h>
 #include <mach/vm_page_size.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <time.h>
+#include <unistd.h>
 
 typedef struct {
     const void *buffer;
@@ -339,6 +342,13 @@ uint64_t lwie_qwen4_footprint(void) {
     mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
     kern_return_t result = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count);
     return result == KERN_SUCCESS ? info.phys_footprint : 0;
+}
+
+// What the system counts as the energy of this process, in nanojoules. Zero when
+// it does not answer.
+uint64_t lwie_qwen4_energy(void) {
+    struct rusage_info_v6 info;
+    return proc_pid_rusage(getpid(), RUSAGE_INFO_V6, (rusage_info_t *)&info) == 0 ? info.ri_energy_nj : 0;
 }
 
 // Compressed bytes of this process, then free, file-backed, compressor, wired and

@@ -1,59 +1,15 @@
-#include <metal_stdlib>
-using namespace metal;
-
+// The host compiles this after waiting.metal.
+//
 // The steps of a prompt chunk that work on rows alone: the streams, the mixes,
 // the router and the shared expert. ../../REFERENCE.md has the formulas.
 //
 // The output of a mixer or of the experts waits until the next mix, whose norm
 // reads the streams anyway and adds it on the way.
 
-constant constexpr uint WIDTH = 2048, STREAMS = 4, RANK = 256, INNER = 512, LANES = 32;
+constant constexpr uint STREAMS = HYPER, RANK = 256, INNER = 512;
 constant constexpr uint EXPERT_COUNT = 256, SCORES = EXPERT_COUNT + 1, USED = 8, PLACES = USED + 1;
-constant constexpr float EPSILON = 1e-6f;
-
 inline float4 sigmoid(float4 x) { return 1.0f / (1.0f + exp(-x)); }
 inline float sigmoid(float x) { return 1.0f / (1.0f + exp(-x)); }
-
-struct NormPass {
-    uint adds;    // how many outputs wait to be added, up to 2
-    uint stores;  // whether the streams keep them
-    uint norms;   // whether the normed rows are needed
-};
-
-// Adds what waits to `COUNT` vectors of a stream from `first` on, and gives the sum
-// of their squares. Every kernel adds the outputs in the same steps, so a later one
-// can store what an earlier one only read.
-struct Added {
-    device float4 *streams;
-    device const float4 *waiting, *second;
-    device const float *waiting_weights, *second_weights;
-};
-
-template <uint COUNT>
-inline float add_waiting(Added from, constant NormPass &pass, uint stream, uint first, thread float4 (&values)[COUNT]) {
-    device float4 *stored = from.streams + stream * (WIDTH / 4) + first;
-    const uint row = stream / STREAMS * (WIDTH / 4) + first;
-#pragma unroll
-    for (uint i = 0; i < COUNT; ++i) values[i] = stored[i];
-    if (pass.adds) {
-        const float weight = from.waiting_weights[stream];
-#pragma unroll
-        for (uint i = 0; i < COUNT; ++i) values[i] = fma(float4(weight), from.waiting[row + i], values[i]);
-    }
-    if (pass.adds > 1) {
-        const float weight = from.second_weights[stream];
-#pragma unroll
-        for (uint i = 0; i < COUNT; ++i) values[i] = fma(float4(weight), from.second[row + i], values[i]);
-    }
-    if (pass.stores) {
-#pragma unroll
-        for (uint i = 0; i < COUNT; ++i) stored[i] = values[i];
-    }
-    float sum = 0.0f;
-#pragma unroll
-    for (uint i = 0; i < COUNT; ++i) sum += dot(values[i], values[i]);
-    return sum;
-}
 
 // One group takes one stream of a row.
 kernel void lwie_prompt_norm(device float4 *streams [[buffer(0)]],

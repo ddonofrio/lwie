@@ -7,10 +7,10 @@ use crate::dense::Weights;
 use crate::dense_product::{prepare, DenseProducts, Rows, Shape, MOST_ROWS};
 use crate::embedding::{Embedding, ROW_BYTES};
 use crate::expert_step::{Chain, Conversion, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Output, Pass};
-use crate::expert_store::{Counters, ExpertFiles, Reading, Recent, Slots, CHUNK};
+use crate::expert_store::{model_mark, Counters, ExpertFiles, KeepAwake, Reading, Recent, Slots, UsesAtStart, UsesFile, CHUNK};
 use crate::gguf::Tensor;
 use crate::memory;
-use crate::metal::{Command, Device, Kernel, Pipeline, Played, Times, View, HARDWARE};
+use crate::metal::{now, Command, Device, Kernel, Pipeline, Played, Times, View, HARDWARE};
 use crate::ngram::kernels::{Kernels as NgramKernels, State as NgramState, Tensors as NgramTensors};
 use crate::model::Model;
 use crate::order::Order;
@@ -21,6 +21,7 @@ use crate::recurrent::{self, Memory, Recurrent, Step, Tape};
 use crate::reference::DRAFT_BLOCKS;
 use crate::stream_mix::{MixWeights, Scratch, StreamMixes};
 use std::io;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -47,11 +48,20 @@ pub struct Settings {
     /// The same for these stages alone, to tell their share of a difference.
     pub register_stages: Vec<Stage>,
     pub experts: Options,
+    /// The file with the uses of earlier replies, which [`Engine::load`] fills the
+    /// store by and [`Engine::end_reply`] keeps. Without it, or if the file cannot
+    /// be read, the store starts with as many experts of each block.
+    pub uses: Option<PathBuf>,
+    /// While passes run, one page of the model is read each time this has gone by,
+    /// so that the SSD does not rest and a missing expert arrives sooner. A reply
+    /// takes about 1% less time and the process about 8% more energy. None reads
+    /// nothing but experts.
+    pub awake: Option<Duration>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { keep: 20, captures: DRAFT_BLOCKS.to_vec(), registers: false, register_stages: Vec::new(), experts: Options::default() }
+        Self { keep: 20, captures: DRAFT_BLOCKS.to_vec(), registers: false, register_stages: Vec::new(), experts: Options::default(), uses: None, awake: Some(Duration::from_micros(100)) }
     }
 }
 
@@ -150,6 +160,8 @@ pub struct Form {
     pub rounded: Rounded,
     /// Runs each part in a command of its own, to time it. A step then takes longer.
     pub apart: bool,
+    /// Notes when the host does its parts, in `Stepped::clock`.
+    pub clocked: bool,
 }
 
 impl Default for Form {
@@ -158,7 +170,7 @@ impl Default for Form {
     fn default() -> Self {
         Self {
             early: true, blocks: 0, patience: recurrent::PATIENCE, host_step: false, plain: Plain::Mixers,
-            rounded: Rounded::FASTEST, apart: false,
+            rounded: Rounded::FASTEST, apart: false, clocked: false,
         }
     }
 }
@@ -317,6 +329,10 @@ pub struct Engine {
     /// Without a plan the store keeps its size.
     room: Option<Room>,
     rows: RowStore,
+    /// The uses of earlier replies, if the settings name a file for them.
+    saved: Option<UsesFile>,
+    /// Every pass holds it.
+    awake: Option<KeepAwake>,
     /// What reads prompts, from the first one on.
     reader: Option<prompt::Reader>,
     device: Device,
@@ -343,6 +359,19 @@ pub struct Session {
     broken: bool,
 }
 
+/// When the host did its parts of a pass, on the clock of `Stepped::times`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Clock {
+    pub began: f64,
+    /// Every dispatch was encoded.
+    pub encoded: f64,
+    /// The n-gram rows were there too.
+    pub ready: f64,
+    /// For each block that missed an expert, from when the host saw its route to
+    /// when the experts were there.
+    pub served: Vec<(f64, f64)>,
+}
+
 /// What a pass gives, and where its time went.
 #[derive(Debug)]
 pub struct Stepped<Best = Vec<Candidate>> {
@@ -367,6 +396,8 @@ pub struct Stepped<Best = Vec<Candidate>> {
     /// Whether an expert came too late and the step ran twice. The times are
     /// those of the second run.
     pub repeated: bool,
+    /// With `Form::clocked`.
+    pub clock: Option<Clock>,
 }
 
 impl Engine {
@@ -404,7 +435,9 @@ impl Engine {
             experts: ExpertStep::new(device, &experts)?,
             form: Form::default(),
             room: None,
+            awake: Self::keeper(&store, settings.awake)?,
             settings, store, rows,
+            saved: None,
             reader: None,
             device: device.clone(),
             head_rounded: false,
@@ -426,10 +459,16 @@ impl Engine {
         let slots = plan.slots(tokens) as usize;
         let files = ExpertFiles::open(&directory, &trunk, Reading::default())?;
         let mut store = Slots::new(&device, files, slots, Box::new(Recent::new(slots)))?;
-        store.fill()?;
+        // The file saves reads and is no part of a result, so a damaged one is as none.
+        let saved = settings.uses.as_ref().map(|path| {
+            let model = model_mark(&directory, &trunk)?;
+            UsesFile::open(path.clone(), model)
+        }).transpose()?;
+        store.fill(&saved.as_ref().map(|saved| saved.uses().best()).unwrap_or_default())?;
         let rows = RowStore::open(&directory, &trunk.ngram, plan.parts.ngram_cache, Reads::default())?;
         // SAFETY: the model was loaded for this engine and has run nothing.
-        unsafe { Ok(Self::new(&device, &dense, &trunk, store, rows, settings)?.with_plan(plan)) }
+        let engine = unsafe { Self::new(&device, &dense, &trunk, store, rows, settings)?.with_plan(plan) };
+        Ok(Self { saved, ..engine })
     }
 
     /// A session without tokens.
@@ -454,10 +493,10 @@ impl Engine {
     /// session cannot go on.
     pub fn step(&mut self, session: &mut Session, token: u32) -> io::Result<Stepped> {
         let tree = self.tree(session, &[token], &[None])?;
-        let Stepped { mut best, total, encode, fetch, groups, times, parts, reads, waits, repeated } = self.pass(session, &tree, true)?;
+        let Stepped { mut best, total, encode, fetch, groups, times, parts, reads, waits, repeated, clock } = self.pass(session, &tree, true)?;
         session.advance(&tree, &[0]);
         let best = best.pop().expect("a pass has a row");
-        Ok(Stepped { best, total, encode, fetch, groups, times, parts, reads, waits, repeated })
+        Ok(Stepped { best, total, encode, fetch, groups, times, parts, reads, waits, repeated, clock })
     }
 
     /// Reads up to `MOST_ROWS` tokens in one pass and gives the best ones to follow
@@ -532,6 +571,7 @@ impl Engine {
         self.make_room(session, u64::from(session.tokens) + tree.rows() as u64)?;
         self.head_rounded = self.kernels.rounded.is_some() && tree.rows() >= self.form.rounded.head;
         session.broken = true;
+        let _held = self.awake.as_ref().map(KeepAwake::hold);
         let mechanism = if self.form.host_step { Mechanism::HostStep } else { self.experts.mechanism() };
         let (mut stepped, mut stalled) = self.run(session, tree, keeps, mechanism)?;
         if stalled {
@@ -551,6 +591,7 @@ impl Engine {
         &mut self, session: &mut Session, tree: &Tree, keeps: bool, mechanism: Mechanism,
     ) -> io::Result<(Stepped<Vec<Vec<Candidate>>>, bool)> {
         let start = Instant::now();
+        let began = self.form.clocked.then(now);
         let Self { form, settings, kernels, experts, store, rows, device, .. } = self;
         let count = tree.rows();
         session.cache.prepare(device, &tree.attended)?;
@@ -579,30 +620,38 @@ impl Engine {
         };
         // SAFETY: the chain before has finished.
         let mut chain = unsafe { experts.begin(Pass { rows: count, session: 0, token: session.tokens as usize }, mechanism)? };
+        if form.clocked {
+            chain.note();
+        }
         let mut encoder = Encoder { chain: &mut chain, device, parts: Vec::new(), apart: form.apart, replay: None };
         // These commit commands on the way.
+        let mut encoded_at = None;
         let fetched = if form.apart || mechanism == Mechanism::HostStep {
             let fetched = fetch()?;
             kernels.encode(&mut encoder, experts, store, &plan)?;
+            encoded_at = form.clocked.then(now);
             Ok(fetched)
         } else {
             std::thread::scope(|scope| {
                 let fetching = scope.spawn(fetch);
                 let encoded = kernels.encode(&mut encoder, experts, store, &plan);
+                encoded_at = form.clocked.then(now);
                 let fetched = fetching.join().expect("the fetch does not panic");
                 encoded.and(Ok(fetched))
             })?
         };
         let parts = encoder.parts;
         let encode = start.elapsed();
+        let ready = form.clocked.then(now);
         // The first command can already run, so the chain also ends when the fetch failed.
         // SAFETY: the chain is of this pass, and only it uses the store.
         let finished = unsafe { experts.finish(chain, store) };
         let (fetch, groups) = fetched?;
-        let Finished { times, reads, waits, stalled } = finished?;
+        let Finished { times, reads, waits, served, stalled } = finished?;
+        let clock = began.zip(encoded_at).zip(ready).map(|((began, encoded), ready)| Clock { began, encoded, ready, served });
         // SAFETY: the commands of the pass have ended.
         let best = (0..count).map(|row| unsafe { Selection::read(&kernels.work.best, settings.keep, row) }).collect();
-        Ok((Stepped { best, total: start.elapsed(), encode, fetch, groups, times, parts, reads, waits, repeated: false }, stalled))
+        Ok((Stepped { best, total: start.elapsed(), encode, fetch, groups, times, parts, reads, waits, repeated: false, clock }, stalled))
     }
 
     /// Runs dispatches of the last pass of `last` again and gives their time and their
@@ -726,6 +775,34 @@ impl Engine {
         }
         // SAFETY: as above.
         unsafe { mixed.read(row * ROW, ROW) }
+    }
+
+    fn keeper(store: &Slots, every: Option<Duration>) -> io::Result<Option<KeepAwake>> {
+        every.map(|every| store.keep_awake(every)).transpose()
+    }
+
+    /// Changes the setting `awake` for the next pass.
+    pub fn set_awake(&mut self, every: Option<Duration>) -> io::Result<()> {
+        self.awake = Self::keeper(&self.store, every)?;
+        self.settings.awake = every;
+        Ok(())
+    }
+
+    /// Adds what the steps since the last call used to the file of the settings,
+    /// for the next process. Without such a file it only forgets it. The text of a
+    /// reply is not in the file, but which experts it used is.
+    ///
+    /// It returns before the file is written, and dropping the engine finishes the
+    /// last write. The reply is complete whatever this returns: an error is that of
+    /// an earlier write, comes once, and ends the writing.
+    pub fn end_reply(&mut self) -> io::Result<()> {
+        let reply = self.store.take_uses();
+        self.saved.as_mut().map_or(Ok(()), |saved| saved.add(&reply))
+    }
+
+    /// What the file of uses held at the load, if the settings name one.
+    pub fn uses_at_start(&self) -> Option<&UsesAtStart> {
+        self.saved.as_ref().map(UsesFile::start)
     }
 
     /// The complete blocks of four tokens that a row of the last `verify` chose in the

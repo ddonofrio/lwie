@@ -5,7 +5,7 @@
 mod fixture;
 
 use lwie_qwen4_metal::expert::{arrange, Layout};
-use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots, ABSENT, SLOTS_SOURCE, STAGED};
+use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots, ABSENT, SLOTS_SOURCE, STAGED, STAGE_BYTES};
 use lwie_qwen4_metal::memory::EXPERT_BYTES;
 use lwie_qwen4_metal::metal::Device;
 use lwie_qwen4_metal::routing::store::{Load, Use};
@@ -40,8 +40,8 @@ fn the_device_finds_every_expert_in_tiles() {
     let files = fixture::Files::new(&fixture::model());
     let directory = gguf::open(&files.first()).unwrap();
     let bound = qwen4::bind(&directory).unwrap();
-    // The first two come with the fill, and one load of block 39 misses more than one turn reads.
-    let mut keys = vec![0, 39 * 256 + 1];
+    // The first two come with the fill, one because it is among the best, and one load of block 39 misses more than one turn reads.
+    let mut keys = vec![0, 39 * 256 + 250];
     keys.extend((0..=STAGED as u32 + 1).map(|index| 39 * 256 + 255 - index * 7));
     let mut stored = HashMap::new();
     // These come after the store grew.
@@ -78,7 +78,7 @@ fn the_device_finds_every_expert_in_tiles() {
             assert!(unsafe { store.expert(*key).unwrap().read::<u8>(0, SLOT) } == stored[key], "slot of expert {key}");
         }
     };
-    assert_eq!(store.fill().unwrap().experts, 300);
+    assert_eq!(store.fill(&keys[1..2]).unwrap().experts, 300);
     check(&store, &keys[..2]);
 
     let mut used = keys[1..].to_vec();
@@ -127,7 +127,8 @@ fn the_device_finds_every_expert_in_tiles() {
         store.read_staged(&change.reads).unwrap();
         assert_eq!(store.grow(300).unwrap(), 39 * SLOT);
         let mut command = device.command().unwrap();
-        store.encode_staged(&mut command, &change.reads).unwrap();
+        // As an expert that the caller read into its own room.
+        store.encode_from(&mut command, change.reads[0], &store.staging().part(0, STAGE_BYTES).unwrap()).unwrap();
         command.commit().wait().unwrap();
         assert!(store.grow(301).is_err() && store.release_chunk().is_err());
         store.publish(&change.reads);
