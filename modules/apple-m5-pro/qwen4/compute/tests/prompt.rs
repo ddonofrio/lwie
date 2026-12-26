@@ -8,7 +8,7 @@ mod small;
 use lwie_qwen4_metal::check::{difference, Report};
 use lwie_qwen4_metal::engine::{Engine, Form, Session, Settings};
 use lwie_qwen4_metal::metal::{Device, HARDWARE};
-use lwie_qwen4_metal::prompt::{product, Cut, ExpertForm, Few, Forms, Options};
+use lwie_qwen4_metal::prompt::{product, Cut, ExpertForm, Few, Forms, Options, Probe};
 use lwie_qwen4_metal::reference::{KeyValues, Reference, Run, Stage};
 use lwie_qwen4_metal::routing::{EXPERTS, USED};
 use small::{engine, Small, BLOCKS, CAPTURES, SLOTS, VOCABULARY};
@@ -28,7 +28,7 @@ const MIXER_LIMIT: f64 = 6e-3;
 const MARGIN: f32 = 0.02;
 /// Chunks of 64 rows in groups of two, so a prompt has three and two groups.
 const OPTIONS: Options =
-    Options { width: 64, group: 2, products: product::Selection::ByMatrix, rooms: 2, room: 32, ahead_from: 100, borrow: false, window: 100, prime: 0, hand_over: true, experts: ExpertForm::COPIED, apart: false,
+    Options { width: 64, group: 2, products: product::Selection::ByMatrix, rooms: 2, room: 32, ahead_from: 100, probe: Probe::NONE, borrow: false, window: 100, prime: 0, hand_over: true, experts: ExpertForm::COPIED, apart: false,
         forms: Forms::BEST, checks: false, mixes: product::Staged::BEST, few: Few::NONE };
 
 fn text() -> Vec<u32> {
@@ -179,6 +179,7 @@ fn a_prompt_leaves_what_plain_steps_leave() {
         ("joined mixes of 32 rows", 1, Options {
             width: 192, forms: Forms::MIXES | Forms::MIX_ONCE, mixes: product::Staged { gather: true, ..product::Staged::new(32) }, ..OPTIONS
         }),
+        ("ahead after one block", 0, Options { width: 192, ahead_from: 1000, probe: Probe { blocks: 1, waited: 1_000_000_000, ahead: 0, ..Probe::BEST }, room: 4, ..OPTIONS }),
         ("weights of the streams from the norm", 1, Options { width: 192, forms: Forms::MIXES | Forms::MIX_ONCE | Forms::MIX_INJECT, ..OPTIONS }),
         ("the same in four parts", 0, Options { mixes: product::Staged { parts: 4, ..product::Staged::BEST }, forms: Forms::BEST | Forms::MIX_INJECT, ..OPTIONS }),
         ("small rooms", 0, Options { width: 192, ahead_from: 1000, room: 4, ..OPTIONS }),
@@ -193,6 +194,8 @@ fn a_prompt_leaves_what_plain_steps_leave() {
         let read = [first..PROMPT - 2, PROMPT - 2..PROMPT].map(|part| own.prompt(&mut session, &text[part], &options).unwrap());
         // Four tokens use some experts that no step has brought, and the store then has them.
         assert_eq!(read[0].primed > 0, options.prime > 0);
+        // The first block lacks enough experts for the two others that the prompt routes.
+        assert!(options.probe.blocks == 0 || read[0].ahead == 2, "{} blocks", read[0].ahead);
         let found = go_on(&mut own, &mut session, &text[PROMPT..]);
         compare(name, &steps, &found, &clear, &mut report);
     }
@@ -544,5 +547,22 @@ fn rows_that_choose_their_blocks_are_those_of_the_reference() {
         astray("stored keys", &stored.keys, &kept.keys, &clear);
         astray("stored values", &stored.values, &kept.values, &clear);
         astray("keys of the blocks", &stored.block_keys, &kept.block_keys, &marks);
+    }
+}
+
+#[test]
+fn a_probe_reads_ahead_where_the_mac_mini_gained() {
+    // Rows, experts used that were absent over 40 blocks, absent experts, and whether reading
+    // all of them ahead took less time than waiting for the routes (QWEN4-82).
+    // The cases at 384 rows are from QWEN4-83.
+    for (rows, lacked, absent, ahead) in [
+        (64, 430, 1064, false), (128, 562, 1064, false), (384, 683, 1064, true), (384, 99, 1024, false),
+        (512, 775, 1064, true), (512, 221, 1024, false), (1024, 929, 1127, true),
+    ] {
+        for probe in [Probe::BEST, Probe { blocks: 4, ..Probe::BEST }] {
+            let left = 40 - probe.blocks;
+            let found = probe.reads_ahead(rows, left, absent * left / 40, lacked * probe.blocks / 40);
+            assert_eq!(found, ahead, "{rows} rows, {lacked} experts, {} blocks", probe.blocks);
+        }
     }
 }
