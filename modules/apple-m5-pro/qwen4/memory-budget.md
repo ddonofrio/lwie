@@ -80,11 +80,17 @@ Ten experts at a time cost at most 1.2 ms every 1,543 tokens, under 0.02% of the
 
 ### LWIE's own loop since then
 
-[LWIE's cycle profile](cycle-profile.md#the-cycle) with 8,866 slots and 1,024-token prompts counts 0.2 to 1.7 missing experts per cycle, against 3.7 to 22.8 in Splash's runs here with 4 rows. Its passes wait 0.22 to 0.60 ms for experts, a provisional time and an upper limit for what more slots or a better read-ahead can save there. **At LWIE's size the next GB has little left to gain on short contexts.** The room is in long ones, where the K/V cache takes slots: [issue #190](https://github.com/ddonofrio/lwie/issues/190) counts it. [Issue #107](https://github.com/ddonofrio/lwie/issues/107) holds LWIE's read-ahead and [issue #144](https://github.com/ddonofrio/lwie/issues/144) the model's own block.
+[LWIE's cycle profile](cycle-profile.md#the-cycle) ran four prompts of 1,024 tokens, one short reply each, with 8,866 slots and the launch's sampling. It counts 0.2 to 1.7 missing experts per cycle. Its passes wait 0.22 to 0.60 ms for experts, a provisional time, and up to 0.21 ms of it is not a miss.
+
+- **Short replies at short contexts.** That wait is the most that more slots or read-ahead can save there, about 1% to 3% of the cycle. A gain of that size still goes in if it is shown, and [issue #107](https://github.com/ddonofrio/lwie/issues/107) keeps read-ahead open. Many of these misses are probably first uses, which no slot avoids.
+- **Long replies at short contexts** are not measured in LWIE. There the store fills, as in `longcode` and `longprose`.
+- **Long contexts.** The K/V cache takes slots, and [issue #190](https://github.com/ddonofrio/lwie/issues/190) counts what that costs.
+
+For context only: Splash missed 3.7 to 22.8 experts per cycle in the runs above with 4 rows. Store size, rows, sampling and texts all differ.
 
 ### What confirms it in LWIE
 
-Both comparisons use the [steady testbed](../../../benchmarks/steady.md).
+These two comparisons are still to run, on the [steady testbed](../../../benchmarks/steady.md).
 
 1. **Experts.** Run LWIE's loop on the texts of `longcode` and `longprose` with the planned store and with 587 slots fewer, in mirrored order. The gain should have the same sign in both.
 2. **The model's own block.** Time one block of LWIE's trunk. If the block's guess costs what issue #50 assumes or less, score both drafts together against 349 experts, which take the same 594 MB, at LWIE's own store size and on code and prose apart. This run decides between ranks 1 and 2.

@@ -24,7 +24,7 @@
 
 - [Protocol and rules](../../modules/apple-m5-pro/qwen4/memory-budget.md), its [reader](../../scripts/splash_store.py) with [tests](../../scripts/test_splash_store.py), and the [hand-back program](../../modules/apple-m5-pro/qwen4/compute/tests/store_handback.swift)
 - [Results](../../modules/apple-m5-pro/qwen4/memory-budget.md#results) of 82 runs. Logs and traces stay on the Mac in `~/lwie-splash-store`
-- [LWIE's cycle profile](../../modules/apple-m5-pro/qwen4/cycle-profile.md#the-cycle): with 8,866 slots 0.2 to 1.7 experts miss per cycle, so little is left to gain there on short contexts
+- [LWIE's cycle profile](../../modules/apple-m5-pro/qwen4/cycle-profile.md#the-cycle): with 8,866 slots 0.2 to 1.7 experts miss per cycle, and the wait for them limits the gain there to about 1% to 3% of the cycle, in short replies at short contexts
 - **Missing.** Times with an accepted verdict, any comparison of store sizes in of LWIE's own loop, read-ahead with a larger store, and sampled text
 
 ## History
@@ -33,8 +33,8 @@
 - 2026-12-24 · First round, 52 runs. 1 GB more of experts shortens the cycle in both repeats of all five cases, by 1.10 ms on average against 0.48 of noise. Turning the read-ahead off makes code 0.9 to 1.7 ms slower, against the idea that wrong guesses hurt. The short prose text never fills the larger stores.
 - 2026-12-24 · Second round, 30 runs, planned after seeing the first. Over long replies 1 GB saves 1.13 and 1.30 ms of 23.0 on code, and 0.58 and 0.52 of 19.2 on prose. Two or four guesses per block are slower than one. Confirmed at this scope.
 - 2026-12-24 · The [peer review](https://github.com/ddonofrio/lwie/pull/105) limited the verdict to Splash's store size and kept a second guess open, if it starts after the first one is complete.
-- 2026-12-26 · Renumbered from QWEN4-25, which main gave to another question. The times are marked provisional: the fan was automatic, and mirrored repeats in separate processes do not show the clock. LWIE's loop is in main and misses far fewer experts than Splash, which narrows what the next GB can gain. The decision stands until LWIE's own comparison.
+- 2026-12-26 · Renumbered from QWEN4-25, which main gave to another question. The times are marked provisional: the fan was automatic, and mirrored repeats in separate processes do not show the clock. LWIE's loop is in main, and its profile limits the gain of more slots in short replies at short contexts. Long replies and long contexts stay open. The decision stands until LWIE's own comparison.
 
 ## Next step
 
-Repeat the comparison of store sizes in LWIE's own loop on the [steady testbed](../../benchmarks/steady.md), at long contexts first ([#190](https://github.com/ddonofrio/lwie/issues/190)). Time one guess per block there with its larger store ([#107](https://github.com/ddonofrio/lwie/issues/107)), and compare 349 experts with the model's own block ([#144](https://github.com/ddonofrio/lwie/issues/144)). Reopen if LWIE's misses cost much more or less than Splash's 0.2 ms.
+Repeat the comparison of store sizes in LWIE's own loop on the [steady testbed](../../benchmarks/steady.md), in long replies and long contexts ([#190](https://github.com/ddonofrio/lwie/issues/190)). Time one guess per block there with its larger store ([#107](https://github.com/ddonofrio/lwie/issues/107)), and compare 349 experts with the model's own block ([#144](https://github.com/ddonofrio/lwie/issues/144)). Reopen if LWIE's misses cost much more or less than Splash's 0.2 ms.
