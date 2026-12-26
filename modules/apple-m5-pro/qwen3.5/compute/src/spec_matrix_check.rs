@@ -320,7 +320,8 @@ fn eight(context: usize, following: usize) -> (NativeModel, Vec<Vec<u32>>) {
 /// The model's first choice after each ID of eight texts, by the way the
 /// texts share the passes: alone in plain steps, four and eight at a time with
 /// the exact products, and eight with the matrix products in the engine's form
-/// and in those that `LWIE_MATRIX_HOLDS` names. Prints the share of each that
+/// (one ID of each text in a pass, and two) and in those that
+/// `LWIE_MATRIX_HOLDS` names. Prints the share of each that
 /// agrees with the plain steps, so the exact products give the noise that the
 /// number of requests brings by itself. Asks 98% of the engine's form.
 #[test]
@@ -329,13 +330,13 @@ fn matrix_products_keep_the_first_choices_of_plain_steps() {
     let (context, steps) = (number("LWIE_MATRIX_CONTEXT", 512), number("LWIE_MATRIX_STEPS", 256));
     let (mut model, ids) = eight(context, steps);
     let holds = env::var("LWIE_MATRIX_HOLDS").unwrap_or_else(|_| "bf16,fp16,simd".into());
-    let mut arms = vec![("plain", 1), ("exact", 4), ("exact", 8), ("matrix", 8)];
+    let mut arms = vec![("plain", 1), ("exact", 4), ("exact", 8), ("matrix", 8), ("wide", 8)];
     arms.extend(holds.split(',').filter(|name| !name.is_empty()).map(|name| (name, 8)));
-    let (mut plain, mut engine) = (Vec::new(), 0.0);
+    let (mut plain, mut engine) = (Vec::new(), 1.0_f64);
     for (name, group) in arms {
         match name {
             "plain" | "exact" => model.set_matrix_products(false).unwrap(),
-            "matrix" => model.set_matrix_products(true).unwrap(),
+            "matrix" | "wide" => model.set_matrix_products(true).unwrap(),
             _ => if let Err(error) = model.set_matrix_hold(hold(name)) {
                 println!("MATRIX_REFUSED {name}: {error}");
                 continue;
@@ -348,6 +349,16 @@ fn matrix_products_keep_the_first_choices_of_plain_steps() {
             model.greedy(&ids[..context]).unwrap();
         }
         for first in (0..8).step_by(group) {
+            // Two IDs of each text in a pass of sixteen columns.
+            if name == "wide" {
+                for step in (0..steps).step_by(2) {
+                    let lanes: Vec<(usize, &[u32])> = ids.iter().enumerate()
+                        .map(|(s, ids)| (s, &ids[context + step..context + steps.min(step + 2)])).collect();
+                    let mut tokens = model.run_lanes(&lanes, crate::speculate::Pass::Tokens).unwrap().into_iter();
+                    for (s, ids) in lanes { for i in 0..ids.len() { run[s][step + i] = tokens.next().unwrap(); } }
+                }
+                continue;
+            }
             for step in 0..steps {
                 if group == 1 {
                     model.select(first).unwrap();
@@ -363,13 +374,15 @@ fn matrix_products_keep_the_first_choices_of_plain_steps() {
         let share = each.iter().sum::<usize>() as f64 / (steps * 8) as f64;
         println!("MATRIX_CHOICES arm={name} requests={group} context={context} positions={} same={share:.4} by_sequence={each:?}",
             steps * 8);
-        if name == "matrix" { engine = share; }
+        if matches!(name, "matrix" | "wide") { engine = engine.min(share); }
     }
     assert!(engine >= 0.98, "{engine}");
 }
 
 /// The time of a whole joint step of eight sequences, exact and with the
-/// matrix products by turns, from the same contexts. `LWIE_MATRIX_ROUNDS`
+/// matrix products by turns, from the same contexts, and of a pass of two
+/// tokens for each sequence, whose rate is that of drafts that are all right
+/// and cost nothing. `LWIE_MATRIX_ROUNDS`
 /// (default 6) rounds of exact, matrix, matrix, exact with `LWIE_MATRIX_STEPS`
 /// (default 16) steps in each visit. `LWIE_MATRIX_LANES` (default 8) sequences share a step.
 #[test]
@@ -379,28 +392,29 @@ fn matrix_products_measured_in_whole_steps() {
     let (rounds, steps) = (number("LWIE_MATRIX_ROUNDS", 6), number("LWIE_MATRIX_STEPS", 16));
     let lanes = number("LWIE_MATRIX_LANES", 8);
     assert!((5..=8).contains(&lanes), "the matrix products serve five to eight sequences");
-    let (mut model, ids) = eight(context, (rounds + 1) * 4 * steps);
-    let mut times: [Vec<f64>; 2] = Default::default();
+    let (mut model, ids) = eight(context, (rounds + 1) * 8 * steps);
+    let mut times: [Vec<f64>; 3] = Default::default();
     let timed = Timed::start();
     let mut at = context;
     for round in 0..=rounds {
-        for on in [false, true, true, false] {
-            model.set_matrix_products(on).unwrap();
+        for arm in [0, 1, 2, 2, 1, 0] {
+            model.set_matrix_products(arm > 0).unwrap();
+            let rows = arm.max(1);
             let started = Instant::now();
             for _ in 0..steps {
-                let step: Vec<(usize, u32)> = ids[..lanes].iter().enumerate().map(|(s, ids)| (s, ids[at])).collect();
-                model.step_sequences(&step).unwrap();
-                at += 1;
+                let step: Vec<(usize, &[u32])> = ids[..lanes].iter().enumerate().map(|(s, ids)| (s, &ids[at..at + rows])).collect();
+                model.run_lanes(&step, crate::speculate::Pass::Tokens).unwrap();
+                at += rows;
             }
             // The first round warms up.
-            if round > 0 { times[usize::from(on)].push(started.elapsed().as_secs_f64() * 1e3 / steps as f64); }
+            if round > 0 { times[arm].push(started.elapsed().as_secs_f64() * 1e3 / steps as f64); }
         }
     }
     drop(timed);
-    for (name, times) in ["exact", "matrix"].into_iter().zip(&mut times) {
+    for ((name, rows), times) in [("exact", 1.0), ("matrix", 1.0), ("wide", 2.0)].into_iter().zip(&mut times) {
         let (median, min, max) = stats(times);
         println!("MATRIX_STEP arm={name} requests={lanes} context={context} median_ms={median:.3} min_ms={min:.3} max_ms={max:.3} \
-            tokens_s={:.1}", lanes as f64 * 1e3 / median);
+            tokens_s={:.1}", lanes as f64 * 1e3 * rows / median);
     }
 }
 

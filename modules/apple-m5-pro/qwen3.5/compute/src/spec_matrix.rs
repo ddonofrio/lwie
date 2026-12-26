@@ -5,7 +5,7 @@
 //! to 16, but round positions to BF16 or FP16 and weights to FP16 inside the
 //! units. A joint pass over several sequences can use them; a pass that
 //! promises the bits of plain steps can't. See `spec_matrix.metal`.
-use crate::metal::SpecLayout;
+use crate::metal::{SpecLayout, SpecWidth};
 
 /// How the units get the positions (the source's HOLD).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -118,15 +118,35 @@ pub(crate) const EIGHT: [(&str, Shape); 4] = {
         ("lwie_matrix_vocab_8", shape(16))]
 };
 
+/// The kernels of a joint pass sixteen columns wide.
+pub(crate) const SIXTEEN: [(&str, Shape); 4] = {
+    const SHAPE: Shape = Shape::new(16, Hold::Fp16, 8, 1);
+    [("lwie_matrix_rows_16", SHAPE), ("lwie_matrix_gate_up_16", SHAPE), ("lwie_matrix_down_16", SHAPE),
+        ("lwie_matrix_vocab_16", SHAPE)]
+};
+
+/// The kernels of a pass `width` columns wide, by layout. Narrower passes have
+/// none: there the exact products read the weights once too.
+pub(crate) const fn kernels(width: SpecWidth) -> Option<&'static [(&'static str, Shape); 4]> {
+    match width {
+        SpecWidth::Two | SpecWidth::Four => None,
+        SpecWidth::Eight => Some(&EIGHT),
+        SpecWidth::Sixteen => Some(&SIXTEEN),
+    }
+}
+
 /// The source of the engine's library.
 pub(crate) fn library() -> String { library_with(None) }
 
 /// The same with the positions of every kernel in the form `hold`.
 pub(crate) fn library_with(hold: Option<Hold>) -> String {
     let mut source = String::from(SOURCE);
-    for (layout, (name, mut shape)) in SpecLayout::ALL.into_iter().zip(EIGHT) {
-        shape.hold = hold.unwrap_or(shape.hold);
-        source.push_str(&instance(name, layout, shape));
+    for kernels in [EIGHT, SIXTEEN] {
+        for (layout, (name, shape)) in SpecLayout::ALL.into_iter().zip(kernels) {
+            // SIMD-group matrices need more memory, so some wide shapes keep their form.
+            let other = Shape { hold: hold.unwrap_or(shape.hold), ..shape };
+            source.push_str(&instance(name, layout, if other.fits(layout) { other } else { shape }));
+        }
     }
     source
 }
@@ -138,9 +158,11 @@ mod tests {
     #[test]
     fn the_library_holds_one_fitting_kernel_for_each_layout() {
         let source = library();
-        for (layout, (name, shape)) in SpecLayout::ALL.into_iter().zip(EIGHT) {
-            assert_eq!(source.matches(&format!("({name}, ")).count(), 1, "{name}");
-            assert!(shape.fits(layout) && shape.total() == 8, "{name}");
+        for width in [SpecWidth::Eight, SpecWidth::Sixteen] {
+            for (layout, &(name, shape)) in SpecLayout::ALL.into_iter().zip(kernels(width).unwrap()) {
+                assert_eq!(source.matches(&format!("({name}, ")).count(), 1, "{name}");
+                assert!(shape.fits(layout) && shape.total() as usize == width.positions(), "{name}");
+            }
         }
         assert!(source.contains(&format!("kernel void {PROBE_ENTRY}(")));
         assert!(source.contains(&format!("kernel void {ROUND_ENTRY}(")));

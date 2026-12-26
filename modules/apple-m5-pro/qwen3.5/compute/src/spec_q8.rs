@@ -120,16 +120,16 @@ impl Projection {
     }
 
     /// The same product in the matrix units, near the exact one and not equal
-    /// to it, for eight positions.
+    /// to it, for eight or sixteen positions.
     #[cfg(feature = "sequences")]
     pub(crate) fn encode_matrix(&self, encoder: &mut impl Encoder, weights: &[Slice], x: Slice, y: Slice)
         -> io::Result<()>
     {
-        let (_, shape) = crate::spec_matrix::EIGHT[self.layout.index()];
         self.threadgroups()?; // the same bounds and strides
-        let groups = shape.groups(self.rows).filter(|_| self.width == SpecWidth::Eight)
+        let (groups, shape) = crate::spec_matrix::kernels(self.width).map(|kernels| kernels[self.layout.index()].1)
+            .and_then(|shape| Some((shape.groups(self.rows)?, shape)))
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid matrix projection shape"))?;
-        self.launch(encoder, Kernel::SpecMatrix(self.layout), groups, shape.threads(), weights, x, y)
+        self.launch(encoder, Kernel::SpecMatrix(self.layout, self.width), groups, shape.threads(), weights, x, y)
     }
 
     #[allow(clippy::too_many_arguments)] // One dispatch and its operands.

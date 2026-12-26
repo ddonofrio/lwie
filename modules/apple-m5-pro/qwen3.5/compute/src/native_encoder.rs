@@ -374,7 +374,7 @@ fn pipeline_index(kernel: Kernel) -> usize {
         #[cfg(feature = "speculative")]
         Kernel::Spec(layout, width) => SPEC_PIPELINE_BASE + layout.index() * 4 + width.index(),
         #[cfg(feature = "sequences")]
-        Kernel::SpecMatrix(_) => unreachable!("the matrix products live in their own library"),
+        Kernel::SpecMatrix(..) => unreachable!("the matrix products live in their own library"),
         #[cfg(all(test, feature = "sequences"))]
         Kernel::SpecPeak => unreachable!("a check compiles it"),
         #[cfg(feature = "speculative")]
@@ -586,7 +586,7 @@ pub(crate) fn entry(kernel: Kernel) -> &'static str {
         #[cfg(feature = "speculative")]
         Kernel::Spec(layout, width) => metal::SPEC_ENTRIES[layout.index()][width.index()],
         #[cfg(feature = "sequences")]
-        Kernel::SpecMatrix(layout) => crate::spec_matrix::EIGHT[layout.index()].0,
+        Kernel::SpecMatrix(layout, width) => crate::spec_matrix::kernels(width).expect("a wide pass")[layout.index()].0,
         #[cfg(all(test, feature = "sequences"))]
         Kernel::SpecPeak => crate::spec_matrix::PEAK_ENTRY,
         #[cfg(feature = "speculative")]
@@ -730,7 +730,7 @@ pub(crate) struct Pipelines {
     matrix: [OwnedMetal; 4],
     /// The matrix products of joint passes, by layout, once a caller asks for them.
     #[cfg(feature = "sequences")]
-    spec_matrix: Option<[OwnedMetal; 4]>,
+    spec_matrix: Option<[[OwnedMetal; 4]; 2]>,
     #[cfg(all(test, feature = "sequences"))]
     spec_peak: Option<OwnedMetal>,
     #[cfg(feature="prefill-fp16")]
@@ -1264,9 +1264,9 @@ impl Pipelines {
         if unsafe { lwie_metal_probe_lanes(queue, probe.0, 32) } != 1 {
             return Err(io::Error::new(io::ErrorKind::Unsupported, "The matrix units place their operands in another way"));
         }
-        let mut states = std::array::from_fn(|_| OwnedMetal(ptr::null()));
-        for (state, (name, shape)) in states.iter_mut().zip(crate::spec_matrix::EIGHT) {
-            *state = pipeline(name, shape.threads())?;
+        let mut states = std::array::from_fn(|_| std::array::from_fn(|_| OwnedMetal(ptr::null())));
+        for (states, kernels) in states.iter_mut().zip([crate::spec_matrix::EIGHT, crate::spec_matrix::SIXTEEN]) {
+            for (state, (name, shape)) in states.iter_mut().zip(kernels) { *state = pipeline(name, shape.threads())?; }
         }
         self.spec_matrix = Some(states);
         Ok(())
@@ -1332,8 +1332,9 @@ impl Pipelines {
         #[cfg(feature = "attention-matrix")]
         if let Some(i) = matrix_index(kernel) { return self.matrix[i].0; }
         #[cfg(feature = "sequences")]
-        if let Kernel::SpecMatrix(layout) = kernel {
-            return self.spec_matrix.as_ref().map_or(ptr::null(), |p| p[layout.index()].0);
+        if let Kernel::SpecMatrix(layout, width) = kernel {
+            let wide = usize::from(width == crate::metal::SpecWidth::Sixteen);
+            return self.spec_matrix.as_ref().map_or(ptr::null(), |p| p[wide][layout.index()].0);
         }
         #[cfg(all(test, feature = "sequences"))]
         if kernel == Kernel::SpecPeak { return self.spec_peak.as_ref().map_or(ptr::null(), |p| p.0); }

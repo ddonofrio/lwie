@@ -17,10 +17,10 @@ use std::{io, time::{Duration, Instant}};
 use super::{buffer_bytes, NativeModel, Pending};
 use crate::{
     first_projection::CACHE_BYTES,
-    metal::Slice,
+    metal::{Slice, SpecWidth},
     native_encoder::MetalEncoder,
     qwen35::VOCABULARY,
-    speculate::{width_for, Journal, JournalLane, Lane, Pass, MAX_WIDTH},
+    speculate::{Journal, JournalLane, Lane, Pass, MAX_WIDTH},
 };
 
 /// Settings for two ordinary sequences sharing one set of model weights.
@@ -83,8 +83,8 @@ impl NativeModel {
         Ok(())
     }
 
-    /// Run the projections of joint passes over five to eight sequences, one
-    /// token each, in the matrix units (`on`), or in the exact kernels. The matrix units round,
+    /// Run the projections of joint passes over five to sixteen columns in the
+    /// matrix units (`on`), or in the exact kernels, which end at eight. The matrix units round,
     /// so a sequence can then get other tokens than its plain steps alone
     /// give. On after `enable_speculation` in a session of five sequences or
     /// more on the M5 Pro, unless `LWIE_SPEC_MATRIX=0`. An error leaves the
@@ -97,7 +97,10 @@ impl NativeModel {
         Ok(())
     }
 
-    /// Whether joint passes over five to eight sequences run in the matrix units.
+    /// The most columns of a joint pass with the eager rollback.
+    fn joint_width(&self) -> usize { self.speculation.as_ref().map_or(MAX_WIDTH, |s| s.scratch.joint_width()) }
+
+    /// Whether joint passes of five columns or more run in the matrix units.
     pub fn matrix_products(&self) -> bool { self.speculation.as_ref().is_some_and(|spec| spec.scratch.matrix) }
 
     /// The matrix products with the positions in another form, to compare them.
@@ -289,7 +292,10 @@ impl NativeModel {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "Token outside the supported vocabulary"));
         }
         let n: usize = lanes.iter().map(|l| l.1.len()).sum();
-        let width = width_for(n)
+        // Wider passes than one sequence's exist in the matrix units, for the
+        // eager rollback.
+        let most = if lanes.len() > 1 && journal.is_none() { self.joint_width() } else { MAX_WIDTH };
+        let width = SpecWidth::ALL.into_iter().find(|w| w.positions() >= n && w.positions() <= most)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Pass wider than the widest instance"))?;
         let mut passes = Vec::with_capacity(lanes.len());
         for &(sequence, ids) in lanes {
@@ -543,7 +549,7 @@ fn speculate_from_inner(model: &mut NativeModel, prompts: &[&[u32]], firsts: &[u
 ) -> io::Result<SpeculativeJoint> {
     use crate::{
         propose::{Proposer, SuffixConfig, SuffixLookup},
-        speculate::{carry, draft_length, pass_rate, plan_lanes, Acceptance, LaneDraft},
+        speculate::{carry, draft_length, pass_rate, plan_lanes, plan_wide, Acceptance, LaneDraft},
     };
     let count = prompts.len();
     if count == 0 || count > model.sequences() || max.len() != count || firsts.len() != count || at.len() != count
@@ -604,6 +610,16 @@ fn speculate_from_inner(model: &mut NativeModel, prompts: &[&[u32]], firsts: &[u
     loop {
         let live: Vec<usize> = (0..count).filter(|&s| last[s].is_none()).collect();
         if live.is_empty() { break; }
+        // The matrix units take a wide pass for little more than a narrow one,
+        // so there each lane's offer is all it can draft and the plan weighs
+        // what the drafts cost.
+        let matrix = live.len() > 1 && model.joint_width() > MAX_WIDTH;
+        #[cfg(feature = "mtp")]
+        let per_grouped = head.as_deref_mut().map_or(0.0, |h| {
+            if live.len() > 2 { h.group_draft_cost(live.len()) } else { h.draft_cost() }
+        });
+        #[cfg(not(feature = "mtp"))]
+        let per_grouped = per_draft;
         // The joint policy only reads lengths and acceptance estimates.
         // Plan the full offers before generating the chosen prefix.
         let mut intended = [0; MAX_WIDTH];
@@ -614,11 +630,14 @@ fn speculate_from_inner(model: &mut NativeModel, prompts: &[&[u32]], firsts: &[u
             guesses[s].clear();
             lookups[s].propose(MAX_WIDTH - 1, &mut guesses[s]);
             (use_lookup[s], intended[s]) = choose(&guesses[s], from_lookup[s].0, from_head[s].0, room, position);
+            if matrix && !use_lookup[s] { intended[s] = DRAFT_MAX.min(MAX_WIDTH - 1).min(room); }
             let (available, p) = if use_lookup[s] { (guesses[s].len(), from_lookup[s].0) }
                 else { (intended[s], from_head[s].0) };
-            LaneDraft { context: position, available: available.min(space), p, per_proposal: 0.0 }
+            LaneDraft { context: position, available: available.min(space), p,
+                per_proposal: if matrix && !use_lookup[s] { per_grouped } else { 0.0 } }
         }).collect();
-        let plan = plan_lanes(&lanes);
+        let plan = if matrix { plan_wide(&lanes, if defer { MAX_WIDTH } else { model.joint_width() }) }
+            else { plan_lanes(&lanes) };
         #[cfg(all(test, feature = "mtp", feature = "prefill-fp16", feature = "kv-fp16"))]
         let plan = paired_catch_up_check::plan(&live, &lanes, &mut use_lookup, &guesses, plan, &outputs, max);
         if let Some(h) = head.as_deref_mut() {
@@ -880,6 +899,14 @@ fn head_tails(model: &mut NativeModel, head: &mut Head, tails: &[HeadTail<'_>],
             }
             _ => None,
         };
+        // Sessions of wide passes share every read of the head's weights.
+        let grouped = crate::attention_inputs::KV_FP16_ENABLED && tails.len() > 2 && spec.joint_width() > MAX_WIDTH;
+        #[cfg(feature = "kv-fp16")]
+        if grouped {
+            let group: Vec<_> = tails.iter().map(|t| super::mtp::GroupTail { sequence: t.lane, start: t.start,
+                column: t.column, kept: t.kept, anchor: t.anchor, depth: t.depth, reuse_anchor: t.reuse_anchor }).collect();
+            head.encode_group_tails(&mut e, &model.bindings, base, spec, &group, spec.matrix, prepared)?;
+        }
         #[cfg(feature = "kv-fp16")]
         if let Some(route) = paired_catch_up {
             let [a, b] = tails else { unreachable!("checked paired catch-up tails") };
@@ -894,7 +921,7 @@ fn head_tails(model: &mut NativeModel, head: &mut Head, tails: &[HeadTail<'_>],
                 }
             }
         }
-        for tail in tails {
+        for tail in tails.iter().filter(|_| !grouped) {
             let draft = if shared.is_some() { 0 } else { tail.depth };
             #[cfg(feature = "kv-fp16")]
             if paired_catch_up.is_some() {
