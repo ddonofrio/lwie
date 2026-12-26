@@ -15,7 +15,7 @@ lefthook install
 ./scripts/check
 ```
 
-The [continuous integration workflow](.github/workflows/check.yml) runs the [contributor checks](scripts/README.md) on macOS and Linux. Lefthook runs them locally before each push. Pre-commit checks staged documentation, change records and source formatting. Run device checks separately on the supported hardware and report their status.
+The [continuous integration workflow](.github/workflows/check.yml) runs the [contributor checks](scripts/README.md) on macOS and Linux. It checks each pull request and each commit on `main`. A newer commit in a pull request cancels its older run, and runs on `main` always finish. Lefthook runs them locally before each push. Pre-commit checks staged documentation, change records and source formatting. Run device checks separately on the supported hardware and report their status.
 
 ## One change at a time
 
@@ -54,7 +54,7 @@ The designer of a change is its Git author. Use the person's configured name and
 
 ## Releases
 
-LWIE has one version across its components, currently `0.9.2-alpha`. Increment it in every change merged to `main`: raise minor for a feature and patch for a fix, documentation or maintenance. Keep the current [stage suffix](#version-stages) in every increment. Update the workspace and compute manifests, every lock file, the [README](README.md) and the [installation guide](docs/install.md) together. Before stability, implement the current contract directly and reset saved development data when formats change.
+LWIE has one version across its components, currently `0.45.0-alpha`. Increment it in every change merged to `main`: raise minor for a feature and patch for a fix, documentation or maintenance. Keep the current [stage suffix](#version-stages) in every increment. Update the workspace and compute manifests, every lock file, the [README](README.md) and the [installation guide](docs/install.md) together. Before stability, implement the current contract directly and reset saved development data when formats change.
 
 ### Version stages
 

@@ -1,6 +1,8 @@
 # The output head
 
-The head of Qwen4-35B-A3B is `output.weight`, a Q6_K matrix of 248,320 rows of 1,680 bytes, 417,177,600 bytes in all. The sampler of the [fixed launch](https://github.com/ddonofrio/lwie/issues/41) needs only the 20 best tokens. This note records how Splash selects them, what an exact selection has to keep, and the bounds that could avoid reading every row. [QWEN4-17](../../../.agents/investigations/qwen4-17.md) holds the question. **No bound has been measured on the real head yet.**
+> **Speeds on this page are provisional.** [Why](../../../benchmarks/results/README.md#speed-is-being-measured-again)
+
+The head of Qwen4-35B-A3B is `output.weight`, a Q6_K matrix of 248,320 rows of 1,680 bytes, 417,177,600 bytes in all. The sampler of the [fixed launch](https://github.com/ddonofrio/lwie/issues/41) needs only the 20 best tokens. This note records how Splash selects them, what an exact selection has to keep, and the bounds that could avoid reading every row. [QWEN4-17](../../../.agents/investigations/qwen4-17.md) holds the question. On recorded rows of the real model, the best bounds read [67% to 74% of the head](#results-on-the-real-head). The kernels that use them are the work of [issue #97](https://github.com/ddonofrio/lwie/issues/97).
 
 ## How Splash selects
 
@@ -61,7 +63,7 @@ A row that survives reads the bytes that the first pass left. A split into plane
 | 4 bits | 1,184 | 70.5% | 4 MB |
 | 5 bits | 1,440 | 85.7% | 4 MB |
 
-These are the least that each scheme can read. The rows that survive come on top, and only the real head can say how many they are.
+These are the least that each scheme can read. The rows that survive come on top.
 
 The schemes also work one after another. A row that survives two high bits can read a third or a fourth one next, get a tighter bound, and read its last bits only if it survives again. The planes hold each bit once, so a chain repeats no code byte. Each scheme of a chain adds its own stored norms.
 
@@ -84,3 +86,106 @@ Half of the sequences, the first ones, only give the directions. `--calibrate N`
 | `best` | The 20 best tokens themselves, the limit for any other source |
 
 The columns are the passes, the bytes stored beside the head, the median, 90th percentile and maximum of the rows that a pass reads in full, the mean bytes of a pass and their share of the head.
+
+## Results on the real head
+
+Measured on the Mac mini on 2026-12-24 at `d9fe5ed`, on rows that the [scalar reference](compute/REFERENCE.md) recorded with int8 keys and values. No scheme lost one of the 20 tokens, and every selection with a line in `top20.tsv` equals it.
+
+| Record | Fits the directions | Measured | Selections compared |
+| --- | --- | ---: | ---: |
+| Short | Two texts | 2,133 tokens of two texts | 2,055 |
+| Long | One code and one prose text, about 8,300 tokens each | 12,511 tokens: 8,312 of code and 4,199 of prose | 12,286 |
+
+Mean share of the head's bytes that a pass reads in the long record, with seeds from the first pass. Stored norms and products count as bytes read. The lowest of each column is in bold.
+
+| Route | 1 row | 4 rows | 8 rows | 16 rows | Memory beside the head |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 3 bits, 32 directions, then 4 bits | **67.2%** | 72.7% | 75.5% | 78.3% | 17 MB |
+| 3 bits, then 4, then 5 | 67.7% | **71.4%** | **72.9%** | **74.3%** | 12 MB |
+| 3 bits, then 4 | 68.1% | 72.4% | 74.5% | 76.8% | 8 MB |
+| 2 bits, then 3, then 4 | 71.0% | 76.1% | 79.0% | 82.3% | 12 MB |
+| 4 bits | 71.1% | 72.3% | 73.5% | 75.1% | 4 MB |
+| 2 bits, then 4 | 73.0% | 75.8% | 78.3% | 81.5% | 8 MB |
+| 3 bits, 32 directions | 82.8% | 94.2% | 98.2% | 100.7% | 13 MB |
+| 5 bits | 85.7% | 85.7% | 85.8% | 85.8% | 4 MB |
+| 3 bits | 89.2% | 97.4% | 99.3% | 100.2% | 4 MB |
+
+- **Short texts agree.** There the lowest shares are 66.2%, 70.7%, 72.1% and 73.4%, from the same two routes.
+- **What saves nothing.** Scales, norms, one or two bits, and 256 directions without codes keep nearly every row, so they read as much as full scoring or more.
+- **Why four bits.** Three bits leave a median of 196,073 of the 248,320 rows for one hidden row. Four leave 2,529, and five leave 137. The bytes of the fourth bit are therefore nearly always read, and they set the floor near 70%.
+- **The token before is a poor seed.** Only 3.3 of the 20 best tokens were among the best of the token before (2.8 in the short texts). With those seeds the best route still reads more than 94% of the head.
+- **Better seeds would add little.** With the 20 best tokens themselves as seeds, the lowest shares are 66.3%, 70.7%, 72.2% and 73.4%. What remains is the looseness of the bounds.
+
+So the best routes save 32.8%, 28.6%, 27.1% and 25.7% of the bytes for passes of 1, 4, 8 and 16 rows. If the full scoring reads at the 307 GB/s that Apple states, that is worth at most 0.45, 0.39, 0.37 and 0.35 ms, or 1.4% to 1.8% of a 24.4 ms cycle, the mean that Splash logged on 2026-12-22 in the uncontrolled run of [issue #41](https://github.com/ddonofrio/lwie/issues/41). A slower full kernel would leave more to save. These times are computed from bytes. The arithmetic of the bounds, the wait between stages and the scattered reads of the survivors come out of it.
+
+Four bits in one stage read 0.6 to 0.8 points more than the best route at 8 and 16 rows, and have two stages fewer. It is the simplest one to try first in a kernel.
+
+## The head of the engine
+
+[`Head`](compute/src/output.rs) turns the final rows of a pass into the best tokens of each. Journal entry [QWEN4-38](../../../.agents/investigations/qwen4-38.md), [issue #86](https://github.com/ddonofrio/lwie/issues/86).
+
+1. **Scores.** One [dense product](dense-products.md) of all the rows with the whole prepared head.
+2. **Selection on the GPU.** [Two kernels](compute/src/output/select.metal) give the best `keep` tokens of each row with their scores, up to 128, with an optional mask of admitted tokens. The order is the one [above](#what-an-exact-selection-has-to-keep). The selection adds no error: it equals a full sort of the same scores.
+3. **Sampler on the CPU.** [`Settings::odds`](compute/src/output/sampler.rs) applies temperature, min_p, top_k and top_p, and `draw` takes a token with a uniform number. `Uniforms` gives that number from the seed, the position and the number of the draw, so a request repeats, and the draw of a row does not depend on the pass that computed it. The odds are those of Splash. Its random numbers and the order of its draw differ, so the same seed gives another text there.
+
+The caller sees the selection only, so another way to find the same tokens can replace the scoring. `Head` holds the scores and keys of 16 rows, 16.4 MB.
+
+### Times
+
+GPU milliseconds that each part adds to a command which first reads 64 MB, on the Mac mini at e5f3fa1, medians of 24 rounds. A second run gave the same within 0.02 ms.
+
+| Rows | Scores | Scores in registers | Best 20 | Scores and best 20 | Reading the head |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1.395 | 1.386 | 0.036 | 1.426 | 1.398 |
+| 2 | 1.396 | 1.395 | 0.037 | 1.432 | 1.379 |
+| 4 | 1.676 | 1.862 | 0.041 | 1.719 | 1.379 |
+| 8 | 1.788 | 3.686 | 0.057 | 1.845 | 1.379 |
+| 16 | 2.011 | 8.468 | 0.088 | 2.095 | 1.379 |
+
+Splash's head product takes 1.41 ms at one row, by [its profile](splash-profile.md) and not in a run beside this one. The best 64 take 0.075 ms at one row and 0.125 at 16. The sampler takes 2.6 µs for 16 rows on the CPU.
+
+The kernel of the product at 8 and 16 rows was first chosen from times alone in a command, and was about 0.37 ms slower after other work. A screen of 16 choices of the matrix units at 4d729b2, two runs of 24 rounds, gave:
+
+| Rows | Choice | After a read | Alone |
+| ---: | --- | ---: | ---: |
+| 8 | 4 SIMD groups, 2 parts, spread (in use before) | 2.275 · 2.276 | 1.894 · 1.900 |
+| 8 | 4 SIMD groups, 4 parts | 1.782 · 1.767 | 1.937 · 1.934 |
+| 8 | 8 SIMD groups, 8 parts, spread (in use) | 1.798 · 1.793 | 1.958 · 1.963 |
+| 16 | 4 SIMD groups, 2 parts, spread (in use before) | 2.371 · 2.361 | 2.017 · 2.019 |
+| 16 | 4 SIMD groups, 4 parts | 1.914 · 1.917 | 2.076 · 2.066 |
+| 16 | 8 SIMD groups, 8 parts, spread (in use) | 2.022 · 2.021 | 2.166 · 2.166 |
+
+The head now takes 8 SIMD groups with 8 spread parts at both sizes, about 0.48 ms faster at 8 rows and 0.34 at 16. 4 SIMD groups with 4 parts are as fast or faster after a read, but not [behind the real projections in a chain](dense-products.md#the-head), and their gain fell to 0.04 to 0.08 ms in some rounds. At 4 rows the choice stays. The cause of the difference is open.
+
+### The error of the scores
+
+The selection is exact for the scores that it gets. Those of one and two rows come from registers, with a limit of 1e-5 for their largest error. From three rows the dense product takes the matrix units, which round the rows to BF16 and the weights to FP16, with a limit of 5e-3 for the root mean square. So a row that is checked in a wide pass has other scores than in its plain step, and tokens with nearly equal scores can change places, enter the 20 or change the draw. The error of no other product reaches the tokens so directly.
+
+The checks `output` and `output-registers` compare both units with the scalar head on 29 rows of a short chat prompt:
+
+| Unit | Mean error | Largest error | Other token among the 20 places | Same first token | Overlap of the odds |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Registers | 1.9e-7 | 2.3e-6 | 0 of 580 | 29 of 29 | 1.000000 |
+| Matrix units | 1.2e-3 | 9.2e-3 | 33 of 580 | 29 of 29 | 0.999216 |
+
+The matrix units save 0.19, 1.9 and 6.5 ms at 4, 8 and 16 rows, so the head takes them there. 29 rows are few, so the fidelity run of the plain engine and of the verify pass has to judge the whole engine at the sizes of pass that it uses.
+
+### How the selection stays exact
+
+The vocabulary is cut into blocks of 32 tokens, and the blocks into groups of 32. The first kernel writes the best score of each block. The second one takes the best `keep` groups, the best `keep` blocks in them and the best `keep` tokens in those. A part that is left out has `keep` parts before it, and the best token of each of those comes before all of its own. So the work is the same for any scores, and no list can overflow. Scores are compared as integers, which the math mode of the compiler does not change.
+
+### Requests with a large top_k
+
+The device selects up to 128 tokens, the most that the [SDK](../../../sdk/README.md) accepts for top_k ([issue #126](https://github.com/ddonofrio/lwie/issues/126)). `Settings::kept` gives the number for a request, and at temperature 0 it is one, whatever top_k says. A request without top_k gets the 20 of the profile. The lists of 64 parts fill 24 of the 32 KiB that a threadgroup has, so above 64 the parts take two turns, and a last turn merges the best of both. The best tokens of a pass take, in GPU milliseconds as [above](#times), at d0f0cc4, medians of 24 rounds and the larger of two runs:
+
+| Rows | Best 20 | Best 64 | Best 65 | Best 128 |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 0.038 | 0.073 | 0.079 | 0.143 |
+| 2 | 0.038 | 0.075 | 0.081 | 0.144 |
+| 4 | 0.042 | 0.079 | 0.084 | 0.148 |
+| 8 | 0.058 | 0.094 | 0.100 | 0.163 |
+| 16 | 0.089 | 0.125 | 0.131 | 0.194 |
+
+The two runs differ by at most 0.001 ms. So a request with the largest top_k costs 0.11 ms a pass more than one with 20, and the best 20 keep the time they had before the change.
+
+`Settings::kept` returns `None` for top_k 0, which means the whole vocabulary, and above 128. No request reaches either. For them `encode_scores` and `best_of` on the CPU are exact and take 15 ms a row. Splash takes any top_k on the device, and 0, -1 or a number past the vocabulary as no limit (`docs/api.md:364-369` and `runtime/ops/Sampling.cpp:21-26` at `4250b866`). In LWIE that needs a wider limit in the SDK and a selection of its own.

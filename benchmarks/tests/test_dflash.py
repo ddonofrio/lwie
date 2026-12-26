@@ -61,6 +61,19 @@ class DFlash2(unittest.TestCase):
                 compared += 1
         self.assertGreater(compared, 7)
 
+    def test_a_chain_follows_its_own_guesses(self):
+        head, expected = self.expected['head'], self.expected
+        draft = self.draft()
+        found = dflash.chain(draft, *dflash.candidates(
+            draft, lambda rows: expected['table'][rows], lambda rows: head[rows], len(head), self.tokens,
+            expected['captures'], self.starts), self.tokens, self.starts)
+        for block in range(len(self.starts)):
+            before = 0
+            for level in range(7):
+                ids = expected['candidates'][block, level]
+                before = np.argmax(expected['unary'][block, level] + expected['edges'][block, level, before])
+                self.assertEqual(found[block, level], ids[before])
+
     def test_weights_round_as_mlx_does(self):
         np.testing.assert_array_equal(dflash.round_weight(self.expected['weight']), self.expected['rounded'])
 

@@ -1,7 +1,7 @@
 //! The stages of a block. Every input and output holds one row for each token.
 
 use super::weights::dot;
-use super::{KeyValues, Reference};
+use super::{KeyValues, Reference, Weakest};
 use crate::gguf::Tensor;
 use crate::qwen4::{Attention, Experts, Mix, Mixer, Recurrent};
 use std::cmp::Ordering;
@@ -26,13 +26,13 @@ pub struct ExpertsOutput {
 /// The keys and values of the rows that an attention block has run. A sequence's
 /// own rows come first, at the index of their position, and drafted rows follow.
 #[derive(Debug, Default)]
-pub(super) struct Stored {
-    keys: Vec<f32>,
-    values: Vec<f32>,
+pub struct Stored {
+    pub keys: Vec<f32>,
+    pub values: Vec<f32>,
     /// The raw keys of the sparse selection, before the mean over a block.
     indexer_keys: Vec<f32>,
     /// The selection key of each complete block of the sequence's own rows.
-    block_keys: Vec<f32>,
+    pub block_keys: Vec<f32>,
 }
 
 /// Where a row stands. It sees the sequence's own rows before its drafted ones.
@@ -62,8 +62,22 @@ impl Place {
 #[derive(Debug)]
 pub struct AttentionOutput {
     pub output: Vec<f32>,
+    /// The gated rows of all heads, which the output matrix multiplies.
+    pub gated: Vec<f32>,
     /// The positions that each token attends to, in order.
     pub selected: Vec<Vec<usize>>,
+}
+
+/// The recurrent mixer of a block, with the values around its state.
+#[derive(Debug)]
+pub struct RecurrentOutput {
+    /// Raw queries, keys and values, then the output gate, before its sigmoid.
+    pub projected: Vec<f32>,
+    /// The raw gates of the state: `b` of each value head, then `α`.
+    pub beta_alpha: Vec<f32>,
+    /// The gated rows that the output matrix reads.
+    pub gated: Vec<f32>,
+    pub output: Vec<f32>,
 }
 
 fn sigmoid(x: f32) -> f32 {
@@ -130,6 +144,12 @@ fn round_to_int8(row: &mut [f32]) {
     for value in row {
         *value = (*value * 127.0 / highest).round_ties_even().clamp(-127.0, 127.0) * scale;
     }
+}
+
+/// The nearest BF16 value, the even one from the middle.
+fn round_to_bf16(value: &mut f32) {
+    let bits = value.to_bits();
+    *value = f32::from_bits((bits + 0x7fff + ((bits >> 16) & 1)) & 0xffff_0000);
 }
 
 /// The table rows of the token at `position`: for 2 and then 3 tokens, one row
@@ -274,20 +294,39 @@ impl Reference<'_> {
     /// The recurrent mixer or the attention of a block.
     pub fn mixer(&self, block: usize, input: &[f32], key_values: KeyValues) -> io::Result<Vec<f32>> {
         match &self.trunk.layers[block].mixer {
-            Mixer::Recurrent(tensors) => self.recurrent(tensors, input),
-            Mixer::Attention(tensors) => Ok(self.attend_text(tensors, input, key_values)?.output),
+            Mixer::Recurrent(tensors) => Ok(self.recur(tensors, input)?.output),
+            Mixer::Attention(tensors) => Ok(self.attend_text(tensors, input, key_values)?.0.output),
         }
     }
 
     /// The attention of a block with what it selected, or none in a recurrent block.
     pub fn attention(&self, block: usize, input: &[f32], key_values: KeyValues) -> io::Result<Option<AttentionOutput>> {
+        Ok(self.attention_with_stored(block, input, key_values)?.map(|(output, _)| output))
+    }
+
+    /// As `attention`, with the keys and values that it stored.
+    pub fn attention_with_stored(
+        &self,
+        block: usize,
+        input: &[f32],
+        key_values: KeyValues,
+    ) -> io::Result<Option<(AttentionOutput, Stored)>> {
         match &self.trunk.layers[block].mixer {
             Mixer::Recurrent(_) => Ok(None),
             Mixer::Attention(tensors) => self.attend_text(tensors, input, key_values).map(Some),
         }
     }
 
-    fn recurrent(&self, tensors: &Recurrent, input: &[f32]) -> io::Result<Vec<f32>> {
+    /// The recurrent mixer of a block with the values around its state, or none in
+    /// an attention block.
+    pub fn recurrent(&self, block: usize, input: &[f32]) -> io::Result<Option<RecurrentOutput>> {
+        match &self.trunk.layers[block].mixer {
+            Mixer::Recurrent(tensors) => self.recur(tensors, input).map(Some),
+            Mixer::Attention(_) => Ok(None),
+        }
+    }
+
+    fn recur(&self, tensors: &Recurrent, input: &[f32]) -> io::Result<RecurrentOutput> {
         let config = &self.config;
         let (size, heads) = (config.recurrent_head, config.recurrent_value_heads);
         let (keys_width, values_width) = (size * config.recurrent_key_heads, size * heads);
@@ -338,21 +377,29 @@ impl Reference<'_> {
             }
             Ok(())
         })?;
-        let mut joined = Vec::with_capacity(lines.len());
+        let mut gated = Vec::with_capacity(lines.len());
         for token in 0..tokens {
             for line in lines.chunks_exact(tokens * size) {
-                joined.extend_from_slice(&line[token * size..][..size]);
+                gated.extend_from_slice(&line[token * size..][..size]);
             }
         }
-        self.multiply(tensors.output, &joined)
+        let output = self.multiply(tensors.output, &gated)?;
+        Ok(RecurrentOutput { projected, beta_alpha, gated, output })
     }
 
     /// The attention over a sequence from its start.
-    fn attend_text(&self, tensors: &Attention, input: &[f32], key_values: KeyValues) -> io::Result<AttentionOutput> {
+    fn attend_text(
+        &self,
+        tensors: &Attention,
+        input: &[f32],
+        key_values: KeyValues,
+    ) -> io::Result<(AttentionOutput, Stored)> {
         let places: Vec<_> = (0..input.len() / self.config.width)
             .map(|position| Place { position, drafted: Vec::new() })
             .collect();
-        self.attend(tensors, &mut Stored::default(), input, &places, key_values)
+        let mut stored = Stored::default();
+        let output = self.attend(tensors, &mut stored, input, &places, key_values)?;
+        Ok((output, stored))
     }
 
     /// Stores the keys and values of the input rows, then attends from each row to
@@ -372,7 +419,7 @@ impl Reference<'_> {
         let rotations: Vec<_> = (0..end)
             .map(|position| Rotation::new(position, config.rope_dimensions, config.rope_base))
             .collect();
-        let selected = self.select(tensors, stored, input, places, &rotations)?;
+        let selected = self.select(tensors, stored, input, places, &rotations, key_values)?;
 
         let mut queries = self.multiply(tensors.q, input)?;
         let mut keys = self.multiply(tensors.k, input)?;
@@ -391,7 +438,7 @@ impl Reference<'_> {
                 rotation.apply(key);
             }
         }
-        if key_values == KeyValues::Int8 {
+        if key_values != KeyValues::F32 {
             keys.chunks_exact_mut(size).chain(values.chunks_exact_mut(size)).for_each(round_to_int8);
         }
         stored.keys.extend(keys);
@@ -420,7 +467,7 @@ impl Reference<'_> {
             }
             Ok(())
         })?;
-        Ok(AttentionOutput { output: self.multiply(tensors.output, &joined)?, selected })
+        Ok(AttentionOutput { output: self.multiply(tensors.output, &joined)?, gated: joined, selected })
     }
 
     /// The positions that each row attends to: those of its best complete blocks,
@@ -432,6 +479,7 @@ impl Reference<'_> {
         input: &[f32],
         places: &[Place],
         rotations: &[Rotation],
+        key_values: KeyValues,
     ) -> io::Result<Vec<Vec<usize>>> {
         let config = &self.config;
         let (heads, size, pool) = (config.indexer_heads, config.indexer_head, config.pool);
@@ -456,6 +504,9 @@ impl Reference<'_> {
             key.iter_mut().for_each(|value| *value *= 1.0 / pool as f32);
             rms_norm(&mut key, &norm, config.epsilon);
             rotations[block * pool].apply(&mut key);
+            if key_values == KeyValues::Int8Bf16 {
+                key.iter_mut().for_each(round_to_bf16);
+            }
             key
         };
         for place in places.iter().filter(|place| place.drafted.is_empty() && (place.position + 1) % pool == 0) {
@@ -486,7 +537,7 @@ impl Reference<'_> {
 
     /// The routed experts and the shared one.
     pub fn experts(&self, block: usize, input: &[f32]) -> io::Result<ExpertsOutput> {
-        self.route(&self.trunk.layers[block].experts, input)
+        self.route(&self.trunk.layers[block].experts, input, None, None)
     }
 
     /// The `count` experts that a block's router scores highest for each row, best
@@ -508,13 +559,27 @@ impl Reference<'_> {
         Ok((chosen, best_scores))
     }
 
-    pub(super) fn route(&self, tensors: &Experts, input: &[f32]) -> io::Result<ExpertsOutput> {
+    /// With `given`, those experts of each token run in place of the best ones. With
+    /// `weakest`, the weights of the experts that it leaves out are zero in the result.
+    pub(super) fn route(
+        &self, tensors: &Experts, input: &[f32], given: Option<&[u32]>, weakest: Option<&Weakest>,
+    ) -> io::Result<ExpertsOutput> {
         let (width, used, inner) = (self.config.width, self.config.experts_used, self.config.expert_width);
         let tokens = input.len() / width;
         let count = tensors.router.dimensions[1] as usize;
 
-        let (chosen, mut weights) = self.best(tensors, input, used)?;
+        let (chosen, mut weights) = match given {
+            None => self.best(tensors, input, used)?,
+            Some(given) => {
+                let all = self.multiply(tensors.router, input)?;
+                let scores = given.iter().enumerate().map(|(slot, &expert)| all[slot / used * count + expert as usize]).collect();
+                (given.to_vec(), scores)
+            }
+        };
         weights.chunks_exact_mut(used).for_each(softmax);
+        if let Some(weakest) = weakest {
+            weights.chunks_exact_mut(used).for_each(|row| weakest.apply(row));
+        }
 
         // Each expert runs once, over the tokens that chose it.
         let mut parts = vec![0.0; tokens * used * width];

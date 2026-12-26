@@ -1,6 +1,8 @@
 # Where one more GB goes
 
-[Back to the module](README.md) · Journal entry [QWEN4-25](../../../.agents/investigations/qwen4-25.md) · [Issue #53](https://github.com/ddonofrio/lwie/issues/53)
+> **Speeds on this page are provisional.** [Why](../../../benchmarks/results/README.md#speed-is-being-measured-again) The runs predate the [rule for steady timing](../../../benchmarks/steady.md): the fan was automatic and no run has a verdict. Counts of experts, slots and bytes need no clock and stand.
+
+[Back to the module](README.md) · Journal entry [QWEN4-28](../../../.agents/investigations/qwen4-28.md) · [Issue #53](https://github.com/ddonofrio/lwie/issues/53)
 
 LWIE may use up to 1 GB more than Splash. This note asks where that memory gains the most tokens per second. **Experts are the best measured use of 1 GB in Splash.** It generates 5.6% faster on a long code reply and 3.0% on a long prose reply. LWIE's store starts larger than Splash's, and there the ranking of experts against the model's own prediction block is open. Experts stay the default until [a run in LWIE](#what-confirms-it-in-lwie) decides. GB is 10⁹ bytes and GiB is 2³⁰. Splash is read at `4250b8664936b2cfb21d556bea517c9dfe1961a8`.
 
@@ -21,7 +23,7 @@ Measured on 2026-12-24 on the reference Mac (M5 Pro, 24 GiB, macOS 27.2.1) with 
 
 This ranking holds at the size of Splash's store. For a gain per GiB, multiply by 1.07.
 
-**The split.** By default the whole GB goes to experts, 587 slots. **At LWIE's size the choice between ranks 1 and 2 is open.** Its [plan](https://github.com/ddonofrio/lwie/issues/54) holds 8,178 to 9,027 slots, more than the 7,740 of the largest long run here. The block would take the room of 349 of them. At the rate between 1 and 1.92 GB those are worth 1.7% on code and nothing on prose, and the rate falls as the store grows. The block's estimate for the same memory is -1.5% to +1.9%. If the block wins on one kind of text only, it is a candidate to switch on there. Copies of the recurrent state come out of it only if follow-up turns need them in memory. The tokens/s apply the relative gain at temperature 0 and 4 fixed rows to the launch's rates of [issue #42](https://github.com/ddonofrio/lwie/issues/42), 112 and 102 tokens/s, so they are estimates.
+**The split.** By default the whole GB goes to experts, 587 slots. **At LWIE's size the choice between ranks 1 and 2 is open.** Its [plan](../../../.agents/investigations/qwen4-30.md) holds 8,526 slots at 131,072 tokens and 9,375 at an empty context, more than the 7,740 of the largest long run here. The block would take the room of 349 of them. At the rate between 1 and 1.92 GB those are worth 1.7% on code and nothing on prose, and the rate falls as the store grows. The block's estimate for the same memory is -1.5% to +1.9%. If the block wins on one kind of text only, it is a candidate to switch on there. Copies of the recurrent state come out of it only if follow-up turns need them in memory. The tokens/s apply the relative gain at temperature 0 and 4 fixed rows to the launch's rates of [issue #42](https://github.com/ddonofrio/lwie/issues/42), 112 and 102 tokens/s, so they are estimates.
 
 ### A larger store
 
@@ -59,7 +61,7 @@ The change of the cycle against Splash's one guess per block, two repeats. Negat
 - **Wrong guesses cost less than the right ones give.** 86% of the guesses read on `code` are wrong, and turning them all off makes the cycle 1.0 ms longer. The runs do not separate what the wrong ones cost by themselves.
 - **One guess per block is the best of the five settings** on code. The last column counts experts read whole, right ones first. With two or four guesses the bytes read per cycle on `code` rise from 56.5 to 62.5 and 62.9 MiB, so the depth took effect, while fewer experts finish in time.
 - **A second guess is not discarded.** Its pieces share the four readers with the first guess. A second guess that starts only when the first is complete was not tried.
-- **A better guess is the opening.** Each right guess per cycle is worth about 0.3 ms on `code`: with the threshold 1.7 fewer cost 0.58 ms, and with none 3.0 fewer cost 1.0. Only 14% of the guesses are right, and a better one takes no memory. [The design](https://github.com/ddonofrio/lwie/issues/54) decides LWIE's read-ahead.
+- **A better guess is the opening.** Each right guess per cycle is worth about 0.3 ms on `code`: with the threshold 1.7 fewer cost 0.58 ms, and with none 3.0 fewer cost 1.0. Only 14% of the guesses are right, and a better one takes no memory. [Issue #107](https://github.com/ddonofrio/lwie/issues/107) decides LWIE's read-ahead.
 - **It costs no memory,** so LWIE can have it beside the larger store. All these runs had 6,614 slots. A larger store misses less, so read-ahead should give less there. That is not measured.
 - Needed reads through the macOS file cache made `code` 0.79 and 0.64 ms slower.
 
@@ -76,7 +78,13 @@ A store for one request can keep experts in the room of a short context and give
 
 Ten experts at a time cost at most 1.2 ms every 1,543 tokens, under 0.02% of the time those tokens take. The real cost is the lost experts: on `longcode`, going back from 1.92 to 1 GB costs 0.57 ms per cycle.
 
+### LWIE's own loop since then
+
+[LWIE's cycle profile](cycle-profile.md#the-cycle) with 8,866 slots and 1,024-token prompts counts 0.2 to 1.7 missing experts per cycle, against 3.7 to 22.8 in Splash's runs here with 4 rows. Its passes wait 0.22 to 0.60 ms for experts, a provisional time and an upper limit for what more slots or a better read-ahead can save there. **At LWIE's size the next GB has little left to gain on short contexts.** The room is in long ones, where the K/V cache takes slots: [issue #190](https://github.com/ddonofrio/lwie/issues/190) counts it. [Issue #107](https://github.com/ddonofrio/lwie/issues/107) holds LWIE's read-ahead and [issue #144](https://github.com/ddonofrio/lwie/issues/144) the model's own block.
+
 ### What confirms it in LWIE
+
+Both comparisons use the [steady testbed](../../../benchmarks/steady.md).
 
 1. **Experts.** Run LWIE's loop on the texts of `longcode` and `longprose` with the planned store and with 587 slots fewer, in mirrored order. The gain should have the same sign in both.
 2. **The model's own block.** Time one block of LWIE's trunk. If the block's guess costs what issue #50 assumes or less, score both drafts together against 349 experts, which take the same 594 MB, at LWIE's own store size and on code and prose apart. This run decides between ranks 1 and 2.

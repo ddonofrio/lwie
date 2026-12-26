@@ -1,36 +1,38 @@
-# QWEN4-25 · Where does 1 GB above Splash's memory gain the most
+# QWEN4-25 · Run a step that misses experts beside SSD reads
 
-**Status.** Confirmed · **Stage.** Measured in Splash · **Scope.** Qwen4-35B-A3B UD-IQ4_XS, Splash 1.9.1 on Apple M5 Pro, one request, temperature 0 and fixed rows · **Opened.** 2026-12-24
+**Status.** Confirmed · **Stage.** Device test · **Scope.** Routed and shared experts of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, isolated kernels. Confirmed for the layout only: the prediction on the place of the conversion failed · **Opened.** 2026-12-24
 
 ## Reason
 
-[Issue #53](https://github.com/ddonofrio/lwie/issues/53), part of [#41](https://github.com/ddonofrio/lwie/issues/41). LWIE may hold up to 1 GB more than Splash when it gains something for it, and the memory has several possible uses.
+[Issue #52](https://github.com/ddonofrio/lwie/issues/52), part of [#41](https://github.com/ddonofrio/lwie/issues/41). The conversion times of [QWEN4-22](qwen4-22.md) come from commands that ran alone. In an engine, a block converts the experts it misses while the SSD fills others. The review of pull request 77 asked for this and proposed to run a missing expert in the file's order and convert it later.
 
 ## Explanation
 
 | Field | Record |
 | --- | --- |
-| Observation | In [QWEN4-12](qwen4-12.md) a store 1 GB larger took 0.86 ms off a 25.8 ms cycle in one pair of runs, and an avoided miss was worth about 0.2 ms. In [QWEN4-15](qwen4-15.md) most of Splash's read-ahead is wrong |
-| Mechanism | More resident experts mean fewer SSD reads that a block waits for. A wrong guess still being read shares the SSD with them |
-| Competing explanation | The change of 0.86 ms is noise. Wrong guesses end before the needed reads start |
-| Prediction | 1 GB saves about 1.1 ms at 8 checked rows and less at 4. The sign of the read-ahead's effect is unknown: it also brings right guesses |
-| Control | Splash `4250b866` in a separate copy, the launch's store size, the same text cycle by cycle |
-| Falsifier | A larger store that does not shorten the cycle in both repeats of every case |
-| Decision | In Splash experts are the best measured use of the GB, and they are LWIE's default for it. Against the model's own block the choice is open at LWIE's larger store. Read-ahead of one guess per block pays on code and costs no memory. Both feed [#54](https://github.com/ddonofrio/lwie/issues/54) |
+| Observation | `tiles` gains 0.73 ms over the file's order at 8 rows and converts 26 experts in 0.34 ms, both measured alone |
+| Mechanism | A conversion adds a dependent dispatch to each block that misses, and SSD reads take memory bandwidth from the pass |
+| Competing explanation | Reads of 2 GB/s are under 1% of the bandwidth and cost nothing. Most blocks miss at most one expert, so the wait of its conversion is the cost, not its bytes |
+| Prediction | With 26 misses at 8 rows, `tiles` converted before the block still beats the file's order. Converting beside the resident experts costs less than before the block. Reads at 2 GB/s add less than 2% to every arm |
+| Control | The same step with none missing, and the file's order, which converts nothing |
+| Inputs | Steps of 1, 4 and 8 rows with the shared expert, and 14 or 26 misses in 40 blocks at random. Three loads: no reads, up to 2 GB/s and as fast as the SSD gives them |
+| Invariants | The outputs stay within the limits of the protocol, and each converted slot holds the bytes of the scalar order |
+| Falsifier | The file's order is as fast as the best form of `tiles` at 8 rows with 26 misses |
+| Measurement | The [protocol](../../modules/apple-m5-pro/qwen4/expert-pass.md#steps-that-miss-experts) |
+| Decision | The layout and the place of the conversion go to [#54](https://github.com/ddonofrio/lwie/issues/54) |
 
 ## Evidence
 
-- [Protocol and rules](../../modules/apple-m5-pro/qwen4/memory-budget.md), its [reader](../../scripts/splash_store.py) with [tests](../../scripts/test_splash_store.py), and the [hand-back program](../../modules/apple-m5-pro/qwen4/compute/tests/store_handback.swift)
-- [Results](../../modules/apple-m5-pro/qwen4/memory-budget.md#results) of 82 runs. Logs and traces stay on the Mac in `~/lwie-splash-store`
-- **Missing.** Any run of LWIE's own loop, read-ahead with a larger store, and sampled text
+- [Device program](../../modules/apple-m5-pro/qwen4/compute/tests/expert_pass_metal.swift), mode `beside`
+- [Results](../../modules/apple-m5-pro/qwen4/expert-pass.md#steps-that-miss-experts), two runs of 12 rounds. Raw logs stay on the maintainer's Mac, in `.build/qwen4-expert-evidence`
 
 ## History
 
-- 2026-12-24 · Opened. Splash has no option for its read-ahead, so the protocol adds a threshold to a copy.
-- 2026-12-24 · First round, 52 runs. 1 GB more of experts shortens the cycle in both repeats of all five cases, by 1.10 ms on average against 0.48 of noise. Turning the read-ahead off makes code 0.9 to 1.7 ms slower, against the idea that wrong guesses hurt. The short prose text never fills the larger stores.
-- 2026-12-24 · Second round, 30 runs, planned after seeing the first. Over long replies 1 GB saves 1.13 and 1.30 ms of 23.0 on code, and 0.58 and 0.52 of 19.2 on prose. Two or four guesses per block are slower than one. Confirmed at this scope.
-- 2026-12-24 · The [peer review](https://github.com/ddonofrio/lwie/pull/105) limited the verdict to Splash's store size and kept a second guess open, if it starts after the first one is complete.
+- 2026-12-24 · Opened with the record written before the run.
+- 2026-12-24 · Confirmed for the layout, at 4 and 8 rows. With 26 misses at 8 rows, `tiles` converted before the block costs 0.38 to 0.43 ms and the file's order 0.70 to 0.72. Reads at 2 GB/s add at most 1.5%. One prediction failed: converting beside the resident experts costs more than before the block, 0.53 against 0.38 to 0.43. The form that the review proposed, a missing expert run in the file's order and converted beside down, is the cheapest, 0.25 to 0.28. At one row the file's order costs least.
+- 2026-12-24 · The review of pull request 77 asked for a form that runs the missing expert in the file's order and converts it in a command after the step. The program has it. Prediction: at one row the step alone then costs at most 0.15 ms more than with none missing, against 0.25 to 0.29 when it converts beside down. Falsifier: the step alone saves less than the noise.
+- 2026-12-24 · Two runs of that form. At one row the rounds spread too much to decide. At 4 rows the step alone costs 0.02 to 0.09 ms and both commands 0.23 to 0.28, against 0.10 to 0.16 beside down, so it pays only where the GPU is idle.
 
 ## Next step
 
-Repeat the comparison of store sizes in LWIE's own loop ([#90](https://github.com/ddonofrio/lwie/issues/90)), time one guess per block there with its larger store, and compare 349 experts with the model's own block. Reopen if LWIE's misses cost much more or less than Splash's 0.2 ms.
+Repeat the cheapest form in the engine, where the SSD and not the CPU writes the missing experts. Reopen if a step then misses more than 26 experts.
