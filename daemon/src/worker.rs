@@ -6,6 +6,9 @@ use std::time::Instant;
 use tokio::sync::{mpsc, oneshot};
 
 pub enum Event {
+    /// The reply starts with reasoning. Comes before the first token, and only for a
+    /// request with `mark_reasoning` on a module that knows it.
+    Thinking,
     Token(u32, String),
     End(Value),
     Error(String),
@@ -102,6 +105,7 @@ fn generate(shared: &Shared, engine: &mut Engine, req: &Request) -> Result<()> {
     let mut pending = Vec::new();
     let mut held = String::new();
     let mut stopped = false;
+    let mut marked = req.body["mark_reasoning"] == true;
     let stops: Vec<&str> = req.body["stop"]
         .as_array()
         .into_iter()
@@ -121,6 +125,14 @@ fn generate(shared: &Shared, engine: &mut Engine, req: &Request) -> Result<()> {
             return false;
         }
         let mut text = decode(&mut pending, bytes);
+        if std::mem::take(&mut marked) {
+            if let Some(rest) = text.strip_prefix(crate::reasoning::OPEN) {
+                text = rest.to_owned();
+                if req.tx.try_send(Event::Thinking).is_err() {
+                    return false;
+                }
+            }
+        }
         if !stops.is_empty() {
             held.push_str(&text);
             if let Some(n) = stops.iter().filter_map(|s| held.find(s)).min() {

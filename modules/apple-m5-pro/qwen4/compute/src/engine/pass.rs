@@ -4,6 +4,7 @@
 use crate::attention::Rows;
 use crate::memory::CONTEXT;
 use crate::ngram::store::Window;
+use crate::output::penalties::{Entry, History};
 use std::io;
 
 /// The tokens that a pass reads. Each one follows the text of the session or an
@@ -19,6 +20,13 @@ pub struct Tree {
 }
 
 impl Tree {
+    /// For each row, the entries of a history that the tokens of its path change.
+    pub fn along(&self, history: &History) -> Vec<Vec<Entry>> {
+        (0..self.tokens.len()).map(|row| {
+            history.along(self.attended.path(row).iter().map(|&before| (self.attended.position(before), self.tokens[before])))
+        }).collect()
+    }
+
     /// `committed` tokens come before the rows, and `last` is the window after them.
     pub fn new(committed: u32, last: Window, tokens: &[u32], parents: &[Option<usize>]) -> io::Result<Self> {
         if tokens.len() != parents.len() || !(1..=crate::attention::ROWS).contains(&tokens.len()) {

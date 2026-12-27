@@ -1,6 +1,7 @@
 mod control;
 mod embeddings;
 mod http;
+mod reasoning;
 mod responses;
 #[cfg(test)]
 mod tests;
@@ -20,6 +21,9 @@ use tokio::{
     net::{TcpListener, UnixListener},
     sync::{broadcast, mpsc, oneshot, watch},
 };
+
+/// Requests that wait for the engine. One more gets HTTP 429.
+const QUEUE: usize = 32;
 
 struct Policy {
     config: Config,
@@ -188,7 +192,7 @@ async fn run() -> Result<()> {
         events: broadcast::channel(512).0,
         stop,
     };
-    let (tx, rx) = mpsc::channel(16);
+    let (tx, rx) = mpsc::channel(QUEUE);
     let (ready, wait) = oneshot::channel();
     let worker_shared = shared.clone();
     let worker = std::thread::Builder::new()

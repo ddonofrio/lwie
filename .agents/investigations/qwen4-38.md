@@ -31,6 +31,16 @@ If the read of the scores is a visible part of the time, the next arm writes the
 - Raw output on the Mac mini, in `~/lwie-head-results`: `output`, `output-registers`, `output-unprepared`, `head`, `head-2`, `screen` and `screen-2`, and with the last kernel `output-final`, `output-registers-final`, `output-unprepared-final`, `head-final` and `head-final-2`
 - **Missing.** Rows of more than one prompt.
 
+## Open form for top_k 0 and above 128
+
+[Issue #147](https://github.com/ddonofrio/lwie/issues/147), 2026-12-25. Until now such a request was refused.
+
+- **Mechanism.** The best 128 of a row nearly always hold all that top_p 0.95 keeps, and the sum of all the weights proves it. The device can add that sum in one more pass over the scores.
+- **Prediction.** The third kernel adds less than 0.1 ms at one row and less than 0.2 at 16, and fewer than 1 in 50 rows of the four measured prompts need the host.
+- **Falsifier.** More rows need the host, or a request with top_k 20 takes longer than before.
+- **Control.** `Arm::Select(128)` for the kernel. A full sort of the same scores for the odds.
+- **State.** The odds equal a full sort in tests over 1,125 settings, and the kernel stays within 1e-4 of a sum in doubles, in the Linux emulator. Nothing has run on the M5 Pro.
+
 ## Result
 
 At d3a0574, on macOS 27.2.1 with swap level, the checks pass and [the times](../../modules/apple-m5-pro/qwen4/head.md#times) repeat within 0.01 ms.
