@@ -219,6 +219,13 @@ pub(crate) fn translate(body: &mut Value, chat: bool) -> Result<(Value, Vec<u32>
     if let Some(v) = body["chat_template_kwargs"].get("enable_thinking") {
         req["overrides"]["enable_thinking"] = v.clone()
     }
+    // The module whose template has these decides what they accept.
+    for key in ["reasoning_effort", "preserve_thinking"] {
+        let named = [&body[key], &body["chat_template_kwargs"][key]];
+        if let Some(value) = named.into_iter().find(|value| !value.is_null()) {
+            req[key] = value.clone();
+        }
+    }
     if !body["stop"].is_null() {
         let stops = match &body["stop"] {
             Value::String(s) => vec![json!(s)],

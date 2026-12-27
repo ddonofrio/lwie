@@ -115,14 +115,33 @@ impl Projection {
     pub(crate) fn encode(&self, encoder: &mut impl Encoder, weights: &[Slice], x: Slice, y: Slice)
         -> io::Result<()>
     {
-        let groups = self.threadgroups()?;
-        let threads = shape(self.layout, self.width).threads();
+        self.launch(encoder, Kernel::Spec(self.layout, self.width), self.threadgroups()?,
+            shape(self.layout, self.width).threads(), weights, x, y)
+    }
+
+    /// The same product in the matrix units, near the exact one and not equal
+    /// to it, for eight or sixteen positions.
+    #[cfg(feature = "sequences")]
+    pub(crate) fn encode_matrix(&self, encoder: &mut impl Encoder, weights: &[Slice], x: Slice, y: Slice)
+        -> io::Result<()>
+    {
+        self.threadgroups()?; // the same bounds and strides
+        let (groups, shape) = crate::spec_matrix::kernels(self.width).map(|kernels| kernels[self.layout.index()].1)
+            .and_then(|shape| Some((shape.groups(self.rows)?, shape)))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid matrix projection shape"))?;
+        self.launch(encoder, Kernel::SpecMatrix(self.layout, self.width), groups, shape.threads(), weights, x, y)
+    }
+
+    #[allow(clippy::too_many_arguments)] // One dispatch and its operands.
+    fn launch(&self, encoder: &mut impl Encoder, kernel: Kernel, groups: u32, threads: u32,
+        weights: &[Slice], x: Slice, y: Slice) -> io::Result<()>
+    {
         let two = matches!(self.layout, SpecLayout::GateUp | SpecLayout::Vocab);
         let params = self.params_bytes();
         match (two, weights) {
-            (false, [w]) => encoder.dispatch(Kernel::Spec(self.layout, self.width), groups, threads,
+            (false, [w]) => encoder.dispatch(kernel, groups, threads,
                 &[*w, x, y], Some((3, &params))),
-            (true, [a, b]) => encoder.dispatch(Kernel::Spec(self.layout, self.width), groups, threads,
+            (true, [a, b]) => encoder.dispatch(kernel, groups, threads,
                 &[*a, *b, x, y], Some((4, &params))),
             _ => Err(io::Error::new(io::ErrorKind::InvalidInput, "Wrong weight planes for the layout")),
         }

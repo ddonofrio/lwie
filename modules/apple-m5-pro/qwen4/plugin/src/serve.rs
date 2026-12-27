@@ -1,0 +1,162 @@
+//! Runs a request on an engine: sampling, prompt, budget, delivery and result.
+
+use crate::calls::Schema;
+use crate::delivery::Delivery;
+use crate::prompt::{Effort, Prompt};
+use compute::tokenizer::Tokenizer;
+use lwie_module_api::{output_budget, Result};
+use serde_json::{json, Value};
+use std::{fs::File, io::Read};
+
+/// How the tokens of a reply are chosen. The head applies the temperature, min_p, top_k
+/// and top_p in that order (`../../head.md`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sampling {
+    /// 0 takes the best token.
+    pub temperature: f64,
+    pub top_k: usize,
+    pub top_p: f64,
+    pub min_p: f64,
+    /// Seeds the draws of the reply. A request without a seed gets a random one.
+    pub seed: u64,
+    /// Someone chose the seed, so the same request has to give the same reply. Without
+    /// that the engine may follow its own timings.
+    pub repeatable: bool,
+}
+
+impl Sampling {
+    /// Reads the generation settings. The host has checked their ranges.
+    ///
+    /// The head has no penalties, and the launch uses none. A request with one is
+    /// refused, because ignoring it would change the reply without a word.
+    pub fn read(request: &Value) -> Result<Self> {
+        let settings = &request["generation"];
+        let number = |name: &str| {
+            settings[name]
+                .as_f64()
+                .ok_or_else(|| format!("Set {name} to a number"))
+        };
+        let count = |name: &str| {
+            settings[name]
+                .as_u64()
+                .ok_or_else(|| format!("Set {name} to a whole number"))
+        };
+        for (name, neutral) in [
+            ("presence_penalty", 0.0),
+            ("frequency_penalty", 0.0),
+            ("repeat_penalty", 1.0),
+        ] {
+            if !settings[name].is_null() && number(name)? != neutral {
+                return Err(format!(
+                    "The Qwen4 module has no penalties. Set {name} to {neutral}"
+                ));
+            }
+        }
+        Ok(Self {
+            temperature: number("temperature")?,
+            top_k: count("top_k")? as usize,
+            top_p: number("top_p")?,
+            min_p: number("min_p")?,
+            seed: match &settings["seed"] {
+                Value::Null => fresh_seed()?,
+                _ => count("seed")?,
+            },
+            repeatable: request["seeded"] == true,
+        })
+    }
+}
+
+/// The bits of a drawn seed. A client that keeps numbers as doubles, as JavaScript does,
+/// returns such a seed unchanged.
+const SEED_BITS: u32 = 53;
+
+/// A seed from the random source of the system.
+fn fresh_seed() -> Result<u64> {
+    let mut bytes = [0; 8];
+    File::open("/dev/urandom")
+        .and_then(|mut source| source.read_exact(&mut bytes))
+        .map_err(|e| format!("Random seed: {e}"))?;
+    Ok(u64::from_le_bytes(bytes) >> (u64::BITS - SEED_BITS))
+}
+
+/// What generates tokens after a prompt.
+pub trait Engine {
+    /// Tokens that the context can reach.
+    fn capacity(&self) -> usize;
+
+    /// Reads `prompt` and gives the tokens of the reply to `deliver` in order, the first
+    /// one as soon as it is known, until `deliver` returns false. That happens at `budget`
+    /// tokens at the latest. Returns the fields that the engine adds to the result, such as
+    /// `speculation`.
+    fn generate(
+        &mut self,
+        prompt: &[u32],
+        sampling: &Sampling,
+        budget: usize,
+        deliver: &mut dyn FnMut(u32) -> bool,
+    ) -> Result<Value>;
+}
+
+/// Runs `request`, or `ids` as its prompt when there are any.
+pub fn run(
+    engine: &mut dyn Engine,
+    tokenizer: &Tokenizer,
+    request: &Value,
+    ids: &[u32],
+    sink: &mut dyn FnMut(u32, &[u8]) -> bool,
+) -> Result<Value> {
+    let sampling = Sampling::read(request)?;
+    // The host checks new settings with a request that only asks for this.
+    if request["validate"] == true {
+        return Ok(Value::Null);
+    }
+    let requested = request["generation"]["max_tokens"]
+        .as_u64()
+        .filter(|&most| most > 0);
+    let requested = requested.ok_or("Set max_tokens to a positive integer")?;
+
+    let mut encoded = Vec::new();
+    let mut schema = None;
+    let mut thinking = false;
+    if ids.is_empty() {
+        if let Some(text) = request["prompt"].as_str() {
+            tokenizer.encode(text, &mut encoded);
+        } else {
+            encoded = Prompt::render(request)?.encode(tokenizer);
+            schema = Schema::new(&request["tools"]);
+            thinking = Effort::read(request)? != Effort::Off;
+        }
+    } else if let Some(id) = ids.iter().find(|&&id| id as usize >= tokenizer.count()) {
+        return Err(format!(
+            "Token {id} is outside the vocabulary of {} tokens",
+            tokenizer.count()
+        ));
+    }
+    let prompt = if ids.is_empty() { &encoded } else { ids };
+
+    let budget = output_budget(engine.capacity(), prompt.len(), requested as usize)?;
+    let mut delivery = Delivery::new(tokenizer, budget, schema, thinking, sink);
+    let report = engine.generate(prompt, &sampling, budget, &mut |id| delivery.token(id))?;
+    let mut result = delivery.finish()?;
+    result["prompt_tokens"] = json!(prompt.len());
+    result["cached_tokens"] = json!(0);
+    result["seed"] = json!(sampling.seed);
+    if let Value::Object(fields) = report {
+        for (name, value) in fields {
+            result[name] = value;
+        }
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_drawn_seed_survives_a_client_that_keeps_doubles() {
+        let largest = u64::MAX >> (u64::BITS - SEED_BITS);
+        assert_eq!(largest as f64 as u64, largest);
+        assert!((0..1000).all(|_| fresh_seed().unwrap() <= largest));
+    }
+}

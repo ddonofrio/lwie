@@ -16,6 +16,8 @@ A call borrows a frame for its duration. Its operation is one JSON record. The o
 
 A module that provides embeddings lists `embeddings` in `describe` with its `dimensions` and `pooling` modes, and implements `Module::embed`. Text inputs arrive in `input`. Token inputs arrive concatenated in the borrowed array with their sizes in `lengths`. The module calls `Emit::vector` once per input, in order, with the unnormalized values. The values cross the boundary as little-endian `f32` bytes, and `vector` reads them back exactly. Returning false from the callback cancels the remaining inputs. The [embeddings decision](../docs/architecture/embeddings.md) records the contract and its rationale.
 
+The SDK sets `seeded` in a `run` request: true when the application or its client chose the seed, and false for the seed of the profile or for none. `generation.seed` is null when the profile sets no seed and nobody chose one. The module then draws its own. A module whose fastest path does not repeat a reply uses the one that does only when it is true.
+
 Use `output_budget` in `run` to fit the requested output within the context. It returns the shared error for a prompt that exceeds the capacity.
 
 A host serializes calls to a given instance and keeps the library alive until the instance drops. A module is native code in the application's process. Install libraries from trusted sources in a dedicated location.

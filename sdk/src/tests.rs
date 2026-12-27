@@ -39,6 +39,9 @@ impl Module for TestModel {
         for &id in ids {
             emit.token(id, b"ok");
         }
+        if r["whole"] == true {
+            return Ok(r.clone());
+        }
         Ok(r["generation"].clone())
     }
 }
@@ -215,6 +218,75 @@ fn embeddings_need_a_capable_resident_and_arrive_exact_and_in_order() {
     assert!(e.embed(&request, &[], &mut |_, _| false).is_err());
     // Generation still runs on the same resident afterwards.
     assert!(e.run(&json!({}), &[1], &mut |_, _| true).is_ok());
+}
+
+#[test]
+fn a_module_learns_whether_the_seed_was_chosen() {
+    let mut e = engine();
+    e.load("a.gguf", &json!({})).unwrap();
+    let mut seeded = |overrides: Value| {
+        let request = json!({"whole":true,"seeded":"ignored","overrides":overrides});
+        e.run(&request, &[], &mut |_, _| true).unwrap()["seeded"].clone()
+    };
+    assert_eq!(seeded(json!({})), false);
+    assert_eq!(seeded(json!({"temperature":0.5})), false);
+    // The profile's own value counts when a client asks for it.
+    assert_eq!(seeded(json!({"seed":0})), true);
+    e.set(&json!({"seed":7})).unwrap();
+    let request = json!({"whole":true});
+    let seen = e.run(&request, &[], &mut |_, _| true).unwrap();
+    assert_eq!(seen["seeded"], true);
+}
+
+#[test]
+fn a_profile_can_leave_the_seed_open() {
+    let mut e = engine();
+    e.profiles[0]
+        .settings
+        .as_object_mut()
+        .unwrap()
+        .remove("seed");
+    let info = e.load("first.gguf", &json!({})).unwrap();
+    assert!(info["settings"]["seed"].is_null() && info["options"]["seed"]["default"].is_null());
+    let mut seen = |overrides: Value| {
+        let request = json!({"whole":true,"overrides":overrides});
+        let seen = e.run(&request, &[], &mut |_, _| true)?;
+        Ok::<_, String>((seen["generation"]["seed"].clone(), seen["seeded"].clone()))
+    };
+    assert_eq!(seen(json!({})), Ok((Value::Null, json!(false))));
+    assert_eq!(seen(json!({"seed":0})), Ok((json!(0), json!(true))));
+    assert_eq!(seen(json!({"seed":null})), Ok((Value::Null, json!(false))));
+    assert!(seen(json!({"seed":-1})).is_err());
+    e.set(&json!({"seed":7})).unwrap();
+    assert_eq!(e.info().unwrap()["settings"]["seed"], 7);
+    // A profile with a seed keeps it.
+    let info = e.load("second.gguf", &json!({})).unwrap();
+    assert_eq!(info["settings"]["seed"], 0);
+    assert!(e.set(&json!({"seed":null})).is_err());
+}
+
+#[test]
+fn the_qwen4_profile_holds_the_launch_settings() {
+    let profile = profiles()
+        .into_iter()
+        .find(|bundled| bundled.id == "qwen4-35b-a3b")
+        .unwrap();
+    let manifest =
+        json!({"id":"apple-m5-pro/qwen4","options":{"context":{"scope":"load","default":131072}}});
+    let config = configuration(&manifest, &profile).unwrap();
+    assert_eq!(config["template"], "qwen4");
+    let settings = &config["settings"];
+    for (name, value) in [
+        ("temperature", json!(1.0)),
+        ("top_p", json!(0.95)),
+        ("top_k", json!(20)),
+        ("min_p", json!(0.0)),
+        ("max_tokens", json!(131072)),
+        ("seed", Value::Null),
+        ("enable_thinking", json!(true)),
+    ] {
+        assert_eq!(settings[name], value);
+    }
 }
 
 #[test]

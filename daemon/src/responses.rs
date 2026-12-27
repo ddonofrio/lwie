@@ -112,6 +112,9 @@ pub fn translate(body: &mut Value) -> Result<()> {
         }
         _ => return Err("Supply a text input or a list of messages".into()),
     }
+    if !body["reasoning"]["effort"].is_null() {
+        body["reasoning_effort"] = body["reasoning"]["effort"].take();
+    }
     if !body["max_output_tokens"].is_null() {
         body["max_completion_tokens"] = body["max_output_tokens"].take();
     }
