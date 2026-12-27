@@ -102,6 +102,55 @@ class LocalService(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_reasoning_has_its_own_field(self):
+        self.load()
+
+        def ask(text, path='chat/completions', **more):
+            body = {'input': text} if path == 'responses' else {'messages': [{'role': 'user', 'content': text}]}
+            return self.http(path, {**body, **more})
+        reply = ask('think')
+        message = reply['choices'][0]['message']
+        self.assertEqual((message['reasoning_content'], message['content']), ('Why?', 'Yes.'))
+        self.assertEqual(reply['usage']['completion_tokens_details'], {'reasoning_tokens': 3})
+        cut = ask('think', max_tokens=2)['choices'][0]
+        self.assertEqual((cut['message']['reasoning_content'], cut['message']['content']), ('Why?</th', ''))
+        self.assertNotIn('reasoning_content', ask('hello')['choices'][0]['message'])
+        # A client that times out needs a sign of life while the engine reads the prompt.
+        for text in ('think', 'think late'):
+            start = time.monotonic()
+            chunks = ask(text, stream=True, stream_options={'include_usage': True})
+            deltas = [c['choices'][0]['delta'] for c in chunks if c['choices']]
+            self.assertEqual(deltas[0], {'role': 'assistant', 'content': ''})
+            self.assertEqual([d for d in deltas[1:] if d],
+                             [{'reasoning_content': 'Why'}, {'reasoning_content': '?'},
+                              {'content': 'Yes'}, {'content': '.'}])
+            self.assertEqual(chunks[-1]['usage']['completion_tokens_details']['reasoning_tokens'], 3)
+            self.assertEqual(time.monotonic() - start > 2, text == 'think late')
+        failed = ask('think fail', stream=True)
+        self.assertEqual(failed[-1]['error']['message'], 'The fixture failed')
+        items = ask('think', 'responses')['output']
+        self.assertEqual([i['type'] for i in items], ['reasoning', 'message'])
+        self.assertEqual(items[0]['content'], [{'type': 'reasoning_text', 'text': 'Why?'}])
+        events = ask('think', 'responses', stream=True)
+        self.assertEqual([e['sequence_number'] for e in events], list(range(len(events))))
+        self.assertEqual(events[-1]['response']['output'][0], items[0] | {'id': events[-1]['response']['output'][0]['id']})
+        places = [(e['type'].removeprefix('response.'), e['output_index']) for e in events if 'output_index' in e]
+        self.assertEqual(places, [
+            ('output_item.added', 0), ('content_part.added', 0), ('reasoning_text.delta', 0),
+            ('reasoning_text.delta', 0), ('reasoning_text.done', 0), ('content_part.done', 0),
+            ('output_item.done', 0), ('output_item.added', 1), ('content_part.added', 1),
+            ('output_text.delta', 1), ('output_text.delta', 1), ('output_text.done', 1),
+            ('content_part.done', 1), ('output_item.done', 1)])
+
+    def test_a_request_without_a_model_uses_the_resident_one(self):
+        body = {'messages': [{'role': 'user', 'content': 'hello'}]}
+        self.http('chat/completions', body, code=404)
+        self.load()
+        for name in ({}, {'model': None}, {'model': ''}, {'model': 'first'}):
+            self.assertEqual(self.http('chat/completions', body | name)['model'], 'first')
+        self.http('chat/completions', body | {'model': 'second'}, code=404)
+        self.http('chat/completions', body | {'model': 7}, code=400)
+
     def test_permissions_and_persistence(self):
         self.assertEqual(self.http('models', key=None)['data'], [])
         self.call('load', key=None, expect_error=True)

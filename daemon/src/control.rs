@@ -129,6 +129,8 @@ async fn execute(cmd: Value, socket: &mut UnixStream, app: &App) -> Result<Value
                     _=socket.read(&mut buf)=>return Err("Client closed".into()),
                     item=rx.recv()=>match item{
                         Some(Event::Token(id,text))=>send(socket,&json!({"id":id,"text":text})).await?,
+                        // Only the HTTP routes ask for the mark.
+                        Some(Event::Thinking)=>(),
                         Some(Event::End(stats))=>return Ok(stats),
                         Some(Event::Error(e))=>return Err(e),
                         None=>return Err("Generation stopped".into()),

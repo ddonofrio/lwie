@@ -5,7 +5,7 @@ use lwie_qwen4_metal::engine::{self, Engine};
 use lwie_qwen4_metal::memory::{Limits, Parts, Plan, EXPERT_BYTES};
 use lwie_qwen4_metal::metal::{energy, footprint, Device};
 use lwie_qwen4_metal::model::Model;
-use lwie_qwen4_metal::output::{sampler::Settings, Scored};
+use lwie_qwen4_metal::output::{penalties::Penalties, sampler::Settings, Scored};
 use lwie_qwen4_metal::speculation::{
     read_prompt, Costs, Counts, Cycle as Recording, DFlash, Draws, Engine as Cycle, Generation, Guesser, Guesses, Joined, Nothing, Reply, Seeded,
     Shape, Share, Span, Spent, LONGEST, ROWS, SHORTEST,
@@ -91,9 +91,9 @@ impl Options {
 
     /// Refuses a misspelled option, which would otherwise measure the default.
     fn validate(&self) -> Outcome<()> {
-        const NAMES: [&str; 16] = [
+        const NAMES: [&str; 17] = [
             "--temperature", "--seed", "--arms", "--visits", "--slots", "--image-reserve", "--row", "--rate", "--stops", "--prompts",
-            "--check", "--registers", "--replays", "--uses", "--learn", "--awake",
+            "--check", "--registers", "--replays", "--uses", "--learn", "--awake", "--repeat",
         ];
         let mut place = 0;
         while let Some(name) = self.0.get(place) {
@@ -179,6 +179,8 @@ impl<E: Cycle> Cycle for Recorded<E> {
 /// What every reply of a run shares.
 struct Setting {
     sampler: Settings,
+    /// Of the text that a reply already has. The draft does not know them.
+    penalties: Penalties,
     seed: u64,
     count: usize,
     costs: Costs,
@@ -222,6 +224,7 @@ pub fn main() -> Outcome<()> {
     let (check, registers) = (named("--check"), named("--registers"));
     let setting = Setting {
         sampler: Settings { temperature: options.number("--temperature")?.unwrap_or(1.0), ..Settings::LAUNCH },
+        penalties: Penalties { repetition: options.number("--repeat")?.unwrap_or(1.0), ..Penalties::NONE },
         seed: options.number("--seed")?.unwrap_or_else(fresh_seed),
         count: count.parse()?,
         costs: Costs {
@@ -237,6 +240,9 @@ pub fn main() -> Outcome<()> {
     }
     if check && setting.sampler.temperature != 0.0 {
         return Err("--check needs --temperature 0".into());
+    }
+    if check && setting.penalties != Penalties::NONE {
+        return Err("--check compares with plain steps, which take no --repeat".into());
     }
     if named("--learn") && options.text("--uses")?.is_none() {
         return Err("--learn needs --uses, the file that it writes".into());
@@ -373,6 +379,7 @@ fn reply(
     let mut draws = Seeded::new(seed);
     let start = Instant::now();
     let mut session = engine.session()?;
+    engine.penalize(&mut session, setting.penalties, prompt)?;
     let best = read_prompt(device, engine, &mut session, &mut guesser, prompt, setting.options.as_ref(), &[])?;
     let odds = setting.sampler.odds(&best)?;
     let first = odds[draws.pick(&odds.iter().map(|share| share.odds).collect::<Vec<_>>())].id;

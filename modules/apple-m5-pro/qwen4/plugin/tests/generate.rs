@@ -1,5 +1,6 @@
 //! The speculation loop as a request uses it, over a target that counts.
 
+use compute::output::penalties::Penalties;
 use compute::speculation::{Engine, Guesses, Lattice, Seeded, Share, CANDIDATES, LEVELS};
 use compute::tokenizer::IM_END;
 use lwie_module_qwen4::generate::{asked, reply, report, Retries};
@@ -90,6 +91,7 @@ fn run(last: u32, budget: usize, take: usize) -> (Vec<u32>, Vec<u32>, u64) {
         temperature: 1.0,
         top_k: 20,
         top_p: 0.95,
+        penalties: Penalties::NONE,
         min_p: 0.0,
         seed: 3,
         repeatable: true,
