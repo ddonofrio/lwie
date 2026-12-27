@@ -12,9 +12,9 @@ import subprocess
 import time
 from pathlib import Path
 
+from study import CANDIDATE, SERIES, STOCK
 import conditions
 import joint
-from study import CANDIDATE, SERIES, STOCK
 from run import published, stock_builds
 from tools.metrics import require
 from tools.runner import clock
