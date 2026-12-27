@@ -173,6 +173,7 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-86](qwen4-86.md) | Do the routed experts run faster from Splash's order of the codes? | Rejected | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, replies of 1 to 8 rows and prompt chunks |
 | [QWEN4-68](qwen4-68.md) | Can the weights of the next product be read while the small kernels before it run? | Rejected | Qwen4-35B-A3B UD-IQ4_XS, passes of 1, 2, 4 and 8 rows |
 | [QWEN4-91](qwen4-91.md) | What keeps the router of a Qwen4 prompt from the rate of the matrix units? | Confirmed | Prompt pass of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows |
+| [QWEN4-94](qwen4-94.md) | Must the first token of a Qwen4 prompt wait for the draft? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS with DFlash2, Apple M5 Pro |
 | [QWEN4-45](qwen4-45.md) | What does serving a Qwen4 request through the SDK and HTTP cost over the engine alone? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, short prompts, replies of 1,024 tokens |
 | [QWEN4-52](qwen4-52.md) | Which ways to guess are worth their time, on recorded texts? | Open | Qwen4-35B-A3B UD-IQ4_XS, recorded replies with modeled times |
 | [QWEN4-59](qwen4-59.md) | Does a verify row pay for the new experts that its place brings? | Open | Qwen4-35B-A3B UD-IQ4_XS, recorded routes, times modeled from the measured verify pass |
