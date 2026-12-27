@@ -24,7 +24,8 @@
     "main": {
       "behind": "splash",
       "processes": ["splash", "lwie", "lwie", "splash", "splash", "lwie", "lwie", "splash"],
-      "cells": ["L:code", "G:code", "L:prose", "G:prose", "L:code-new", "G:code-new", "L:prose-new", "G:prose-new"],
+      "warm_up": "G:prose-new",
+      "cells": ["L:code", "G:prose", "L:code-new", "G:prose-new", "L:prose", "G:code", "L:prose-new", "G:code-new"],
       "rounds": 2,
       "rotate": true
     },

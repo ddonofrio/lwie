@@ -457,6 +457,8 @@ def reduce(rows, processes, plan, fidelity, bets, extended=()):
     planned, waiting = expected(plan, extended, wanted)
     # A visit that only precedes an added one also has to stay under the ceiling.
     goals = {"Speed": speed(main, planned, waiting), "Fidelity": (None, ["not run again in this series"]) if plan.get("defaults") else faithful(fidelity), "Memory": memory([row for row in rows if isinstance(row["round"], int) and not with_uses(row)], [row for row in processes if not with_uses(row)], plan["memory_ceiling_bytes"])}
+    if plan.get("defaults"):  # Too few replies to decide a goal
+        goals = {goal: (None, notes) for goal, (_, notes) in goals.items()}
     return {"rows": rows, "counted": counted, "processes": processes, "main": main, "depth": depth, "goals": goals,
             "result": joined([mark for mark, _ in goals.values()]), "fidelity": fidelity, "bets": bets, "plan": plan, "wanted": wanted, "extended": list(extended),
             "start": starts([row for row in counted if length_of(row) == "start"], processes),
@@ -962,6 +964,15 @@ def first_token(found):
     return table(["Prompt", "First token", "The engine reads the prompt", "It makes the state", "The rest", "Visits"], body) if body else ["LWIE reported no time of its own."]
 
 
+def short_series(processes):
+    """What opens the report of LWIE's default settings. The settings come from the service's own answer."""
+    loads = [((row.get("started") or {}).get("loaded") or {}).get("settings") or {} for row in processes if row["engine"] == "lwie" and row.get("finished")]
+    kept = sorted({load.get("prefix_snapshots") for load in loads} - {None})
+    copies = f" By its own answer LWIE ran with `prefix_snapshots` {' and '.join(map(str, kept))}, the copies that it keeps of a prompt's state." if kept else ""
+    return ("**This short series decides no acceptance.** It has 4 to 8 replies for each point, and the fidelity of this build was not scored." + copies
+            + " Every process of LWIE starts without a file of expert uses, as for a new user.")
+
+
 def write(found, title, warning=None, about=None):
     main, depth, usual = ordered(found["main"]), ordered(found["depth"]), found["plan"].get("defaults")
     text = [f"# {title}", ""]
@@ -969,7 +980,7 @@ def write(found, title, warning=None, about=None):
         text += [f"**{warning}**", ""]
     if about:
         text += [about, ""]
-    text += ["**The acceptance is not decided.**" if found["result"] is None else f"**The version {MARK[found['result']]} the acceptance.**", ""]
+    text += [short_series(found["processes"])] if usual else ["**The acceptance is not decided.**" if found["result"] is None else f"**The version {MARK[found['result']]} the acceptance.**", ""]
     text += table(["Goal", "Result", "What decided it"], [[goal, f"**{MARK[mark]}**", "<br>".join(notes)] for goal, (mark, notes) in found["goals"].items()])
     text += unseen(found["plan"])
     text += two_figures(found)

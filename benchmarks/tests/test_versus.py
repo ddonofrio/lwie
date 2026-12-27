@@ -547,7 +547,8 @@ class Defaults(unittest.TestCase):
                 self.assertEqual([row["role"] for row in other["messages"]], ["user", "assistant", "user"])
                 self.assertEqual(other["messages"][1]["reasoning_content"] + other["messages"][1]["content"], first["reasoning"] + first["text"])
             elif first["process"] == second["process"] and second["round"] != "check" and first["round"] != "check":
-                self.assertNotEqual(first["prompt"], second["prompt"]) if second["stage"] == "repeat" else None  # Or LWIE would start from what it kept
+                if second["stage"] != "depth":  # There every text is new
+                    self.assertNotEqual(first["prompt"], second["prompt"])  # Or LWIE could start from what it kept
         rows, own = versus_report.read(self.out)
         found = versus_report.reduce(rows, own, self.PLAN, None, BETS)
         with tempfile.TemporaryDirectory() as folder:
@@ -559,6 +560,10 @@ class Defaults(unittest.TestCase):
             self.assertIn("| `code-4k`, second turn, temperature 0 |", (Path(folder) / "report.md").read_text())
         text = versus_report.write(found, "T")
         self.assertIn("**The second turn (T)**", text)
+        self.assertIn("**This short series decides no acceptance.**", text)
+        self.assertNotIn("**passes**", text)
+        load = {"engine": "lwie", "finished": True, "started": {"loaded": {"settings": {"prefix_snapshots": 1}}}}
+        self.assertIn("LWIE ran with `prefix_snapshots` 1,", versus_report.short_series([load]))
         for absent in ("## Cycles", "## The bets", "copied tokens in the median", "without prefix reuse", "--verify-rows"):
             self.assertNotIn(absent, text)
 
@@ -573,6 +578,15 @@ class Defaults(unittest.TestCase):
         self.assertNotEqual(texts[0], texts[2])
         counted = [row for row in versus_report.read(self.out)[0] if versus_report.counts(row) and row["process"] == "depth-splash-1"]
         self.assertEqual([row["series"] for row in counted], ["G", "D", "T"])
+
+    def test_a_text_to_rewrite_is_made_again_after_another_prompt(self):
+        plan = self.PLAN | {"stages": {"repeat": self.PLAN["stages"]["repeat"] | {"processes": ["splash", "lwie"]}}}
+        self.assertEqual(self.run_it(plan, chosen=("draft=x",), slow={2}), 0)  # After the warm-up and the first text
+        rows = [row for row in versus.lines(self.out / "visits.jsonl") if row["process"] == "repeat-splash-1" and row["round"] not in ("check", "warm-up")]
+        self.assertEqual([(row["series"], row["prompt"], row["round"]) for row in rows[2:5]], [("E", "edit-prose", 0), ("G", "code", "again"), ("E", "edit-prose", 0)])
+
+    def test_a_whole_prompt_with_cached_tokens_stops_the_run(self):
+        self.assertEqual(self.run_it(self.PLAN, chosen=("draft=x",), STUB_CACHED="600"), 2)
 
     def test_no_setting_but_the_draft_is_changed(self):
         self.assertEqual(self.run_it(self.PLAN), 2)

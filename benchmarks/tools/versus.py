@@ -321,10 +321,12 @@ def judged(held, record):
     return steady.judge(list(held.samples), [(start, end)])
 
 
-def timed(held, file, verdicts, visits, again, prompts, process, pids, tokens, turn_tokens, **common):
+def timed(held, file, verdicts, visits, again, prompts, process, pids, tokens, turn_tokens, apart, **common):
     """Makes the visits. One during which the Mac was not steady is kept, left out and made again.
 
     A visit of series T goes on from the one before it. It is made again after a new first turn, which does not count.
+    With its default settings LWIE starts a prompt from what it kept of the last one, so `code` comes between two visits
+    of one text to rewrite, and a whole prompt that still finds cached tokens stops the run.
     """
     before = None
     for one in visits:
@@ -336,7 +338,11 @@ def timed(held, file, verdicts, visits, again, prompts, process, pids, tokens, t
                     raise Refused("A second turn has no first one to go on from")
                 record, = splash.measure(file, [one], {one[2]: splash.second_turn(before, NEXT)}, process, pids, turn_tokens, **common)
             else:
+                if apart and left < TRIES - 1 and one[1] in ("E", "EG"):  # The other prompts are new, or too short to be kept
+                    splash.measure(file, [("again", "G", "code")], prompts, process, pids, turn_tokens, **common)
                 before = record = splash.measure(file, [one], prompts, process, pids, tokens, **common)[0]
+                if apart and "cached prompt tokens" in splash.problems(record, tokens, common["splash"]):
+                    raise Refused(f"{one[1]}:{one[2]} started from a cached prompt")
             long = one[:2] == ("warm-up", "D")  # The report shows this one apart
             if held is None or not (isinstance(one[0], int) or long):
                 break
@@ -398,7 +404,7 @@ def drive(arm, name, stage, chosen, plan, prompts, args, first, discarded=False)
                     few = [tuple(cell.split(":")) for cell in chosen["discarded"]] if "discarded" in chosen else [cell for cell in cells if cell[0] != "T"]
                     visits = [("discarded", *cell) for cell in few if not chosen.get("new_texts") or cell[1] in prompts]
                 own = pool(args, plan, prompts, stage) if chosen.get("new_texts") and not discarded else prompts
-                timed(held, file, args.out / "verdicts.jsonl", visits, not fresh, own, process, pids, plan["tokens"], plan.get("turn_tokens"), **common)
+                timed(held, file, args.out / "verdicts.jsonl", visits, not fresh, own, process, pids, plan["tokens"], plan.get("turn_tokens"), plan.get("defaults", False), **common)
             after = versus_report.swap_bytes(splash.shell("sysctl -n vm.swapusage"))
             note("end", load_s=load, started=state, ended=server.report(), swap_after_bytes=after, checked=found)
         except BaseException as error:
