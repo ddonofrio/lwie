@@ -25,14 +25,15 @@
 - **The draft's part takes 16.6 to 17.6 ms after prompts of 4,000 and 32,000 tokens**, and 0.7 to 2.1 ms after short code prompts. The engine times it apart, as `draft_window_ms`. The prediction was too high.
 - **The first tokens themselves do not resolve it:** 1,693 against 1,646 ms at 4,000 tokens, four visits each, and 13,418 against 13,100 at 32,000, two each. The visits differ by more than 17 ms.
 - The work moves and does not go away, so a whole reply takes the same time. **A client sees it in the rate:** the time from the first to the last token grows by the part that the first token loses, about 0.3% of a reply of 1,024 tokens.
-- **All commands at once.** The 32 commands of the window no longer wait for each other on the host. The device has the next one before one ends, and the window keeps its bits. The time that this saves is not measured yet.
+- **All commands at once.** The 32 commands of the window no longer wait for each other on the host. The device has the next one before one ends, and the window keeps its bits. On 2026-12-27 the draft alone read 2,048 made rows 40 times each way, mirrored in one process, with the fan at its maximum. Medians of four processes: 45.0 to 48.0 ms one after another and 21.6 to 23.8 at once.
+- **What that does not show.** The GPU rested 30 ms before each reading and probably ran below its full clock (*not measured*), so both figures are higher than the 17 ms after a real prompt, and single readings differ by 2 to 4 times. Every process is accepted for its heat and its fan, and no half second was busy enough to read the clock. The gain after a real prompt is not timed.
 - **The rest of the 0.15 s is probably the store** (*not shown*). The second visit of one text took 75 to 161 ms less than the first in all four processes.
-- **Missing.** These runs are from 2026-12-25, before [the fan was held](../../benchmarks/steady.md).
+- **Missing.** The runs of the whole server are from 2026-12-25, before [the fan was held](../../benchmarks/steady.md).
 
 ## History
 
 - 2026-12-25 · Opened and measured in the joined tree.
-- 2026-12-27 · Moved onto main after the pull requests that own its files.
+- 2026-12-27 · Moved onto main after the pull requests that own its files. The 32 commands go to the device at once.
 
 ## Next step
 
