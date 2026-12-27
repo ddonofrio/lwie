@@ -1,0 +1,14 @@
+[
+  {"name": "one guess", "draft": "incoai", "children": 1, "levels": 1, "rows": 0},
+  {"name": "one guess, block's odds", "draft": "incoai", "children": 1, "levels": 1, "rows": 0, "block": 1},
+  {"name": "one guess, half block", "draft": "incoai", "children": 1, "levels": 1, "rows": 0, "block": 0.5},
+  {"name": "one guess, ideal 0.05", "draft": "incoai", "children": 1, "levels": 1, "rows": 0, "ideal": 0.05},
+  {"name": "one guess, ideal 0.1", "draft": "incoai", "children": 1, "levels": 1, "rows": 0, "ideal": 0.1},
+  {"name": "one guess, ideal 0.25", "draft": "incoai", "children": 1, "levels": 1, "rows": 0, "ideal": 0.25},
+  {"name": "loop", "draft": "incoai", "rows": "free"},
+  {"name": "loop, block's odds", "draft": "incoai", "rows": "free", "block": 1},
+  {"name": "loop, half block", "draft": "incoai", "rows": "free", "block": 0.5},
+  {"name": "loop, ideal 0.05", "draft": "incoai", "rows": "free", "ideal": 0.05},
+  {"name": "loop, ideal 0.1", "draft": "incoai", "rows": "free", "ideal": 0.1},
+  {"name": "loop, ideal 0.25", "draft": "incoai", "rows": "free", "ideal": 0.25}
+]
