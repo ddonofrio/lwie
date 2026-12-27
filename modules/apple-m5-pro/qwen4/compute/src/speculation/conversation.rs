@@ -42,6 +42,9 @@ pub struct Conversation {
     /// As `prefix::Held::few`.
     few: bool,
     copies: Vec<Copy>,
+    /// The memory of a copy that no text needs now. The next prompt with a copy takes it,
+    /// and so spends no time on new memory.
+    spare: Option<Copy>,
     limit: usize,
     /// False from the start of a prompt to the end of its reply, so what an error
     /// leaves is not used again.
@@ -51,7 +54,7 @@ pub struct Conversation {
 impl Conversation {
     /// Keeps up to `limit` copies. 0 reuses nothing of a text, only its memory.
     pub fn new(limit: usize) -> Self {
-        Self { session: None, text: Vec::new(), whole: 0, few: false, copies: Vec::new(), limit, ended: false }
+        Self { session: None, text: Vec::new(), whole: 0, few: false, copies: Vec::new(), spare: None, limit, ended: false }
     }
 
     /// Reads a prompt, but for what it shares with the text before. `end` has to
@@ -83,12 +86,13 @@ impl Conversation {
             Start::End => (),
         }
 
-        // The memory of the copies that go serves the new ones, and the rest goes back.
-        let (mut kept, mut free) = (Vec::new(), Vec::new());
+        // The memory of the copies that go serves the new ones, one more stays for the next
+        // prompt, and the rest goes back.
+        let (mut kept, mut free) = (Vec::new(), Vec::from_iter(self.spare.take()));
         for (index, copy) in self.copies.drain(..).enumerate() {
             if plan.keep.contains(&index) { &mut kept } else { &mut free }.push(copy);
         }
-        free.truncate(plan.make.len());
+        let spare = free.drain(plan.make.len().min(free.len())..).next();
         let more = plan.make.len() - free.len();
         if more > 0 {
             free.extend(engine.copies(&mut session, more, count)?);
@@ -103,7 +107,7 @@ impl Conversation {
         let before = start.elapsed();
         let best = read_prompt(device, engine, &mut session, guesser, &tokens[plan.reused..], Some(&options), &free)?;
         kept.append(&mut free);
-        (self.copies, self.whole, self.few, self.session) = (kept, plan.whole, plan.few, Some(session));
+        (self.copies, self.whole, self.few, self.session, self.spare) = (kept, plan.whole, plan.few, Some(session), spare);
         Ok(Read { best, reused: plan.reused, before })
     }
 
@@ -119,6 +123,11 @@ impl Conversation {
         self.ended = read > 0 && read <= text.len();
         text.truncate(read);
         self.text = text;
+    }
+
+    /// The copies whose memory the conversation holds, with one that no text needs.
+    pub fn held(&self) -> usize {
+        self.copies.len() + usize::from(self.spare.is_some())
     }
 
     /// The positions of the copies, ascending.

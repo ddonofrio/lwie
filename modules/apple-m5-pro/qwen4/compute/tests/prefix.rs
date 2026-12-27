@@ -355,6 +355,27 @@ fn a_conversation_goes_back_to_a_copy_or_starts_anew() {
     assert_same("after an error", &first, &found);
 }
 
+/// A prompt without a copy leaves the memory of one for the next prompt, and what an
+/// earlier text left in it does not show.
+#[test]
+fn a_short_prompt_keeps_the_memory_of_one_copy() {
+    let Some((mut bench, text)) = bench() else { return };
+    let mut own = Conversation::new(1);
+    bench.turn(&mut own, ask(&text[..310], false), 2);
+    assert_eq!((own.copies().count(), own.held()), (1, 1));
+    bench.turn(&mut own, ask(&text[500..600], false), 2);
+    assert_eq!((own.copies().count(), own.held()), (0, 1));
+
+    let first = [&text[100..400], &text[..10]].concat();
+    let next = [&first[..305], &text[400..460]].concat();
+    bench.turn(&mut own, ask(&first, false), 2);
+    assert_eq!((own.copies().count(), own.held()), (1, 1));
+    let (reused, found, _) = bench.turn(&mut own, ask(&next, false), 2);
+    let (none, expected, _) = bench.turn(&mut Conversation::new(0), ask(&next, false), 2);
+    assert_eq!((reused, none), (256, 0));
+    assert_same("a copy in used memory", &expected, &found);
+}
+
 /// The first mix product of a prompt of few tokens adds in another order. An exact
 /// request reads its last tokens as the whole prompt would, however few they are.
 #[test]

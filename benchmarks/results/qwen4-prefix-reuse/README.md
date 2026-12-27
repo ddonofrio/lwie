@@ -2,7 +2,7 @@
 
 [Back to the results](../README.md) · Journal entry [QWEN4-46](../../../.agents/investigations/qwen4-46.md) · [How the reuse works](../../../modules/apple-m5-pro/qwen4/prefix-reuse.md)
 
-**A second turn of a conversation of 32,000 tokens gives its first token after 0.26 s, where a whole prompt takes 11.30 s.** Keeping three copies of the recurrent state for this costs 0.5% of the generation rate at that length. So the reuse is off by default until the maintainer decides on that trade, and `prefix_snapshots=3` turns it on.
+**A second turn of a conversation of 32,000 tokens gives its first token after 0.26 s, where a whole prompt takes 11.30 s.** One copy of the recurrent state is enough for this and shows no loss of generation rate, so it is on by default. Three copies serve more kinds of follow-up and cost 0.5% of the rate at that length. `prefix_snapshots` sets the number.
 
 Measured on 27 December 2026 on a Mac mini with M5 Pro and 24 GiB, macOS, fan at its maximum, High Power, with LWIE at `fe5e96c21` through the SDK and the DFlash2 draft. The testbed of [the steady rule](../../steady.md) accepted all 13 processes. The mean GPU clock was 1,620 MHz.
 
@@ -36,7 +36,23 @@ Whole prompts with instructions, a user message, a tool call and its result, so 
 - **At 4,805 tokens no loss of rate is shown.** The processes overlap.
 - **The first token** comes 13 to 15 ms later in the medians, and the ranges overlap. Making room for the copies takes 13 to 26 ms and 4 to 16 ms before the first token is read.
 - The copies take 96 and 116 expert slots. That is the likely cause of the lower rate, not tested apart.
-- One and two copies were not timed.
+- Two copies were not timed enough to say.
+
+## One copy
+
+Later that day, with the smaller memory of [issue #241](../qwen4-memory/README.md) (commit `78b1162d1`). One copy takes 66 MB: 50 MB that this form leaves unused, and 16 MB from the expert store. Eight processes in the order `maam amma`, all accepted, three seeds each, whole prompts of the same kind with replies of 1,024 tokens. `m` has no copy and `a` has one. All replies were equal.
+
+| Prompt, tokens | Copies | Expert slots | Missing experts of a process | Tokens/s of each process | First token of each process, s | Peak of a request, median (highest), GB |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4,037 | 0 | 9,376 | 1,163 | 168.1 to 168.4 | 1.427 to 1.432 | 18.79 (18.84) |
+| 4,037 | 1 | 9,376 | 1,201 | 168.4 to 168.6 | 1.426 to 1.439 | 18.84 (18.88) |
+| 32,033 | 0 | 9,361 | 1,870 | 189.3 to 190.2 | 11.240 to 11.268 | 19.06 (19.10) |
+| 32,033 | 1 | 9,351 | 1,873 | 189.7 to 190.4 | 11.260 to 11.275 | 19.11 (19.16) |
+
+- **No loss of rate is shown.** Neighboring processes differ by +0.12% in the mean at 4,037 tokens (+0.01 to +0.22) and by +0.16% at 32,033 (-0.14 to +0.45). Processes without a copy differ among themselves by 0.20% and 0.43%, so this is level and not a gain.
+- **The first token** of a whole prompt came about 4 ms later at 4,037 tokens in the means, and the ranges overlap. New memory for the copy took 4 to 6 ms of each prompt, because the short prompt between two visits had given it back. LWIE now keeps the memory of one copy, so later prompts skip that. This change was not timed.
+- **Memory** grows by 0.05 GB. At 32,033 tokens the median is 0.99 GB above Splash's 18.12, and the highest request 1.04. Swap stayed at 709 MB.
+- **Not measured:** longer contexts. By calculation a copy takes 39 slots at 100,000 tokens. The times of a second turn above are with three copies. By the plan, one copy stands where those turns started, so they should hold.
 
 ## The same bits
 

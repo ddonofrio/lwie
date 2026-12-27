@@ -42,7 +42,7 @@ Change against the form before in the same run, in percent. Each visit is paired
 - **The first token** comes 12 to 19 ms earlier for 82 tokens in the medians of the three runs. The ranges overlap in the last one. At 4,037 tokens it is level. At 32,033 it takes 11.29 s against 11.35, and the ranges overlap.
 - All replies are equal in both forms.
 
-Two runs also had three [copies of the conversation](../qwen4-prefix-reuse/README.md), before the tables went into the file cache. A cycle then took 0.71% and 0.92% longer at 4,037 tokens than in the old form without copies. So the copies stay off.
+Two runs also had three [copies of the conversation](../qwen4-prefix-reuse/README.md), before the tables went into the file cache. A cycle then took 0.71% and 0.92% longer at 4,037 tokens than in the old form without copies. One copy, timed after that change, [shows no loss](../qwen4-prefix-reuse/README.md#one-copy). It is on by default and takes 50 of these 434 MB, so 384 MB stay unused now and the peaks above grow by 0.05 GB.
 
 ## Swap
 

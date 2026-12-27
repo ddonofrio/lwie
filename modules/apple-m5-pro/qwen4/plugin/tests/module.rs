@@ -33,12 +33,12 @@ fn the_module_describes_itself() {
     assert_eq!(context["scope"], "load");
     let defaults = [
         ("memory_ceiling", json!(20_030_000_000_u64)),
-        ("short_saving", json!(434_000_000)),
+        ("short_saving", json!(384_000_000)),
         ("stream_embedding", json!(true)),
         ("stream_draft", json!(true)),
         ("image_reserve", json!(901_939_200)),
         ("draft", json!("auto")),
-        ("prefix_snapshots", json!(0)),
+        ("prefix_snapshots", json!(1)),
         ("expert_uses", json!("auto")),
         ("lookup", json!(3)),
     ];
