@@ -1,5 +1,7 @@
 # The n-gram embedding
 
+> **Speeds on this page are provisional.** [Why](../../../benchmarks/results/README.md#speed-is-being-measured-again)
+
 Before block 1 every token adds an embedding that depends on itself and the two tokens before it. It is built from 16 rows of a table of 160,003,584 rows, 11.0 GiB in the second file, which stays on the SSD. This note belongs to [issue #85](https://github.com/ddonofrio/lwie/issues/85) and the investigation [QWEN4-37](../../../.agents/investigations/qwen4-37.md). [The reference](compute/REFERENCE.md) has the formulas.
 
 On the Mac mini the stage takes 0.17 ms for 4 rows and 0.20 ms for 8. A fetch takes 0.08 to 0.14 ms for 4 new tokens of a reply.

@@ -12,6 +12,10 @@ using namespace metal;
 //   QUERIES  query heads that one group of `lwie_attention` computes, 1 or 2
 //   ROUNDED  1 stores the attended rows in BF16, the only rows that change
 //   SIMDS    SIMD groups in such a group, 8, 16 or 32
+//   CHAIN    1 compiles only `lwie_attention_store`, for the rows of a prompt chunk:
+//            any number that follow each other. They are all kept, so the index
+//            keys go to their places at once
+//   RING     positions whose rotations the memory holds
 //   CHOSEN   1 attends to the blocks of tokens that choice.metal lists for a row
 //   PRECISE  1 takes the exact exponential in `lwie_attention`, and attention.rs
 //            compiles that kernel in safe math
@@ -30,6 +34,12 @@ using namespace metal;
 #endif
 #ifndef SIMDS
 #define SIMDS 32
+#endif
+#ifndef CHAIN
+#define CHAIN 0
+#endif
+#ifndef RING
+#define RING 64
 #endif
 #ifndef CHOSEN
 #define CHOSEN 0
@@ -50,7 +60,7 @@ constant constexpr uint LANES = 32;
 constant constexpr uint HEADS = 16, KV_HEADS = 2, HEAD = 256, INDEX_HEAD = 128, PAIRS = 32, POOL = 4;
 constant constexpr uint SHARED = HEADS / KV_HEADS;
 constant constexpr uint EXTENT = 4096, PAGE = 32, BLOCKS = EXTENT / POOL;
-constant constexpr uint RING = 64, ROWS = 16;
+constant constexpr uint ROWS = 16;
 // Rows times parts of the history that the sums of the parts have room for.
 constant constexpr uint PARTED = 64;
 // A row attends to at most 512 complete blocks and three more tokens. Up to so
@@ -69,6 +79,19 @@ struct Extent {
     device const uchar *bytes;
 };
 
+#if CHAIN
+struct Row {
+    uint depth;
+
+    uint at(uint depth) const {
+        return depth;
+    }
+};
+
+Row row_of(constant uint *, uint row) {
+    return {row};
+}
+#else
 // A row of a pass: its depth below the committed tokens, and its path. Digit
 // `d` of the path, four bits, is the row at depth `d`.
 struct Row {
@@ -83,6 +106,7 @@ struct Row {
 Row row_of(constant uint *table, uint row) {
     return {table[3 * row], {table[3 * row + 1], table[3 * row + 2]}};
 }
+#endif
 
 // Where a key head's token lies. Keys are contiguous for a token. Values are
 // contiguous for a dimension over the 32 tokens of a page.
@@ -197,8 +221,14 @@ kernel void lwie_attention_store(device const float *queries_in [[buffer(0)]],
         }
         float own[INDEX_PART];
         block_key(own, place, committed, position, open, index_in, index_norm, rotations, lane);
+#if CHAIN
+        device uchar *own_extent = position / EXTENT == committed / EXTENT ? extent : next_extent;
+        device ushort *indexed = (device ushort *)(own_extent + block * REGION + INDEX) + position % EXTENT / POOL * INDEX_HEAD;
+#else
+        device ushort *indexed = index_out + row * INDEX_HEAD;
+#endif
         for (uint j = 0; j < INDEX_PART; ++j) {
-            index_out[row * INDEX_HEAD + lane + LANES * j] = bf16(own[j]);
+            indexed[lane + LANES * j] = bf16(own[j]);
         }
         return;
     }
@@ -246,6 +276,7 @@ kernel void lwie_attention_store(device const float *queries_in [[buffer(0)]],
     }
 }
 
+#if !CHAIN
 #if ROUNDED
 typedef bfloat Attended;
 #else
@@ -700,3 +731,4 @@ kernel void lwie_attention_keep(device const uchar *rows [[buffer(0)]],
         }
     }
 }
+#endif

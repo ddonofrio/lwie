@@ -47,8 +47,8 @@ fn the_small_model_has_rows_of_a_usual_size() {
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
     use super::*;
-    use expected::{Expected, Found};
-    use small::{CAPTURES, SLOTS};
+    use expected::{blocks_agree, Expected, Found};
+    use small::{form, CAPTURES, SLOTS};
     use lwie_qwen4_metal::dense::Layout;
     use lwie_qwen4_metal::dense_product::Choice;
     use lwie_qwen4_metal::engine::{state_bytes, Engine, Form, Part, Plain, Replay, Session, Settings};
@@ -61,6 +61,9 @@ mod device {
     use lwie_qwen4_metal::stream_mix::{Half, Norm, StreamMixes};
 
     const WIDTH: usize = 2048;
+    /// What the choice of blocks holds before a text is long: 520 places of 16 bits for
+    /// each of 512 rows of a prompt. From its part of the plan.
+    const CHOICE_LISTS: u64 = 532_480;
 
     fn engine(device: &Device, small: &Small, experts: Options) -> Engine {
         small::engine(device, small, Settings { experts, ..Settings::default() })
@@ -146,15 +149,16 @@ mod device {
         assert_eq!(engine.counters().read, reads);
         // The tape sums the state's rows in another order, so the last bits differ.
         for patience in [0, 16] {
-            engine.form = Form { patience, ..Form::default() };
+            engine.form = Form { patience, ..form() };
             assert!(agrees(&read_noting(&mut engine, &TEXT)), "the state waits for {patience} rows");
         }
-        engine.form = Form::default();
+        engine.form = form();
         // Another token before a row changes it.
         let mut other = TEXT;
         other[0] = 12;
         assert!(!agrees(&read_noting(&mut engine, &other)));
         a_plain_row_changes_no_bit(&mut engine, &agrees);
+        each_block_alone_agrees(&mut engine, &small);
         drop(engine);
 
         // With the default options the blocks share a scratch.
@@ -162,14 +166,15 @@ mod device {
         println!("{:?}, {:?}", engine.experts().mechanism(), engine.experts().reason());
         assert!(read(&mut engine, &TEXT) == missing.rows, "blocks that share a scratch differ");
         for (name, form) in [
-            ("shared scratch", Form::default()),
-            ("one command", Form { early: false, ..Form::default() }),
-            ("parts apart", Form { apart: true, ..Form::default() }),
-            ("host step", Form { host_step: true, ..Form::default() }),
+            ("shared scratch", form()),
+            ("one command", Form { early: false, ..form() }),
+            ("parts apart", Form { apart: true, ..form() }),
+            ("host step", Form { host_step: true, ..form() }),
         ] {
             engine.form = form;
             assert!(read(&mut engine, &TEXT) == resident.rows, "{name} differs");
         }
+        skipping_tokens_changes_no_choice(&mut engine);
 
         a_step_has_few_dispatches(&mut engine);
         parts_name_each_command(&mut engine);
@@ -181,6 +186,44 @@ mod device {
             a_lost_pass_runs_again(&device, &small, &missing);
         }
         a_replay_leaves_the_steps_as_they_are(&device, &small, &resident.rows.hidden);
+    }
+
+    /// The head can leave out the exact scores of tokens that cannot be among the best.
+    fn skipping_tokens_changes_no_choice(engine: &mut Engine) {
+        let [every, reachable] = [form(), Form::default()].map(|form| {
+            engine.form = form;
+            let mut session = engine.session().unwrap();
+            TEXT.map(|token| engine.step(&mut session, token).unwrap().best)
+        });
+        assert_eq!(every, reachable);
+        engine.form = form();
+    }
+
+    /// The text in passes of several sizes. Last on its engine, which goes on to copy
+    /// its streams.
+    fn each_block_alone_agrees(engine: &mut Engine, small: &Small) {
+        engine.trace().unwrap();
+        let reference = small.reference();
+        for width in [1, 2, 4, 8, TEXT.len()] {
+            let mut session = engine.session().unwrap();
+            let (mut streams, mut experts, mut hidden) = (vec![Vec::new(); BLOCKS + 1], vec![Vec::new(); BLOCKS], Vec::new());
+            for tokens in TEXT.chunks(width) {
+                let parents: Vec<_> = (0..tokens.len()).map(|row| row.checked_sub(1)).collect();
+                engine.verify(&mut session, tokens, &parents).unwrap();
+                for row in 0..tokens.len() {
+                    streams.iter_mut().enumerate().for_each(|(blocks, all)| all.extend(engine.streams_at(blocks, row)));
+                    hidden.extend(engine.hidden_after(row));
+                }
+                // SAFETY: the pass has ended, and each block has a scratch of its own.
+                experts.iter_mut().enumerate().for_each(|(block, all)| all.extend(unsafe { engine.experts().routes(block, tokens.len()) }.0));
+                let mut command = engine.device().command().unwrap();
+                // SAFETY: the command ends here, before another pass.
+                unsafe { engine.keep(&mut command, &mut session, &(0..tokens.len()).collect::<Vec<_>>()).unwrap() };
+                command.commit().wait().unwrap();
+            }
+            println!("Passes of {width} rows");
+            assert!(blocks_agree(&reference, &TEXT, &streams, &experts, &hidden), "passes of {width} rows");
+        }
     }
 
     /// Block `LOST_AT` looks only once for each expert that it misses. The blocks after it
@@ -201,7 +244,7 @@ mod device {
         let weights = Layout::new(&small.trunk()).total();
         let store = SLOTS as u64 * EXPERT_BYTES + (STAGED * STAGE_BYTES) as u64;
         // The head of this model has fewer scores, so it takes less than its part.
-        let planned = state_bytes(3) + Parts::planned(0).head * u64::from(VOCABULARY) / 248_320;
+        let planned = state_bytes(3) + CHOICE_LISTS + Parts::planned(0).head * u64::from(VOCABULARY) / 248_320;
         let held = device.buffers() - weights - store - extent_bytes();
         println!("The buffers hold {held} bytes, and the plan {planned}");
         // Metal rounds them up to pages and also counts the kernels. The plan has these
@@ -221,7 +264,7 @@ mod device {
         let mixes = [before(false), before(true)];
         let usual = engine.replace_mixes(mixes);
         let [none, mixers, all] = [Plain::None, Plain::Mixers, Plain::All].map(|plain| {
-            engine.form = Form { plain, ..Form::default() };
+            engine.form = Form { plain, ..form() };
             read_noting(engine, &TEXT)
         });
         // The same for a pass of eight rows.
@@ -241,20 +284,20 @@ mod device {
         assert!(mixers.rows == none.rows && all.rows == none.rows, "a plain row changes the result");
     }
 
-    /// 12 dispatches for a recurrent block, 15 for one with attention, and 12 around them.
+    /// 12 dispatches for a recurrent block, 15 for one with attention, and 16 around them.
     /// One or two of a block's are empty, because the route chooses the form of its passes.
     fn a_step_has_few_dispatches(engine: &mut Engine) {
-        engine.form = Form::default();
+        engine.form = form();
         let mut session = engine.session().unwrap();
         let stepped = engine.step(&mut session, TEXT[0]).unwrap();
         if engine.experts().mechanism() == Mechanism::Spin {
             assert_eq!(stepped.times.len(), 2);
-            assert_eq!(stepped.times.iter().map(|times| times.dispatches).sum::<usize>(), 3 * 12 + 15 + 12);
+            assert_eq!(stepped.times.iter().map(|times| times.dispatches).sum::<usize>(), 3 * 12 + 15 + 16);
         }
     }
 
     fn parts_name_each_command(engine: &mut Engine) {
-        engine.form = Form { apart: true, ..Form::default() };
+        engine.form = Form { apart: true, ..form() };
         let mut session = engine.session().unwrap();
         let stepped = engine.step(&mut session, TEXT[0]).unwrap();
         let count = |part| stepped.parts.iter().filter(|&&own| own == part).count();
@@ -273,7 +316,7 @@ mod device {
         let whole = Replay::WHOLE;
         let played = |order| Replay { played: Played { order, ..whole.played }, ..whole };
         let passes = 3 * BLOCKS;
-        let rest = 3 * 12 + 15 + 12 - 3 * BLOCKS;
+        let rest = 3 * 12 + 15 + 16 - 3 * BLOCKS;
         for (position, &token) in TEXT.iter().enumerate() {
             let stepped = engine.step(&mut session, token).unwrap();
             assert!(engine.hidden() == hidden[position * WIDTH..][..WIDTH], "position {position} differs after a replay");

@@ -10,7 +10,7 @@ The Splash study [SPLASH-01](splash-01.md) found that the plugin resets the mode
 
 | Field | Record |
 | --- | --- |
-| Observation | A 10K-token prompt costs about 7.5 s before the first token, derived from the [v0.0.1 report](../../benchmarks/results/omnicoder-m5-pro-v2/report.md). The follow-up request pays it again. |
+| Observation | A 10K-token prompt costs about 7.5 s before the first token, derived from the [v0.0.1 report](../../benchmarks/results/omnicoder-m5-pro-v2/README.md). The follow-up request pays it again. |
 | Mechanism | K/V slots are per position and survive in place. The 24 recurrent layers hold one state for the whole sequence, 52.7 MB together. A copy taken at the end of a full block lets a later prompt with the same IDs continue there. |
 | Competing explanation | The follow-up's cost could lie outside the shared blocks: tokenization, allocation of the FP16 staging, or the final partial block. The reuse then saves less than the skipped share of the prompt. |
 | Prediction | A 10,500-token prompt after a 10,000-token one resumes at 8,192 and processes 2,308 positions. Its first token arrives in 20% to 35% of the full time. A prompt that shares nothing pays up to three copies of 52.7 MB, under 5 ms together. The first one also allocates their memory, which later prompts use again. Memory grows by up to 158 MB when all three points differ. |

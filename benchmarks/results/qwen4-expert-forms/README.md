@@ -1,5 +1,7 @@
 # Forms of the expert products
 
+> **Speeds on this page are provisional.** [Why](../README.md#speed-is-being-measured-again)
+
 Measured on 25 December 2026 for [issue #130](https://github.com/ddonofrio/lwie/issues/130), on the Mac mini with M5 Pro and 24 GiB. [The note on the expert pass](../../../modules/apple-m5-pro/qwen4/expert-pass.md#what-may-close-the-gap) explains each form, and [QWEN4-67](../../../.agents/investigations/qwen4-67.md) holds the investigation.
 
 ## On the joined engine
@@ -24,7 +26,7 @@ The decision rests on this run. `verify_pass experts` at `2480f4b1`, a tree that
 | 4 | 95.46% / 96.15% | 95.34% / 96.03% | Pass |
 | 8 | 95.85% / 96.06% | 95.97% / 96.11% | Pass |
 
-**The shared expert in tiles stays off.** One more run set it beside a plain copy of the same matrices, because a copy alone could change the time. Milliseconds that the order saves against the default, three texts, and the copy in the file's order:
+**The shared expert in tiles is out of the kernel.** One run set it beside a plain copy of the same matrices, because a copy alone could change the time. Milliseconds that the order saves against the default, three texts, and the copy in the file's order:
 
 | Arm | 1 row | 2 rows | 4 rows | 8 rows |
 | --- | ---: | ---: | ---: | ---: |
@@ -32,7 +34,16 @@ The decision rests on this run. `verify_pass experts` at `2480f4b1`, a tree that
 | Copy in the file's order | -0.02, -0.01, 0.00 | -0.03, -0.04, -0.02 | -0.02, 0.00, -0.03 | -0.02, -0.01, 0.00 |
 | Copy in tiles | -0.08, -0.09, -0.01 | 0.05, 0.12, 0.06 | 0.05, 0.09, 0.03 | -0.02, 0.09, 0.07 |
 
-It wins at 2 and 4 rows and loses at one, on every text. Every size reads the same matrices. A second copy would take 134 MB, the room of 79 experts. A kernel for one row that does not lose with this order would settle it.
+It wins at 2 and 4 rows and loses at one, on every text. Every size reads the same matrices. A second copy would take 134 MB, the room of 79 experts. So two more kernels tried to stop the loss at one row: they leave out the early load of `ahead` for the shared expert, either at one row only or at every size. The run of 25 December at `45ec8830`, 100 passes for each cell, on an engine that also has the short mixes of [issue #161](https://github.com/ddonofrio/lwie/issues/161):
+
+| Arm | 1 row | 2 rows | 4 rows | 8 rows |
+| --- | ---: | ---: | ---: | ---: |
+| *The default again* | *-0.01, -0.05, 0.04* | *0.01, 0.02, -0.01* | *-0.07, -0.01, -0.04* | *0.00, 0.01, -0.02* |
+| Tiles | -0.08, -0.08, -0.07 | 0.09, 0.08, 0.11 | 0.01, 0.07, 0.05 | -0.01, -0.03, -0.01 |
+| Tiles, without the early load at one row | -0.05, -0.11, -0.05 | 0.07, 0.07, 0.08 | 0.00, 0.06, 0.05 | 0.05, 0.03, 0.01 |
+| Tiles, without the early load at every size | -0.03, -0.09, -0.03 | 0.07, 0.07, 0.08 | 0.00, 0.09, 0.07 | 0.00, 0.02, 0.03 |
+
+Every one loses at one row on every text. A second copy for 2 to 4 rows would gain 0.05 to 0.1 ms there and take 79 experts, 0.9% of the slots, from every pass. Whether that pays is not measured. The gain is under 1% of a pass at best, so the kernel in the file's order stays alone.
 
 Swap stood at 1,206 MB before and after.
 

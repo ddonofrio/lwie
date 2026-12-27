@@ -18,7 +18,7 @@ The entry is Inconclusive as a whole because the per-comparison decisions are mi
 
 ## Evidence
 
-- [Report](../../benchmarks/results/omnicoder-m5-pro-v2/report.md), [method](../../benchmarks/results/omnicoder-m5-pro-v2/method.md) and [reproduction](../../benchmarks/results/omnicoder-m5-pro-v2/reproduce.md)
+- [Report](../../benchmarks/results/omnicoder-m5-pro-v2/README.md), [method](../../benchmarks/results/omnicoder-m5-pro-v2/method.md) and [reproduction](../../benchmarks/results/omnicoder-m5-pro-v2/reproduce.md)
 - [Benchmark protocol](../../benchmarks/README.md)
 - Development notes: [study closure](../notes/2026-12-21-omnicoder-v0-0-1-benchmarks.md), [adapters](../notes/2026-12-20-native-measurements.md)
 - Pull request [#18](https://github.com/ddonofrio/lwie/pull/18)
@@ -30,6 +30,7 @@ The entry is Inconclusive as a whole because the per-comparison decisions are mi
 - 2026-12-21 · Closed for v0.0.1 with the shortened schedule. Mixed decisions, recorded as Inconclusive at study level.
 - 2026-12-23 · Backfilled into the journal.
 - 2026-12-24 · STOCK-02 ran v0.0.1 again at four points. Generation matched. Prefill was up to 10.7% faster, for an unknown reason.
+- 2026-12-25 · The maintainer withdrew the speed report, because the GPU clock depends on what ran before a process. [Withdrawal](../notes/2026-12-25-withdraw-speed-reports.md) The data and the output checks stay. The speed decisions of this entry need the repeated measurement.
 
 ## Next step
 

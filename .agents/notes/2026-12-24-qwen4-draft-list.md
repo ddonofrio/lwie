@@ -12,8 +12,8 @@
 
 ## Validation
 
-The host tests and Clippy 1.100 passed on Linux. The device tests of the draft passed in the emulation, also with the dispatches of a step in reverse order. On the Mac mini they pass too, at c66b1d9c. The times are in QWEN4-62.
+The host tests and Clippy 1.100 passed on Linux. The device tests of the draft passed in the emulation, also with the dispatches of a step in reverse order. On the Mac mini they pass too, at c66b1d9c. The times are in QWEN4-62. They are provisional, because they were taken before [the rule for steady timing](../../benchmarks/steady.md).
 
 ## Open work
 
-The gain in whole replies is modeled. About 100 pairs of replies would show it. Temperature 0 waits for records with the target's best tokens.
+The gain in whole replies is modeled from provisional times. About 100 pairs of replies would show it. Temperature 0 waits for records with the target's best tokens.

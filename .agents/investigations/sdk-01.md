@@ -14,7 +14,7 @@ The latency question stays open. The two A/A controls differed by 1,051.886 ms o
 
 ## Evidence
 
-- [Report](../../benchmarks/results/sdk-2026-12-20.md) with visit tables and build digests
+- [Report](../../benchmarks/results/sdk-2026-12-20/README.md) with visit tables and build digests
 - [Development note](../notes/2026-12-20-sdk-verification.md)
 - [BOUNDARY-01](boundary-01.md) for the isolated call cost
 - **Missing.** A run on an idle machine.
@@ -23,6 +23,7 @@ The latency question stays open. The two A/A controls differed by 1,051.886 ms o
 
 - 2026-12-20 · Parity confirmed. Latency inconclusive at 1 ms.
 - 2026-12-23 · Backfilled into the journal.
+- 2026-12-25 · The maintainer withdrew the speed report, because the GPU clock depends on what ran before a process. [Withdrawal](../notes/2026-12-25-withdraw-speed-reports.md) Parity stays confirmed.
 
 ## Next step
 

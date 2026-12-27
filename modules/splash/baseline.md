@@ -1,8 +1,10 @@
 # Where LWIE spends a request
 
+> **Speeds on this page are provisional.** [Why](../../benchmarks/results/README.md#speed-is-being-measured-again)
+
 [Back to the Splash study](README.md)
 
-These figures bound every candidate. They combine tensor shapes from the [binder](../apple-m5-pro/qwen3.5/compute/src/qwen35.rs) with timings from the [v0.0.1 report](../../benchmarks/results/omnicoder-m5-pro-v2/report.md). The device was an M5 Pro with a 16-core GPU and 24 GiB. Apple states up to 307 GB/s of memory bandwidth for M5 Pro ([announcement](https://www.apple.com/newsroom/2026/03/apple-debuts-m5-pro-and-m5-max-to-supercharge-the-most-demanding-pro-workflows/)).
+These figures bound every candidate. They combine tensor shapes from the [binder](../apple-m5-pro/qwen3.5/compute/src/qwen35.rs) with timings from the [v0.0.1 study](../../benchmarks/results/omnicoder-m5-pro-v2/README.md). The device was an M5 Pro with a 16-core GPU and 24 GiB. Apple states up to 307 GB/s of memory bandwidth for M5 Pro ([announcement](https://www.apple.com/newsroom/2026/03/apple-debuts-m5-pro-and-m5-max-to-supercharge-the-most-demanding-pro-workflows/)).
 
 **All derived values are estimates,** except in [the results](#results-on-the-m5-pro), which the engine's [profile modes](../apple-m5-pro/qwen3.5/compute/src/native_hybrid.rs) measured.
 

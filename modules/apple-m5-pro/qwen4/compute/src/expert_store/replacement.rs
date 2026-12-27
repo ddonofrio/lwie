@@ -25,6 +25,13 @@ pub trait Replacement: Send {
     /// Holds at most `slots` experts from now on, and adds to `evicted` those
     /// that leave, which are the ones that the next loads would have evicted.
     fn resize(&mut self, slots: usize, evicted: &mut Vec<u32>);
+
+    /// Lets go of up to `count` experts before a load needs their slots, but only of
+    /// those for which `may_leave` holds. Adds them to `evicted`. A rule that cannot
+    /// choose among some experts lets go of none.
+    fn let_go(&mut self, count: usize, may_leave: &dyn Fn(u32) -> bool, evicted: &mut Vec<u32>) {
+        let _ = (count, may_leave, evicted);
+    }
 }
 
 /// The expert used longest ago leaves first, and of one load the lowest key.
@@ -100,5 +107,19 @@ impl Replacement for Recent {
     fn resize(&mut self, slots: usize, evicted: &mut Vec<u32>) {
         self.slots = slots;
         self.shorten(slots, evicted);
+    }
+
+    fn let_go(&mut self, count: usize, may_leave: &dyn Fn(u32) -> bool, evicted: &mut Vec<u32>) {
+        let mut key = self.ring[END as usize].newer;
+        let most = evicted.len() + count;
+        while key != END && evicted.len() < most {
+            let newer = self.ring[key as usize].newer;
+            if may_leave(key) {
+                self.unlink(key);
+                self.held[key as usize] = false;
+                evicted.push(key);
+            }
+            key = newer;
+        }
     }
 }

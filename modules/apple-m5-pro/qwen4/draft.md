@@ -1,5 +1,7 @@
 # The DFlash2 draft
 
+> **Speeds on this page are provisional.** [Why](../../../benchmarks/results/README.md#speed-is-being-measured-again)
+
 [Back to the module](README.md) · Investigations [QWEN4-41](../../../.agents/investigations/qwen4-41.md) and [QWEN4-62](../../../.agents/investigations/qwen4-62.md) · [What each draft costs](prediction-block.md) · [How to check it](compute/DEVELOPMENT.md#check-the-draft)
 
 The draft guesses seven tokens in one run, and the target then checks them in one pass. The [scalar form](../../../benchmarks/dflash.py) defines the result. [The run](compute/src/draft/run.rs) and [its kernels](compute/src/draft/kernels.metal) compute it on the device. On the Mac mini a run takes **1.53 ms** ([QWEN4-72](../../../.agents/investigations/qwen4-72.md)) and shares **99.8%** of the odds with the scalar form. It guesses as many tokens a pass.
@@ -15,7 +17,7 @@ A run takes the last token of the text, the target's rows of the tokens before i
 3. The target's head scores the last seven rows. It reads [part of the rows](#fewer-tokens-to-score). Splash takes the first of three ranges that holds the last 64 tokens: 95,744 rows, 148,288 or all, the first two with the 320 special ones ([`DFlashDraft.hpp:316-329`](https://github.com/incoai/splash/blob/4250b8664936b2cfb21d556bea517c9dfe1961a8/runtime/model/DFlashDraft.hpp#L316-L329)).
 4. The best 16 tokens of each row are its candidates. The table of rank 256 scores each one after each candidate of the level before, and gives their odds at the temperature of the request. The cut keeps the best candidates up to that share, and 1 keeps all.
 
-The candidates are those of the scalar form in 97.4% of the rows, and the first one in 99.8%. The window in BF16 without its seven oldest tokens changes most of the others. This [costs no tokens a pass](../../../.agents/investigations/qwen4-72.md#results) on the recorded texts. The two forms have different checks. The default is judged by the time a token, because the target tests every guess. The exact window (`Window::Fp32`) shows that the kernels compute the draft. It has the same candidates in 99.5% of the rows. The rest differ because the matrix units round the head's weights to FP16.
+The candidates are those of the scalar form in 97.4% of the rows, and the first one in 99.8%. The window in BF16 without its seven oldest tokens changes most of the others. This [costs no tokens a pass](../../../.agents/investigations/qwen4-72.md#results) on the recorded texts. **The check of every form is the tokens a pass, within 0.1% of the scalar form's**, because the target tests every guess. The time a token then chooses among the forms. The exact window (`Window::Fp32`) also shows that the kernels compute the draft: it has to share 99.9% of the odds on average. It has the same candidates in 99.5% of the rows. The rest differ because the matrix units round the head's weights to FP16.
 
 The check that decides is the record of [the example](compute/examples/draft/main.rs) on the real draft, level by level against the scalar form. The device tests use one layer with random weights. One of them compares a run past the end of the window with the scalar form, and the others compare the kernels with each other.
 
@@ -31,7 +33,7 @@ These are the reasons for the design. Each one that has an alternative is an arm
 - **The window in the matrix units.** Eight query heads share a key head, so two rows of the block are one product of 16 queries. The keys lie by slot, and the values by dimension within pages of 32 slots. A head's window has eight parts, one for each threadgroup. The block's own keys and values take the slots of its positions. So in a full window its rows leave out the oldest seven tokens. This is by design: one product and one mask then serve the whole window. This takes 0.39 ms off a run. Int8 takes as long as BF16 and changes more candidates.
 - **Eight SIMD groups for 32 outputs, and 32 inputs a step.** Each SIMD group reads its runs of inputs one after the other, so more groups shorten that chain. Gate and up take four, because they already take the time of their bytes. A lane adds the two halves of a sum before it leaves the registers. This halves the memory of a threadgroup, which otherwise had no room for eight.
 - **One tile of 32 outputs for each threadgroup** in the products that end with their rows. The convolution weights then have 16 groups for the 16 cores, and not 8.
-- **One copy of the head.** The draft reads it in the [order of the dense products](dense-products.md), as the target does. The embedding keeps the order of the file.
+- **One copy of the head.** The draft reads it in the two parts, [the four high bits of each code first](head.md#skipping-tokens), as the target does. The embedding keeps the order of the file.
 - **The best 16 without a sort.** Each group of 32 tokens keeps its best score. The 16 groups with the best ones hold the best 16 tokens.
 
 ## Fewer tokens to score
@@ -48,7 +50,7 @@ The list is **on when sampling**. At temperature 0 a run reads Splash's ranges u
 
 Every range has the special tokens. A text that the list does not fit goes back to the larger ranges by itself.
 
-The head keeps 32 tokens in one tile, and the bytes of one token lie between those of the others. Reading scattered tokens there would touch many lines for few bytes. So the draft keeps a table of 4,096 rows in the order of the head. The GPU copies the new rows of a cycle beside the first step of the run. When the table is full, the 64 tokens that were seen longest ago make place. A token of the leading range that is also in the table counts once.
+The head keeps the high bits of 32 tokens in one tile, and the bytes of one token lie between those of the others. Reading scattered tokens there would touch many lines for few bytes. So the draft keeps a table of 4,096 rows in the order of the head. The GPU copies the new rows of a cycle beside the first step of the run. When the table is full, the 64 tokens that were seen longest ago make place. A token of the leading range that is also in the table counts once.
 
 The list starts again with each request, so a seed gives the same text whatever ran before.
 

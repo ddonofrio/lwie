@@ -141,8 +141,8 @@ mod device {
                 }
                 Err(reason) => json!({"enabled":false,"reason":reason}),
             };
-            // The engine reads no longer text before issue #92. The store takes the slots that
-            // a full context leaves, because it gives none back while one grows.
+            // Longer conversations come with the prompt pass (issue #94). The store takes the
+            // slots that a full context leaves, because it gives none back while one grows.
             let capacity = plan.limits.context.min(ATTENDED.into());
             let draft = model.draft.take();
             // The engine stores the head in the order that the draft reads, so it comes first.

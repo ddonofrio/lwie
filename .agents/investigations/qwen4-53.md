@@ -64,7 +64,7 @@ The settings were chosen on these same texts.
 
 ## On the Mac mini
 
-Measured on 25 December 2026 in the joined engine at 45ec8830, temperature 1, all pieces of the engine that won switched on. The arms took turns. Swap stood still.
+Measured on 25 December 2026 in the joined engine at 45ec8830, temperature 1, all pieces of the engine that won switched on. The arms took turns. Swap stood still. The times came before the [rule for steady measurements](../../benchmarks/steady.md): the clock was not recorded, so they are provisional.
 
 | Request | Arm | Tokens per second, median | Range | Tokens a cycle |
 | --- | --- | ---: | --- | ---: |

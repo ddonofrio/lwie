@@ -35,6 +35,26 @@ fn rounded_rows_have_a_limit_of_the_mean() {
 }
 
 #[test]
+fn each_token_has_ten_times_the_limit_of_all() {
+    let passes = |change: fn(usize) -> f32| {
+        let mut report = Report::default();
+        let expected: [f32; 10_000] = std::array::from_fn(|i| if i / 100 % 2 == 0 { 1.0 } else { -1.0 });
+        let found: [f32; 10_000] = std::array::from_fn(|i| expected[i] + change(i));
+        report.compare_tokens("output", 3e-2, 100, &expected, &found);
+        report.passed()
+    };
+    // A single value of a token, a token, and all of them.
+    assert!(passes(|i| if i == 7 { 0.5 } else { 0.0 }));
+    assert!(passes(|i| if i < 100 { 0.29 } else { 0.0 }));
+    assert!(!passes(|i| if i < 100 { 0.31 } else { 0.0 }));
+    assert!(!passes(|_| 0.031));
+    // One value by more than the size of its row, in a row that stays within its limit.
+    assert!(passes(|i| if i == 7 { 0.99 } else { 0.0 }));
+    assert!(!passes(|i| if i == 7 { 1.01 } else { 0.0 }));
+    assert!(!passes(|i| if i == 7 { f32::NAN } else { 0.0 }));
+}
+
+#[test]
 fn an_error_has_the_bound_of_its_value() {
     let passes = |found: &[f32], bounds: &[f32]| {
         let mut report = Report::default();

@@ -1,0 +1,20 @@
+//! Times passes of the real model as its context grows, and what the expert store
+//! gives up for the keys and values.
+//!
+//!     cargo run --release --example long_context -- MODEL SEQUENCES [--line 0] [--at 1000,32000,100000] [--passes 64]
+//!
+//! MODEL is the first file of the model, and SEQUENCES has a line of token IDs for
+//! each text. `../../DEVELOPMENT.md` explains what it prints.
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod time;
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    time::main()
+}
+
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    Err("The engine needs a Mac with Apple silicon".into())
+}

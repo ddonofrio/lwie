@@ -2,7 +2,7 @@
 
 use super::weights::dot;
 use super::opinion::{round_to_q4, Form};
-use super::{KeyValues, Reference};
+use super::{KeyValues, Reference, Weakest};
 use crate::gguf::Tensor;
 use crate::qwen4::{Attention, Experts, Mix, Mixer, Recurrent};
 use std::cmp::Ordering;
@@ -545,7 +545,7 @@ impl Reference<'_> {
 
     /// The routed experts and the shared one.
     pub fn experts(&self, block: usize, input: &[f32]) -> io::Result<ExpertsOutput> {
-        self.route(&self.trunk.layers[block].experts, input, &Form::default(), None)
+        self.route(&self.trunk.layers[block].experts, input, &Form::default(), None, None)
     }
 
     /// The `count` experts that a block's router scores highest for each row, best
@@ -567,8 +567,12 @@ impl Reference<'_> {
         Ok((chosen, best_scores))
     }
 
-    /// With `given`, those experts of each token run in place of the ones that `form` chooses.
-    pub(super) fn route(&self, tensors: &Experts, input: &[f32], form: &Form, given: Option<&[u32]>) -> io::Result<ExpertsOutput> {
+    /// With `given`, those experts of each token run in place of the ones that `form`
+    /// chooses. With `weakest`, the weights of the experts that it leaves out are zero
+    /// in the result.
+    pub(super) fn route(
+        &self, tensors: &Experts, input: &[f32], form: &Form, given: Option<&[u32]>, weakest: Option<&Weakest>,
+    ) -> io::Result<ExpertsOutput> {
         let (width, used, inner) = (self.config.width, self.config.experts_used, self.config.expert_width);
         let tokens = input.len() / width;
         let count = tensors.router.dimensions[1] as usize;
@@ -591,6 +595,9 @@ impl Reference<'_> {
             for (slot, (expert, share)) in slots.zip(experts.into_iter().zip(shares)) {
                 (chosen[slot], weights[slot]) = (expert as u32, share);
             }
+        }
+        if let Some(weakest) = weakest {
+            weights.chunks_exact_mut(used).for_each(|row| weakest.apply(row));
         }
 
         // Each expert runs once, over the tokens that chose it.

@@ -47,6 +47,7 @@
 - 2026-12-25 · Strict check: 126 of 4,092 tokens differ from plain steps and 145 of the control, with gaps of the same size. So nothing beyond rounding shows. A seed gives equal replies in two processes. The device test in its earlier form passes on the Mac at the same commit.
 - 2026-12-25 · Up to four children, up to two, two cuts of the odds, a fixed first rate, the draft's own odds and Splash's ranges ran beside the default. One child loses 2% to 8%, both cuts are slower, and the rest is within the spread of the replies. With 6,614 slots the loop reads 4 to 26 experts a cycle and loses 7% to 25%.
 - 2026-12-25 · The recorded size of a pass costs little: with equal rows, cycles whose limit was 16 rows take 0.01 to 0.09 ms more than those with 8, and 0.30 at eight rows. A pass runs the rows of its tree, not those of its size.
+- 2026-12-25 · `Costs::MEASURED` takes whole cycles in place of passes alone: the eighth row costs 1.2 ms in a cycle and 0.6 in a pass alone. The replay of issue #121 models 0.58% more speed when sampling (0.40% to 0.74%) and 1.34% at temperature 0 (0.5% to 2.3%). Cycles with more rows also differ in their text, so part of a step may not come from its row.
 
 ## Plan of the runs, fixed before the first
 

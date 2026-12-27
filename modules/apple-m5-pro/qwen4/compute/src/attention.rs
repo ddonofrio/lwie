@@ -101,6 +101,8 @@ impl Rows {
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub use device::rotation;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub use device::{Cache, Form, Kernels, Norms, Products, Read, Step, SOURCE};
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -113,6 +115,7 @@ mod device {
     use crate::metal::{Buffer, Command, Device, Pipeline, View, HARDWARE};
     use crate::qwen4::{HEAD, HEADS, KV_HEADS};
     use std::io;
+    use std::sync::LazyLock;
 
     pub const SOURCE: &str = include_str!("attention.metal");
     const CHOSEN_UNITS: &str = include_str!("attention/chosen_units.metal");
@@ -131,6 +134,17 @@ mod device {
     const RAW_BYTES: usize = ROWS * INDEX_WIDTH * FLOAT;
     const ROW_BYTES: usize = RAW_BYTES + ROWS * INDEX_WIDTH * size_of::<u16>();
     pub(super) const OPEN_BYTES: usize = POOL as usize * INDEX_WIDTH * FLOAT;
+
+    /// The cosines of a position and then its sines.
+    pub fn rotation(position: u32) -> [f32; 2 * PAIRS] {
+        static STEPS: LazyLock<[f64; PAIRS]> =
+            LazyLock::new(|| std::array::from_fn(|pair| ROPE_BASE.powf(-2.0 * pair as f64 / (2 * PAIRS) as f64)));
+        let steps: &[f64; PAIRS] = &STEPS;
+        std::array::from_fn(|index| {
+            let angle = f64::from(position) * steps[index % PAIRS];
+            if index < PAIRS { angle.cos() as f32 } else { angle.sin() as f32 }
+        })
+    }
 
     /// The stored keys and values of one sequence, in all attention blocks.
     ///
@@ -170,31 +184,37 @@ mod device {
         /// ended, and all of them before the committed tokens go back.
         pub fn prepare(&mut self, device: &Device, rows: &Rows) -> io::Result<()> {
             let places = u64::from(rows.committed()) + rows.count() as u64;
-            while (self.extents.len() as u64) * EXTENT_TOKENS < places {
-                let extent = device.buffer(extent_bytes() as usize)?;
-                assert!(self.extents.len() < EXTENTS, "A sequence holds at most {} tokens", EXTENTS as u64 * EXTENT_TOKENS);
-                // SAFETY: no command has read the place of a new extent.
-                unsafe { self.addresses.whole().write(self.extents.len(), &[extent.whole().address()?]) };
-                self.extents.push(extent);
-            }
+            self.reserve(device, places)?;
             // A block that ends in this pass rotates by its first position.
             for position in rows.committed().saturating_sub(POOL - 1)..rows.longest() {
                 let place = position as usize % RING;
                 if self.held[place] == Some(position) {
                     continue;
                 }
-                let mut values = [0.0; 2 * PAIRS];
-                for pair in 0..PAIRS {
-                    let angle = f64::from(position) * ROPE_BASE.powf(-2.0 * pair as f64 / (2 * PAIRS) as f64);
-                    (values[pair], values[PAIRS + pair]) = (angle.cos() as f32, angle.sin() as f32);
-                }
                 // SAFETY: the new position is at most 15 past the committed tokens, so
                 // the place held one at least 49 before them. The commands that can
                 // still run are two passes back at most, and read from 35 before them.
-                unsafe { self.rotations.whole().write(place * 2 * PAIRS, &values) };
+                unsafe { self.rotations.whole().write(place * 2 * PAIRS, &rotation(position)) };
                 self.held[place] = Some(position);
             }
             Ok(())
+        }
+
+        /// Makes room for `tokens` tokens, and gives the memory of all of them.
+        pub fn reserve(&mut self, device: &Device, tokens: u64) -> io::Result<Vec<View>> {
+            while (self.extents.len() as u64) * EXTENT_TOKENS < tokens {
+                let extent = device.buffer(extent_bytes() as usize)?;
+                assert!(self.extents.len() < EXTENTS, "A sequence holds at most {} tokens", EXTENTS as u64 * EXTENT_TOKENS);
+                // SAFETY: no command has read the place of a new extent.
+                unsafe { self.addresses.whole().write(self.extents.len(), &[extent.whole().address()?]) };
+                self.extents.push(extent);
+            }
+            Ok(self.extents.iter().map(Buffer::whole).collect())
+        }
+
+        /// The raw index keys of a block's last tokens, by position modulo four.
+        pub(crate) fn open(&self, block: usize) -> io::Result<View> {
+            self.open.view(block * OPEN_BYTES, OPEN_BYTES)
         }
 
         /// Where the product of `Attention::indexer_k` goes, for up to `ROWS` rows.

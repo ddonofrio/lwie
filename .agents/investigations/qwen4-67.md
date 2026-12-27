@@ -1,6 +1,6 @@
 # QWEN4-67 · Bring the chained expert pass closer to the bandwidth
 
-**Status.** Open · **Stage.** Integration · **Scope.** Routed and shared experts of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, 1 to 8 rows · **Opened.** 2026-12-24
+**Status.** Confirmed · **Stage.** Integration · **Scope.** Routed and shared experts of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, 1 to 8 rows · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -35,7 +35,8 @@
 - 2026-12-25 · Kernels cost more in the engine, where others run in between, so whole passes decide. Every form ran on the same pass, on three texts. There `ahead` wins at every size once `narrow`, `wide` and `rounded` are on, and `lean` still loses. The four together save 0.20, 0.25, 0.54 and 0.71 ms at 1, 2, 4 and 8 rows, while the repeated arm moves by 0.03 at most. Why `ahead` helps there from 3 rows on and not alone is not known.
 - 2026-12-25 · `narrow`, `wide` and `ahead` are on. `lean` and `turns2` are out of the kernel. `rounded` changes bits and stays off until its fidelity run.
 - 2026-12-25 · On the tree that joins the later pieces, the four forms save 0.21, 0.27, 0.52, 0.53 and 0.62 ms at 1, 2, 3, 4 and 8 rows. `rounded` passes the fidelity gate at 1, 2, 4 and 8 rows and wins over the other three on all three texts at each size, so it is on. `tiled_shared` wins at 2 and 4 rows and loses at one, also against a copy in the file's order, so the order is the cause and not the copy.
+- 2026-12-25 · Two more kernels take the shared expert in tiles without the early load of `ahead` for it. At one row all three lose on all three texts, by 0.03 to 0.11 ms. At 2 rows they gain 0.07 to 0.11, at 4 up to 0.09, at 8 nothing. No size can have its own order without a second copy of 134 MB. `tiled_shared` left the kernel.
 
 ## Next step
 
-A kernel for one row that takes the shared expert in tiles without the loss. If one exists, `tiled_shared` goes on for every size. If none does, it leaves the kernel, and the entry closes. The loss may come from `ahead`, which acts on the shared expert only in this order.
+None. The form of this entry is the default of the engine.

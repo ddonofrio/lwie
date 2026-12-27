@@ -1,5 +1,7 @@
 # Qwen4-35B-A3B with speculation: LWIE beside Splash
 
+> **Speeds on this page are provisional.** [Why](../README.md#speed-is-being-measured-again) Nothing held the clock of the GPU in these runs, so [issue #95](https://github.com/ddonofrio/lwie/issues/95) has to repeat the comparison before its lead counts. Fidelity, repeated seeds and memory need no clock.
+
 Measured on 25 December 2026 for [issue #90](https://github.com/ddonofrio/lwie/issues/90), on the Mac mini with M5 Pro and 24 GiB. [The speculation loop](../../../modules/apple-m5-pro/qwen4/speculation.md) checks several guesses of the draft in one pass. [QWEN4-42](../../../.agents/investigations/qwen4-42.md) holds the investigation and the plan fixed before the first run.
 
 **The engine is commit `beedbd15`, a tree that joins every open piece of the engine.** It is not main and not the branch of this report. The pieces reach main one by one, and [issue #95](https://github.com/ddonofrio/lwie/issues/95) measures the result.
@@ -50,6 +52,8 @@ The median time of a cycle by its rows, over 17,659 cycles, with the experts tha
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | ms | 13.67 | 15.12 | 16.22 | 17.04 | 18.00 | 18.68 | 19.45 | 20.64 | 28.50 |
 | Cycles | 523 | 1,502 | 2,135 | 3,003 | 1,343 | 1,495 | 3,862 | 3,730 | 23 |
+
+The branch of this report starts from these times. The measured tree started from the times of passes alone, and by a replay the difference is 0.6% when sampling (0.4% to 0.7%, modeled).
 
 ### Memory
 
