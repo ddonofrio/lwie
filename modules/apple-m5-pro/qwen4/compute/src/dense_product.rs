@@ -79,6 +79,19 @@ pub struct Choice {
     /// Whether a part takes 32 inputs at a time, in the shortest code.
     pub slim: bool,
     pub decode: Decode,
+    pub bits: Bits,
+}
+
+/// Where the bits of a code are, and which of them a kernel reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Bits {
+    /// All of them, in the order of `arrange`.
+    #[default]
+    Together,
+    /// All of them, in the two parts of `output::parts`. Only Q6_K.
+    Apart,
+    /// The four high ones of the same order. The others count as their middle.
+    High,
 }
 
 /// How the matrix units get their weights from the codes of Q8_0, Q5_K or Q6_K.
@@ -152,7 +165,7 @@ pub struct Operands {
 impl Choice {
     /// In registers, with rows of f32.
     pub const fn lanes(simds: usize, parts: usize) -> Self {
-        Self { tiles: true, matrix: false, simds, parts, spread: false, rounded: false, direct: false, ahead: 0, short: false, blocks: false, slim: false, decode: Decode::Centred }
+        Self { tiles: true, matrix: false, simds, parts, spread: false, rounded: false, direct: false, ahead: 0, short: false, blocks: false, slim: false, decode: Decode::Centred, bits: Bits::Together }
     }
 
     /// In the matrix units, with rows of f32.
@@ -289,6 +302,23 @@ impl Choice {
         }.rounded()
     }
 
+    pub const fn bits(self, bits: Bits) -> Self {
+        Self { bits, ..self }
+    }
+
+    /// The fastest choice for the four high bits of the head.
+    pub fn estimating(shape: Shape, rows: usize, rounded: bool) -> Self {
+        let choice = match (shape.inputs, shape.outputs, row_class(rows)) {
+            (2048, 248_320, 1) => Self::lanes(4, 16).ahead(2),
+            (2048, 248_320, 2) => Self::lanes(8, 8).spread().ahead(2).decode(Decode::Mantissa),
+            _ if rounded => Self::over_bf16(shape, rows),
+            (2048, 248_320, 4) => Self::units(4, 4).spread().decode(Decode::Mantissa),
+            (2048, 248_320, _) => Self::units(4, 4).spread().decode(Decode::Subnormal),
+            _ => Self::new(shape, rows),
+        };
+        Self { rounded, bits: Bits::High, ..choice }
+    }
+
     /// The same without the matrix units, for devices that lack them. Such a device
     /// can also refuse groups of more than 256 threads.
     pub fn in_registers(self) -> Self {
@@ -344,22 +374,37 @@ impl Choice {
             && (!self.decode.late() || shape.outputs.is_multiple_of(32))
             && (self.ahead == 0 || self.ahead <= 3 && (self.ahead < 3 || shape.inputs <= 2048) && self.tiles && !self.matrix && !matches!(shape.format, Format::F32 | Format::BF16))
             && arrange::supported(shape.format)
+            && (self.bits == Bits::Together || self.tiles && shape.format == Format::Q6_K)
+            && (self.bits != Bits::High || !self.decode.late())
             && (self.tiles || !matches!(shape.format, Format::Q5_K | Format::Q6_K))
             && (shape.format != Format::Q5_K || shape.inputs <= 2048)
     }
 
+    /// The order of the matrix that the kernel reads.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(crate) const fn order(&self) -> crate::metal::ByteOrder {
+        use crate::metal::ByteOrder;
+        match self.bits {
+            Bits::Together if !self.tiles => ByteOrder::File,
+            Bits::Together => ByteOrder::Tiles,
+            Bits::Apart | Bits::High => ByteOrder::Parts,
+        }
+    }
+
     /// The macros of the source for passes of up to `rows` rows.
-    pub fn macros(&self, format: Format, rows: usize, add: bool) -> [(&'static str, i64); 15] {
+    pub fn macros(&self, format: Format, rows: usize, add: bool) -> [(&'static str, i64); 16] {
         let format = match format {
             Format::F32 => 0,
             Format::BF16 => 1,
             Format::Q8_0 => 2,
             Format::Q5_K => 3,
+            Format::Q6_K if self.bits == Bits::High => 5,
             Format::Q6_K => 4,
             _ => panic!("No dense product reads {format:?}"),
         };
         [
             ("FORMAT", format),
+            ("SPLIT", (self.bits != Bits::Together).into()),
             ("TILES", self.tiles.into()),
             ("ROWS", rows as i64),
             ("SIMDS", self.simds as i64),
@@ -389,10 +434,10 @@ pub use device::{prepare, DenseProducts, Kernel, Rows};
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
-    use super::{arrange, row_class, Choice, Shape, MOST_ROWS, SOURCE};
+    use super::{arrange, row_class, Bits, Choice, Shape, MOST_ROWS, SOURCE};
     use crate::dense::Weights;
     use crate::gguf::Tensor;
-    use crate::metal::{Command, Device, Pipeline, View, HARDWARE};
+    use crate::metal::{Command, Device, ByteOrder, Pipeline, View, HARDWARE};
     use crate::qwen4::STREAMS;
     use std::collections::{HashMap, HashSet};
     use std::io;
@@ -406,13 +451,15 @@ mod device {
         let threads = std::thread::available_parallelism().map_or(1, usize::from);
         for tensor in matrices {
             let view = weights.view(tensor)?;
-            if view.arranged() == Some(true) {
-                continue;
+            match view.order() {
+                Some(ByteOrder::Tiles) => continue,
+                Some(ByteOrder::Parts) => return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("Tensor {} is in two parts", tensor.name))),
+                _ => {}
             }
             // SAFETY: the caller leaves the matrix to this call.
             let bytes = unsafe { view.bytes_mut() };
             arrange::arrange(tensor.format, Shape::of(tensor).inputs, bytes, threads)?;
-            view.mark_arranged();
+            view.mark(ByteOrder::Tiles);
         }
         Ok(())
     }
@@ -473,7 +520,7 @@ mod device {
         ) {
             assert!(rows > 0 && rows <= self.rows && self.choice.valid(shape) && matrix.length() == shape.bytes());
             assert!(
-                matrix.arranged().is_none_or(|arranged| arranged == self.choice.tiles),
+                matrix.order().is_none_or(|order| order == self.choice.order()),
                 "A kernel got a matrix of {shape:?} in an order that it does not read: is `prepare` missing?"
             );
             let read = if !self.choice.direct { rows } else if self.choice.short { 8 } else { MOST_ROWS };
@@ -504,30 +551,37 @@ mod device {
     pub struct DenseProducts {
         kernels: HashMap<(Choice, crate::decode::Format, usize, bool), Kernel>,
         kind: Kind,
+        bits: Bits,
     }
 
     impl DenseProducts {
         /// Compiles for matrices that `prepare` has arranged. `add` marks those
         /// whose outputs go into the streams.
         pub fn new(device: &Device, matrices: &[(Shape, bool)]) -> io::Result<Self> {
-            Self::build(device, matrices, if device.name() == HARDWARE { Kind::Fastest } else { Kind::Registers })
+            Self::build(device, matrices, Kind::fastest(device, false), Bits::Together)
         }
 
         /// The same for rows stored in BF16.
         pub fn over_bf16(device: &Device, matrices: &[(Shape, bool)]) -> io::Result<Self> {
-            Self::build(device, matrices, if device.name() == HARDWARE { Kind::Rounded } else { Kind::RoundedRegisters })
+            Self::build(device, matrices, Kind::fastest(device, true), Bits::Together)
         }
 
         /// The same with `Choice::alike`, and one kernel for passes of every size.
         pub fn alike(device: &Device, matrices: &[(Shape, bool)]) -> io::Result<Self> {
-            Self::build(device, matrices, Kind::Alike)
+            Self::build(device, matrices, Kind::Alike, Bits::Together)
         }
 
-        fn build(device: &Device, matrices: &[(Shape, bool)], kind: Kind) -> io::Result<Self> {
+        /// For a matrix in two parts, over rows of f32 or of BF16. `alike` is as in the function above.
+        pub(crate) fn of_parts(device: &Device, shape: Shape, bits: Bits, alike: bool, rounded: bool) -> io::Result<Self> {
+            let kind = if alike { Kind::Alike } else { Kind::fastest(device, rounded) };
+            Self::build(device, &[(shape, false)], kind, bits)
+        }
+
+        fn build(device: &Device, matrices: &[(Shape, bool)], kind: Kind, bits: Bits) -> io::Result<Self> {
             let mut wanted = HashSet::new();
             for &(shape, add) in matrices {
                 for rows in [1, 2, 4, 8, 16].map(|rows| kind.class(rows)) {
-                    wanted.insert((kind.choice(shape, rows), shape.format, rows, add));
+                    wanted.insert((kind.choice(shape, rows, bits), shape.format, rows, add));
                     // Three rows share the kernel class of four, whose choice is the same.
                 }
             }
@@ -541,7 +595,7 @@ mod device {
                 })).collect();
                 compiling.into_iter().map(|one| one.join().expect("compilation does not panic")).collect::<io::Result<_>>()
             })?;
-            Ok(Self { kernels, kind })
+            Ok(Self { kernels, kind, bits })
         }
 
         /// Multiplies `rows` rows of f32, or of BF16 after `over_bf16`. `matrix` has the arranged order, and
@@ -562,7 +616,7 @@ mod device {
 
         fn kernel(&self, shape: Shape, rows: usize, add: bool) -> &Kernel {
             let class = self.kind.class(rows);
-            self.kernels.get(&(self.kind.choice(shape, class), shape.format, class, add))
+            self.kernels.get(&(self.kind.choice(shape, class, self.bits), shape.format, class, add))
                 .unwrap_or_else(|| panic!("No kernel was compiled for {shape:?}"))
         }
     }
@@ -580,20 +634,38 @@ mod device {
     }
 
     impl Kind {
+        fn fastest(device: &Device, rounded: bool) -> Self {
+            match (device.name() == HARDWARE, rounded) {
+                (true, false) => Self::Fastest,
+                (false, false) => Self::Registers,
+                (true, true) => Self::Rounded,
+                (false, true) => Self::RoundedRegisters,
+            }
+        }
+
         /// The rows that the kernel of a pass is compiled for. One kernel for every
         /// size: fast math can order the same sums in another way in each of several.
         fn class(self, rows: usize) -> usize {
             if matches!(self, Self::Alike) { MOST_ROWS } else { row_class(rows) }
         }
 
-        fn choice(self, shape: Shape, rows: usize) -> Choice {
+        fn choice(self, shape: Shape, rows: usize, bits: Bits) -> Choice {
+            if bits == Bits::High {
+                return match self {
+                    Self::Fastest => Choice::estimating(shape, rows, false),
+                    Self::Registers => Choice::estimating(shape, rows, false).in_registers(),
+                    Self::Rounded => Choice::estimating(shape, rows, true),
+                    Self::RoundedRegisters => Choice::estimating(shape, rows, true).in_registers(),
+                    Self::Alike => Choice::estimating(shape, 1, false).in_registers(),
+                };
+            }
             match self {
                 Self::Fastest => Choice::new(shape, rows),
                 Self::Registers => Choice::new(shape, rows).in_registers(),
                 Self::Rounded => Choice::over_bf16(shape, rows),
                 Self::RoundedRegisters => Choice::over_bf16(shape, rows).in_registers(),
                 Self::Alike => Choice::alike(shape),
-            }
+            }.bits(bits)
         }
     }
 }

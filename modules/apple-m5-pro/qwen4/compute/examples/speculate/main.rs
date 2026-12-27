@@ -10,12 +10,14 @@
 //!     --seed N         That of the first visit, a fresh one by default. Each visit adds
 //!                      one. It does not make a run repeatable: that takes an `r` arm.
 //!     --arms LIST      CUTxCHILDREN or CUTxCHILDRENxROWS, `1x4` by default, with up
-//!                      to 16 rows. Letters behind it add: `r` for `repeatable`, `s`
+//!                      to 16 rows. `+N` behind it copies guesses after a match of N
+//!                      tokens or more. Letters behind that add: `r` for `repeatable`, `s`
 //!                      to draw from the odds of the draft as they are, `z` to judge
 //!                      sampled guesses as at temperature 0, `w` to check every row that
-//!                      the tree has, `p` for a profile of the cycles, `l` to let the
-//!                      draft guess from a list and `k` from Splash's ranges, at every
-//!                      temperature, and `q` to leave out the small reads of `--awake`.
+//!                      the tree has, `p` for a profile of the cycles, `a` to copy before
+//!                      the text shows that it repeats, `l` to let the draft guess from a
+//!                      list and `k` from Splash's ranges, at every temperature, and `q`
+//!                      to leave out the small reads of `--awake`.
 //!     --replays N      Cycles that a profile runs again, 128 by default.
 //!     --uses FILE      Fills the store by the uses of earlier replies.
 //!     --learn          Adds every reply to that file, or makes it.

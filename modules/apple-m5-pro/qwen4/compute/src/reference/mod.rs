@@ -9,6 +9,7 @@
 
 mod blocks;
 mod draft;
+mod opinion;
 pub mod record;
 pub(crate) mod weights;
 
@@ -17,8 +18,9 @@ use crate::qwen4::{self, LayoutError, Prediction, Trunk};
 use std::{io, path::Path};
 use weights::Weights;
 
-pub use blocks::{ngram_rows, AttentionOutput, ExpertsOutput, Mixed, RecurrentOutput, Stored};
+pub use blocks::{ngram_rows, AttentionOutput, ExpertsOutput, Mixed, RecurrentOutput, Stored, NO_EXPERT};
 pub use draft::DraftStep;
+pub use opinion::{round_to_q4, Form};
 
 /// Blocks whose output the DFlash2 draft of Splash reads.
 pub const DRAFT_BLOCKS: [usize; 5] = [19, 23, 27, 31, 35];
@@ -393,7 +395,7 @@ impl<'a> Reference<'a> {
         see(Stage::ExpertMix { block, streams, mixed: &mixed })?;
         let weakest = self.weakest.as_ref()
             .filter(|weakest| weakest.blocks.as_ref().is_none_or(|blocks| blocks.contains(&block)));
-        let experts = self.route(&layer.experts, &mixed.output, given, weakest)?;
+        let experts = self.route(&layer.experts, &mixed.output, &Form::default(), given, weakest)?;
         see(Stage::Experts { block, input: &mixed.output, experts: &experts })?;
         self.combine(streams, &mixed, &experts.output);
         if streams.iter().any(|value| !value.is_finite()) {

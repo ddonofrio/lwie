@@ -22,7 +22,7 @@ The highest clock is 1,620 MHz. Rest helps only the first prompt after it. The A
 1. holds the fan at its factory maximum from the start of a session to its end, and gives it back to macOS afterwards, also when the program that holds it dies.
 2. waits before each process until the hottest GPU sensor is at 65 °C or less and the fan at full speed. It refuses to start on battery, outside High Power (`powermode 2`), beside another engine or beside other heavy work.
 3. records the state of the Mac before each process and what ran before it (`LABEL.before.json`), and the GPU clock, power and temperature, the fan and the whole system's power during it (`LABEL.samples.jsonl`).
-4. judges the timed intervals (`LABEL.verdict.json`). It refuses an interval whose mean GPU clock is under 99% of the highest, whose GPU passed 99 °C, whose fan slowed down, or whose samples have a hole of over 3 s or show no temperature. The clock is read only from half seconds in which the GPU never paused. `clock_share` says how much of the interval they cover: most of a long prompt or a long reply, and nothing of a prompt under a second. There the temperature and the fan decide alone, and a report says that the clock was not shown.
+4. judges the timed intervals (`LABEL.verdict.json`). It refuses an interval whose mean GPU clock is under 99% of the highest, whose GPU passed 99 °C, whose fan slowed down, or whose samples have a hole of over 3 s or show no temperature. The clock is read only from half seconds in which the GPU never paused. The first of them after a pause is left out, because the clock is still rising there, and `rising_s` gives the seconds left out. Work that never keeps the GPU busy for two half seconds in a row therefore shows no clock. `clock_share` says how much of the interval they cover: most of a long prompt or a long reply, and nothing of a prompt under a second. There the temperature and the fan decide alone, and a report says that the clock was not shown.
 
 It needs `sudo` without a password for the fan and `powermetrics`, and the Xcode command line tools. From the repository root:
 
@@ -57,9 +57,17 @@ Set High Power once in System Settings, Energy. The tool reads that setting and 
 
 With this rule the first token of 18 processes of LWIE and Splash, at 32,000 and 100,000 tokens, varied by 1.3% at most inside a session, and its mean by 0.33% at most between two sessions with another order. Both leave out the first long visit of each process. The [journal entry](../.agents/investigations/testbed-01.md#evidence) has the tables.
 
+The repeated Qwen3.5 battery then ran 166 processes of LWIE and llama.cpp in 8 h 36 min, with prompts of 10,000 to 110,000 tokens. No run was refused, the GPU stayed at 97.5 °C or less, and two mirrored rounds differ by 1.5% at most.
+
+## Before you publish the records
+
+`LABEL.before.json` names the busiest programs of the Mac and the command lines of engines. Remove `busiest`, `disturbing` and `engines` before you publish it.
+
 ## Limits
 
 The evidence is prompts of 4,000 to 100,000 tokens, and long replies. Intervals under a second show no clock. A sample takes half a second, so repeat short work back to back until it fills some seconds when its clock matters.
+
+The fan at its maximum does not cool every load. Large matrix products back to back, with almost no pause for 48 s, reached 101 °C and a mean clock of 1,556 and 1,605 MHz, and the tool refused both runs. The same products for about 24 s stayed at 98 °C and passed. Keep each process of a kernel timer under 24 s of busy GPU until a measurement covers the range between.
 
 Three replies of Splash held short dips of the clock at 62 to 64 °C. Heat does not explain them and the cause is unknown. They cost under 1% of the clock, so the rule accepts them and `slow_share` shows them.
 

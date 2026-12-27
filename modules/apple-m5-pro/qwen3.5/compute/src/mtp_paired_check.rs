@@ -11,8 +11,8 @@ struct LaneSnapshot {
     value: Vec<u8>,
 }
 
-fn snapshots(model: &mut NativeModel, head: &mut MtpHead, kept: [usize; 2], drafts: [usize; 2]) -> Vec<LaneSnapshot> {
-    (0..2).map(|s| {
+fn snapshots(model: &mut NativeModel, head: &mut MtpHead, kept: &[usize], drafts: &[usize]) -> Vec<LaneSnapshot> {
+    (0..kept.len()).map(|s| {
         head.select(s).unwrap();
         let k = *head.plan.work();
         let draft_ids = head.read_drafts(drafts[s]).unwrap().swap_remove(0);
@@ -38,9 +38,9 @@ fn snapshots(model: &mut NativeModel, head: &mut MtpHead, kept: [usize; 2], draf
     }).collect()
 }
 
-fn restore_chain_fixture(model: &mut NativeModel, head: &mut MtpHead, docs: &[Vec<u8>], origins: [usize; 2],
+fn restore_chain_fixture(model: &mut NativeModel, head: &mut MtpHead, docs: &[Vec<u8>], origins: &[usize],
                          context: bool, fallback: Option<usize>) {
-    for s in 0..2 {
+    for s in 0..origins.len() {
         head.select(s).unwrap();
         head.reset(origins[s]).unwrap();
         head.set_pending_row(&docs[s]).unwrap();
@@ -51,7 +51,7 @@ fn restore_chain_fixture(model: &mut NativeModel, head: &mut MtpHead, docs: &[Ve
         }
     }
     let spec = &model.speculation.as_ref().unwrap().scratch;
-    for (i, row) in docs.iter().skip(2).enumerate() {
+    for (i, row) in docs.iter().skip(origins.len()).enumerate() {
         let address = spec.final_row(i);
         let raw = unsafe { lwie_metal_buffer_range(model.handles[address.buffer], address.byte_offset, WIDTH_BYTES) };
         assert!(!raw.is_null());
@@ -59,26 +59,37 @@ fn restore_chain_fixture(model: &mut NativeModel, head: &mut MtpHead, docs: &[Ve
     }
 }
 
-fn draft_chain(model: &NativeModel, head: &mut MtpHead, origins: [usize; 2], kept: [&[u32]; 2],
-               counts: [usize; 2], paired: bool)
+fn draft_chain(model: &NativeModel, head: &mut MtpHead, origins: &[usize], kept: &[&[u32]],
+               counts: &[usize], joint: bool)
 {
     let handles = head.table(model);
     let base = model.handles.len();
     let spec = &model.speculation.as_ref().unwrap().scratch;
-    let anchors = [933, 2789];
+    let anchors = [933, 2789, 40, 11_000, 512, 77, 30_001, 9];
     let command = Pending::begin(&model.queue).unwrap();
     {
         let mut e = unsafe { MetalEncoder::new(command.encoder.0, &model.pipelines, &handles).unwrap() };
-        for s in 0..2 {
+        // Two sequences share the drafts, and more share the catch-up too.
+        let paired = joint && origins.len() == 2;
+        let mut column = 0;
+        let mut group = Vec::new();
+        for s in 0..origins.len() {
             head.select(s).unwrap();
-            let col = if s == 0 { 0 } else { kept[0].len() };
-            head.encode_lane_tail(&mut e, &model.bindings, base, spec, origins[s], col, kept[s], anchors[s],
-                                  if paired { 0 } else { counts[s] }, false, false).unwrap();
+            if joint && !paired {
+                group.push(GroupTail { sequence: s, start: origins[s], column, kept: kept[s], anchor: anchors[s],
+                    depth: counts[s], reuse_anchor: false });
+            } else {
+                head.encode_lane_tail(&mut e, &model.bindings, base, spec, origins[s], column, kept[s], anchors[s],
+                                      if paired { 0 } else { counts[s] }, false, false).unwrap();
+            }
+            column += kept[s].len();
         }
         if paired {
             let lanes = std::array::from_fn(|s| DraftLane { sequence: s, position: origins[s] + kept[s].len(),
                 anchor: anchors[s], length: counts[s] });
             head.encode_paired_drafts(&mut e, &model.bindings, base, spec, lanes, false).unwrap();
+        } else if joint {
+            head.encode_group_tails(&mut e, &model.bindings, base, spec, &group, false, false).unwrap();
         }
     }
     command.finish().unwrap();
@@ -87,13 +98,39 @@ fn draft_chain(model: &NativeModel, head: &mut MtpHead, origins: [usize; 2], kep
 #[test]
 #[ignore = "loads the actual head and compares fixed-input draft chains"]
 fn d02_paired_draft_tails_keep_lanes_independent_after_unequal_verdicts() {
+    joint_tails_match_lanes_alone(&[4096, 4127], &[
+        (&[&[], &[]], &[1, 1], None),
+        (&[&[], &[]], &[7, 1], None),
+        (&[&[101], &[700, 701, 702]], &[4, 2], None),
+        (&[&[302, 909, 20071], &[481]], &[2, 4], Some(0)),
+        (&[&[608, 942], &[3050, 773]], &[4, 4], Some(1)),
+    ]);
+}
+
+/// The exact products of a group give each sequence the bits of its own tail:
+/// drafts, caches, pending rows and scores, whatever each keeps and drafts.
+#[test]
+#[ignore = "loads the actual head and compares fixed-input draft chains"]
+fn group_tails_of_eight_sequences_match_each_sequence_alone() {
+    joint_tails_match_lanes_alone(&[4096, 4127, 4100, 4111, 4096, 4099, 4120, 4130], &[
+        (&[&[], &[], &[], &[], &[], &[], &[], &[]], &[1; 8], None),
+        (&[&[101, 5], &[700, 701], &[9, 10], &[11, 12], &[13, 14], &[15, 16], &[17, 18], &[19, 20]], &[1; 8], None),
+        (&[&[101], &[700, 701], &[9], &[], &[13, 14, 21, 22], &[15], &[17, 18], &[19]], &[4, 0, 2, 1, 7, 1, 0, 3], Some(4)),
+    ]);
+}
+
+/// What each sequence kept, how many tokens it drafts, and the one that
+/// drafts over the full vocabulary.
+type TailCase<'a> = (&'a [&'a [u32]], &'a [usize], Option<usize>);
+
+fn joint_tails_match_lanes_alone(origins: &[usize], cases: &[TailCase<'_>]) {
     let path = env::var_os("LWIE_TEST_GGUF").expect("point at the OmniCoder trunk");
     let file = File::open(path).unwrap();
     let len = file.metadata().unwrap().len();
-    let mut model = NativeModel::load_sequences(io::BufReader::new(file), len, 8192, 2).unwrap();
+    let mut model = NativeModel::load_sequences(io::BufReader::new(file), len, 8192, origins.len()).unwrap();
     model.enable_speculation().unwrap();
     let mut head = MtpHead::load(&model, env::var_os("LWIE_MTP_GGUF").expect("point at the official Q8_0 head")).unwrap();
-    let docs: Vec<_> = (0..6).map(|row| {
+    let docs: Vec<_> = (0..origins.len() as u64 + 16.min(origins.len() as u64 * 2)).map(|row| {
         let mut seed = 0x9E37_79B9_7F4A_7C15_u64.wrapping_mul(row + 1);
         let values = (0..WIDTH).flat_map(|_| {
             seed ^= seed << 13;
@@ -104,24 +141,16 @@ fn d02_paired_draft_tails_keep_lanes_independent_after_unequal_verdicts() {
         });
         values.collect()
     }).collect();
-    let origins = [4096, 4127];
-    let cases: [([&[u32]; 2], [usize; 2], Option<usize>); 5] = [
-        ([&[], &[]], [1, 1], None),
-        ([&[], &[]], [7, 1], None),
-        ([&[101], &[700, 701, 702]], [4, 2], None),
-        ([&[302, 909, 20071], &[481]], [2, 4], Some(0)),
-        ([&[608, 942], &[3050, 773]], [4, 4], Some(1)),
-    ];
     head.set_variants(&[DraftVocab::Context(16384)]).unwrap();
-    for (case, (retained, counts, fallback)) in cases.into_iter().enumerate() {
-        let kept = retained.map(|ids| ids.len());
+    for (case, &(retained, counts, fallback)) in cases.iter().enumerate() {
+        let kept: Vec<usize> = retained.iter().map(|ids| ids.len()).collect();
         restore_chain_fixture(&mut model, &mut head, &docs, origins, true, fallback);
         draft_chain(&model, &mut head, origins, retained, counts, false);
-        let reference = snapshots(&mut model, &mut head, kept, counts);
+        let reference = snapshots(&mut model, &mut head, &kept, counts);
         restore_chain_fixture(&mut model, &mut head, &docs, origins, true, fallback);
         draft_chain(&model, &mut head, origins, retained, counts, true);
-        let got = snapshots(&mut model, &mut head, kept, counts);
-        for lane in 0..2 {
+        let got = snapshots(&mut model, &mut head, &kept, counts);
+        for lane in 0..origins.len() {
             assert_eq!(reference[lane].drafts, got[lane].drafts, "draft IDs case {case}, lane {lane}");
             assert!(reference[lane].pending == got[lane].pending, "pending row case {case}, lane {lane}");
             assert!(reference[lane].hidden == got[lane].hidden, "hidden row case {case}, lane {lane}");
@@ -129,7 +158,7 @@ fn d02_paired_draft_tails_keep_lanes_independent_after_unequal_verdicts() {
             assert!(reference[lane].key == got[lane].key, "key cache case {case}, lane {lane}");
             assert!(reference[lane].value == got[lane].value, "value cache case {case}, lane {lane}");
         }
-        println!("D02_CHAIN_EXACT case={case} kept={kept:?} drafted={counts:?} fallback={fallback:?} lanes=2");
+        println!("D02_CHAIN_EXACT case={case} kept={kept:?} drafted={counts:?} fallback={fallback:?} lanes={}", origins.len());
     }
 }
 

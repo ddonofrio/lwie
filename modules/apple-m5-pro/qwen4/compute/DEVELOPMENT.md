@@ -25,9 +25,11 @@ cargo test --locked
 
 [The head tests](tests/head.rs) compare every [bound on the output head](../head.md) with full scoring on synthetic blocks, and give each kind of bound the input that reaches it.
 
-[The speculation tests](tests/speculation.rs) run the loop over every draw of small targets and drafts and compare the odds of each text. Keep every random choice of the loop behind `Draws`, or the enumeration misses it. [The device test](tests/speculation_device.rs) runs whole replies over the engine on a small made model. It runs the passes of each greedy reply again: every token has to be the best one of the row before it, and the kept rows have to be those of the scalar reference, which takes the experts that the engine chose. Rounding can swap two experts with almost the same score, so a right reply can leave the text of plain steps.
+[The speculation tests](tests/speculation.rs) run the loop over every draw of small targets and drafts and compare the odds of each text. [An example](examples/lookup/main.rs) counts how often the tokens copied from a recorded text are right, and needs no model. Keep every random choice of the loop behind `Draws`, or the enumeration misses it. [The device test](tests/speculation_device.rs) runs whole replies over the engine on a small made model. It runs the passes of each greedy reply again: every token has to be the best one of the row before it, and the kept rows have to be those of the scalar reference, which takes the experts that the engine chose. Rounding can swap two experts with almost the same score, so a right reply can leave the text of plain steps.
 
 [The n-gram tests](tests/ngram.rs) fill the n-gram tensors of the sparse model with pseudo-random values. The store is compared with the bytes of the file on every machine, and the kernels with the scalar reference on Apple silicon.
+
+[The tests of the two parts](tests/head_parts.rs) check every weight of the split head and its norms, and on Apple silicon that skipping tokens changes no bit of a selection, for rows in f32 and in BF16.
 
 [The output tests](tests/output.rs) compare the selection with a full sort, on Apple silicon also the kernels, and the sampler with [the odds](tests/fixtures/output/generate.py) of the fidelity tool and with every small case of top_p.
 
@@ -72,7 +74,7 @@ The mixes have seven in the same way: `mixes`, `mixes-registers`, `mixes-matrix`
 
 The expert step has three checks: `expert-step` with the kernels that wait, `expert-guesses` with the guesses for reading ahead as well, and `expert-host-step`. All use a store of few slots, so that most passes miss experts. They list every row whose experts differ, with both scores, and fail if those do not tie.
 
-`output` runs the head and its selection over every row, in passes of the same sizes. The selection has to equal a full sort of the kernel's own scores. The program prints each place where it differs from the scalar scores, with both scores, because tokens closer than the error of the product can swap. It also prints the overlap of the odds. `output-registers` does the same with the product in registers for every size, which shows what the matrix units cost in fidelity. `output-unprepared` has to fail.
+`output` runs the head and its selection over every row, in passes of the same sizes. The selection has to equal a full sort of the kernel's own scores. The program prints each place where it differs from the scalar scores, with both scores, because tokens closer than the error of the product can swap. It also prints the overlap of the odds. `output-registers` does the same with one kernel in registers for every size, which shows what the matrix units cost in fidelity. The selection that skips tokens has to equal the one that scores them all. `output-mixed` gives each token the low bits of another one and has to fail.
 
 To add a check, write a module in [the folder of the checks](examples/stage_check/checks/mod.rs) and list it in `CHECKS`.
 
@@ -190,9 +192,9 @@ cargo run --release --locked --example expert_step_time -- MODEL-00001-of-00002.
 
 It prints two tables, with every expert in memory and with the misses of two sizes of store. [QWEN4-36](../../../../.agents/investigations/qwen4-36.md) explains the arms. The first part holds two stores of 3,200 slots, 11 GB. The second fills up to 8,866, 15.1 GB. `--miss-arms 0,1,2` takes only those arms, and `--rounds 0` leaves out the first part.
 
-## Time the head
+## Time the output head
 
-[The program](examples/head_time/run.rs) times the head on the real matrix. Stop Splash and `lwied` first, and leave the machine idle.
+[The program](examples/head_time/run.rs) times a product with the whole matrix, the selection and the sampler. Stop Splash and `lwied` first, and leave the machine idle.
 
 ```sh
 cargo run --release --locked --example head_time -- MODEL-00001-of-00002.gguf > head.tsv
@@ -202,12 +204,19 @@ cargo run --release --locked --example head_time -- MODEL-00001-of-00002.gguf > 
 
 With the word `screen` at the end, the program times the product with every choice of the matrix units at 4, 8 and 16 rows. `after` runs it behind the read of the same command, as in a pass, and `alone` in a command of its own.
 
+`skip_time` times [the engine's head](../head.md#skipping-tokens) on the rows that the scalar reference recorded, beside a product with the whole matrix in the order of the others. It first checks that skipping changes no bit of the selection, and gives the distance of both heads from the reference. Each command runs other products first and takes other rows, so that no arm finds the bytes it needs in a cache. The times in the lines `screen` are those of the product alone, with each choice of the kernel over the high bits (`High`) and over both parts (`Apart`). In the lines `time`, `Tiles` is the whole matrix with the selection, `Again` the same for the noise, `Head` the engine's head, `Every` that head without skipping, and the arms with `Many` keep 128 tokens.
+
+```sh
+cargo run --release --locked --example skip_time -- MODEL-00001-of-00002.gguf RECORD... > skip.tsv
+```
+
 ## Generate with the speculation loop
 
 [The program](examples/speculate/main.rs) generates replies and measures them. Its first lines list the options. Stop Splash and `lwied` first, and leave the machine idle.
 
 ```sh
 cargo run --release --locked --example speculate -- MODEL-00001-of-00002.gguf DRAFT prompts.txt 1024 --arms 1x4,1x1,0.95x4 --visits 4 > replies.jsonl
+cargo run --release --locked --example speculate -- MODEL-00001-of-00002.gguf DRAFT prompts.txt 1024 --arms 1x4,1x4+3 --visits 4 > copies.jsonl
 cargo run --release --locked --example speculate -- MODEL-00001-of-00002.gguf DRAFT prompts.txt 1024 --temperature 0 --check --registers > strict.jsonl
 cargo run --release --locked --example speculate -- MODEL-00001-of-00002.gguf DRAFT prompts.txt 1024 --temperature 0 --check > greedy.jsonl
 ```
@@ -303,7 +312,7 @@ The times are medians in milliseconds with the columns of the plain step. The co
 
 ## Run the prompt pass
 
-[The tests](tests/prompt.rs) need the matrix units of the M5 and pass without a check on another chip. The example of the plain step runs the real model. Its file of sequences needs a text as long as the longest prompt.
+[The tests](tests/prompt.rs) need the matrix units of the M5 and pass without a check on another chip. The example of the plain step runs the real model. Its file of sequences needs a text as long as the longest prompt. `prompt --after 1024` reads that many tokens of another text of the file before each prompt, so that the store holds the experts of another conversation.
 
 ```sh
 cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf score sequences.txt NEW-FOLDER --chunks --prompts 49,38,42,43 --against REFERENCE-FOLDER

@@ -16,6 +16,8 @@ use std::sync::Mutex;
 
 const F32: usize = size_of::<f32>();
 const PACKERS: usize = 8;
+/// Bytes of a row of the head.
+const HEAD_ROW: usize = WIDTH / Format::Q6_K.block_values() * Format::Q6_K.block_bytes();
 /// Output columns that a threadgroup of a product computes.
 const PART: usize = 2 * TILE;
 
@@ -31,12 +33,15 @@ pub struct Tuning {
     /// Tiles of a threadgroup in the products that end with their rows.
     pub row_tiles: usize,
     pub head_pieces: usize,
+    /// Whether a run reads the two low bits of the head's codes. Without them it reads
+    /// 30% fewer bytes of it, and the scores are estimates.
+    pub low_bits: bool,
     pub remainder: bool,
 }
 
 impl Default for Tuning {
     fn default() -> Self {
-        Self { window: Window::default(), parts: 8, step_columns: 32, pieces: 8, gate_pieces: 4, row_tiles: 1, head_pieces: 4, remainder: true }
+        Self { window: Window::default(), parts: 8, step_columns: 32, pieces: 8, gate_pieces: 4, row_tiles: 1, head_pieces: 4, low_bits: true, remainder: true }
     }
 }
 
@@ -160,7 +165,7 @@ pub struct Draft {
 
 impl Draft {
     /// `embedding` is the target's `token_embd.weight` in the order of the file.
-    /// `head` is its `output.weight` in that of `dense_product::arrange`, which it
+    /// `head` is its `output.weight` in that of `output::parts`, which it
     /// has to have before the first run.
     pub fn load(device: &Device, folder: &Folder, embedding: &View, head: &View, tuning: Tuning) -> io::Result<Self> {
         let sizes = Sizes::new(folder, tuning.window);
@@ -182,7 +187,7 @@ impl Draft {
         }).collect::<io::Result<Vec<_>>>()?;
 
         let mut draft = Self {
-            pipelines: pipelines(device, folder, tuning)?,
+            pipelines: pipelines(device, folder, head.length() / HEAD_ROW, tuning)?,
             plan: Vec::new(),
             work,
             books,
@@ -534,7 +539,7 @@ impl Draft {
     }
 }
 
-fn pipelines(device: &Device, folder: &Folder, tuning: Tuning) -> io::Result<Vec<Pipeline>> {
+fn pipelines(device: &Device, folder: &Folder, head_tokens: usize, tuning: Tuning) -> io::Result<Vec<Pipeline>> {
     let library = device.library(SOURCE, &[
         ("LAYERS", folder.layers as i64),
         ("TARGETS", folder.targets.len() as i64),
@@ -547,6 +552,9 @@ fn pipelines(device: &Device, folder: &Folder, tuning: Tuning) -> io::Result<Vec
         ("GATE_PIECES", tuning.gate_pieces as i64),
         ("ROW_TILES", tuning.row_tiles as i64),
         ("HEAD_PIECES", tuning.head_pieces as i64),
+        ("HEAD_TOKENS", head_tokens as i64),
+        ("LISTED", LISTED as i64),
+        ("LOW_BITS", tuning.low_bits.into()),
         ("REMAINDER", tuning.remainder.into()),
     ])?;
     let pair = 64 * tuning.pieces;
