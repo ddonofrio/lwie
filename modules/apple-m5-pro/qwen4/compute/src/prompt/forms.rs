@@ -22,10 +22,10 @@ impl Forms {
     pub const ATTENTION_TILES: Self = Self(1 << 7);
     /// Those that won on whole prompts.
     pub const BEST: Self = Self(
-        Self::SORT.0 | Self::ROUTER.0 | Self::ROUTER_TWO.0 | Self::ROUTER_SHARED.0 | Self::EXPERTS.0
-            | Self::GROUPED.0 | Self::STATE_SUMS.0 | Self::STATE_JOINED.0 | Self::NEAR_BLOCKS.0
-            | Self::MIXES.0 | Self::MIX_ONCE.0 | Self::MIX_INJECT.0
-            | Self::ATTENTION_TILES.0 | Self::PAIR_LISTS.0,
+        Self::SORT.0 | Self::ROUTER.0 | Self::ROUTER_TWO.0 | Self::ROUTER_SHARED.0 | Self::ROUTER_NEAR.0
+            | Self::ROUTER_DIRECT.0 | Self::EXPERTS.0 | Self::GROUPED.0 | Self::STATE_SUMS.0
+            | Self::STATE_JOINED.0 | Self::NEAR_BLOCKS.0 | Self::MIXES.0 | Self::MIX_ONCE.0
+            | Self::MIX_INJECT.0 | Self::ATTENTION_TILES.0 | Self::PAIR_LISTS.0,
     );
     /// A mix takes three dispatches: the small step after each product runs in its
     /// kernel, `staged.metal` with `MIX`.
@@ -41,7 +41,8 @@ impl Forms {
     pub const NAMES: &'static [(&'static str, Self)] = &[
         ("experts", Self::EXPERTS), ("grouped", Self::GROUPED),
         ("sort", Self::SORT), ("router", Self::ROUTER), ("router_two", Self::ROUTER_TWO), ("router_staged", Self::ROUTER_STAGED),
-        ("router_shared", Self::ROUTER_SHARED),
+        ("router_shared", Self::ROUTER_SHARED), ("router_near", Self::ROUTER_NEAR), ("router_direct", Self::ROUTER_DIRECT),
+        ("router_joined", Self::ROUTER_JOINED), ("router_rounded", Self::ROUTER_ROUNDED),
         ("state_sums", Self::STATE_SUMS), ("state_pairs", Self::STATE_PAIRS), ("state_blocks", Self::STATE_BLOCKS),
         ("state_rounded", Self::STATE_ROUNDED), ("state_joined", Self::STATE_JOINED),
         ("near_blocks", Self::NEAR_BLOCKS), ("pair_lists", Self::PAIR_LISTS), ("four_lists", Self::FOUR_LISTS),
@@ -85,6 +86,16 @@ impl Forms {
     /// The same for four SIMD groups with 16 rows each, which share the weights. It goes
     /// before `ROUTER_STAGED` and needs `ROUTER` too.
     pub const ROUTER_SHARED: Self = Self(1 << 22);
+    /// The tiles of the same rows run side by side, so they can find the rows in the cache.
+    /// This form and the next three need `ROUTER_SHARED`. This one and the next keep its bits.
+    pub const ROUTER_NEAR: Self = Self(1 << 28);
+    /// A tile splits its rows into FP16 values itself, and no kernel writes them before.
+    pub const ROUTER_DIRECT: Self = Self(1 << 29);
+    /// Both products with a small part take one run of the matrix units.
+    pub const ROUTER_JOINED: Self = Self(1 << 30);
+    /// The rows are one FP16 value, and two products remain of three. It rounds the rows, as
+    /// Splash's router does, and goes before `ROUTER_JOINED`.
+    pub const ROUTER_ROUNDED: Self = Self(1 << 31);
 
     /// Whether every form of `other` is in this set.
     pub const fn has(self, other: Self) -> bool {
@@ -112,6 +123,11 @@ impl Forms {
     pub fn all() -> Self {
         Self::NAMES.iter().fold(Self::NONE, |all, &(_, form)| all | form)
     }
+
+    /// These forms but for those of `other`.
+    pub const fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
 }
 
 impl BitOr for Forms {
@@ -126,7 +142,7 @@ impl Sub for Forms {
     type Output = Self;
 
     fn sub(self, other: Self) -> Self {
-        Self(self.0 & !other.0)
+        self.without(other)
     }
 }
 

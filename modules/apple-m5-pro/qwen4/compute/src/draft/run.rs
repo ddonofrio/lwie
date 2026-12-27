@@ -5,13 +5,14 @@ use super::pack::{pack_tile, packed_bytes, round_bf16, widen, GROUP, TILE};
 use super::sizes::{split_bytes, Work, Window, ALIGNMENT, ROPE_ROWS, STEP_WORDS, TILES};
 use super::{
     Folder, Sizes, Vocabulary, ATTENTION, BLOCK, CANDIDATES, DYNAMIC, HEAD, HEADS, INNER, KV, KV_HEADS, LEVELS, MOST_ROWS,
-    QKV, RANK, SOURCE, WIDTH,
+    QKV, RANK, SOURCE, WIDTH, WINDOW,
 };
 use crate::decode::Format;
 use crate::metal::{Buffer, Command, Device, Pipeline, View};
 use crate::qwen4::VOCABULARY;
 use std::borrow::Cow;
 use std::io;
+use std::ops::Range;
 use std::sync::Mutex;
 
 const F32: usize = size_of::<f32>();
@@ -161,6 +162,11 @@ pub struct Draft {
     frequencies: [f32; HEAD / 2],
     epsilon: f32,
     targets: usize,
+    /// The positions whose rows are in the window, without a gap.
+    held: Range<usize>,
+    /// The places of the window that the block's own rows take from the oldest tokens. A
+    /// text that goes back does not find those again.
+    taken: usize,
 }
 
 impl Draft {
@@ -201,6 +207,8 @@ impl Draft {
             }),
             epsilon: folder.epsilon,
             targets: folder.targets.len(),
+            held: 0..0,
+            taken: if tuning.window.in_matrix_units() { BLOCK } else { 0 },
         };
         draft.plan = draft.plan(folder.layers, &weights, head, &listed.whole(), &cache, tuning)?;
         // The rows of the guesses begin with the same token in every run.
@@ -376,6 +384,19 @@ impl Draft {
         encode(command, &plan);
     }
 
+    /// The positions whose rows the window has.
+    pub fn held(&self) -> Range<usize> {
+        self.held.clone()
+    }
+
+    /// The text goes back to its first `tokens` tokens, or to none for another text.
+    /// The rows that the tokens after them wrote over do not come back, so the window
+    /// is shorter until as many new ones have joined.
+    pub fn keep(&mut self, tokens: usize) {
+        self.held.end = self.held.end.min(tokens);
+        self.held.start = self.held.start.min(self.held.end);
+    }
+
     /// The tokens that a run guesses from beside a range. The next `prepare_list`
     /// takes their rows.
     pub fn list(&mut self) -> &mut List {
@@ -387,7 +408,7 @@ impl Draft {
     /// copies the rows of the one before again. No other run copies any.
     ///
     /// # Safety
-    /// No committed command of this draft is still running.
+    /// As `prepare_later`.
     pub unsafe fn prepare_list(&mut self) {
         // SAFETY: the caller has the buffers alone.
         unsafe { self.write_list() };
@@ -405,29 +426,71 @@ impl Draft {
         }
     }
 
-    /// Writes what the next run reads.
+    /// Writes what the next run reads. Rows after a gap start the window anew, and
+    /// rows that it has already take their places again.
     ///
     /// # Safety
     /// No committed command of this draft is still running.
     pub unsafe fn prepare(&mut self, request: &Request<'_>) -> io::Result<()> {
+        // SAFETY: the caller has the buffers alone.
+        unsafe {
+            let step = self.prepare_later(request)?;
+            self.work[Work::Step as usize].write(0, &step);
+        }
+        Ok(())
+    }
+
+    /// As `prepare`, but gives the words of the request in place of writing them.
+    /// They have to be in `request` when the run starts.
+    ///
+    /// # Safety
+    /// No kernel of this draft runs. A committed command that has not come to its
+    /// first one may.
+    pub unsafe fn prepare_later(&mut self, request: &Request<'_>) -> io::Result<[u32; STEP_WORDS]> {
         let rows = request.rows.len();
         assert!(rows <= MOST_ROWS && rows <= request.known);
         assert!(u64::from(request.token) < VOCABULARY);
-        let mut step = [0_u32; STEP_WORDS];
+        let first = request.known - rows;
+        if first > self.held.end {
+            self.held = first..first;
+        }
+        self.keep(first);
+        self.held = self.held.start.max((request.known + self.taken).saturating_sub(WINDOW))..request.known;
+        let mut step = self.nothing();
         let cut = if request.temperature > 0.0 { request.cut } else { 1.0 };
-        step[..6].copy_from_slice(&[
+        step[..8].copy_from_slice(&[
             request.known as u32, rows as u32, request.token, self.epsilon.to_bits(), request.temperature.to_bits(), cut.to_bits(),
+            self.held.len() as u32, 0,
         ]);
         step[8..][..rows].copy_from_slice(request.rows);
         // SAFETY: the caller has the buffers alone.
         unsafe {
-            self.work[Work::Step as usize].write(0, &step);
             self.open_row(0, request.token)?;
-            for position in request.known - rows..request.known + BLOCK {
+            for position in first..request.known + BLOCK {
                 self.turn(position);
             }
         }
-        Ok(())
+        Ok(step)
+    }
+
+    /// The words of a request that leaves the window as it is. Its guesses mean nothing.
+    pub fn nothing(&self) -> [u32; STEP_WORDS] {
+        let mut step = [0_u32; STEP_WORDS];
+        step[3] = self.epsilon.to_bits();
+        step[5] = 1.0_f32.to_bits();
+        step[7] = 1;
+        step
+    }
+
+    /// Where the kernels read the request.
+    pub fn request(&self) -> &View {
+        &self.work[Work::Step as usize]
+    }
+
+    /// Where a run leaves `Guesses::ids` and then `Guesses::table`.
+    pub fn results(&self) -> io::Result<[View; 2]> {
+        let table = LEVELS * CANDIDATES * CANDIDATES * F32;
+        Ok([self.at(Work::Ids).part(0, LEVELS * CANDIDATES * F32)?, self.at(Work::Table).part(0, table)?])
     }
 
     /// The angles of a position, unless they are in the table.

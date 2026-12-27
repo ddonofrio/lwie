@@ -15,11 +15,16 @@
 //!                      to draw from the odds of the draft as they are, `z` to judge
 //!                      sampled guesses as at temperature 0, `w` to check every row that
 //!                      the tree has, `p` for a profile of the cycles, `a` to copy before
-//!                      the text shows that it repeats, `l` to let the draft guess from a
-//!                      list and `k` from Splash's ranges, at every temperature, and `q`
-//!                      to leave out the small reads of `--awake`.
+//!                      the text shows that it repeats, `e` to give the device its
+//!                      commands early, before their turn, `f` to choose the rows as `e`
+//!                      does without that, `l` to let the draft guess from a list and `k`
+//!                      from Splash's ranges, at every temperature, `q` without the small
+//!                      reads of `--awake`.
 //!     --replays N      Cycles that a profile runs again, 128 by default.
 //!     --uses FILE      Fills the store by the uses of earlier replies.
+//!     --pauses LIST    Seconds of rest after the replies, with the first steps after each and the
+//!                      memory during it. `u` behind one leaves the buffers without requests
+//!                      for residency.
 //!     --learn          Adds every reply to that file, or makes it.
 //!     --awake US       Microseconds between the small reads that keep the SSD awake. 0 for none.
 //!     --visits N       Visits of each arm to a prompt, in the order ABBA. 1 by default.
@@ -36,6 +41,8 @@
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod profile;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod rest;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod run;
 

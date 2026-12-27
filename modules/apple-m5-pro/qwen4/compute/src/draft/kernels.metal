@@ -99,7 +99,8 @@ struct Step {
     float epsilon;
     float temperature;  // 0 gives the odds at temperature 1
     float cut;          // the share of the odds that stays
-    uint unused[2];
+    uint held;          // tokens before the block whose rows the window has, without a gap
+    uint idle;          // 1 in a run for nothing, which leaves the window as it is
     uint row[MOST_ROWS];  // which captured rows join, in the order of their positions
 };
 
@@ -411,6 +412,7 @@ kernel void lwie_draft_turn(
     uint group [[threadgroup_position_in_grid]],
     uint simd [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
+    if (step.idle != 0) return;
     const uint side = group % KV_HEADS, row = group / KV_HEADS, position = step.known + row;
     device const float4 *source = (device const float4 *)(qkv + row * QKV) + lane;
     if (simd < SHARED) {
@@ -493,8 +495,9 @@ kernel void lwie_draft_attention_units(
 #pragma unroll
         for (uint i = 0; i < OWN / 4; ++i) {
             const uint4 slot = first + 4 * i + uint4(0, 1, 2, 3), back = (step.known + BLOCK - 1 - slot) % WINDOW;
-            // Of the block itself, a row sees the rows up to its own.
-            seen[i] = (back < step.known + BLOCK) & (back >= BLOCK | back + row >= BLOCK - 1 | bool4(!CAUSAL));
+            // The window has no other tokens than `held`. Of the block itself, a row sees the
+            // rows up to its own.
+            seen[i] = (back < step.held + BLOCK) & (back >= BLOCK | back + row >= BLOCK - 1 | bool4(!CAUSAL));
             float4 value = scores[(query * TURN + own * OWN) / 4 + i] * 0.08838834764831845f;
 #if CACHE_BITS == 8
             value *= key_scales[first / 4 + i];
@@ -593,7 +596,7 @@ kernel void lwie_draft_attention(
         } else {
             key = float4(cache[cache_at(0, key_head, slot) + lane]);
             // A row reads the window that ends at its own position.
-            seen = age < step.known ? age + first + uint4(0, 1, 2, 3) < WINDOW - 1 : bool4(false);
+            seen = age < step.held ? age + first + uint4(0, 1, 2, 3) < WINDOW - 1 : bool4(false);
         }
         const float4 own = float4(dot(query[0], key), dot(query[1], key), dot(query[2], key), dot(query[3], key));
         const float4 score = select(float4(NOTHING), simd_sum(own) * 0.08838834764831845f, seen);

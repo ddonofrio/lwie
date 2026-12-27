@@ -29,12 +29,25 @@ The third line needs a running `lwied` with the model. Only one route can hold t
 
 ## Check that a seed repeats a reply
 
-[The program](../../../../sdk/examples/repeat.rs) states the rule of [issue #93](https://github.com/ddonofrio/lwie/issues/93): a request with a seed gives the same tokens in a fresh process, after a hundred other requests, and after long replies of another kind of text have filled the expert store. It covers code and prose, sampled and at temperature 0. It starts itself once for each fresh process, so it loads the model five times, and ends with an error at the first case that differs.
+[The program](../../../../sdk/examples/repeat.rs) states the rule of [issue #93](https://github.com/ddonofrio/lwie/issues/93): a request with a seed gives the same tokens in a fresh process, after a hundred other requests, after long replies of another kind of text have filled the expert store, and after a request with the same instructions, whose [copy of the state](../prefix-reuse.md) it uses. It covers code, prose and a prompt with instructions, sampled and at temperature 0. It starts itself once for each fresh process, so it loads the model seven times, and ends with an error at the first case that differs.
 
 ```sh
 cargo run --release --locked -p lwie --example repeat -- MODEL 256 > repeat.jsonl
 ```
 
-The lines hold the experts that the traffic in between had to read. A run in which they are zero has not moved the store and proves less. The last two lines are the control: another seed has to give another sampled reply.
+The lines hold the experts that the traffic in between had to read. A run in which they are zero has not moved the store and proves less. In the lines after `a prompt with the same start`, `cached_tokens` has to be above zero. The last three lines are the control: another seed has to give another sampled reply.
+
+## Time a second turn
+
+[The program](../../../../sdk/examples/turns.rs) takes the frozen prompts of issue #42. `turn` prints the time to the first token of a second turn that goes on, of one with an edited reply, and of the same turn read whole. `generate` prints the time of whole prompts and the rate of their replies, with the `prefix_snapshots` of its settings. The prompts have instructions, a query and the result of a call, so that each copy has its place. Each round has its own seed: processes with another number of copies give the same `reply`, and only their cost differs. `NAME:COUNT` takes the first characters of a text. The program sets `expert_uses` to `off` unless its settings name it, so every load starts alike.
+
+```sh
+cargo run --release --locked -p lwie --example turns -- MODEL prompts.json code-32k:32000,code-32k 3 turn > turns.jsonl
+cargo run --release --locked -p lwie --example turns -- MODEL prompts.json code-32k:16000,code-32k 4 generate settings.json > copies.jsonl
+```
+
+Time each process under [the rule for a steady Mac](../../../../benchmarks/steady.md), in mirrored order, and leave out the line `first visit`.
+
+The first reply is sent back without its reasoning field, so its text also shows whether the template gives back the tokens that the model wrote: `cached_tokens` then counts nearly the whole first turn.
 
 The SDK compares the `hardware` value with the device before it probes a file.

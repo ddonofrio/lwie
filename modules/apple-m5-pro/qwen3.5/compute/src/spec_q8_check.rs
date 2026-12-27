@@ -15,22 +15,20 @@ use crate::{
 };
 use std::{collections::HashMap, env, fs::File, io::BufReader};
 
-pub(super) const X_STRIDE: usize = 12_288;
-pub(super) const Y_STRIDE: usize = 248_320;
-/// Columns of the scratch: the exact kernels fill 16, the matrix kernels up to 48.
-pub(super) const MAX_N: usize = 48;
-const TABLE_N: usize = 16;
+const X_STRIDE: usize = 12_288;
+const Y_STRIDE: usize = 248_320;
+const MAX_N: usize = 16;
 const HIGH_BYTES: usize = 248_320 * 128 * 18;
-pub(super) const X_AT: usize = 0;
-pub(super) const REF_AT: usize = X_AT + MAX_N * X_STRIDE * 4;
-pub(super) const Y_AT: usize = REF_AT + MAX_N * Y_STRIDE * 4;
+const X_AT: usize = 0;
+const REF_AT: usize = X_AT + MAX_N * X_STRIDE * 4;
+const Y_AT: usize = REF_AT + MAX_N * Y_STRIDE * 4;
 const BOUNDS_AT: usize = Y_AT + MAX_N * Y_STRIDE * 4;
 const EXACT_AT: usize = BOUNDS_AT + Y_STRIDE * 4;
 const SCRATCH: usize = EXACT_AT + 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum Group { GateUp, Down, Recurrent, Attention, Vocabulary }
-pub(super) const GROUPS: [Group; 5] = [Group::GateUp, Group::Down, Group::Recurrent, Group::Attention, Group::Vocabulary];
+enum Group { GateUp, Down, Recurrent, Attention, Vocabulary }
+const GROUPS: [Group; 5] = [Group::GateUp, Group::Down, Group::Recurrent, Group::Attention, Group::Vocabulary];
 
 /// How today's single-position step launches this tensor: alone, or alpha
 /// with its beta partner in one `recurrent-gates-fused` dispatch.
@@ -38,13 +36,13 @@ pub(super) const GROUPS: [Group; 5] = [Group::GateUp, Group::Down, Group::Recurr
 #[cfg_attr(not(feature = "recurrent-gates-fused"), allow(dead_code))]
 enum Base { Own, Pair(Slice), Skip }
 
-pub(super) struct Item {
-    pub(super) group: Group,
-    pub(super) layout: SpecLayout,
-    pub(super) weights: Vec<Slice>,
-    pub(super) rows: u32,
-    pub(super) columns: u32,
-    pub(super) barrier: bool,
+struct Item {
+    group: Group,
+    layout: SpecLayout,
+    weights: Vec<Slice>,
+    rows: u32,
+    columns: u32,
+    barrier: bool,
     base: Base,
 }
 
@@ -93,16 +91,16 @@ fn items(model: &NativeModel) -> Vec<Item> {
     all
 }
 
-pub(super) struct Rig {
-    pub(super) model: NativeModel,
+struct Rig {
+    model: NativeModel,
     _scratch: OwnedMetal,
     handles: Vec<*const c_void>,
     s: usize,
-    pub(super) items: Vec<Item>,
+    items: Vec<Item>,
 }
 
 impl Rig {
-    pub(super) fn load() -> Self {
+    fn load() -> Self {
         let file = File::open(env::var_os("LWIE_TEST_GGUF").expect("point at OmniCoder Q8_0")).unwrap();
         let len = file.metadata().unwrap().len();
         let model = NativeModel::load(BufReader::new(file), len, 32).unwrap();
@@ -116,12 +114,12 @@ impl Rig {
         rig
     }
 
-    pub(super) fn bytes(&mut self, at: usize, len: usize) -> &mut [u8] {
+    fn bytes(&mut self, at: usize, len: usize) -> &mut [u8] {
         let raw = unsafe { lwie_metal_buffer_range(self.handles[self.s], at, len) };
         unsafe { slice::from_raw_parts_mut(raw, len) }
     }
 
-    pub(super) fn fill_inputs(&mut self, mut seed: u64, amplitude: f32) {
+    fn fill_inputs(&mut self, mut seed: u64, amplitude: f32) {
         let x = self.bytes(X_AT, MAX_N * X_STRIDE * 4);
         for value in x.chunks_exact_mut(4) {
             seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17;
@@ -132,9 +130,9 @@ impl Rig {
         self.bytes(EXACT_AT, 16).copy_from_slice(&[0xff; 16]); // NaN: score every vocabulary row
     }
 
-    pub(super) fn at(&self, byte_offset: usize) -> Slice { Slice { buffer: self.s, byte_offset } }
+    fn at(&self, byte_offset: usize) -> Slice { Slice { buffer: self.s, byte_offset } }
 
-    pub(super) fn time(&self, f: impl FnOnce(&mut MetalEncoder) -> io::Result<()>) -> f64 {
+    fn time(&self, f: impl FnOnce(&mut MetalEncoder) -> io::Result<()>) -> f64 {
         let command = Pending::begin(&self.model.queue).unwrap();
         {
             let mut e = unsafe { MetalEncoder::new(command.encoder.0, &self.model.pipelines, &self.handles).unwrap() };
@@ -161,7 +159,7 @@ impl Rig {
     }
 
     /// The single-position step as the engine launches it (column 0).
-    pub(super) fn base(&self, e: &mut MetalEncoder, item: &Item) -> io::Result<()> {
+    fn base(&self, e: &mut MetalEncoder, item: &Item) -> io::Result<()> {
         match item.base {
             Base::Own => self.single(e, item, 0, REF_AT)?,
             #[cfg(feature = "recurrent-gates-fused")]
@@ -180,7 +178,7 @@ impl Rig {
             x_stride: X_STRIDE as u32, y_stride: Y_STRIDE as u32 }
     }
 
-    pub(super) fn table(&self, e: &mut MetalEncoder, item: &Item, width: SpecWidth) -> io::Result<()> {
+    fn table(&self, e: &mut MetalEncoder, item: &Item, width: SpecWidth) -> io::Result<()> {
         Self::projection(item, width).encode(e, &item.weights, self.at(X_AT), self.at(Y_AT))?;
         if item.barrier { e.buffer_barrier()?; }
         Ok(())
@@ -210,11 +208,11 @@ impl Rig {
         bad
     }
 
-    pub(super) fn references(&mut self, item: &Item, n: usize) {
+    fn references(&mut self, item: &Item, n: usize) {
         self.time(|e| { for c in 0..n { self.single(e, item, c, REF_AT)?; } Ok(()) });
     }
 
-    pub(super) fn poison_output(&mut self, item: &Item, n: usize) {
+    fn poison_output(&mut self, item: &Item, n: usize) {
         for c in 0..n {
             self.bytes(Y_AT + c * Y_STRIDE * 4, item.rows as usize * 4).fill(0x7f);
         }
@@ -234,7 +232,7 @@ fn every_column_of_every_projection_matches_the_single_position_kernel_bit_for_b
     for (round, (seed, amplitude)) in rounds.into_iter().enumerate() {
         rig.fill_inputs(seed, amplitude);
         for item in &items {
-            rig.references(item, TABLE_N);
+            rig.references(item, MAX_N);
             for width in SpecWidth::ALL {
                 let n = width.positions();
                 rig.poison_output(item, n);
@@ -252,7 +250,7 @@ fn every_column_of_every_projection_matches_the_single_position_kernel_bit_for_b
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-pub(super) fn stats(times: &mut [f64]) -> (f64, f64, f64) {
+fn stats(times: &mut [f64]) -> (f64, f64, f64) {
     times.sort_by(f64::total_cmp);
     (times[times.len() / 2], times[0], times[times.len() - 1])
 }
@@ -318,7 +316,7 @@ fn measure_multi_position_projections_in_place() {
         let shape = (item.layout, item.rows, item.columns);
         if shapes.contains(&shape) { continue; }
         shapes.push(shape);
-        rig.references(item, TABLE_N);
+        rig.references(item, MAX_N);
         for &n in &sweep_n {
             for &var in sweep.iter().filter(|&&v| fits(item, n, v)) {
                 rig.poison_output(item, n);

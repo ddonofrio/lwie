@@ -247,11 +247,12 @@ fn a_span_has_room_for_one_more_cycle() {
     let span = list.span();
     assert_eq!(span, Span { range: Vocabulary::Listed, tiles: 16 });
     list.offer(40_000..40_328);
-    assert!(listed(&list).len() <= span.tiles * 32);
+    assert!(list.fits(span));
     list.offer(50_000..50_300);
-    assert!(listed(&list).len() > span.tiles * 32 && listed(&list).len() <= list.span().tiles * 32);
+    assert!(!list.fits(span) && list.fits(list.span()));
     list.offer(50_000..56_000);
     assert_eq!(list.span().tiles * 32, LISTED);
+    assert!(list.fits(list.span()));
 }
 
 #[test]

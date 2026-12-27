@@ -1,6 +1,6 @@
 use super::{Check, Setup};
 use lwie_qwen4_metal::check::{difference, Report};
-use lwie_qwen4_metal::dense_product::{Rows, Shape, MOST_ROWS};
+use lwie_qwen4_metal::dense_product::{Rows, Shape, Sizes, MOST_ROWS};
 use lwie_qwen4_metal::output::{best_of, parts, sampler::Settings, Candidate, Head, Scored, Selection};
 use lwie_qwen4_metal::qwen4::WIDTH;
 use lwie_qwen4_metal::reference::Stage;
@@ -38,7 +38,7 @@ pub fn check(setup: &Setup<'_>, kind: Kind) -> io::Result<Box<dyn Check>> {
             let high = shape.outputs * shape.inputs / 256 * parts::HIGH_BYTES;
             matrix.bytes_mut()[high..].rotate_left(shape.inputs / 256 * parts::LOW_BYTES);
         }
-        Head::new(setup.device, matrix, shape, MOST_ROWS, kind == Kind::Registers)?
+        Head::new(setup.device, matrix, shape, MOST_ROWS, (kind != Kind::Registers).then(Sizes::default))?
     };
     Ok(Box::new(Best { kind, head, sequence: 0 }))
 }

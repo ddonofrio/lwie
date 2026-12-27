@@ -28,7 +28,9 @@ The last block only stores its keys and values, because nothing reads its rows. 
 
 The router reads its rows in FP32, and the matrix units take no such numbers. So `router.metal` splits each weight and each row value into two FP16 values that add up to it within 2^-24, and multiplies three of the four pairs. The sums are in FP32, and the experts are those of sums in f64. The sort runs on 32 threadgroups with eight experts each. [Both together](../../../.agents/investigations/qwen4-77.md) save 5% of the time to the first token at 4,000 tokens.
 
-`router_shared`, on by default, splits the rows once into a buffer and keeps the weights in threadgroup memory, where four SIMD groups with 16 rows each share them. Splash's router divides its work in the same way. It takes [7 to 11 ms off most prompts of 65 to 769 tokens](../../../benchmarks/results/qwen4-prompt-products/README.md#four-simd-groups-that-share-the-weights) against `router_two`, the default before, which writes the weights into the operands of the matrix units once for two sets of 16 rows. `router_two` runs without `router_shared`. `router_staged` gives one SIMD group 48 rows. It is off.
+`router_shared`, on by default, splits the rows once into a buffer and keeps the weights in threadgroup memory, where four SIMD groups with 16 rows each share them. Splash's router divides its work in the same way. It takes [7 to 11 ms off most prompts of 65 to 769 tokens, and 3 ms off one of 4,000](../../../benchmarks/results/qwen4-prompt-products/README.md#four-simd-groups-that-share-the-weights) against `router_two`, the default before, which writes the weights into the operands of the matrix units once for two sets of 16 rows. `router_two` runs without `router_shared`. `router_staged` gives one SIMD group 48 rows. It is off.
+
+Four more forms change `router_shared` ([QWEN4-91](../../../.agents/investigations/qwen4-91.md)). `router_near` runs the tiles of the same rows side by side, and `router_direct` lets each tile split its own rows. Neither changes a bit, and both are on. `router_joined` takes both products with a small part in one run, and lost. `router_rounded` keeps one FP16 value of a row and two of the three products. It chooses other experts for a few rows, so both are off.
 
 ## Attention
 
@@ -51,6 +53,10 @@ A room or a set is filled again once the commands that read it have ended. A gro
 A pass that reads up to `Few::tokens` tokens takes rooms of 8 experts and not 32, so its experts run after fewer arrivals and less memory leaves the store. Two SIMD groups also share the inputs of the first product of a mix, because its few tiles leave GPU cores idle. The limit counts the tokens that the pass reads, not those of the conversation. The shared product adds in another order, so a row can have other bits than in a longer pass ([QWEN4-82](../../../.agents/investigations/qwen4-82.md)).
 
 A fetch takes its [n-gram rows](ngram.md) in the order of the file, and rows in the same 4,096 bytes cost one read. The cache of the plan holds 57,056 groups of rows and a token uses two, so after a longer prompt it has the rows of its last 28,528 new tokens. Filling it from the last tokens only would leave the same rows and save no read. The Mac mini reads a chunk of 2,048 tokens with every row absent in 36 to 40 ms, on a thread beside the pass ([the measurement](../../../.agents/investigations/qwen4-37.md)).
+
+## Copies of the state
+
+`Engine::prompt_with_copies` also copies the recurrent state and the n-gram history at positions inside the prompt, for [the next prompt that starts alike](prefix-reuse.md). The scan of the state stops there and goes on after the copy. The other work of the chunk stays whole.
 
 ## Memory
 

@@ -1,7 +1,7 @@
 //! The two halves of a mix against the formulas in f64.
 
 use lwie_qwen4_metal::decode::Format;
-use lwie_qwen4_metal::dense_product::{row_class, Choice, Shape};
+use lwie_qwen4_metal::dense_product::{row_class, Choice, Shape, Sizes};
 use lwie_qwen4_metal::stream_mix::{Half, Norm};
 
 const DOWN: Shape = Shape { format: Format::Q8_0, inputs: 8192, outputs: 260 };
@@ -16,7 +16,10 @@ fn every_mix_of_the_trunk_has_a_valid_choice() {
         ] {
             for norm in [Norm::Each, Norm::Once, Norm::Given, Norm::Before] {
                 let class = row_class(rows);
-                assert!(half.valid(half.choice(norm, class), norm, shape, class), "{half:?} {norm:?} {shape:?} {rows}");
+                for sizes in [Sizes::Powers, Sizes::Between, Sizes::BetweenAndThird] {
+                    let compiled = sizes.of(rows);
+                    assert!(half.valid(half.choice(norm, sizes.form(compiled)), norm, shape, compiled), "{half:?} {norm:?} {shape:?} {rows}");
+                }
                 assert!(half.valid(half.in_registers(), norm, shape, class) && !half.in_registers().matrix);
                 assert!(half.can_split(half.choice(norm, class), norm, half.splits(norm, class)));
             }
@@ -54,7 +57,7 @@ mod device {
     use super::{DOWN, UP};
     use lwie_qwen4_metal::check::Report;
     use lwie_qwen4_metal::decode::{to_bf16, Format};
-    use lwie_qwen4_metal::dense_product::{arrange::arrange, Choice, Decode, Rows, Shape};
+    use lwie_qwen4_metal::dense_product::{arrange::arrange, Choice, Decode, Rows, Shape, Sizes};
     use lwie_qwen4_metal::metal::{Device, HARDWARE};
     use lwie_qwen4_metal::stream_mix::{Half, MixWeights, Norm, Scratch, StreamMixes};
 
@@ -192,7 +195,7 @@ mod device {
     #[test]
     fn rows_stored_in_bf16_are_the_rounded_rows() {
         let device = Device::open().unwrap();
-        let [exact, stored] = [StreamMixes::new(&device).unwrap(), StreamMixes::into_bf16(&device).unwrap()];
+        let [exact, stored] = [StreamMixes::new(&device).unwrap(), StreamMixes::into_bf16(&device, Sizes::default()).unwrap()];
         let ((down, _), (up, _)) = (matrix(DOWN), matrix(UP));
         let held = |values: &[f32]| device.buffer_of(values).unwrap().whole();
         let mix = MixWeights {

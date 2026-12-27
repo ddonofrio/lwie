@@ -2,7 +2,7 @@
 
 > **Speeds on this page are provisional.** [Why](../../../benchmarks/results/README.md#speed-is-being-measured-again)
 
-[Back to the module](README.md) · Investigations [QWEN4-42](../../../.agents/investigations/qwen4-42.md) and [QWEN4-53](../../../.agents/investigations/qwen4-53.md) · [What each draft costs](prediction-block.md) · [Tests](compute/DEVELOPMENT.md)
+[Back to the module](README.md) · Investigations [QWEN4-42](../../../.agents/investigations/qwen4-42.md), [QWEN4-53](../../../.agents/investigations/qwen4-53.md) and [QWEN4-54](../../../.agents/investigations/qwen4-54.md) · [What each draft costs](prediction-block.md) · [Tests](compute/DEVELOPMENT.md)
 
 A cycle checks several guesses of the draft in one pass of the target and keeps those that agree. [The host's part](compute/src/speculation.rs) decides which guesses get a row, which ones stay and how large the next pass is. It runs on every machine. [The device's part](compute/src/speculation/device.rs) joins it to the engine and the draft and needs Apple silicon. **It passes the fidelity gate.** In alternating runs on the Mac mini it generated 33% to 50% faster than Splash, a provisional figure. [The report](../../../benchmarks/results/qwen4-speculation/README.md) has the figures, taken on a tree with every open piece of the engine. Where a figure below comes from a replay, the text says so.
 
@@ -20,7 +20,7 @@ The rows come in the order in which they were chosen, and a row always comes aft
 
 [A generation](compute/src/speculation/cycle.rs) joins these calls with the device, which it reaches through the trait `Engine`. It starts the draft of the next cycle before it gives the caller the tokens of the last one, so the device works while the caller sends them. The next pass is encoded while the draft runs. At the end of a reply only the kept rows are committed. The tests use small models in place of the device.
 
-[`Joined`](compute/src/speculation/device.rs) is that trait over the real engine and any `Guesser`. `DFlash` is the draft and `Nothing` gives plain steps. One command commits the kept rows and runs the draft. The draft reads rows of the pass that has ended and the commit writes keys and values, so the two run side by side. The engine encodes a pass when its rows are known and can send it to the device in parts, so `prepare` does nothing. `read_prompt` reads a prompt by plain steps, which is slow and only good enough for these measurements.
+[`Joined`](compute/src/speculation/device.rs) is that trait over the real engine and any `Guesser`. `DFlash` is the draft and `Nothing` gives plain steps. One command commits the kept rows and runs the draft. The draft reads rows of the pass that has ended and the commit writes keys and values, so the two run side by side. The engine encodes a pass when its rows are known and can send it to the device in parts, so `prepare` does nothing. `read_prompt` takes all but the last token of a prompt through [the prompt pass](prompt-pass.md), adds the captured rows of the last 2,048 to the draft's window, and gives the best tokens after a plain step of the last one. Checks for equal bits read a prompt by plain steps instead, because the pass has only the kernels of the matrix units.
 
 The draft shares the output head with the engine, which splits it into [two parts](head.md#skipping-tokens). The engine has to be loaded before the first run of the draft.
 
@@ -82,6 +82,25 @@ These points differ from Splash. No run has measured one of them by itself.
 The time of a cycle leaves out the time in which the caller has the tokens, so a slow reader does not make rows look expensive.
 
 `Costs` holds the table, the first rate and an extra cost for each size of pass. It also says how much more or less a row costs with and without a sibling before it: a second child of a row brings 16% to 37% fewer new experts than a deeper row at the same place (counted for issue #138). The modeled gain is 0.2% to 0.4% when sampling, and it is not measured. The table has the median cycle for each number of rows in [the comparison with Splash](../../../benchmarks/results/qwen4-speculation/README.md#a-cycle), with the experts that it missed. By the replay it gives 0.6% more speed than the times of passes alone when sampling, and 1.3% more at temperature 0. That is modeled, and less than the Mac resolves. Above eight rows it rests on a few cycles each. The first rate comes from the replay too.
+
+## Commands before their turn
+
+Between two commands the device waits for the host: for its hearing of the end, its work, and the commit. `Joined::ahead` takes the commit and the hearing out. **It is off by default until a measurement supports it.**
+
+- **[A gate](compute/src/handoff.rs) starts each command.** Its kernel polls a cell in shared memory until the host opens it. It then copies the words that the host left, which say what the command is for. After about a quarter of a second it gives up and copies words for an idle run in their place. The kernel alone decides, so a late host changes nothing.
+- **A bell ends each command.** Its kernel copies the results and stores a number that the host polls. The host sleeps for most of the usual time first.
+
+| While this runs | The host prepares |
+| --- | --- |
+| The draft | The pass, encoded with all the rows of its size. It commits the pass once the draft has passed its gate, and opens it when it has the tree |
+| The pass | The next draft, committed behind its gate. The kept rows and the known token open it |
+
+- **A pass has all the rows of its size**, because it is encoded before the tree. Unused ones repeat the first row, and nothing keeps them. The loop therefore counts the cost of a row over the size, and a size has to be worth all of its rows (`Pace::whole`). `Joined::whole` makes the same choices without the gates, so that the two can be compared with the same trees.
+- **A gate that gave up changes no token.** The pass is not committed before the draft has passed its gate, so the rows that the draft commits are still there, and both commands run again. A lost pass runs again with all the rows of its size, because the number of rows picks the kernels and their rounding. The experts that it asked for behind a closed gate are neither read nor counted.
+- **A session is refused after an error that could lose kept rows.** That is one between the choice of the kept rows and the command that brings them to the device.
+- **Nothing polls while the caller has the tokens.** Then the draft runs, and the pass after it is encoded but not committed.
+- **Every way out opens the gates**: the last token, a stop token, an error, `end` and dropping `Joined`. The session keeps the rows that the loop kept.
+- **The device decides at the start whether this works.** `Kernels::new` runs a gate that the host opens late, and reads plain host writes behind it. Without an answer, `ahead` returns `Unsupported`, and the caller uses the loop as it was.
 
 ## Repeat a reply
 

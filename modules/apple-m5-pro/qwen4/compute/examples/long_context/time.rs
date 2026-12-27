@@ -4,14 +4,16 @@ use lwie_qwen4_metal::memory::{Limits, Parts, Plan};
 use lwie_qwen4_metal::metal::footprint;
 use lwie_qwen4_metal::model::Model;
 use lwie_qwen4_metal::output::Candidate;
+use lwie_qwen4_metal::prompt::Options;
 use lwie_qwen4_metal::{gguf, qwen4};
 use std::collections::BTreeMap;
 use std::{error::Error, fs, io, path::Path, time::Instant};
 
 /// Tokens of each pass that brings the text to a length.
 const READ: usize = 16;
-/// Rows of the timed passes, in the order of their visits.
-const VISITS: [usize; 4] = [1, 8, 8, 1];
+/// Tokens before a length that passes read with `--prompt`, so that the store holds the
+/// experts of replies again.
+const SETTLE: usize = 1024;
 /// Tokens whose passes are counted on both sides of a change of the store.
 const NEAR: usize = 256;
 
@@ -64,11 +66,12 @@ fn read(engine: &mut Engine, session: &mut Session, text: &[u32], end: usize) ->
     Ok(())
 }
 
-/// Times passes at the length that the session has. They add their tokens to it.
-fn visits(engine: &mut Engine, session: &mut Session, text: &[u32], passes: usize) -> io::Result<()> {
+/// Times passes at the length that the session has, a visit for each count of rows.
+/// They add their tokens to it.
+fn visits(engine: &mut Engine, session: &mut Session, text: &[u32], passes: usize, visits: &[usize]) -> io::Result<()> {
     for apart in [false, true] {
         engine.form = Form { apart, ..Form::default() };
-        for (visit, rows) in VISITS.into_iter().enumerate() {
+        for (visit, &rows) in visits.iter().enumerate() {
             let tokens = session.tokens();
             let mut found = Vec::with_capacity(passes);
             for _ in 0..passes {
@@ -129,11 +132,19 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     };
     let line: usize = option(rest, "--line", "0")?.parse()?;
     let passes: usize = option(rest, "--passes", "64")?.parse()?;
+    let mut order = option(rest, "--rows", "1,8")?.split(',').map(str::parse).collect::<Result<Vec<usize>, _>>()?;
+    if order.iter().any(|rows| !(1..=READ).contains(rows)) {
+        return Err(format!("A pass has 1 to {READ} rows").into());
+    }
+    // There and back, so that a drift of the machine falls on every count of rows.
+    order.extend_from_within(..);
+    let half = order.len() / 2;
+    order[half..].reverse();
     let stops = option(rest, "--at", "1000,32000,100000")?.split(',').map(str::parse).collect::<Result<Vec<usize>, _>>()?;
     let text = fs::read_to_string(sequences)?.lines().nth(line).ok_or_else(|| format!("There is no line {line}"))?
         .split_whitespace().map(str::parse).collect::<Result<Vec<u32>, _>>()?;
     // The visits run twice, whole and in parts.
-    let timed = 2 * passes * VISITS.iter().sum::<usize>();
+    let timed = 2 * passes * order.iter().sum::<usize>();
     if passes == 0 || stops[0] == 0 || stops.windows(2).any(|pair| pair[1] < pair[0] + timed) {
         return Err(format!("The lengths have to rise by {timed} tokens or more, which their passes read").into());
     }
@@ -152,19 +163,27 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     println!("# part\ttokens\tvisit\trows\tpart\tms");
     println!("# memory\ttokens\tslots\tfootprint");
     let mut session = engine.session()?;
+    let by_prompt = rest.iter().any(|argument| argument == "--prompt");
     for &stop in &stops {
+        let from = session.tokens() as usize;
+        if by_prompt && from + SETTLE < stop {
+            engine.prompt(&mut session, &text[from..stop - SETTLE], &Options::default())?;
+        }
         read(&mut engine, &mut session, &text, stop)?;
-        visits(&mut engine, &mut session, &text, passes)?;
+        visits(&mut engine, &mut session, &text, passes, &order)?;
         memory(&engine, &session)?;
     }
 
+    if by_prompt {
+        return Ok(());
+    }
     // A new text gives the experts their memory back. Its passes tell whether a
     // store that shrank and grew is as fast as the first one.
     drop(session);
     let mut session = engine.session()?;
     println!("# A new text");
     read(&mut engine, &mut session, &text, stops[0])?;
-    visits(&mut engine, &mut session, &text, passes)?;
+    visits(&mut engine, &mut session, &text, passes, &order)?;
     memory(&engine, &session)?;
     println!("# {:?}", engine.counters());
     Ok(())

@@ -4,6 +4,7 @@
 use super::history::{History, Slots, REACH, TAPS};
 use super::store::TOKEN_BYTES;
 use crate::dense::Weights;
+use crate::dense_product::{Sizes, MOST_ROWS};
 use crate::metal::{Command, Device, Pipeline, View};
 use crate::qwen4::{Ngram, NGRAM_HEADS, NGRAM_WIDTH, STREAMS, STREAM_WIDTH, WIDTH};
 use std::io;
@@ -15,8 +16,6 @@ const ROW: usize = WIDTH as usize;
 const WIDE: usize = STREAM_WIDTH as usize;
 /// The gate and the scale of each stream.
 pub(crate) const FACTORS: usize = 2 * STREAMS as usize;
-/// Rows that one product takes at once. The matrix is read once for each such part of a pass.
-const PRODUCT_ROWS: [usize; 5] = [1, 2, 4, 8, 16];
 /// Matrix rows of one group of `lwie_ngram_product`.
 const GROUP_ROWS: usize = 16;
 
@@ -129,28 +128,34 @@ impl State {
 #[derive(Debug)]
 pub struct Kernels {
     decode: Pipeline,
-    products: Vec<Pipeline>,
+    /// Each with the most rows that it takes. The matrix is read once for each such
+    /// part of a pass.
+    products: Vec<(usize, Pipeline)>,
     gate: Pipeline,
     add: Pipeline,
 }
 
 impl Kernels {
     pub fn new(device: &Device) -> io::Result<Self> {
-        Self::with(device, PRODUCT_ROWS)
+        Self::with_sizes(device, Sizes::default())
+    }
+
+    /// The same with product kernels for these numbers of rows.
+    pub fn with_sizes(device: &Device, sizes: Sizes) -> io::Result<Self> {
+        Self::with(device, sizes.all())
     }
 
     /// With the same product kernel for passes of every size, which then have the same bits.
     pub fn alike(device: &Device) -> io::Result<Self> {
-        Self::with(device, [PRODUCT_ROWS[PRODUCT_ROWS.len() - 1]; PRODUCT_ROWS.len()])
+        Self::with(device, &[MOST_ROWS])
     }
 
-    /// `rows` are those that the kernel for each of `PRODUCT_ROWS` is compiled for.
-    fn with(device: &Device, rows: [usize; PRODUCT_ROWS.len()]) -> io::Result<Self> {
+    fn with(device: &Device, rows: &[usize]) -> io::Result<Self> {
         let library = device.library(SOURCE, &[])?;
         Ok(Self {
             decode: library.pipeline("lwie_ngram_decode", 64)?,
             products: rows.iter().map(|&rows| {
-                device.library(SOURCE, &[("ROWS", rows as i64)])?.pipeline("lwie_ngram_product", 128)
+                Ok((rows, device.library(SOURCE, &[("ROWS", rows as i64)])?.pipeline("lwie_ngram_product", 128)?))
             }).collect::<io::Result<_>>()?,
             gate: library.pipeline("lwie_ngram_gate", 256)?,
             add: library.pipeline("lwie_ngram_add", 256)?,
@@ -166,16 +171,15 @@ impl Kernels {
     /// The keys, and the values in the slots of their rows.
     pub fn products(&self, command: &mut Command, tensors: &Tensors, state: &State, rows: usize) {
         assert!(rows <= state.rows);
-        let most = PRODUCT_ROWS[PRODUCT_ROWS.len() - 1];
-        for first in (0..rows).step_by(most) {
-            let count = most.min(rows - first);
-            let size = PRODUCT_ROWS.iter().position(|&size| size >= count).expect("`most` is the largest");
+        for first in (0..rows).step_by(MOST_ROWS) {
+            let count = MOST_ROWS.min(rows - first);
+            let (_, product) = self.products.iter().find(|(size, _)| *size >= count).expect("the last one takes them all");
             for (matrix, output, outputs, in_slots) in [
                 (&tensors.key, &state.keys, WIDE, 0),
                 (&tensors.value, &state.values, ROW, 1),
             ] {
                 command.dispatch(
-                    &self.products[size], &[matrix, &state.embedded, &state.slots, output],
+                    product, &[matrix, &state.embedded, &state.slots, output],
                     &[first as u32, count as u32, outputs as u32, in_slots], outputs / GROUP_ROWS,
                 );
             }

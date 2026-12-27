@@ -1,6 +1,6 @@
 use lwie_qwen4_metal::dense::{Layout, Weights};
 use lwie_qwen4_metal::decode::to_bf16;
-use lwie_qwen4_metal::dense_product::{arrange, matrices, prepare, Bits, Choice, Decode, DenseProducts, Kernel, Rows, Shape, MOST_ROWS};
+use lwie_qwen4_metal::dense_product::{arrange, matrices, prepare, Bits, Choice, Decode, DenseProducts, Kernel, Rows, Shape, Sizes, MOST_ROWS};
 use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::gguf;
 use lwie_qwen4_metal::metal::{footprint, Command, Device, Pipeline, View, HARDWARE};
@@ -415,7 +415,7 @@ pub fn main() -> Outcome<()> {
     println!("# split in {:.2} s", start.elapsed().as_secs_f64());
     let start = Instant::now();
     // SAFETY: as above.
-    let head = unsafe { Head::new(&device, &matrix, shape, MOST_ROWS, false)? };
+    let head = unsafe { Head::new(&device, &matrix, shape, MOST_ROWS, Some(Sizes::default()))? };
     println!("# norms and kernels in {:.2} s", start.elapsed().as_secs_f64());
     let others: Vec<_> = tensors.iter().copied().filter(|tensor| tensor.name != output.name).collect();
     // SAFETY: as above.

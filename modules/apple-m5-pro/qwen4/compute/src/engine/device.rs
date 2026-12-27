@@ -4,7 +4,7 @@ use crate::attention::choice::{chooses, Choice, Seen};
 use crate::attention::{self, Cache, INDEX_QUERY_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH};
 use crate::decode::from_bf16;
 use crate::dense::Weights;
-use crate::dense_product::{prepare, DenseProducts, Rows, Shape, MOST_ROWS};
+use crate::dense_product::{prepare, DenseProducts, Rows, Shape, Sizes, MOST_ROWS};
 use crate::embedding::{Embedding, ROW_BYTES};
 use crate::expert_step::{Chain, Conversion, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Output, Pass};
 use crate::expert_store::{model_mark, Counters, ExpertFiles, KeepAwake, Reading, Recent, Slots, UsesAtStart, UsesFile, CHUNK};
@@ -25,7 +25,12 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+mod ahead;
+mod copy;
 mod prompt;
+use ahead::{RowsGate, TABLE};
+pub use ahead::{Ahead, Beside, Encoded, Waiting};
+pub use copy::Copy;
 pub use prompt::Prompt;
 
 const FLOAT: usize = size_of::<f32>();
@@ -47,6 +52,9 @@ pub struct Settings {
     pub registers: bool,
     /// The same for these stages alone, to tell their share of a difference.
     pub register_stages: Vec<Stage>,
+    /// The numbers of rows that have kernels of their own, in every piece. That of
+    /// `experts` has no effect.
+    pub sizes: Sizes,
     pub experts: Options,
     /// The file with the uses of earlier replies, which [`Engine::load`] fills the
     /// store by and [`Engine::end_reply`] keeps. Without it, or if the file cannot
@@ -61,7 +69,10 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { keep: 20, captures: DRAFT_BLOCKS.to_vec(), registers: false, register_stages: Vec::new(), experts: Options::default(), uses: None, awake: Some(Duration::from_micros(100)) }
+        Self {
+            keep: 20, captures: DRAFT_BLOCKS.to_vec(), registers: false, register_stages: Vec::new(), sizes: Sizes::default(),
+            experts: Options::default(), uses: None, awake: Some(Duration::from_micros(100)),
+        }
     }
 }
 
@@ -274,11 +285,47 @@ struct Pieces {
     attention: attention::Kernels,
 }
 
+/// The kernels compiled for numbers of rows, but for the experts.
+struct ByRows {
+    exact: Pieces,
+    /// None without the matrix units, and with a stage in registers.
+    rounded: Option<Pieces>,
+    ngram: NgramKernels,
+}
+
+impl ByRows {
+    fn new(device: &Device, shapes: &[(Shape, bool)], settings: &Settings) -> io::Result<Self> {
+        let sizes = settings.sizes;
+        let alike = |stage| settings.in_registers(stage);
+        let products = |stage, shapes: &[_]| {
+            if alike(stage) { DenseProducts::alike(device, shapes) } else { DenseProducts::with_sizes(device, shapes, sizes) }
+        };
+        let attention = attention::Kernels::new(device)?;
+        let exact = Pieces {
+            products: products(Stage::Products, shapes)?,
+            mixes: if alike(Stage::Mixes) { StreamMixes::alike(device)? } else { StreamMixes::with_sizes(device, sizes)? },
+            recurrent: Recurrent::compile(device, 8, sizes)?,
+            attention: if alike(Stage::Attention) { attention.always(attention::Form::Registers { heads: 1 }) } else { attention },
+        };
+        let units = device.name() == HARDWARE && !settings.registers && settings.register_stages.is_empty();
+        let rounded = units.then(|| io::Result::Ok(Pieces {
+            products: DenseProducts::over_bf16(device, shapes, sizes)?,
+            mixes: StreamMixes::into_bf16(device, sizes)?,
+            recurrent: Recurrent::into_bf16(device, 8, sizes)?,
+            attention: attention::Kernels::compile(device, &[("ROUNDED", 1)])?.sharing(&exact.attention),
+        })).transpose()?;
+        let ngram = if alike(Stage::Ngram) { NgramKernels::alike(device)? } else { NgramKernels::with_sizes(device, sizes)? };
+        Ok(Self { exact, rounded, ngram })
+    }
+}
+
 /// What every step encodes, but for the experts.
 struct Kernels {
     vocabulary: usize,
     embedding: Embedding,
     embedding_matrix: View,
+    /// The shapes of the dense products, with whether a product adds.
+    shapes: Vec<(Shape, bool)>,
     exact: Pieces,
     rounded: Option<Pieces>,
     choice: Choice,
@@ -329,12 +376,14 @@ pub struct Engine {
     /// Without a plan the store keeps its size.
     room: Option<Room>,
     rows: RowStore,
+    /// What reads prompts, from the first one on.
+    reader: Option<prompt::Reader>,
+    /// Experts that prompts have read from the SSD beside the store, which does not count them.
+    prompt_reads: u64,
     /// The uses of earlier replies, if the settings name a file for them.
     saved: Option<UsesFile>,
     /// Every pass holds it.
     awake: Option<KeepAwake>,
-    /// What reads prompts, from the first one on.
-    reader: Option<prompt::Reader>,
     device: Device,
     /// Whether the last pass stored the rows of the head in BF16.
     head_rounded: bool,
@@ -426,25 +475,39 @@ impl Engine {
             prepare(weights, &arranged)?;
             parts::prepare(device, weights.view(trunk.output)?, Shape::of(trunk.output).inputs)?;
         }
-        let mut experts = settings.experts.clone();
+        Ok(Self {
+            kernels: Kernels::new(device, weights, trunk, &settings)?,
+            experts: Self::expert_step(device, &settings)?,
+            form: Form::default(),
+            room: None,
+            awake: Self::keeper(&store, settings.awake)?,
+            settings, store, rows,
+            reader: None, prompt_reads: 0,
+            saved: None,
+            device: device.clone(),
+            head_rounded: false,
+        })
+    }
+
+    fn expert_step(device: &Device, settings: &Settings) -> io::Result<ExpertStep> {
+        let mut experts = Options { sizes: settings.sizes, ..settings.experts.clone() };
         if settings.in_registers(Stage::Experts) {
             // An expert in the order of the file adds up in another order, so the
             // bits of a row would depend on which experts it misses.
             (experts.registers, experts.conversion) = (true, Conversion::First);
         }
+        ExpertStep::new(device, &experts)
+    }
 
-        Ok(Self {
-            kernels: Kernels::new(device, weights, trunk, &settings)?,
-            experts: ExpertStep::new(device, &experts)?,
-            form: Form::default(),
-            room: None,
-            awake: Self::keeper(&store, settings.awake)?,
-            settings, store, rows,
-            saved: None,
-            reader: None,
-            device: device.clone(),
-            head_rounded: false,
-        })
+    /// Compiles the kernels again for other numbers of rows, or with other tiles of
+    /// the experts, to compare them on one loaded model.
+    pub fn compile(&mut self, sizes: Sizes, wide_tiles: bool) -> io::Result<()> {
+        self.settings.sizes = sizes;
+        self.settings.experts.wide_tiles = wide_tiles;
+        let ByRows { exact, rounded, ngram } = ByRows::new(&self.device, &self.kernels.shapes, &self.settings)?;
+        (self.kernels.exact, self.kernels.rounded, self.kernels.ngram) = (exact, rounded, ngram);
+        self.experts = Self::expert_step(&self.device, &self.settings)?;
+        Ok(())
     }
 
     /// From now on the store gives memory to the keys and values of the sessions
@@ -568,11 +631,15 @@ impl Engine {
         Tree::new(session.tokens, session.window, tokens, parents)
     }
 
+    fn rounds_head(&self, rows: usize) -> bool {
+        self.kernels.rounded.is_some() && rows >= self.form.rounded.head
+    }
+
     /// Runs a pass, a second time if an expert came too late. The caller then
     /// advances the session. A pass that `keeps` commits its only row itself.
     fn pass(&mut self, session: &mut Session, tree: &Tree, keeps: bool) -> io::Result<Stepped<Vec<Vec<Candidate>>>> {
         self.make_room(session, u64::from(session.tokens) + tree.rows() as u64)?;
-        self.head_rounded = self.kernels.rounded.is_some() && tree.rows() >= self.form.rounded.head;
+        self.head_rounded = self.rounds_head(tree.rows());
         session.broken = true;
         let _held = self.awake.as_ref().map(KeepAwake::hold);
         let mechanism = if self.form.host_step { Mechanism::HostStep } else { self.experts.mechanism() };
@@ -609,7 +676,7 @@ impl Engine {
         }
         let step = session.tape.pass(&tree.parents);
         let arrived = AtomicBool::new(false);
-        let plan = Plan { form: *form, settings, session, step: &step, attended: &tree.attended, rows: count, keeps, arrived: &arrived };
+        let plan = Plan { form: *form, settings, session, step: &step, attended: &tree.attended, rows: count, keeps, arrived: &arrived, later: None };
 
         let packed = session.ngram.packed.part(0, count * TOKEN_BYTES)?;
         let mut fetch = || {
@@ -684,7 +751,7 @@ impl Engine {
         let step = spare.tape.pass(parents);
         let arrived = AtomicBool::new(true);
         let form = Form { early: false, apart: false, ..*form };
-        let plan = Plan { form, settings, session: spare, step: &step, attended, rows, keeps: plain, arrived: &arrived };
+        let plan = Plan { form, settings, session: spare, step: &step, attended, rows, keeps: plain, arrived: &arrived, later: None };
         // SAFETY: the chain before has finished.
         let mut chain = unsafe { experts.begin(Pass { rows, session: 0, token: spare.tokens as usize }, experts.mechanism())? };
         if !replay.waits {
@@ -735,6 +802,24 @@ impl Engine {
         [std::mem::replace(&mut self.kernels.exact.mixes, exact), rounded]
     }
 
+    /// Puts other kernels in the place of those of the mixes, for rows of f32 and of
+    /// BF16, and gives back the ones before. Both norm alike. For timings.
+    pub fn exchange_mixes(&mut self, [exact, rounded]: &mut [StreamMixes; 2]) {
+        std::mem::swap(&mut self.kernels.exact.mixes, exact);
+        if let Some(pieces) = &mut self.kernels.rounded {
+            std::mem::swap(&mut pieces.mixes, rounded);
+        }
+    }
+
+    /// Puts other kernels in the place of those of the recurrent step, for rows of f32
+    /// and of BF16, and gives back the ones before. For timings.
+    pub fn exchange_recurrent(&mut self, [exact, rounded]: &mut [Recurrent; 2]) {
+        std::mem::swap(&mut self.kernels.exact.recurrent, exact);
+        if let Some(pieces) = &mut self.kernels.rounded {
+            std::mem::swap(&mut pieces.recurrent, rounded);
+        }
+    }
+
     /// Every later pass copies its streams between two blocks, for `streams_at`. Such a
     /// pass is not the default one: each copy stands behind a barrier, so no block
     /// overlaps the next, and the pass takes longer.
@@ -782,6 +867,19 @@ impl Engine {
         unsafe { mixed.read(row * ROW, ROW) }
     }
 
+    /// The complete blocks of four tokens that a row of the last `verify` chose in the
+    /// last attention block, for comparisons. None if every row saw the whole text, or
+    /// after `keep`.
+    pub fn chosen(&self, session: &Session, row: usize) -> Option<Vec<u16>> {
+        let rows = &session.open.as_ref()?.attended;
+        // SAFETY: a pass waits for its commands.
+        chooses(rows).then(|| unsafe { self.kernels.choice.list(Seen::Pass(rows), row) }).map(|mut list| {
+            // The one after the last complete block.
+            list.pop();
+            list
+        })
+    }
+
     fn keeper(store: &Slots, every: Option<Duration>) -> io::Result<Option<KeepAwake>> {
         every.map(|every| store.keep_awake(every)).transpose()
     }
@@ -810,19 +908,6 @@ impl Engine {
         self.saved.as_ref().map(UsesFile::start)
     }
 
-    /// The complete blocks of four tokens that a row of the last `verify` chose in the
-    /// last attention block, for comparisons. None if every row saw the whole text, or
-    /// after `keep`.
-    pub fn chosen(&self, session: &Session, row: usize) -> Option<Vec<u16>> {
-        let rows = &session.open.as_ref()?.attended;
-        // SAFETY: a pass waits for its commands.
-        chooses(rows).then(|| unsafe { self.kernels.choice.list(Seen::Pass(rows), row) }).map(|mut list| {
-            // The one after the last complete block.
-            list.pop();
-            list
-        })
-    }
-
     /// For the commands of `keep`.
     pub fn device(&self) -> &Device {
         &self.device
@@ -849,6 +934,12 @@ impl Engine {
     /// their forms on one pass.
     pub fn exchange_experts(&mut self, other: &mut ExpertStep) {
         std::mem::swap(&mut self.experts, other);
+    }
+
+    /// The experts that the prompts of this engine have read from the SSD. `counters`
+    /// has those of the other passes.
+    pub fn prompt_reads(&self) -> u64 {
+        self.prompt_reads
     }
 
     pub fn experts(&self) -> &ExpertStep {
@@ -913,6 +1004,9 @@ struct Plan<'a> {
     keeps: bool,
     /// Set once the packed n-gram rows are in their place.
     arrived: &'a AtomicBool,
+    /// The tables of the tree, when the device gets it later: those of the
+    /// attention blocks and then the recurrent step.
+    later: Option<&'a View>,
 }
 
 impl Plan<'_> {
@@ -998,24 +1092,7 @@ impl Kernels {
             // A plain row, for a mix that adds it.
             shapes.extend([(added.shape, true), (added.shape, false)]);
         }
-        let exact = {
-            let alike = |stage| settings.in_registers(stage);
-            let attention = attention::Kernels::new(device)?;
-            Pieces {
-                products: if alike(Stage::Products) { DenseProducts::alike(device, &shapes)? } else { DenseProducts::new(device, &shapes)? },
-                mixes: if alike(Stage::Mixes) { StreamMixes::alike(device)? } else { StreamMixes::new(device)? },
-                recurrent: Recurrent::new(device)?,
-                attention: if alike(Stage::Attention) { attention.always(attention::Form::Registers { heads: 1 }) } else { attention },
-            }
-        };
-        let ngram = if settings.in_registers(Stage::Ngram) { NgramKernels::alike(device)? } else { NgramKernels::new(device)? };
-        let units = device.name() == HARDWARE && !settings.registers && settings.register_stages.is_empty();
-        let rounded = units.then(|| io::Result::Ok(Pieces {
-            products: DenseProducts::over_bf16(device, &shapes)?,
-            mixes: StreamMixes::into_bf16(device)?,
-            recurrent: Recurrent::into_bf16(device)?,
-            attention: attention::Kernels::compile(device, &[("ROUNDED", 1)])?.sharing(&exact.attention),
-        })).transpose()?;
+        let ByRows { exact, rounded, ngram } = ByRows::new(device, &shapes, settings)?;
         let rows = |bytes: usize| io::Result::Ok(device.buffer(MOST_ROWS * bytes)?.whole());
         Ok(Self {
             vocabulary: head.outputs,
@@ -1029,7 +1106,8 @@ impl Kernels {
             blocks,
             output_mix: MixWeights::new(weights, &trunk.output_mix)?,
             // SAFETY: no command uses the weights before the engine is there.
-            head: unsafe { Head::new(device, weights.view(trunk.output)?, head, MOST_ROWS, settings.in_registers(Stage::Head))? },
+            head: unsafe { Head::new(device, weights.view(trunk.output)?, head, MOST_ROWS, (!settings.in_registers(Stage::Head)).then_some(settings.sizes))? },
+            shapes,
             work: Work {
                 tokens: rows(size_of::<u32>())?,
                 streams: rows(ROW_BYTES)?,
@@ -1048,10 +1126,17 @@ impl Kernels {
 
     /// The whole pass. Every group ends with a wait but the last.
     fn encode(&self, encoder: &mut Encoder<'_>, experts: &mut ExpertStep, store: &mut Slots, plan: &Plan<'_>) -> io::Result<()> {
+        self.encode_with(encoder, experts, store, plan, None)
+    }
+
+    /// The same, where `gate` stands before the n-gram rows.
+    fn encode_with(
+        &self, encoder: &mut Encoder<'_>, experts: &mut ExpertStep, store: &mut Slots, plan: &Plan<'_>, mut gate: Option<RowsGate<'_>>,
+    ) -> io::Result<()> {
         let work = &self.work;
         let (settings, ngram, count) = (plan.settings, &plan.session.ngram, plan.rows);
         // With an early first command the rows can still be on their way here.
-        let rows_ready = !plan.form.early || plan.form.apart;
+        let rows_ready = gate.is_none() && (!plan.form.early || plan.form.apart);
         self.embedding.encode(encoder.command(), &self.embedding_matrix, &work.tokens, &work.streams, count);
         if rows_ready {
             encoder.beside(Part::Embedding)?;
@@ -1063,7 +1148,7 @@ impl Kernels {
         }
 
         let (hidden, rounded) = (Rows { view: &work.mixed, stride: ROW }, plan.form.rounded);
-        // Every set of mixes norms alike.
+        // The mixes over both kinds of rows norm alike.
         let plain = if self.exact.mixes.adds(count) { plan.form.plain } else { Plain::None };
         // The row of the experts that the next mix still has to add.
         let mut left = None;
@@ -1076,7 +1161,13 @@ impl Kernels {
             }
             if index == NGRAM_BLOCK {
                 if !rows_ready {
-                    encoder.chain.split(encoder.device)?;
+                    match gate.take() {
+                        Some(gate) => {
+                            gate.encode(encoder.command());
+                            encoder.command().barrier();
+                        }
+                        None => encoder.chain.split(encoder.device)?,
+                    }
                     self.ngram.decode(encoder.command(), ngram, count);
                     encoder.end(Part::Ngram)?;
                     self.ngram.products(encoder.command(), &self.ngram_tensors, ngram, count);
@@ -1103,7 +1194,7 @@ impl Kernels {
             let mixed = Rows { view: &mixed.0, stride: mixed.1 };
             let before = if captured.is_some() { &self.exact } else { self.pieces(rounded.mixed, count) };
             self.mix(encoder, &before.mixes, &block.mixer_mix, left, mixed, count)?;
-            // The mixer has read its row by the time it writes this one.
+            // The mixer has read its row by the time it writes this one, in f32.
             let branch = (plain != Plain::None).then_some(&work.mixed);
             self.mixer(encoder, plan, &block.mixer, &before.products, mixed, branch)?;
 
@@ -1156,9 +1247,11 @@ impl Kernels {
         Ok(())
     }
 
-    /// Both halves, of which the first adds the output `added` of a mixer into the streams.
+    /// A mix, which first adds the output `added` of a mixer into the streams.
     #[allow(clippy::too_many_arguments)]
-    fn mix(&self, encoder: &mut Encoder<'_>, mixes: &StreamMixes, weights: &MixWeights, added: Option<&View>, mixed: Rows<'_>, rows: usize) -> io::Result<()> {
+    fn mix(
+        &self, encoder: &mut Encoder<'_>, mixes: &StreamMixes, weights: &MixWeights, added: Option<&View>, mixed: Rows<'_>, rows: usize,
+    ) -> io::Result<()> {
         let Work { streams, scratch, .. } = &self.work;
         mixes.encode_down(encoder.command(), weights, streams, added, scratch, rows);
         encoder.end(Part::Mixes)?;
@@ -1173,7 +1266,9 @@ impl Kernels {
 
     /// The recurrent step or the attention of a block, added into the streams, or
     /// written to `branch`. `inputs` has the products that read `mixed`.
-    fn mixer(&self, encoder: &mut Encoder<'_>, plan: &Plan<'_>, mixer: &Mix, inputs: &DenseProducts, mixed: Rows<'_>, branch: Option<&View>) -> io::Result<()> {
+    fn mixer(
+        &self, encoder: &mut Encoder<'_>, plan: &Plan<'_>, mixer: &Mix, inputs: &DenseProducts, mixed: Rows<'_>, branch: Option<&View>,
+    ) -> io::Result<()> {
         let (work, count) = (&self.work, plan.rows);
         let after = self.pieces(plan.form.rounded.gated, count);
         let (products, own, output) = match mixer {
@@ -1181,7 +1276,14 @@ impl Kernels {
                 product(encoder, inputs, projection, mixed, &work.projected, count);
                 product(encoder, inputs, gates, mixed, &work.gates, count);
                 encoder.end(Part::RecurrentProducts)?;
-                self.recurrent(encoder.command(), &after.recurrent, plan.step, &plan.session.memory, *index, weights);
+                match plan.later {
+                    Some(tables) => {
+                        let Work { projected, gates, gated, .. } = work;
+                        let step = tables.part(attention::BLOCKS * TABLE, TABLE)?;
+                        after.recurrent.encode_later(encoder.command(), count, &step, &plan.session.memory, *index, weights, projected, gates, gated);
+                    }
+                    None => self.recurrent(encoder.command(), &after.recurrent, plan.step, &plan.session.memory, *index, weights),
+                }
                 (Part::RecurrentProducts, Part::Recurrent, output)
             }
             Mix::Attention { index, queries, keys, values, index_keys, index_queries, norms, index_query_norm, output } => {
@@ -1204,7 +1306,9 @@ impl Kernels {
                     products: attention::Products { queries: &rows[0], keys: &rows[1], values: &rows[2] },
                     queries: &work.queries,
                 };
-                self.exact.attention.store(encoder.command(), &step, norms.each_ref())?;
+                // A pass whose rows choose has its tree when it is encoded.
+                let table = plan.later.map(|tables| tables.part(*index * TABLE, TABLE)).transpose()?;
+                self.exact.attention.store_with(encoder.command(), &step, norms.each_ref(), table.as_ref())?;
                 if let Some(seen) = seen {
                     encoder.beside(Part::Attention)?;
                     self.choice.score(encoder.command(), cache, *index, seen, &scoring, [index_query_norm, &norms[2]])?;
@@ -1214,7 +1318,7 @@ impl Kernels {
                     self.choice.attend(&after.attention, encoder.command(), &step, &work.gated);
                 } else {
                     encoder.end(Part::Attention)?;
-                    after.attention.attend(encoder.command(), &step, &work.gated);
+                    after.attention.attend_with(encoder.command(), &step, &work.gated, table.as_ref());
                 }
                 (Part::AttentionProducts, Part::Attention, output)
             }

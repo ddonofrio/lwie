@@ -156,6 +156,11 @@ impl List {
         Span { range, tiles: rows.div_ceil(TILE).next_multiple_of(STEP) }
     }
 
+    /// Whether a run encoded for `span` still guesses as one encoded now.
+    pub fn fits(&self, span: Span) -> bool {
+        span.range == self.range() && (span.range == Vocabulary::Whole || self.used <= span.tiles * TILE)
+    }
+
     /// The token of each row.
     pub fn ids(&self) -> &[u32] {
         &self.ids

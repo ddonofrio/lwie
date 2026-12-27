@@ -46,6 +46,9 @@ using namespace mpp::tensor_ops;
 //                written, in the order STORED. It needs a memory scope that
 //                Metal's public headers leave out
 //   JOINED       1 lets other threadgroups of the dispatch read the output rows
+//   WIDE         1 lets a tile have up to 16 rows, all that a product of the matrix
+//                units takes. A tile of up to 8 rows runs as with 0. It needs
+//                pieces, ROW_ONCE and SCALE_FIRST
 //   OUTPUT_BF16  1 stores the output rows in BF16, as Splash does
 //   NARROW       1 decodes with less arithmetic and the same results: 4-bit codes
 //                stay the low bits of FP16 numbers, and Q8_0 scales in FP16
@@ -111,6 +114,9 @@ using namespace mpp::tensor_ops;
 
 #ifndef JOINED
 #define JOINED 0
+#endif
+#ifndef WIDE
+#define WIDE 0
 #endif
 #ifndef OUTPUT_BF16
 #define OUTPUT_BF16 0
@@ -197,6 +203,8 @@ typedef constant half2 *Pairs;
 #endif
 
 constant constexpr uint WIDTH = 2048, INNER = 512;
+// The most rows of a tile.
+constant constexpr uint TILE_ROWS = WIDE ? 16 : 8;
 constant constexpr uint IQ4_XS = 0, Q4_K = 1, Q8_0 = 2;
 // Added to a format, a matrix in the order of the file whatever LAYOUT says.
 constant constexpr uint STORED = 4;
@@ -210,7 +218,7 @@ constant constexpr uint GATE_BYTES = 557056, EXPERT_BYTES = 1703936, SHARED_GATE
 struct Tile {
     uint slot;         // the expert's place in the store
     uint first_route;  // its rows are consecutive in `routes`, `hidden` and `output`
-    uint rows;         // 1 to 8
+    uint rows;         // 1 to TILE_ROWS
     uint shared;       // 1 for the shared expert
 };
 
@@ -641,7 +649,7 @@ inline void gate_up_walk(Bytes<F> gate, Bytes<F> up, GateRows source, HiddenOut 
 }
 
 // The sums of each group of 32 hidden values, which every output of Q4_K needs.
-typedef float2 RowSums[8][INNER / 64];
+typedef float2 RowSums[TILE_ROWS][INNER / 64];
 
 inline void hidden_sums(HiddenRows source, threadgroup RowSums &sums, uint lane) {
     for (uint index = lane; index < source.rows * (INNER / 64); index += 32) {
@@ -691,7 +699,7 @@ constant constexpr bool STAGES = DOWN_FROM_MEMORY || DIRECT || STAGED || (MATRIX
 
 // The sums of a SIMD group, by row and column, for the others that share its
 // outputs.
-typedef float Exchange[8][32];
+typedef float Exchange[TILE_ROWS][32];
 
 template <typename Header>
 inline void stage_scales(Header header, uint block, threadgroup GroupScales &staged, uint lane) {
@@ -717,16 +725,18 @@ struct Header {
 // Even pieces hold gate and odd ones up, each over its part of the inputs.
 inline void join_pieces(uint rows, HiddenOut hidden, uint first, uint piece, uint lane, threadgroup Exchange *exchange) {
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    const uint row = lane / 4;
-    if (row >= rows) return;
-    for (uint c = piece * (32 / PIECES) + lane % 4; c < (piece + 1) * (32 / PIECES); c += 4) {
-        float gate_sum = 0.0f, up_sum = 0.0f;
+    for (uint eight = 0; eight < TILE_ROWS / 8; ++eight) {
+        const uint row = eight * 8 + lane / 4;
+        if (row >= rows) return;
+        for (uint c = piece * (32 / PIECES) + lane % 4; c < (piece + 1) * (32 / PIECES); c += 4) {
+            float gate_sum = 0.0f, up_sum = 0.0f;
 #pragma unroll
-        for (uint p = 0; p < PIECES; p += 2) {
-            gate_sum += exchange[p][row][c];
-            up_sum += exchange[p + 1][row][c];
+            for (uint p = 0; p < PIECES; p += 2) {
+                gate_sum += exchange[p][row][c];
+                up_sum += exchange[p + 1][row][c];
+            }
+            hidden[row * INNER + first + c] = TO_BITS(Hidden(activation(gate_sum, up_sum)));
         }
-        hidden[row * INNER + first + c] = TO_BITS(Hidden(activation(gate_sum, up_sum)));
     }
 }
 
@@ -766,6 +776,9 @@ inline void gate_up_walk_pieces(Bytes<F> gate, Bytes<F> up, GateRows source, Hid
 #if MATRIX_FROM <= 8
 #if !HIDDEN_BF16
 #error "The matrix units read 16-bit rows"
+#endif
+#if WIDE && !(PIECES > 1 && ROW_ONCE && SCALE_FIRST && !DIRECT && !DOWN_FROM_MEMORY)
+#error "These choices leave no room for 16 rows in a tile"
 #endif
 #if STEP != 16 && !(ROW_ONCE && SCALE_FIRST && PIECES > 1)
 #error "Products of 32 inputs need ROW_ONCE, SCALE_FIRST and pieces"
@@ -894,12 +907,13 @@ inline void set_left(thread Left &left, Source source, uint2 at, uint input) {
     }
 }
 
-// As `set_left`, for a row that the caller found and a lower half that is zero.
-template <typename Left, typename Source, typename Row>
+// As `set_left`, for a row that the caller found. HALF 0 has the first eight rows
+// and HALF 1 the others, which stay at zero in a tile without them.
+template <uint HALF = 0, typename Left, typename Source, typename Row>
 inline void set_left_row(thread Left &left, Source source, Row row, uint input, uint t = 0) {
     const bfloat4 values = source.load(row + input);
 #pragma unroll
-    for (uint i = 0; i < 4; ++i) left[ushort(8 * t + i)] = values[i];
+    for (uint i = 0; i < 4; ++i) left[ushort(8 * t + 4 * HALF + i)] = values[i];
 }
 
 template <typename Left>
@@ -986,8 +1000,8 @@ inline void gate_up_matrix(Bytes<F> gate, Bytes<F> up, GateRows source, HiddenOu
 #error "Pieces scale every weight"
 #endif
 // One SIMD group multiplies gate and another up. With four pieces, each takes
-// half of the inputs.
-template <uint F>
+// half of the inputs. HALVES is 2 for a tile of more than 8 rows.
+template <uint F, uint HALVES>
 inline void gate_up_pieces(Bytes<F> gate, Bytes<F> up, GateRows source, HiddenOut hidden,
                            uint first, uint piece, Pairs pairs, uint lane, threadgroup Exchange *exchange) {
     matmul2d<MATRIX, execution_simdgroup> op;
@@ -999,7 +1013,7 @@ inline void gate_up_pieces(Bytes<F> gate, Bytes<F> up, GateRows source, HiddenOu
     constexpr uint runs = WIDTH / 64 / (PIECES / 2);
     clear(part);
 #if ROW_ONCE
-    const auto row = source.at(at.y) + at.x;
+    const auto row = source.at(at.y) + at.x, later_row = source.at(at.y + (HALVES - 1) * 8) + at.x;
     clear_lower_rows(left);
 #endif
     for (uint run = piece / 2 * runs, end = run + runs; run < end; ++run) {
@@ -1011,6 +1025,7 @@ inline void gate_up_pieces(Bytes<F> gate, Bytes<F> up, GateRows source, HiddenOu
             for (uint t = 0; t < STEP / 16; ++t) {
 #if ROW_ONCE
                 set_left_row(left, source, row, run * 64 + (s + t) * 16, t);
+                if (HALVES > 1) set_left_row<1>(left, source, later_row, run * 64 + (s + t) * 16, t);
 #else
                 set_left(left, source, at, run * 64 + s * 16);
 #endif
@@ -1020,13 +1035,13 @@ inline void gate_up_pieces(Bytes<F> gate, Bytes<F> up, GateRows source, HiddenOu
         }
     }
 #pragma unroll
-    for (uint index = 0; index < 8; ++index)
-        exchange[piece][at.y][matrix_column(at, index)] = float(part[ushort(matrix_element(index))]);
+    for (uint index = 0; index < 8 * HALVES; ++index)
+        exchange[piece][at.y + index / 8 * 8][matrix_column(at, index % 8)] = float(part[ushort(matrix_element(index % 8) + index / 8 * 4)]);
     join_pieces(source.rows, hidden, first, piece, lane, exchange);
 }
 #endif
 
-template <uint F>
+template <uint F, uint HALVES>
 inline void down_matrix(Bytes<F> down, HiddenRows source, OutputRows output, uint first, Pairs pairs, uint lane,
                         threadgroup const RowSums &sums, threadgroup GroupScales *staged) {
     matmul2d<MATRIX, execution_simdgroup> op;
@@ -1037,7 +1052,7 @@ inline void down_matrix(Bytes<F> down, HiddenRows source, OutputRows output, uin
     float sum[8] = {};
     clear(part);
 #if ROW_ONCE
-    const auto row = source.at(at.y) + at.x;
+    const auto row = source.at(at.y) + at.x, later_row = source.at(at.y + (HALVES - 1) * 8) + at.x;
     clear_lower_rows(left);
 #endif
     for (uint run = 0; run < INNER / 64; ++run) {
@@ -1051,6 +1066,7 @@ inline void down_matrix(Bytes<F> down, HiddenRows source, OutputRows output, uin
             for (uint t = 0; t < STEP / 16; ++t) {
 #if ROW_ONCE
                 set_left_row(left, source, row, run * 64 + (s + t) * 16, t);
+                if (HALVES > 1) set_left_row<1>(left, source, later_row, run * 64 + (s + t) * 16, t);
 #else
                 set_left(left, source, at, run * 64 + s * 16);
 #endif
@@ -1072,6 +1088,8 @@ inline void down_matrix(Bytes<F> down, HiddenRows source, OutputRows output, uin
         sum[index] = float(part[ushort(matrix_element(index))]);
 #endif
         if (at.y < source.rows) output[at.y * WIDTH + first + matrix_column(at, index)] = TO_OUTPUT(sum[index]);
+        if (HALVES > 1 && at.y + 8 < source.rows)
+            output[(at.y + 8) * WIDTH + first + matrix_column(at, index)] = TO_OUTPUT(float(part[ushort(matrix_element(index) + 4)]));
     }
 }
 #endif
@@ -1213,7 +1231,13 @@ inline void gate_up_tile(Bytes<F> gate, Bytes<F> up, GateRows source, HiddenOut 
 #if MATRIX_FROM <= 8
     if (source.rows >= MATRIX_FROM) {
 #if PIECES > 1
-        gate_up_pieces<F>(gate, up, source, hidden, shared_first, piece, pairs, lane, own);
+#if WIDE
+        if (source.rows > 8) {
+            gate_up_pieces<F, 2>(gate, up, source, hidden, shared_first, piece, pairs, lane, own);
+            return;
+        }
+#endif
+        gate_up_pieces<F, 1>(gate, up, source, hidden, shared_first, piece, pairs, lane, own);
 #else
         gate_up_matrix<F>(gate, up, source, hidden, first, pairs, lane, staged);
 #endif
@@ -1248,7 +1272,13 @@ inline void down_tile(Bytes<F> down, HiddenRows source, OutputRows output, uint 
     if ((F & 3) == Q4_K && (matrix ? !SCALE_FIRST : METHOD == 1)) hidden_sums(source, sums, lane);
 #if MATRIX_FROM <= 8
     if (matrix) {
-        down_matrix<F>(down, source, output, first, pairs, lane, sums, staged);
+#if WIDE
+        if (source.rows > 8) {
+            down_matrix<F, 2>(down, source, output, first, pairs, lane, sums, staged);
+            return;
+        }
+#endif
+        down_matrix<F, 1>(down, source, output, first, pairs, lane, sums, staged);
         return;
     }
 #endif

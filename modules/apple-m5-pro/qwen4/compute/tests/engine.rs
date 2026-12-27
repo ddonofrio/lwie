@@ -50,7 +50,6 @@ mod device {
     use expected::{blocks_agree, Expected, Found};
     use small::{form, CAPTURES, SLOTS};
     use lwie_qwen4_metal::dense::Layout;
-    use lwie_qwen4_metal::dense_product::Choice;
     use lwie_qwen4_metal::engine::{state_bytes, Engine, Form, Part, Plain, Replay, Session, Settings};
     use lwie_qwen4_metal::expert_step::{Mechanism, Options};
     use lwie_qwen4_metal::expert_store::{STAGED, STAGE_BYTES};
@@ -58,6 +57,7 @@ mod device {
     use lwie_qwen4_metal::memory::{extent_bytes, Parts, EXPERT_BYTES};
     use lwie_qwen4_metal::order::{changes, Order};
     use lwie_qwen4_metal::output::best_of;
+    use lwie_qwen4_metal::dense_product::Choice;
     use lwie_qwen4_metal::stream_mix::{Half, Norm, StreamMixes};
 
     const WIDTH: usize = 2048;

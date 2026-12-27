@@ -107,7 +107,7 @@ fn a_matrix_of_another_size_has_no_parts() {
 mod device {
     use super::{code_unit, matrix, Random};
     use lwie_qwen4_metal::decode::Format;
-    use lwie_qwen4_metal::dense_product::{arrange::arrange, Bits, Choice, Decode, Kernel, Rows, Shape};
+    use lwie_qwen4_metal::dense_product::{arrange::arrange, Bits, Choice, Decode, Kernel, Rows, Shape, Sizes};
     use lwie_qwen4_metal::metal::{ByteOrder, Device, View, HARDWARE};
     use lwie_qwen4_metal::output::{best_of, parts::split, Candidate, Head, Scored, Selection, MOST_KEPT, MOST_SKIPPING};
 
@@ -171,12 +171,12 @@ mod device {
         let matrix = device.buffer_of(&matrix).unwrap().whole();
 
         let units = device.name() == HARDWARE;
-        for (alike, rounded) in [(false, false), (false, true), (true, false)] {
+        for (sizes, rounded) in [(Some(Sizes::Powers), false), (Some(Sizes::Powers), true), (None, false)] {
             if rounded && !units {
                 continue;
             }
             // SAFETY: no command uses the matrix yet.
-            let head = unsafe { Head::new(&device, &matrix, shape, MOST, alike).unwrap() };
+            let head = unsafe { Head::new(&device, &matrix, shape, MOST, sizes).unwrap() };
             let input = Rows { view: &inputs[usize::from(rounded)], stride: STRIDE };
             let run = |rows, admitted: Option<&View>, keep, scored| -> Vec<(Vec<Candidate>, Vec<f32>)> {
                 let best = device.buffer(Selection::bytes(keep, rows)).unwrap().whole();
@@ -191,7 +191,7 @@ mod device {
                 let mut skipped = 0;
                 for admitted in [None, Some(&mask)] {
                     for keep in [1, 20, 64, MOST_KEPT] {
-                        let name = format!("alike {alike}, rounded {rounded}, {rows} rows, keep {keep}");
+                        let name = format!("{sizes:?}, rounded {rounded}, {rows} rows, keep {keep}");
                         let (all, some) = (run(rows, admitted, keep, Scored::All), run(rows, admitted, keep, Scored::Reachable));
                         for (row, (all, some)) in all.iter().zip(&some).enumerate() {
                             let own = admitted.map(|_| &words[row * blocks..][..blocks]);
@@ -199,19 +199,19 @@ mod device {
                             assert_eq!(some.0, all.0, "{name}, row {row}");
                             skipped += all.1.iter().zip(&some.1).filter(|(all, some)| all.to_bits() != some.to_bits()).count();
                             let size = (exact[row].iter().map(|score| score * score).sum::<f64>() / outputs as f64).sqrt();
-                            let limit = size * if !alike && rows > 2 && units { 5e-2 } else { 1e-5 };
+                            let limit = size * if sizes.is_some() && rows > 2 && units { 5e-2 } else { 1e-5 };
                             for (token, &score) in all.1.iter().enumerate().filter(|(token, _)| own.is_none_or(|own| own[token / 32] >> (token % 32) & 1 == 1)) {
                                 let exact = exact[row][token];
                                 assert!((exact - f64::from(score)).abs() < limit, "{name}, row {row}, token {token}: {score} for {exact}");
                             }
                         }
                         // One kernel and one formula, so the rows beside it change no bit.
-                        if alike && keep == 20 && admitted.is_none() {
+                        if sizes.is_none() && keep == 20 && admitted.is_none() {
                             one.push(all[0].clone());
                         }
                     }
                 }
-                assert_eq!(skipped > 0, rows <= MOST_SKIPPING || alike, "{rows} rows skipped {skipped} tokens");
+                assert_eq!(skipped > 0, rows <= MOST_SKIPPING || sizes.is_none(), "{rows} rows skipped {skipped} tokens");
             }
             assert!(one.iter().all(|own| *own == one[0]));
         }
@@ -284,7 +284,7 @@ mod device {
         for (order, taken) in [(ByteOrder::File, false), (ByteOrder::Tiles, false), (ByteOrder::Parts, true)] {
             matrix.mark(order);
             // SAFETY: no command uses the matrix.
-            assert_eq!(unsafe { Head::new(&device, &matrix, shape, 1, false) }.is_ok(), taken, "{order:?}");
+            assert_eq!(unsafe { Head::new(&device, &matrix, shape, 1, Some(Sizes::Powers)) }.is_ok(), taken, "{order:?}");
         }
     }
 

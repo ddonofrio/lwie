@@ -15,6 +15,8 @@ struct Script {
     capacity: usize,
     /// The requests that reached the engine.
     seen: Vec<(Vec<u32>, Sampling, usize)>,
+    /// What the last one said about the next prompts.
+    stable: Vec<usize>,
 }
 
 impl Engine for Script {
@@ -24,10 +26,12 @@ impl Engine for Script {
     fn generate(
         &mut self,
         prompt: &[u32],
+        stable: &[usize],
         sampling: &Sampling,
         budget: usize,
         deliver: &mut dyn FnMut(u32) -> bool,
     ) -> Result<Value> {
+        self.stable = stable.to_vec();
         self.seen.push((prompt.to_vec(), *sampling, budget));
         let mut passes = 0;
         'reply: for pass in self.script.chunks(self.width) {
@@ -84,6 +88,7 @@ impl Bench {
             width: 1,
             capacity: 4096,
             seen: Vec::new(),
+            stable: Vec::new(),
         };
         Self { tokenizer, engine }
     }
@@ -100,6 +105,15 @@ impl Bench {
                 out.len() != cancel
             },
         );
+        // A time, the one part of a result that no two equal requests share.
+        let result = result.map(|mut result| {
+            // Null answers a request that only checks settings.
+            if let Some(fields) = result.as_object_mut() {
+                let time = fields.remove("prepare_ms").unwrap();
+                assert!(time.as_f64().unwrap() >= 0.0);
+            }
+            result
+        });
         (out, result)
     }
 
@@ -156,11 +170,21 @@ fn a_chat_reaches_the_engine_with_the_launch_settings() {
         min_p: 0.0,
         seed: sampling.seed,
         repeatable: false,
+        passes: false,
     };
     assert_eq!(*sampling, launch);
     let budget = &bench.engine.seen[0].2;
     // Without a limit of its own a reply may use all the context, as in the launch.
     assert_eq!(*budget, 4096 - 24 + 1);
+}
+
+#[test]
+fn a_request_for_details_asks_the_engine_for_its_passes() {
+    let mut bench = Bench::new("a<|im_end|>");
+    let mut request = chat(json!({}));
+    request["details"] = json!(true);
+    bench.run(&request);
+    assert!(bench.engine.seen[0].1.passes);
 }
 
 #[test]

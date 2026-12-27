@@ -1,4 +1,4 @@
-use crate::profile;
+use crate::{profile, rest};
 use lwie_qwen4_metal::dense::Layout;
 use lwie_qwen4_metal::draft::{Draft, Folder, Sizes};
 use lwie_qwen4_metal::engine::{self, Engine};
@@ -7,10 +7,10 @@ use lwie_qwen4_metal::metal::{energy, footprint, Device};
 use lwie_qwen4_metal::model::Model;
 use lwie_qwen4_metal::output::{sampler::Settings, Scored};
 use lwie_qwen4_metal::speculation::{
-    read_prompt, Costs, Counts, Cycle as Recording, DFlash, Draws, Engine as Cycle, Generation, Guesser, Guesses, Joined, Nothing, Reply, Seeded,
-    Shape, Share, Span, Spent, LONGEST, ROWS, SHORTEST,
+    read_prompt, Costs, Counts, Cycle, DFlash, Draws, Generation, Guesser, Joined, Nothing, Pass, Recorded, Reply, Seeded, Shape, Span, Spent,
+    LONGEST, ROWS, SHORTEST,
 };
-use lwie_qwen4_metal::{gguf, qwen4};
+use lwie_qwen4_metal::{gguf, prompt, qwen4};
 use serde_json::{json, Value};
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::{error::Error, fs, io, path::{Path, PathBuf}, time::{Duration, Instant, SystemTime}};
@@ -41,17 +41,21 @@ struct Arm {
     /// Checks every row that a tree has.
     wide: bool,
     profiled: bool,
-    /// Leaves out the small reads of `--awake`.
-    quiet: bool,
+    /// The commands come early, before their turn.
+    early: bool,
+    /// The rows are chosen as with `early`. The control that has its trees.
+    filling: bool,
     /// The draft guesses from a leading range of the head and a list.
     listing: bool,
     /// It guesses from Splash's ranges. Without either, the temperature decides.
     ranging: bool,
+    /// Leaves out the small reads of `--awake`.
+    quiet: bool,
 }
 
 impl Arm {
     fn read(name: &str) -> Outcome<Self> {
-        let plain = name.trim_end_matches(['a', 'k', 'l', 'p', 'q', 'r', 's', 'w', 'z']);
+        let plain = name.trim_end_matches(['a', 'e', 'f', 'k', 'l', 'p', 'q', 'r', 's', 'w', 'z']);
         let has = |mark| name[plain.len()..].contains(mark);
         let (drawn, lookup) = plain.split_once('+').map_or((plain, None), |(drawn, lookup)| (drawn, Some(lookup)));
         let (cut, children) = drawn.split_once('x').ok_or_else(|| format!("{name} is no arm such as 0.95x4+3"))?;
@@ -59,7 +63,7 @@ impl Arm {
         let arm = Self {
             name: name.into(), cut: cut.parse()?, children: children.parse()?, rows: rows.map_or(Ok(ROWS), str::parse)?,
             lookup: lookup.map(str::parse).transpose()?, always: has('a'), repeatable: has('r'), unplaced: has('z'),
-            sharp: has('s'), wide: has('w'), profiled: has('p'), listing: has('l'), ranging: has('k'), quiet: has('q'),
+            sharp: has('s'), wide: has('w'), profiled: has('p'), early: has('e'), filling: has('f'), listing: has('l'), ranging: has('k'), quiet: has('q'),
         };
         if !(arm.cut > 0.0 && arm.cut <= 1.0) || arm.children == 0 || !(1..=ROWS).contains(&arm.rows) {
             return Err(format!("{name} needs a cut above 0 and up to 1, a child, and 1 to {ROWS} rows").into());
@@ -69,6 +73,9 @@ impl Arm {
         }
         if arm.listing && arm.ranging {
             return Err(format!("{name}: a draft guesses from a list or from the ranges").into());
+        }
+        if arm.early && arm.profiled {
+            return Err(format!("{name}: commands before their turn have no profile").into());
         }
         Ok(arm)
     }
@@ -91,9 +98,9 @@ impl Options {
 
     /// Refuses a misspelled option, which would otherwise measure the default.
     fn validate(&self) -> Outcome<()> {
-        const NAMES: [&str; 16] = [
+        const NAMES: [&str; 17] = [
             "--temperature", "--seed", "--arms", "--visits", "--slots", "--image-reserve", "--row", "--rate", "--stops", "--prompts",
-            "--check", "--registers", "--replays", "--uses", "--learn", "--awake",
+            "--check", "--registers", "--replays", "--uses", "--learn", "--awake", "--pauses",
         ];
         let mut place = 0;
         while let Some(name) = self.0.get(place) {
@@ -106,76 +113,6 @@ impl Options {
     }
 }
 
-/// A pass that the loop chose. `plain_step score` can replay it over another text.
-struct Pass {
-    /// For each row the one it follows, or -1 for the first.
-    parents: Vec<i64>,
-    /// The rows whose tokens joined the text.
-    kept: Vec<usize>,
-    missing: u64,
-    /// The rows that the pass was encoded for.
-    size: usize,
-    /// The whole cycle, from the start of its draft to the start of the next one.
-    milliseconds: f64,
-}
-
-/// An engine of the loop that notes its passes.
-struct Recorded<E> {
-    engine: E,
-    size: usize,
-    began: Instant,
-    passes: Vec<Pass>,
-}
-
-impl<E: Cycle> Recorded<E> {
-    /// Ends a cycle.
-    fn note(&mut self, kept: &[usize]) {
-        let now = Instant::now();
-        if let Some(pass) = self.passes.last_mut() {
-            pass.kept = kept.to_vec();
-            pass.milliseconds = (now - self.began).as_secs_f64() * 1e3;
-        }
-        self.began = now;
-    }
-}
-
-impl<E: Cycle> Cycle for Recorded<E> {
-    fn draft(&mut self, text: &[u32], kept: &[usize]) -> io::Result<()> {
-        self.note(kept);
-        self.engine.draft(text, kept)
-    }
-
-    fn prepare(&mut self, size: usize) -> io::Result<()> {
-        self.size = size;
-        self.engine.prepare(size)
-    }
-
-    fn guesses(&mut self) -> io::Result<Guesses> {
-        self.engine.guesses()
-    }
-
-    fn verify(&mut self, tokens: &[u32], parents: &[Option<usize>]) -> io::Result<()> {
-        let parents_or_first = parents.iter().map(|parent| parent.map_or(-1, |row| row as i64)).collect();
-        self.passes.push(Pass { parents: parents_or_first, kept: Vec::new(), missing: 0, size: self.size, milliseconds: 0.0 });
-        self.engine.verify(tokens, parents)
-    }
-
-    fn finish(&mut self) -> io::Result<u64> {
-        let missing = self.engine.finish()?;
-        self.passes.last_mut().expect("a pass was started").missing = missing;
-        Ok(missing)
-    }
-
-    fn odds(&mut self, row: usize) -> io::Result<Vec<Share>> {
-        self.engine.odds(row)
-    }
-
-    fn settle(&mut self, kept: &[usize]) -> io::Result<()> {
-        self.note(kept);
-        self.engine.settle(kept)
-    }
-}
-
 /// What every reply of a run shares.
 struct Setting {
     sampler: Settings,
@@ -183,6 +120,8 @@ struct Setting {
     count: usize,
     costs: Costs,
     stops: Vec<u32>,
+    /// How to read a prompt, or none for plain steps.
+    options: Option<prompt::Options>,
 }
 
 struct Done {
@@ -191,9 +130,11 @@ struct Done {
     spent: Spent,
     passes: Vec<Pass>,
     /// Empty without a profile.
-    cycles: Vec<Recording>,
+    cycles: Vec<Cycle>,
     prompt: f64,
     seconds: f64,
+    /// Seconds of the processor in this thread, which polls for the device.
+    processor: f64,
 }
 
 pub fn main() -> Outcome<()> {
@@ -216,6 +157,8 @@ pub fn main() -> Outcome<()> {
         }
         prompts.iter_mut().zip(lengths).for_each(|(prompt, length)| prompt.truncate(length));
     }
+    let named = |name: &str| options.0.iter().any(|option| option == name);
+    let (check, registers) = (named("--check"), named("--registers"));
     let setting = Setting {
         sampler: Settings { temperature: options.number("--temperature")?.unwrap_or(1.0), ..Settings::LAUNCH },
         seed: options.number("--seed")?.unwrap_or_else(fresh_seed),
@@ -225,12 +168,12 @@ pub fn main() -> Outcome<()> {
             ..options.number("--row")?.map_or(Costs::MEASURED, |row| Costs::line(row, 0.0))
         },
         stops: options.text("--stops")?.map_or(Ok(Vec::new()), |list| list.split(',').map(str::parse).collect())?,
+        // The prompt pass has only the kernels of the matrix units.
+        options: (!registers).then(prompt::Options::default),
     };
     if setting.count == 0 {
         return Err("A reply needs a token".into());
     }
-    let named = |name: &str| options.0.iter().any(|option| option == name);
-    let (check, registers) = (named("--check"), named("--registers"));
     if check && setting.sampler.temperature != 0.0 {
         return Err("--check needs --temperature 0".into());
     }
@@ -239,6 +182,10 @@ pub fn main() -> Outcome<()> {
     }
     let arms = options.text("--arms")?.unwrap_or("1x4").split(',').map(Arm::read).collect::<Outcome<Vec<_>>>()?;
     let visits: usize = options.number("--visits")?.unwrap_or(1);
+    // A pause ends in `u` if nothing keeps the buffers resident through it.
+    let pauses = options.text("--pauses")?.map_or(Ok(Vec::new()), |list| {
+        list.split(',').map(|pause| Ok((pause.trim_end_matches('u').parse()?, !pause.ends_with('u')))).collect::<Outcome<Vec<(u64, bool)>>>()
+    })?;
     let measured = FIRST..FIRST + options.number("--replays")?.unwrap_or(128);
 
     let start = Instant::now();
@@ -267,6 +214,9 @@ pub fn main() -> Outcome<()> {
         eprintln!("The file of uses named {} experts{}", start.experts, start.refused.as_ref().map_or(String::new(), |why| format!(": {why}")));
     }
 
+    if !pauses.is_empty() {
+        rest::state(&engine, "loaded")?;
+    }
     for (index, prompt) in prompts.iter().enumerate() {
         let mut profiles = Vec::new();
         for visit in 0..visits {
@@ -312,6 +262,10 @@ pub fn main() -> Outcome<()> {
             println!("{}", json!({ "prompt": index, "visit": visit, "arm": arm.name, "replays": replayed }));
         }
     }
+    if !pauses.is_empty() {
+        rest::state(&engine, "after the replies")?;
+        rest::run(&mut engine, &prompts[0], &pauses)?;
+    }
     eprintln!("Footprint {} bytes, buffers {} bytes", footprint()?, device.buffers());
     Ok(())
 }
@@ -325,6 +279,21 @@ fn epoch(time: SystemTime) -> Outcome<f64> {
 /// 53 bits, so that a program that keeps numbers as doubles gives the same seed back.
 fn fresh_seed() -> u64 {
     RandomState::new().build_hasher().finish() >> 11
+}
+
+/// Seconds of the processor that this thread has taken.
+fn processor() -> io::Result<f64> {
+    /// `CLOCK_THREAD_CPUTIME_ID` of macOS, and `struct timespec` with 64-bit fields.
+    const THREAD: i32 = 16;
+    extern "C" {
+        fn clock_gettime(clock: i32, time: *mut [i64; 2]) -> i32;
+    }
+    let mut time = [0; 2];
+    // SAFETY: the call writes one `timespec`.
+    if unsafe { clock_gettime(THREAD, &mut time) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(time[0] as f64 + time[1] as f64 * 1e-9)
 }
 
 fn per(counts: &Counts, value: f64) -> f64 {
@@ -368,12 +337,12 @@ fn reply(
     let mut draws = Seeded::new(seed);
     let start = Instant::now();
     let mut session = engine.session()?;
-    let best = read_prompt(device, engine, &mut session, &mut guesser, prompt)?;
+    let best = read_prompt(device, engine, &mut session, &mut guesser, prompt, setting.options.as_ref(), &[])?;
     let odds = setting.sampler.odds(&best)?;
     let first = odds[draws.pick(&odds.iter().map(|share| share.odds).collect::<Vec<_>>())].id;
     let prompted = start.elapsed().as_secs_f64();
 
-    let start = Instant::now();
+    let (start, used) = (Instant::now(), processor()?);
     let usual = Shape::new(setting.sampler.temperature);
     let shape = Shape {
         cut: arm.cut, children: arm.children, rows: arm.rows, lookup: arm.lookup,
@@ -385,15 +354,22 @@ fn reply(
         shape, costs, repeatable: arm.repeatable || arm.wide, tokens: setting.count - 1, stops: setting.stops.clone(),
     };
     let mut joined = Joined::new(device, engine, &mut session, guesser, setting.sampler)?;
+    if arm.filling {
+        joined = joined.whole();
+    }
+    if arm.early {
+        joined = joined.ahead()?;
+    }
     if arm.profiled {
         joined.record();
     }
-    let joined = Recorded { engine: joined, size: 0, began: Instant::now(), passes: Vec::with_capacity(setting.count) };
+    let mut joined = Recorded::new(joined, true);
+    joined.fills = arm.early;
     let mut generation = Generation::start(joined, [prompt, &[first]].concat(), asked, draws)?;
     while generation.next_tokens()?.is_some() {}
-    let seconds = start.elapsed().as_secs_f64();
+    let (seconds, processor) = (start.elapsed().as_secs_f64(), processor()? - used);
     let (Recorded { engine: joined, passes, .. }, text, counts) = generation.end()?;
-    Ok(Done { text, counts, spent: joined.spent(), passes, cycles: joined.cycles(), prompt: prompted, seconds })
+    Ok(Done { text, counts, spent: joined.spent(), passes: passes.unwrap_or_default(), cycles: joined.cycles(), prompt: prompted, seconds, processor })
 }
 
 /// The reply beside plain steps that read it. `differing` has the positions where they
@@ -442,7 +418,7 @@ fn compare(engine: &mut Engine, text: &[u32], prompt: usize) -> Outcome<Value> {
 }
 
 /// A recorded cycle. Its times are in milliseconds from its start.
-fn timeline(cycle: &Recording) -> Value {
+fn timeline(cycle: &Cycle) -> Value {
     let from = cycle.span.0;
     let time = |at: f64| ((at - from) * 1e6).round() / 1e3;
     let spans = |spans: &[Span]| spans.iter().map(|span| [time(span.0), time(span.1)]).collect::<Vec<_>>();
@@ -465,6 +441,8 @@ fn line(mut own: Value, done: &Done, prompt: usize, checked: Option<Value>) -> V
         "draft_ms": per(counts, spent.draft * 1e3), "pass_ms": per(counts, spent.passes * 1e3),
         "encode_ms": per(counts, spent.encode * 1e3), "fetch_ms": per(counts, spent.fetch * 1e3),
         "device_ms": per(counts, spent.device * 1e3), "repeated": spent.repeated,
+        "handoffs_ms": spent.handoffs.map(|seconds| per(counts, seconds * 1e3)), "lost": spent.lost,
+        "misfits": spent.misfits, "filled": spent.filled, "overslept": spent.overslept, "latest_ms": spent.latest * 1e3, "processor_ms": per(counts, done.processor * 1e3),
         "passes": done.passes.iter()
             .map(|pass| json!({
                 "parents": pass.parents, "kept": pass.kept, "missing": pass.missing, "size": pass.size, "cycle_ms": pass.milliseconds,

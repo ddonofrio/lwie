@@ -12,8 +12,11 @@ mod copies;
 mod cycle;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub mod conversation;
 mod lookup;
 mod pace;
+mod passes;
 mod record;
 mod tree;
 
@@ -21,9 +24,10 @@ pub use chances::{Chances, Label};
 pub use copies::{Agreement, Copied, Copier, Copies};
 pub use cycle::{Engine, Generation, Guesses, Reply};
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub use device::{read_prompt, DFlash, Guesser, Joined, Nothing, Spent};
+pub use device::{read_prompt, DFlash, Guesser, Joined, Later, Nothing, Spent};
 pub use lookup::{Lookup, Match, LONGEST, SHORTEST};
 pub use pace::{Costs, Pace, SIZES};
+pub use passes::{Pass, Recorded};
 pub use record::{Cycle, Doing, Recorder, Span};
 pub use tree::{accept, Child, Kept, Lattice, Node, Shape, Start, Tree};
 
@@ -125,6 +129,12 @@ impl<D: Draws> Speculation<D> {
             shape, chances, copier: Copier::default(), copied: Copied::default(), copies,
             pace: Pace::new(costs, repeatable), draws, counts: Counts::default(),
         }
+    }
+
+    /// For a target whose passes run all the rows of their size, used or not.
+    pub fn whole(mut self, whole: bool) -> Self {
+        self.pace = self.pace.whole(whole);
+        self
     }
 
     /// Goes on from what the copied guesses of earlier replies showed. Replies at
