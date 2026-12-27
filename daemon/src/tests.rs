@@ -24,6 +24,17 @@ fn check_key_only_for_protected_routes() {
     ));
 }
 #[test]
+fn a_model_announces_the_context_that_it_holds() {
+    let mut config = json!({"profile":"a","settings":{"context":131072}});
+    assert_eq!(crate::http::describe(&config)["context_length"], 131072);
+    config["device"] = json!({"context":131056});
+    let model = crate::http::describe(&config);
+    assert_eq!(
+        [&model["context_length"], &model["max_model_len"]],
+        [131056, 131056]
+    );
+}
+#[test]
 fn decoding_accepts_partial_utf8() {
     let mut buf = Vec::new();
     assert_eq!(worker::decode(&mut buf, &[0xe2]), "");

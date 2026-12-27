@@ -144,6 +144,7 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Write forms that may bring the Qwen4 expert products closer to the bandwidth](2026-12-24-qwen4-expert-forms.md)
 - [Build the prompt pass of Qwen4](2026-12-24-qwen4-prompt-pass.md)
 - [Let the engine of Qwen4 read long contexts](2026-12-24-qwen4-long-context.md)
+- [Reuse the start of a Qwen4 prompt](2026-12-24-qwen4-prefix-reuse.md)
 - [Score the blocks of a long Qwen4 context faster, with the same blocks chosen](2026-12-25-qwen4-block-choice.md)
 - [Time the prompt pass of Qwen4, and collect its faster kernels](2026-12-25-qwen4-prompt-times.md)
 - [Bring the dense products of a Qwen4 prompt to the rate of the matrix units](2026-12-25-qwen4-prompt-products.md)

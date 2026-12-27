@@ -103,7 +103,7 @@ impl Rows {
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub use device::rotation;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub use device::{Cache, Form, Kernels, Norms, Products, Read, Step, SOURCE};
+pub use device::{Cache, Form, Kernels, Norms, Products, Read, Step, MOST_TOKENS, SOURCE};
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub mod choice;
@@ -129,6 +129,8 @@ mod device {
     const PAIRS: usize = 32;
     /// Extents that a sequence can have: 262,144 tokens.
     const EXTENTS: usize = 64;
+    /// The most tokens that a sequence can hold.
+    pub const MOST_TOKENS: u64 = EXTENTS as u64 * EXTENT_TOKENS;
     const ROPE_BASE: f64 = 1e7;
     /// One block's raw index keys of a pass in f32, and an index key in BF16 for each row.
     const RAW_BYTES: usize = ROWS * INDEX_WIDTH * FLOAT;
@@ -204,12 +206,18 @@ mod device {
         pub fn reserve(&mut self, device: &Device, tokens: u64) -> io::Result<Vec<View>> {
             while (self.extents.len() as u64) * EXTENT_TOKENS < tokens {
                 let extent = device.buffer(extent_bytes() as usize)?;
-                assert!(self.extents.len() < EXTENTS, "A sequence holds at most {} tokens", EXTENTS as u64 * EXTENT_TOKENS);
+                assert!(self.extents.len() < EXTENTS, "A sequence holds at most {MOST_TOKENS} tokens");
                 // SAFETY: no command has read the place of a new extent.
                 unsafe { self.addresses.whole().write(self.extents.len(), &[extent.whole().address()?]) };
                 self.extents.push(extent);
             }
             Ok(self.extents.iter().map(Buffer::whole).collect())
+        }
+
+        /// Gives back the memory past `tokens` tokens. Every command that uses the
+        /// cache has ended, and no token past them is committed.
+        pub(crate) fn release(&mut self, tokens: u64) {
+            self.extents.truncate(tokens.div_ceil(EXTENT_TOKENS) as usize);
         }
 
         /// The raw index keys of a block's last tokens, by position modulo four.

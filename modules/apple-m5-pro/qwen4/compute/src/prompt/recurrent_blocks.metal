@@ -215,9 +215,10 @@ kernel void lwie_prompt_blocks_outputs(device const Line *lines [[buffer(0)]],
 }
 
 // As lwie_prompt_recurrent_keep, from rows in BF16. A decode step reads the tape.
-kernel void lwie_prompt_blocks_keep(device float *tape [[buffer(0)]],
+kernel void lwie_prompt_blocks_keep(device const float *tape [[buffer(0)]],
                                     device const bfloat *projected [[buffer(1)]],
-                                    constant Chunk &chunk [[buffer(2)]],
+                                    device float *to [[buffer(2)]],
+                                    constant Chunk &chunk [[buffer(3)]],
                                     uint index [[thread_position_in_grid]]) {
     const uint channel = 4 * index;
     float4 kept[3];
@@ -229,7 +230,7 @@ kernel void lwie_prompt_blocks_keep(device float *tape [[buffer(0)]],
             kept[i] = chunk.last[from] == NOTHING ? float4(0.0f) : load(tape + chunk.last[from] * RAW + channel);
         }
     }
-    for (uint i = 0; i < 3; ++i) keep(tape + i * RAW + channel, kept[i]);
+    for (uint i = 0; i < 3; ++i) keep(to + i * RAW + channel, kept[i]);
 }
 #else
 
