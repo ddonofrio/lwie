@@ -102,7 +102,7 @@ mod device {
     use compute::gguf::Directory;
     use compute::memory::{Plan, EXTENT_TOKENS};
     use compute::model::Model;
-    use compute::output::{sampler, MOST_KEPT};
+    use compute::output::sampler;
     use compute::prompt::Options;
     use compute::speculation::conversation::{Conversation, Prompt};
     use compute::speculation::{DFlash, Draws, Guesser, Joined, Nothing, Reply, Seeded};
@@ -242,6 +242,7 @@ mod device {
                 tokens: prompt,
                 stable,
                 exact: sampling.repeatable,
+                penalties: sampling.penalties,
             };
             let Self {
                 engine,
@@ -302,18 +303,14 @@ mod device {
             min_p: sampling.min_p,
         };
         settings.validate()?;
-        let keep = settings.kept().ok_or_else(|| {
-            let message = format!("Set top_k between 1 and {MOST_KEPT}");
-            io::Error::new(io::ErrorKind::InvalidInput, message)
-        })?;
-        engine.set_keep(keep)?;
+        engine.serve(&settings, sampling.seed)?;
         let device = engine.device().clone();
         let used = engine.counters();
         let start = Instant::now();
         let options = Options::default();
         let read = conversation.read(&device, engine, &mut guesser, prompt, &options)?;
         let reading = start.elapsed() - read.before;
-        let odds = settings.odds(&read.best)?;
+        let odds = engine.odds(&settings, 0, prompt.tokens.len() as u32, &read.best)?;
         let weights: Vec<_> = odds.iter().map(|share| share.odds).collect();
         let mut draws = Seeded::new(sampling.seed);
         let first = odds[draws.pick(&weights)].id;

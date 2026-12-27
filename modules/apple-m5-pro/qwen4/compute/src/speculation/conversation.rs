@@ -5,7 +5,7 @@ use super::device::{read_prompt, Guesser};
 use crate::draft::WINDOW;
 use crate::engine::{Copy, Engine, Session};
 use crate::metal::Device;
-use crate::output::Candidate;
+use crate::output::{penalties::Penalties, Candidate};
 use crate::prefix::{self, Held, Start};
 use crate::prompt::Options;
 use std::io;
@@ -19,6 +19,8 @@ pub struct Prompt<'a> {
     pub stable: &'a [usize],
     /// As `prefix::Request::exact`.
     pub exact: bool,
+    /// Those of the reply. They come anew with each prompt, over its whole text.
+    pub penalties: Penalties,
 }
 
 /// What reading a prompt gave.
@@ -60,7 +62,7 @@ impl Conversation {
         &mut self, device: &Device, engine: &mut Engine, guesser: &mut impl Guesser, prompt: Prompt<'_>, options: &Options,
     ) -> io::Result<Read> {
         let start = Instant::now();
-        let Prompt { tokens, stable, exact } = prompt;
+        let Prompt { tokens, stable, exact, penalties } = prompt;
         if tokens.is_empty() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "a prompt needs a token"));
         }
@@ -82,6 +84,7 @@ impl Conversation {
             Start::Copy(index) => engine.resume(&mut session, &self.copies[index], &tokens[..plan.reused], count)?,
             Start::End => (),
         }
+        engine.penalize(&mut session, penalties, tokens)?;
 
         // The memory of the copies that go serves the new ones, and the rest goes back.
         let (mut kept, mut free) = (Vec::new(), Vec::new());
