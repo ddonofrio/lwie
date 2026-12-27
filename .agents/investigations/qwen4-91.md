@@ -68,6 +68,7 @@ On the Mac mini at `0cdc4cdc`, 2026-12-26, with the fan at its maximum and every
 
 - 2026-12-25 · Opened with the count and the four forms, all off, before any run on the Mac.
 - 2026-12-26 · Timed. `router_near` and `router_direct` win and are now a part of `router_shared`. `router_joined` lost, and `router_staged` of [QWEN4-77](qwen4-77.md) wins at no length, so both left the code, and `router_rounded` did too, because it has not run the fidelity gates. Commit `0cdc4cdc` has them.
+- 2026-12-27 · The reduced kernel passes the device tests and keeps its stage of 239 ms. 257 and 449 tokens are level over 24 pairs in four processes, so it runs at every length.
 
 ## Next step
 
