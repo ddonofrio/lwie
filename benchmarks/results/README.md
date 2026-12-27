@@ -2,14 +2,15 @@
 
 ## Speed is being measured again
 
-**Treat every speed in this repository as provisional.** On 25 December 2026 the Mac mini with M5 Pro gave different speeds to the same binary depending on what had run before. With Qwen4 at 32,000 tokens, LWIE took 12.6 s to the first token after 180 s of rest, 14.2 s right after another LWIE process and 15.0 s right after a Splash process. Splash took 12.3, 13.9 and 14.9 s. The GPU ran at about 1,610 MHz after the rest and between 1,435 and 1,540 MHz after another process. The cause is heat: the GPU slows at about 101 °C, before the automatic fan speeds up. New figures come from the [steady testbed](../steady.md), which holds the clock and refuses the runs that slow down.
+**The [Qwen3.5 report](omnicoder-m5-pro-v4/report.md) of 26 December was measured on the steady testbed. Treat every other speed in this repository as provisional.** On 25 December 2026 the Mac mini with M5 Pro gave different speeds to the same binary depending on what had run before. With Qwen4 at 32,000 tokens, LWIE took 12.6 s to the first token after 180 s of rest, 14.2 s right after another LWIE process and 15.0 s right after a Splash process. Splash took 12.3, 13.9 and 14.9 s. The GPU ran at about 1,610 MHz after the rest and between 1,435 and 1,540 MHz after another process. The cause is heat: the GPU slows at about 101 °C, before the automatic fan speeds up. New figures come from the [steady testbed](../steady.md), which holds the clock and refuses the runs that slow down.
 
-The speed reports and charts of Qwen3.5 were withdrawn that day, because their runs controlled neither the rest nor the program before each process. Their raw data, checksums, methods and programs stay for the audit and for the repeated measurement. The Qwen4 figures stay beside the decisions they led to, marked as provisional. Token agreement and memory allocation compare or count, and use no clock.
+The speed reports and charts of Qwen3.5 were withdrawn that day, because their runs controlled neither the rest nor the program before each process. Their raw data, checksums, methods and programs stay for the audit. The Qwen4 figures stay beside the decisions they led to, marked as provisional. Token agreement and memory allocation compare or count, and use no clock.
 
 ## Studies
 
 - [LWIE v0.0.1 on Apple M5 Pro](omnicoder-m5-pro-v2/README.md) holds the data of embedded LWIE and stock llama.cpp across context sizes, native concurrency and multi-token prediction.
 - [Second OmniCoder study](omnicoder-m5-pro-v3/README.md) holds the data of LWIE 0.5.0-alpha with the same workloads.
+- [Third OmniCoder study](omnicoder-m5-pro-v4/README.md) measures LWIE 0.41.0-alpha and llama.cpp side by side on the steady testbed, with one to eight requests, and has the current [report](omnicoder-m5-pro-v4/report.md).
 - [Paired generation qualification](paired-0.0.1/README.md) records output verification and the decision about the two defaults.
 - [Splash with Qwen4-35B-A3B on Apple M5 Pro](qwen4-splash-baseline/README.md) gives the speed and memory that LWIE is compared with, and the precision of the figures.
 - [The Qwen4 scalar reference against Splash](qwen4-reference/README.md) gives the agreement of LWIE's exact calculation with Splash, and what rounding alone changes.

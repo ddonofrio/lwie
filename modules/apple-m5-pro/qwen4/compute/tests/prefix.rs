@@ -9,7 +9,7 @@ mod small;
 use lwie_qwen4_metal::engine::{Engine, Session, Settings};
 use lwie_qwen4_metal::metal::{Device, HARDWARE};
 use lwie_qwen4_metal::output::sampler;
-use lwie_qwen4_metal::prompt::{product::{Selection, Staged}, ExpertForm, Few, Forms, Options, ROOM};
+use lwie_qwen4_metal::prompt::{product::{Selection, Staged}, ExpertForm, Few, Forms, Options, Probe, ROOM};
 use lwie_qwen4_metal::speculation::conversation::{Conversation, Prompt};
 use lwie_qwen4_metal::speculation::{Costs, Generation, Joined, Nothing, Reply, Seeded, Shape};
 use small::{engine, Small, VOCABULARY};
@@ -17,7 +17,7 @@ use small::{engine, Small, VOCABULARY};
 /// Chunks of 64 rows in groups of two. The state goes row by row, so that a copy can
 /// stand at any multiple of four. `BLOCKS` has the default forms.
 const OPTIONS: Options = Options {
-    width: 64, group: 2, products: Selection::ByMatrix, rooms: 2, ahead_from: 100, borrow: false, window: 100, prime: 0, hand_over: true,
+    width: 64, group: 2, products: Selection::ByMatrix, rooms: 2, ahead_from: 100, probe: Probe::NONE, borrow: false, window: 100, prime: 0, hand_over: true,
     experts: ExpertForm::COPIED, apart: false, forms: Forms::BEST.without(Forms::STATE_JOINED), checks: false, mixes: Staged::BEST, room: ROOM,
     few: Few::NONE,
 };

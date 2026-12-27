@@ -9,8 +9,23 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Gives `first` and the tokens after it to `deliver`, up to `budget` of them or until
-/// `deliver` returns false. The prompt's last row gave `first`, and no pass has read it.
+/// What a request asks of the loop: up to `budget` tokens, and copied guesses from matches
+/// of `lookup` tokens on, or none for 0.
+pub fn asked(sampling: &Sampling, lookup: usize, budget: usize) -> Reply {
+    Reply {
+        shape: Shape {
+            lookup: Some(lookup).filter(|&shortest| shortest > 0),
+            ..Shape::new(sampling.temperature)
+        },
+        costs: Costs::MEASURED,
+        repeatable: sampling.repeatable,
+        tokens: budget,
+        stops: vec![END_OF_TEXT, IM_END],
+    }
+}
+
+/// Gives `first` and the tokens after it to `deliver`, up to those that are `asked` or
+/// until `deliver` returns false. The prompt's last row gave `first`, and no pass has read it.
 ///
 /// The text it returns is the prompt and the reply, whose last token no pass has read. After
 /// a cancellation it can be longer than what was delivered.
@@ -18,19 +33,12 @@ pub fn reply<E: Engine, D: Draws>(
     engine: E,
     prompt: &[u32],
     first: u32,
-    sampling: &Sampling,
-    budget: usize,
+    mut asked: Reply,
     draws: D,
     deliver: &mut dyn FnMut(u32) -> bool,
 ) -> io::Result<(E, Vec<u32>, Counts)> {
     let mut more = deliver(first);
-    let asked = Reply {
-        shape: Shape::new(sampling.temperature),
-        costs: Costs::MEASURED,
-        repeatable: sampling.repeatable,
-        tokens: if more { budget - 1 } else { 0 },
-        stops: vec![END_OF_TEXT, IM_END],
-    };
+    asked.tokens = if more { asked.tokens - 1 } else { 0 };
     let mut generation = Generation::start(engine, [prompt, &[first]].concat(), asked, draws)?;
     while more {
         let Some(tokens) = generation.next_tokens()? else {
@@ -44,7 +52,7 @@ pub fn reply<E: Engine, D: Draws>(
 /// What a result says about the cycles of its reply, and the costs that the first one used.
 pub fn report(counts: &Counts) -> Value {
     json!({"cycles":counts.cycles,"tokens":counts.tokens,"rows":counts.rows,"pass_rows":counts.pass_rows,
-        "kept":counts.kept,"missing_experts":counts.missing_experts,"milliseconds":counts.milliseconds,
+        "kept":counts.kept,"matches":counts.matches,"copied":counts.copied,"missing_experts":counts.missing_experts,"milliseconds":counts.milliseconds,
         "start_costs":{"pass_ms":Costs::MEASURED.pass,"tokens_per_ms":Costs::MEASURED.rate}})
 }
 
@@ -83,7 +91,7 @@ pub use device::Loaded;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
-    use super::{reply, report, Retries};
+    use super::{asked, reply, report, Retries};
     use crate::serve::{Engine, Sampling};
     use crate::{report as report_plan, Found};
     use compute::attention::MOST_TOKENS;
@@ -97,7 +105,7 @@ mod device {
     use compute::output::{sampler, MOST_KEPT};
     use compute::prompt::Options;
     use compute::speculation::conversation::{Conversation, Prompt};
-    use compute::speculation::{DFlash, Draws, Guesser, Joined, Nothing, Seeded};
+    use compute::speculation::{DFlash, Draws, Guesser, Joined, Nothing, Reply, Seeded};
     use lwie_module_api::Result;
     use serde_json::{json, Value};
     use std::{io, path::PathBuf, time::Instant};
@@ -114,6 +122,8 @@ mod device {
         snapshots: usize,
         /// The file that keeps which experts the replies used.
         uses: Option<PathBuf>,
+        /// The shortest match that a guess is copied from, or 0.
+        lookup: usize,
         /// Of the probe that lets the kernels wait for missing experts.
         probes: Retries,
     }
@@ -125,6 +135,7 @@ mod device {
             found: Found,
             snapshots: usize,
             uses: Option<PathBuf>,
+            lookup: usize,
         ) -> io::Result<Self> {
             let mut model = Model::load(directory, plan)?;
             let speculation = match found {
@@ -167,6 +178,7 @@ mod device {
                 conversation: Conversation::new(snapshots),
                 snapshots,
                 uses,
+                lookup,
                 probes: Retries::new(Instant::now()),
             };
             // What held the device can have ended while the rest was read.
@@ -195,7 +207,7 @@ mod device {
                 _ => ("spin", None),
             };
             json!({"context":self.capacity,"metal_bytes":self.engine.device().allocated(),
-                "plan":report_plan(&self.plan),"speculation":self.speculation,
+                "plan":report_plan(&self.plan),"speculation":self.speculation,"lookup":self.lookup,
                 "ngram_cache_bytes":self.plan.parts.ngram_cache,
                 "prefix":{"snapshots":self.snapshots,"snapshot_bytes":self.engine.copy_bytes()},
                 "experts":{"mechanism":mechanism,"mechanism_reason":reason,"slots":self.engine.slots(),"routed":used.routed,"read":used.read,
@@ -216,6 +228,7 @@ mod device {
             budget: usize,
             deliver: &mut dyn FnMut(u32) -> bool,
         ) -> Result<Value> {
+            let asked = asked(sampling, self.lookup, budget);
             // A probe that still runs gives way to the request.
             let ended = self.engine.experts_mut().end_probe();
             self.note(ended);
@@ -238,7 +251,7 @@ mod device {
                         guesser,
                         prompt,
                         sampling,
-                        budget,
+                        asked,
                         deliver,
                     )
                 }
@@ -250,7 +263,7 @@ mod device {
                         guesser,
                         prompt,
                         sampling,
-                        budget,
+                        asked,
                         deliver,
                     )
                 }
@@ -273,7 +286,7 @@ mod device {
         mut guesser: impl Guesser,
         prompt: Prompt<'_>,
         sampling: &Sampling,
-        budget: usize,
+        asked: Reply,
         deliver: &mut dyn FnMut(u32) -> bool,
     ) -> io::Result<Value> {
         let settings = sampler::Settings {
@@ -300,15 +313,7 @@ mod device {
         let first = odds[draws.pick(&weights)].id;
         let session = conversation.session().expect("the prompt left it");
         let joined = Joined::new(&device, engine, session, guesser, settings)?;
-        let (joined, text, counts) = reply(
-            joined,
-            prompt.tokens,
-            first,
-            sampling,
-            budget,
-            draws,
-            deliver,
-        )?;
+        let (joined, text, counts) = reply(joined, prompt.tokens, first, asked, draws, deliver)?;
         drop(joined);
         conversation.end(text);
         let ms = |time: std::time::Duration| time.as_secs_f64() * 1e3;
