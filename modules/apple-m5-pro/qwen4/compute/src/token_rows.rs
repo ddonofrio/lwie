@@ -11,6 +11,7 @@ use std::fs::File;
 use std::io;
 use std::os::unix::fs::FileExt;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 /// A row of the embedding: 2,048 values in Q5_K.
 pub const ROW: usize = WIDTH as usize / 256 * 176;
@@ -23,6 +24,9 @@ pub const BYTES: u64 = Embeddings::bytes(HELD, VOCABULARY as usize) as u64;
 
 /// Reads that run at once.
 const READERS: usize = 16;
+/// A read that takes longer came from the SSD. The caller reads alone until then, because
+/// rows in the system's file cache take less time than a thread needs to start.
+const SLOW: Duration = Duration::from_micros(30);
 /// Rows in the same span of the file, a page of the system, come one after another
 /// in one thread, because the first read brings the others.
 const PAGE: u64 = 16_384;
@@ -120,19 +124,25 @@ impl<const ROW: usize> Rows<ROW> {
             runs.push(std::sync::Mutex::new((run, own)));
         }
         let next = AtomicUsize::new(0);
-        let work = || {
+        let work = |alone: bool| {
             while let Some(run) = runs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                let start = Instant::now();
                 let mut run = run.lock().expect("one thread takes each run");
                 let (tokens, rows) = &mut *run;
                 for (&token, row) in tokens.iter().zip(rows.iter_mut()) {
                     self.file.read_exact_at(row, at(token))?;
                 }
+                if alone && start.elapsed() > SLOW {
+                    break;
+                }
             }
             io::Result::Ok(())
         };
+        work(true)?;
+        let left = runs.len().saturating_sub(next.load(Ordering::Relaxed));
         std::thread::scope(|scope| {
-            let helpers: Vec<_> = (1..runs.len().min(READERS)).map(|_| scope.spawn(work)).collect();
-            let own = work();
+            let helpers: Vec<_> = (1..left.min(READERS)).map(|_| scope.spawn(|| work(false))).collect();
+            let own = work(false);
             helpers.into_iter().fold(own, |all, helper| all.and(helper.join().expect("a reader does not panic")))
         })?;
         drop(runs);

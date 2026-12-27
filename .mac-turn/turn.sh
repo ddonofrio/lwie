@@ -20,5 +20,5 @@ tests)
   cargo test --release --locked --test draft_run --test speculation_device --test prefix -- --test-threads=1) 2>&1 | tee "$out/tests.log" | grep -E '^test |panicked|^error|differ' ;;
 times)
   export PYTHONPATH=$work/benchmarks PYTHONDONTWRITEBYTECODE=1
-  python3 "$work/benchmarks/results/qwen4-prefix-reuse/steady_turns.py" "$out/times-$(date +%H%M)" generate "$work/target/release/examples/turns" "$model" "$prompts" "$out/settings.json" "${CELLS:-code,code-4k,code-32k}" "${ROUNDS:-2}" "${ARMS:-0mM Mm0 m0M M0m}" 2>&1 | tee "$out/times.txt" ;;
+  python3 "$work/benchmarks/results/qwen4-prefix-reuse/steady_turns.py" "$out/times-$(date +%H%M)" generate "$work/target/release/examples/turns" "$model" "$prompts" "$out/settings.json" "${CELLS:-code,code-32k:13178,code-32k}" "${ROUNDS:-2}" "${ARMS:-0mM Mm0 m0M M0m}" 2>&1 | tee "$out/times.txt" ;;
 esac
