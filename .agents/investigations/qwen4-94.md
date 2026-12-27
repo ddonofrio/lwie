@@ -24,7 +24,8 @@
 - Code: [`start_prompt`, `Unread` and `Joined::after`](../../modules/apple-m5-pro/qwen4/compute/src/speculation/device.rs), and [the test](../../modules/apple-m5-pro/qwen4/compute/tests/speculation_device.rs) in which the guesser has read no row when the first token is known
 - **The draft's part takes 16.6 to 17.6 ms after prompts of 4,000 and 32,000 tokens**, and 0.7 to 2.1 ms after short code prompts. The engine times it apart, as `draft_window_ms`. The prediction was too high.
 - **The first tokens themselves do not resolve it:** 1,693 against 1,646 ms at 4,000 tokens, four visits each, and 13,418 against 13,100 at 32,000, two each. The visits differ by more than 17 ms.
-- The work moves and does not go away, so a whole reply takes the same time.
+- The work moves and does not go away, so a whole reply takes the same time. **A client sees it in the rate:** the time from the first to the last token grows by the part that the first token loses, about 0.3% of a reply of 1,024 tokens.
+- **All commands at once.** The 32 commands of the window no longer wait for each other on the host. The device has the next one before one ends, and the window keeps its bits. The time that this saves is not measured yet.
 - **The rest of the 0.15 s is probably the store** (*not shown*). The second visit of one text took 75 to 161 ms less than the first in all four processes.
 - **Missing.** These runs are from 2026-12-25, before [the fan was held](../../benchmarks/steady.md).
 

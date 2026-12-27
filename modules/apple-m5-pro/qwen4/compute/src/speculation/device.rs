@@ -2,7 +2,7 @@
 
 use super::{Cycle, Doing, Engine, Guesses, Lattice, Recorder, Share, CANDIDATES, LEVELS};
 use crate::dense_product::MOST_ROWS;
-use crate::draft::{self, Draft, Request, Vocabulary};
+use crate::draft::{Draft, Request, Vocabulary, MOST_ROWS as MOST_JOINED};
 use crate::engine::{self, Copy, Session};
 use crate::metal::{now, Command, Device, Running, Times, View};
 use crate::output::sampler::Settings;
@@ -24,6 +24,17 @@ pub trait Guesser {
     fn encode(&mut self, command: &mut Command, text: &[u32], captures: &View, rows: &[usize]) -> io::Result<()>;
     /// Adds the rows of the last of `known` tokens, and guesses nothing.
     fn read(&mut self, command: &mut Command, known: usize, captures: &View, rows: &[usize]) -> io::Result<()>;
+    /// As `read` for any number of rows, in commands of its own that have ended when it
+    /// returns.
+    fn read_window(&mut self, device: &Device, known: usize, captures: &View, rows: &[usize]) -> io::Result<()> {
+        let mut read = known - rows.len();
+        rows.chunks(MOST_JOINED).try_for_each(|part| {
+            read += part.len();
+            let mut command = device.command()?;
+            self.read(&mut command, read, captures, part)?;
+            command.commit().wait().map(drop)
+        })
+    }
     /// The guesses of the last run, whose command has ended.
     fn guesses(&mut self) -> io::Result<Guesses>;
     /// The positions whose rows it still has.
@@ -117,6 +128,12 @@ impl Guesser for DFlash<'_> {
         self.prepare(0, known, rows)?;
         self.draft.encode_window(command, captures, rows.len());
         Ok(())
+    }
+
+    fn read_window(&mut self, device: &Device, known: usize, captures: &View, rows: &[usize]) -> io::Result<()> {
+        let rows: Vec<_> = rows.iter().map(|&row| row as u32).collect();
+        // SAFETY: `Joined` waits for each run, and this call for its own commands.
+        unsafe { self.draft.read_window(device, captures, known, &rows) }
     }
 
     fn guesses(&mut self) -> io::Result<Guesses> {
@@ -256,22 +273,13 @@ impl Unread {
     pub fn read(self, device: &Device, engine: &mut engine::Engine, session: &Session, guesser: &mut impl Guesser) -> io::Result<()> {
         let Self { window, last } = self;
         if let Some((window, held, positions)) = window {
-            for first in positions.clone().step_by(draft::MOST_ROWS) {
-                let part = first..positions.end.min(first + draft::MOST_ROWS);
-                let rows: Vec<_> = part.clone().map(|position| position % held).collect();
-                read_rows(device, guesser, part.end, &window, &rows)?;
-            }
+            let (known, rows) = (positions.end, positions.map(|position| position % held).collect::<Vec<_>>());
+            guesser.read_window(device, known, &window, &rows)?;
             drop(window);
             engine.lend(0);
         }
-        last.map_or(Ok(()), |(rows, known)| read_rows(device, guesser, known, session.captures(), &rows))
+        last.map_or(Ok(()), |(rows, known)| guesser.read_window(device, known, session.captures(), &rows))
     }
-}
-
-fn read_rows(device: &Device, guesser: &mut impl Guesser, known: usize, captures: &View, rows: &[usize]) -> io::Result<()> {
-    let mut command = device.command()?;
-    guesser.read(&mut command, known, captures, rows)?;
-    command.commit().wait().map(drop)
 }
 
 /// Reads a prompt, for the draft too, and gives the best tokens to follow it. With
@@ -295,6 +303,8 @@ pub fn start_prompt(
     options: Option<&Options>, copies: &[Copy],
 ) -> io::Result<Begun> {
     guesser.keep(session.tokens() as usize);
+    // A request that failed can have left its rows unread.
+    engine.lend(0);
     let begun = Instant::now();
     let (mut steps, mut unread) = (prompt, Unread::default());
     if let (Some(options), Some((last, before @ [_, ..]))) = (options, prompt.split_last()) {
