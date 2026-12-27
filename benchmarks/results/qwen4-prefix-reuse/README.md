@@ -51,6 +51,7 @@ Later that day, with the smaller memory of [issue #241](../qwen4-memory/README.m
 
 - **No loss of rate is shown.** Neighboring processes differ by +0.12% in the mean at 4,037 tokens (+0.01 to +0.22) and by +0.16% at 32,033 (-0.14 to +0.45). Processes without a copy differ among themselves by 0.20% and 0.43%, so this is level and not a gain.
 - **The first token** of a whole prompt came about 4 ms later at 4,037 tokens in the means, and the ranges overlap. New memory for the copy took 4 to 6 ms of each prompt, because the short prompt between two visits had given it back. LWIE now keeps the memory of one copy, so later prompts skip that. This change was not timed.
+- **Missing experts** rose from 1,163 to 1,201 at 4,037 tokens, with equal slots. The likely cause is the short prompt before each visit. It gave the copy's memory back, so the store grew to 9,443 slots there and then dropped 67 experts for the long prompt. Without a copy it grew to 9,414 and dropped 38. These numbers come from the plan, not from a record. With the kept memory the store stays at 9,376 slots through such a pair of prompts and drops none, also by calculation.
 - **Memory** grows by 0.05 GB. At 32,033 tokens the median is 0.99 GB above Splash's 18.12, and the highest request 1.04. Swap stayed at 709 MB.
 - **Not measured:** longer contexts. By calculation a copy takes 39 slots at 100,000 tokens. The times of a second turn above are with three copies. By the plan, one copy stands where those turns started, so they should hold.
 
