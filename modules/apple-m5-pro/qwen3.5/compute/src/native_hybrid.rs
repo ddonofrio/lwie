@@ -659,6 +659,9 @@ thread_local! {
         const { std::cell::Cell::new((true, 0)) };
     pub(super) static DELTA_ROUTES: std::cell::Cell<(usize, usize)> =
         const { std::cell::Cell::new((0, 0)) };
+    /// A buffer of a test for `prefill::KEPT_ROWS`.
+    #[cfg(feature = "mtp")]
+    pub(super) static KEPT_ROWS_BUFFER: std::cell::Cell<Option<*const c_void>> = const { std::cell::Cell::new(None) };
     pub(super) static UP_EPILOGUES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static FUSED_ACTIVATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -1263,6 +1266,11 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
     #[cfg(all(test, feature = "prefill-fp16", feature = "sequences", feature = "sampling", feature = "mtp", feature = "kv-fp16"))]
     if let Some(extra) = super::prefill_recurrent_inputs_check::coexist_handle(handles.len())? {
         handles.to_mut().push(extra);
+    }
+    #[cfg(all(test, feature = "prefill-fp16", feature = "mtp"))]
+    if let Some(rows) = KEPT_ROWS_BUFFER.get() {
+        crate::prefill::KEPT_ROWS.set(Some(Slice { buffer: handles.len(), byte_offset: 0 }));
+        handles.to_mut().push(rows);
     }
     #[cfg_attr(not(all(feature = "prefill-fp16", feature = "speculative")), allow(unused_mut))]
     let mut replay = crate::prefill::Replay { skip, copies: Vec::new() };

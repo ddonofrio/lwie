@@ -106,7 +106,7 @@ impl Own {
         self.kernels.encode(command, &StateRows {
             state: &memory.state, tape: &memory.tape, weights: &self.weights, projected: &self.projected, gates: &self.gates,
             pairs, values, factors, solved, output: &self.output,
-        }, &[self.rows as u32, fresh.into(), last[0], last[1], last[2]], self.rows, ends)
+        }, &[self.rows as u32, fresh.into(), last[0], last[1], last[2]], self.rows, &[], ends)
     }
 }
 
