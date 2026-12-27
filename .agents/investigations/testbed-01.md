@@ -52,6 +52,17 @@ The three refused replies held short dips to 1,487 to 1,581 MHz at 62 to 64 °C,
 
 With the automatic fan the GPU stood at 99 to 101 °C in the seven slowest of ten prompts, and at 97.8 °C in one slow one, so the temperature alone does not separate slow runs. With the fan at its maximum it stayed at 97.8 °C or less.
 
+The final limits, applied to the saved verdicts of these three sessions, accept 301 of 308 intervals and every one that the tables compare. The lowest mean clock is 1,607.9 MHz, in a reply of Splash. The seven refused are replies of 16 tokens in the warm-up visit, which fall between two temperature samples. The final tool takes the next sample there. 168 of the 308 show the clock, and the other 133 accepted rest on temperature and fan alone. The slow first long visit of Splash, 12.843 s, is accepted too: a verdict covers the state of the Mac and leaves the engine's own variation to the repeats.
+
+A load that defeats the fan, from the dense product timer (`dense_time MODEL beside splash.metallib 20` at `e35dcb45`), fan at 4,892 rpm or more:
+
+| Work | Busy GPU | Highest temperature | Mean clock | Verdict |
+| --- | ---: | ---: | ---: | --- |
+| Dense products, process 1 | 49.0 s | 101 °C | 1,556 MHz | Refused |
+| Dense products, process 2 | 47.9 s | 101.1 °C | 1,605 MHz | Refused |
+| Dense products, half as long | about 24 s | 98 °C | | Accepted |
+| Prompts of 4,000 tokens, repeated, three runs | | 92 to 94 °C | 1,620 MHz | Accepted |
+
 `xcrun xctrace record --show-recording-options` in Xcode 27.3 offers no GPU performance state, in 8 templates and 9 instruments. The Instruments window was not checked.
 
 - **Missing.** The cause of the short dips in a cool GPU. Other Mac models, and the cause of the slower first long visit of a process.
@@ -62,6 +73,9 @@ With the automatic fan the GPU stood at 99 to 101 °C in the seven slowest of te
 - 2026-12-25 · Heat found as the cause. `pmset -g therm` and the thermal pressure reported a normal state while the GPU slowed down, so neither can validate a run.
 - 2026-12-25 · The fan at its maximum held the clock in one process and in ten processes of both engines.
 - 2026-12-25 · Confirmed: a second session in another order gives the same means within 0.33%. Short prompts and replies checked, and the clock limit moved from a share of slow samples to the mean.
+- 2026-12-25 · Limit found: dense products without a pause for 48 s reach 101 °C with the fan at its maximum. The tool refuses those runs.
+- 2026-12-26 · First long use: the Qwen3.5 battery, 166 processes in 8 h 36 min, none refused, 97.5 °C at most.
+- 2026-12-26 · Saved verdicts of the three sessions judged again with the final limits.
 
 ## Next step
 
