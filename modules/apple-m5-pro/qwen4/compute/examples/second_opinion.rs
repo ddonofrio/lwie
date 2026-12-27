@@ -135,7 +135,7 @@ fn load(reference: &Reference, texts: &Path, candidates: &Path, out: &Path) -> R
         Ok(Text {
             prompt: entry["prompt"].as_u64().ok_or("a text has no prompt")? as usize,
             first: first as usize,
-            candidates: runs.chunks_exact(LEVELS * CANDIDATES).flat_map(|run| &run[..CANDIDATES]).copied().collect(),
+            candidates: runs.as_chunks::<{ LEVELS * CANDIDATES }>().0.iter().flat_map(|run| &run[..CANDIDATES]).copied().collect(),
             name, tokens, streams,
         })
     }).collect()
@@ -174,7 +174,7 @@ fn main() -> Result<()> {
             };
             let rows = reference.opinion(&text.tokens, &text.streams, KeyValues::Int8, &runs, |row| seen(form, row, text.prompt))?;
             let mut scores = Vec::with_capacity(text.candidates.len());
-            for (start, tokens) in text.candidates.chunks_exact(CANDIDATES).enumerate() {
+            for (start, tokens) in text.candidates.as_chunks::<CANDIDATES>().0.iter().enumerate() {
                 let row = text.first + start - 1;
                 scores.extend(reference.token_scores(&rows.hidden[row * width..][..width], tokens)?);
             }
