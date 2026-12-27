@@ -100,14 +100,18 @@ for check in \
   compact_prefill_reuses_workspace_without_changing_live_state \
   dedicated_four_row_prefill_preserves_pair_readiness_carry_and_tails \
   compact_prefill_matches_disjoint_prefill_when_feeding_the_head \
-  wide_blocks_leave_the_fp16_route_bit_identical \
   blocked_prefill_feeds_the_head_without_changing_the_trunk
 do
   cargo test --locked --release --lib "$check" -- --ignored --test-threads=1 --nocapture || exit 1
 done
+cargo test --locked --release --lib --no-default-features \
+  --features prefill-fp16,attention-matrix,recurrent-gates-fused,kv-shared \
+  wide_blocks_leave_the_fp16_route_bit_identical -- --ignored --test-threads=1 --nocapture
 ```
 
-A check sets the width of a block with `set_prefill_width`. The last one compares the prediction head's cache after a blocked prompt with the one of plain steps. With FP16 operands above 256 IDs it also lets plain steps of the head write its cache from the hidden rows that the blocks gave it, and requires that every row agrees within 5% of the largest value.
+The last one needs a build without `vocab-prune`, which the default features turn on. With them the filter finds no test and reports success. Look for `1 passed`.
+
+A check sets the width of a block with `set_prefill_width`. `blocked_prefill_feeds_the_head_without_changing_the_trunk` compares the prediction head's cache after a blocked prompt with the one of plain steps. With FP16 operands above 256 IDs it also lets plain steps of the head write its cache from the hidden rows that the blocks gave it, and requires that every row agrees within 0.5% of the largest value.
 
 ## Measure shared weight expansions
 

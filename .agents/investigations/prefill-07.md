@@ -1,6 +1,6 @@
 # PREFILL-07 · Find why five prompt checks fail on the device
 
-**Status.** Open · **Stage.** Analysis · **Scope.** Device checks of the Qwen3.5 prompt path on Apple M5 Pro · **Opened.** 2026-12-24
+**Status.** Confirmed · **Stage.** Measured · **Scope.** Device checks of the Qwen3.5 prompt path on Apple M5 Pro · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -25,7 +25,7 @@ Two more checks set the variable and passed without testing what they name. `wid
 
 The test gives the head the same input on both sides. In the check only, the blocks of the FP16 route keep the final hidden rows that they hand to the head. Plain steps of the head then write every row again from those, so what differs is the head's own arithmetic. A limit there fails the check, for any row. A row that is far from the serial prompt but near those steps repeats the trunk. The check prints it with its neighbours, and with how far the trunk's last keys and values are at the position before. If the trunk explains a row, the head's distance follows the trunk's.
 
-**Limits.** The head against its own steps may differ by 5%, and the trunk against the serial one by 25%, of the largest value. Both numbers are provisional and not derived. The check prints the largest share of each. The first run on the device sets them, near ten times the head's share and near twice the trunk's, and this entry then records the measured shares. A gap between the fed blocks, or a row that no block kept, also fails.
+**Limits.** The head against its own steps may differ by 0.5%, and the trunk against the serial one by 40%, of the largest value. They are about ten times and twice the largest shares measured on the device, 0.043% and 19.01%. A gap between the fed blocks, or a row that no block kept, also fails.
 
 A prompt that ends at the far row was the first idea. The peer review showed that it proves nothing: up to position 2,048 it has no block of 2,048, so its trunk takes other blocks.
 
@@ -36,14 +36,31 @@ A prompt that ends at the far row was the first idea. The peer review showed tha
 - Code: `check_full_block_ffn_input`, `compact_prefill_checks::case` and `wide_blocks_leave_the_fp16_route_bit_identical` in [native_model.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/native_model.rs), [prefill_delta_four_check.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/prefill_delta_four_check.rs), `blocked_prefill_feeds_the_head_without_changing_the_trunk` in [mtp_session.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/mtp_session.rs)
 - Commands: [Check prompt block widths](../../modules/apple-m5-pro/qwen3.5/compute/DEVELOPMENT.md#check-prompt-block-widths)
 - Every other `LWIE_` variable that a check sets is read by the code or by a test.
-- **Missing.** The changed checks compile for Apple silicon and have not run on the device. The figures of `wide_blocks_leave_the_fp16_route_bit_identical` at two real widths are unknown.
+- On the Mac mini (Apple M5 Pro), 2026-12-27, at `df2f6069` with OmniCoder-9B Q8_0: all seven pass, with the first limits of 5% and 25%. The last one took 289 s, each other one 12 to 24 s.
+- `wide_blocks_leave_the_fp16_route_bit_identical` is not in a build with the default features, because they turn `vocab-prune` on. The filter then finds no test and reports success. Built without it, the recurrent state, the cache and the logits have equal bits at widths of 1,024 and 2,048, with 3,000 and 6,000 IDs. It printed that and required only the first ID. Now it requires the bits too.
+- The head and the trunk with FP16 operands, largest shares:
+
+| IDs | Head against its own steps | Trunk against the serial one | Rows of the head over 5% from the serial ones |
+| ---: | ---: | ---: | ---: |
+| 300 | 0.043% | 0.82% | 0 |
+| 600 | 0.043% | 2.04% | 0 |
+| 1,100 | 0.043% | 2.78% | 0 |
+| 2,900 | 0.043% | 19.01% | 2 |
+
+- The two rows are 2,790 and 2,791. At 2,790 the head is 12.55% from the serial one and 0.04% from its own steps, and the trunk at the position before is 19.01% away.
+- **Missing.** No run yet with the final limits. They are looser for the trunk and tighter for the head than those that passed, and every measured share is inside them.
 
 ## History
 
 - 2026-12-24 · Opened. Cause of four found by reading, and a test written that separates the causes of the fifth.
 - 2026-12-24 · Peer review approved the first four and found that the test of the fifth compared different trunks. It now gives the head the same hidden rows.
 - 2026-12-24 · Second review approved that form. Its two guards are in: a kept row cannot come from an earlier run, and the trunk's distance has a limit.
+- 2026-12-27 · Ran on the device. Both predictions hold.
+
+## Decision
+
+The code of the prompt path was right in all five cases. Four checks tested another width than they named, and in the fifth the head repeats the FP16 rounding of the trunk. [PREFILL-03](prefill-03.md) keeps its claim that the widths have equal bits, now tested.
 
 ## Next step
 
-Run the seven checks on the device and set the two limits from what they print. If the head differs from its own steps on the same rows, look at `eh_proj` and the two cache projections of a block with FP16 operands. If the two widths differ in bits, correct [PREFILL-03](prefill-03.md), which says that they do not.
+None.

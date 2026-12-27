@@ -1914,11 +1914,10 @@ mod prefill_feed_check {
     }
 
     /// Largest share of the biggest value by which the head may differ from its own plain steps on the same
-    /// hidden rows, and the trunk from the serial one just before a row that the head reads. Both are
-    /// provisional until the first run on the device. Then set the first near ten times the largest share
-    /// that the check prints, and the second near twice (PREFILL-07).
-    const OWN_LIMIT: f64 = 0.05;
-    const TRUNK_LIMIT: f64 = 0.25;
+    /// hidden rows, and the trunk from the serial one just before a row that the head reads. The
+    /// M5 Pro gave 0.00043 and 0.1901 at most (PREFILL-07). The limits are about ten times and twice that.
+    const OWN_LIMIT: f64 = 0.005;
+    const TRUNK_LIMIT: f64 = 0.4;
 
     /// The head's K and V slots of `tokens` as its plain steps write them, each from the row of the position before.
     fn steps_from(model: &NativeModel, head: &mut MtpHead, tokens: &[u32], hidden: *const c_void) -> (Vec<u8>, Vec<u8>) {
@@ -2105,7 +2104,7 @@ mod prefill_feed_check {
                     start + n
                 });
                 let kept = buffer_bytes(&mut kept_buffer, all_rows, blocks * WIDTH_BYTES).unwrap();
-                assert!(kept.chunks_exact(4).all(|c| f32::from_le_bytes(c.try_into().unwrap()).is_finite()),
+                assert!(kept.as_chunks::<4>().0.iter().all(|c| f32::from_le_bytes(*c).is_finite()),
                     "{tag}: a block did not keep its rows");
                 // This writes over the head's cache. The next run resets and spoils the head first.
                 let steps = steps_from(&model, &mut head, &prompt[..blocks], kept_rows);

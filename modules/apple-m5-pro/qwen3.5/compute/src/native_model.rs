@@ -1978,6 +1978,7 @@ mod fp16_prefill_checks {
                 let same=narrow[i].iter().zip(&wide[i]).all(|(a,b)|a.to_bits()==b.to_bits());
                 let (max,rms)=apart(&narrow[i],&wide[i]);
                 println!("BLOCK_WIDTH n={n} {name}: bit-identical={same} max={max:.6} rms={rms:.6}");
+                assert!(same,"{name} at {n} differs between the block widths");
             }
             println!("BLOCK_WIDTH n={n} first={wide_id}");
         }
