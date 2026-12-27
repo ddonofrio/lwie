@@ -1,0 +1,6 @@
+{
+  "about": "Splash's cycle with a draft, 18.10 + 0.86 ms for each row (PR 72), where 1.77 ms are the draft's.",
+  "pass": {"1": 17.19, "16": 30.09},
+  "draft": 1.77,
+  "rest": 0
+}
