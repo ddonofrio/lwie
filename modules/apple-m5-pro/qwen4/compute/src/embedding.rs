@@ -56,6 +56,14 @@ impl Table {
         }
     }
 
+    /// Brings the rows of the file into the system's file cache.
+    pub fn warm(&self) -> io::Result<()> {
+        match self {
+            Self::Resident(_) => Ok(()),
+            Self::Streamed(rows) => rows.lock().expect("a read does not panic").warm(),
+        }
+    }
+
     /// The row of one token, as the file stores it.
     pub fn row(&self, token: u32) -> io::Result<Vec<u8>> {
         match self {

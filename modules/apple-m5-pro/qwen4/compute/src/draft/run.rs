@@ -537,6 +537,15 @@ impl Draft {
         Ok(())
     }
 
+    /// Brings what a run reads from files into the system's file cache.
+    pub fn warm(&self) -> io::Result<()> {
+        self.embedding.warm()?;
+        match &self.books {
+            Books::Resident(_) => Ok(()),
+            Books::Streamed(links) => links.lock().expect("a read does not panic").warm(),
+        }
+    }
+
     /// The result of the last run.
     ///
     /// # Safety

@@ -21,6 +21,7 @@ fn rows(name: &str, count: usize) -> Rows<ROW> {
 fn every_token_gets_its_own_row() {
     let count = HELD + 5000;
     let mut rows = rows("own", count);
+    rows.warm().unwrap();
     let mut token = 1_u32;
     // More tokens than places, so rows leave and come back.
     for pass in 0..40 {

@@ -48,6 +48,12 @@ impl Links {
         Ok(Self { before: table("predecessor_codebook")?, after: table("successor_codebook")? })
     }
 
+    /// Brings both tables into the system's file cache.
+    pub fn warm(&self) -> io::Result<()> {
+        self.before.warm()?;
+        self.after.warm()
+    }
+
     /// `Guesses::table` of a run after `anchor`. `keys` holds `RANK` values for each level,
     /// already times the factor of the norm.
     pub fn table(

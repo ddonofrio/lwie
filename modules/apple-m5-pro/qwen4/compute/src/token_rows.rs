@@ -107,6 +107,18 @@ impl<const ROW: usize> Rows<ROW> {
         Ok(())
     }
 
+    /// Reads the whole matrix once and keeps nothing, so that the next reads find the pages in
+    /// the system's file cache. These leave when another program needs their memory.
+    pub fn warm(&self) -> io::Result<()> {
+        let bytes = (self.places.len() * ROW) as u64;
+        let mut part = vec![0; 1 << 20];
+        for from in (0..bytes).step_by(part.len()) {
+            let count = part.len().min((bytes - from) as usize);
+            self.file.read_exact_at(&mut part[..count], self.start + from)?;
+        }
+        Ok(())
+    }
+
     /// Rows read from the file since the start.
     pub fn read_count(&self) -> usize {
         self.read
