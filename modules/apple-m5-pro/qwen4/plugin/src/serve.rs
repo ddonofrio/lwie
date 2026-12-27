@@ -7,7 +7,7 @@ use compute::output::penalties::Penalties;
 use compute::tokenizer::Tokenizer;
 use lwie_module_api::{output_budget, Result};
 use serde_json::{json, Value};
-use std::{fs::File, io::Read, time::Instant};
+use std::{fs::File, io::Read};
 
 /// How the tokens of a reply are chosen. The head applies the temperature, min_p, top_k
 /// and top_p in that order (`../../head.md`).
@@ -84,12 +84,10 @@ pub trait Engine {
     /// Reads `prompt` and gives the tokens of the reply to `deliver` in order, the first
     /// one as soon as it is known, until `deliver` returns false. That happens at `budget`
     /// tokens at the latest. Returns the fields that the engine adds to the result, such as
-    /// `speculation` or `cached_tokens`. `stable` has the positions up to which later prompts
-    /// probably repeat this one, the most probable first.
+    /// `speculation`.
     fn generate(
         &mut self,
         prompt: &[u32],
-        stable: &[usize],
         sampling: &Sampling,
         budget: usize,
         deliver: &mut dyn FnMut(u32) -> bool,
@@ -114,15 +112,14 @@ pub fn run(
         .filter(|&most| most > 0);
     let requested = requested.ok_or("Set max_tokens to a positive integer")?;
 
-    let start = Instant::now();
-    let (mut encoded, mut stable) = (Vec::new(), Vec::new());
+    let mut encoded = Vec::new();
     let mut schema = None;
     let mut thinking = false;
     if ids.is_empty() {
         if let Some(text) = request["prompt"].as_str() {
             tokenizer.encode(text, &mut encoded);
         } else {
-            (encoded, stable) = Prompt::render(request)?.encode(tokenizer);
+            encoded = Prompt::render(request)?.encode(tokenizer);
             schema = Schema::new(&request["tools"]);
             thinking = Effort::read(request)? != Effort::Off;
         }
@@ -133,7 +130,6 @@ pub fn run(
         ));
     }
     let prompt = if ids.is_empty() { &encoded } else { ids };
-    let prepared = start.elapsed();
 
     let budget = output_budget(engine.capacity(), prompt.len(), requested as usize)?;
     // The host tells the reasoning from the answer by this mark.
@@ -146,14 +142,11 @@ pub fn run(
         }
     };
     let mut delivery = Delivery::new(tokenizer, budget, schema, thinking, &mut marked);
-    let report = engine.generate(prompt, &stable, &sampling, budget, &mut |id| {
-        delivery.token(id)
-    })?;
+    let report = engine.generate(prompt, &sampling, budget, &mut |id| delivery.token(id))?;
     let mut result = delivery.finish()?;
     result["prompt_tokens"] = json!(prompt.len());
     result["cached_tokens"] = json!(0);
     result["seed"] = json!(sampling.seed);
-    result["prepare_ms"] = json!(prepared.as_secs_f64() * 1e3);
     if let Value::Object(fields) = report {
         for (name, value) in fields {
             result[name] = value;

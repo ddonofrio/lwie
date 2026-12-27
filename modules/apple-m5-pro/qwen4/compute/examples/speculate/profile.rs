@@ -59,7 +59,7 @@ pub fn replay(
 ) -> io::Result<Vec<Value>> {
     let own = engine.form;
     let mut session = engine.session()?;
-    read_prompt(device, engine, &mut session, &mut guesser, prompt, None, &[])?;
+    read_prompt(device, engine, &mut session, &mut guesser, prompt)?;
     let mut text = prompt.to_vec();
     let mut kept: &[usize] = &[];
     let mut best = Vec::new();

@@ -94,18 +94,17 @@ mod device {
     use super::{asked, reply, report, Retries};
     use crate::serve::{Engine, Sampling};
     use crate::{report as report_plan, Found};
-    use compute::attention::MOST_TOKENS;
-    use compute::dense_product::MOST_ROWS;
+    use compute::attention::ATTENDED;
     use compute::draft::Draft;
     use compute::engine::{self, Settings};
     use compute::expert_step::Mechanism;
     use compute::gguf::Directory;
-    use compute::memory::{Plan, EXTENT_TOKENS};
+    use compute::memory::Plan;
     use compute::model::Model;
     use compute::output::sampler;
-    use compute::prompt::Options;
-    use compute::speculation::conversation::{Conversation, Prompt};
-    use compute::speculation::{DFlash, Draws, Guesser, Joined, Nothing, Reply, Seeded};
+    use compute::speculation::{
+        read_prompt, DFlash, Draws, Guesser, Joined, Nothing, Reply, Seeded,
+    };
     use lwie_module_api::Result;
     use serde_json::{json, Value};
     use std::{io, path::PathBuf, time::Instant};
@@ -118,8 +117,6 @@ mod device {
         /// What `status` says about the draft.
         speculation: Value,
         capacity: usize,
-        conversation: Conversation,
-        snapshots: usize,
         /// The file that keeps which experts the replies used.
         uses: Option<PathBuf>,
         /// The shortest match that a guess is copied from, or 0.
@@ -133,7 +130,6 @@ mod device {
             directory: Directory,
             plan: Plan,
             found: Found,
-            snapshots: usize,
             uses: Option<PathBuf>,
             lookup: usize,
         ) -> io::Result<Self> {
@@ -145,20 +141,19 @@ mod device {
                 }
                 Err(reason) => json!({"enabled":false,"reason":reason}),
             };
-            // A pass near the end of a reply needs a place for each of its rows, and the
-            // places come in whole extents.
-            let context = plan.limits.context;
-            let places = context.next_multiple_of(EXTENT_TOKENS).min(MOST_TOKENS);
-            let capacity = context.min(places - MOST_ROWS as u64);
+            // Longer conversations come with the prompt pass (issue #94). The store takes the
+            // slots that a full context leaves, because it gives none back while one grows.
+            let capacity = plan.limits.context.min(ATTENDED.into());
             let draft = model.draft.take();
             // The engine stores the head in the order that the draft reads, so it comes first.
-            // The store starts with the slots of an empty context, and makes room for each text.
-            let settings = Settings {
-                uses: uses.clone(),
-                ..Settings::default()
-            };
-            let mut engine = engine::Engine::load(model, 0, settings)?;
-            engine.prepare_prompt(&Options::default())?;
+            let engine = engine::Engine::load(
+                model,
+                capacity,
+                Settings {
+                    uses: uses.clone(),
+                    ..Settings::default()
+                },
+            )?;
             // A load without the file only costs reads.
             let refused = engine
                 .uses_at_start()
@@ -175,8 +170,6 @@ mod device {
                 plan,
                 speculation,
                 capacity: capacity as usize,
-                conversation: Conversation::new(snapshots),
-                snapshots,
                 uses,
                 lookup,
                 probes: Retries::new(Instant::now()),
@@ -209,7 +202,6 @@ mod device {
             json!({"context":self.capacity,"metal_bytes":self.engine.device().allocated(),
                 "plan":report_plan(&self.plan),"speculation":self.speculation,"lookup":self.lookup,
                 "ngram_cache_bytes":self.plan.parts.ngram_cache,
-                "prefix":{"snapshots":self.snapshots,"snapshot_bytes":self.engine.copy_bytes()},
                 "experts":{"mechanism":mechanism,"mechanism_reason":reason,"slots":self.engine.slots(),"routed":used.routed,"read":used.read,
                     "read_bytes":used.bytes,"waits":used.waits,"uses":self.uses,"remembered":self.engine.uses_at_start().map(|start| start.experts)}})
         }
@@ -223,7 +215,6 @@ mod device {
         fn generate(
             &mut self,
             prompt: &[u32],
-            stable: &[usize],
             sampling: &Sampling,
             budget: usize,
             deliver: &mut dyn FnMut(u32) -> bool,
@@ -232,42 +223,13 @@ mod device {
             // A probe that still runs gives way to the request.
             let ended = self.engine.experts_mut().end_probe();
             self.note(ended);
-            let prompt = Prompt {
-                tokens: prompt,
-                stable,
-                exact: sampling.repeatable,
-                penalties: sampling.penalties,
-            };
-            let Self {
-                engine,
-                conversation,
-                ..
-            } = self;
+            let engine = &mut self.engine;
             let result = match &mut self.draft {
                 Some(draft) => {
                     let guesser = DFlash::new(draft, sampling.temperature);
-                    generate(
-                        engine,
-                        conversation,
-                        guesser,
-                        prompt,
-                        sampling,
-                        asked,
-                        deliver,
-                    )
+                    generate(engine, guesser, prompt, sampling, asked, deliver)
                 }
-                None => {
-                    let guesser = Nothing;
-                    generate(
-                        engine,
-                        conversation,
-                        guesser,
-                        prompt,
-                        sampling,
-                        asked,
-                        deliver,
-                    )
-                }
+                None => generate(engine, Nothing, prompt, sampling, asked, deliver),
             };
             // Also after a failure, so that no reply counts the uses of an earlier one.
             if let Err(error) = engine.end_reply() {
@@ -283,9 +245,8 @@ mod device {
 
     fn generate(
         engine: &mut engine::Engine,
-        conversation: &mut Conversation,
         mut guesser: impl Guesser,
-        prompt: Prompt<'_>,
+        prompt: &[u32],
         sampling: &Sampling,
         asked: Reply,
         deliver: &mut dyn FnMut(u32) -> bool,
@@ -299,29 +260,20 @@ mod device {
         settings.validate()?;
         engine.serve(&settings, sampling.seed)?;
         let device = engine.device().clone();
-        let used = engine.counters();
         let start = Instant::now();
-        let options = Options::default();
-        let read = conversation.read(&device, engine, &mut guesser, prompt, &options)?;
-        let reading = start.elapsed() - read.before;
-        let odds = engine.odds(&settings, 0, prompt.tokens.len() as u32, &read.best)?;
+        let mut session = engine.session()?;
+        engine.penalize(&mut session, sampling.penalties, prompt)?;
+        let made = start.elapsed();
+        let best = read_prompt(&device, engine, &mut session, &mut guesser, prompt)?;
+        let read = start.elapsed() - made;
+        let odds = engine.odds(&settings, 0, prompt.len() as u32, &best)?;
         let weights: Vec<_> = odds.iter().map(|share| share.odds).collect();
         let mut draws = Seeded::new(sampling.seed);
         let first = odds[draws.pick(&weights)].id;
-        let session = conversation.session().expect("the prompt left it");
-        let joined = Joined::new(&device, engine, session, guesser, settings)?;
-        let (joined, text, counts) = reply(joined, prompt.tokens, first, asked, draws, deliver)?;
-        drop(joined);
-        conversation.end(text);
+        let joined = Joined::new(&device, engine, &mut session, guesser, settings)?;
+        let (_, _, counts) = reply(joined, prompt, first, asked, draws, deliver)?;
         let ms = |time: std::time::Duration| time.as_secs_f64() * 1e3;
-        let now = engine.counters();
-        Ok(
-            json!({"cached_tokens":read.reused,"speculation":report(&counts),
-            "session_ms":ms(read.before),"prompt_ms":ms(reading),
-            "experts":{"slots":engine.slots(),"routed":now.routed - used.routed,
-                "read":now.read - used.read,"read_bytes":now.bytes - used.bytes,
-                "waits":now.waits - used.waits}}),
-        )
+        Ok(json!({"speculation":report(&counts),"session_ms":ms(made),"prompt_ms":ms(read)}))
     }
 }
 
@@ -337,7 +289,6 @@ impl crate::serve::Engine for Loaded {
     fn generate(
         &mut self,
         _: &[u32],
-        _: &[usize],
         _: &Sampling,
         _: usize,
         _: &mut dyn FnMut(u32) -> bool,

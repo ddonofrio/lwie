@@ -112,11 +112,6 @@ impl Forms {
     pub fn all() -> Self {
         Self::NAMES.iter().fold(Self::NONE, |all, &(_, form)| all | form)
     }
-
-    /// These forms but for those of `other`.
-    pub const fn without(self, other: Self) -> Self {
-        Self(self.0 & !other.0)
-    }
 }
 
 impl BitOr for Forms {
@@ -131,7 +126,7 @@ impl Sub for Forms {
     type Output = Self;
 
     fn sub(self, other: Self) -> Self {
-        self.without(other)
+        Self(self.0 & !other.0)
     }
 }
 

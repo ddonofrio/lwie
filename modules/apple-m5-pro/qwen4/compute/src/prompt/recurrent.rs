@@ -7,7 +7,6 @@ use super::{Forms, RECURRENT_BLOCKS_SOURCE, RECURRENT_SOURCE, RECURRENT_SUMS_SOU
 use crate::metal::{Command, Device, Library, Pipeline, View};
 use crate::recurrent;
 use std::io;
-use std::ops::Range;
 
 const FLOAT: usize = size_of::<f32>();
 /// Bytes of a value in BF16.
@@ -18,8 +17,6 @@ const VALUES: usize = 4096;
 const FACTORS: usize = KEY_HEADS + 2 * HEADS;
 const HEADS: usize = VALUES / HEAD;
 const KEY_HEADS: usize = KEYS / HEAD;
-/// Bytes that a threadgroup of `lwie_prompt_copy` copies.
-pub const COPIED: usize = 4096;
 /// Threads of a threadgroup of `StateForm::Sums`.
 const GROUP: usize = 256;
 /// Bytes of a block solved for a value head.
@@ -104,8 +101,6 @@ pub struct PromptState {
     scan: Pipeline,
     outputs: Option<Pipeline>,
     keep: Pipeline,
-    /// Copies the state of a block.
-    pub copy: Pipeline,
 }
 
 /// What the recurrent state of a chunk reads and writes. A chunk has the number of its
@@ -159,51 +154,11 @@ impl PromptState {
         Ok(Self {
             form, walk: tuning.walk, inputs: inputs?, solve: solve.map(kernel).transpose()?, scan: kernel(scan)?, outputs: outputs?,
             keep: if form.rounds() { own.pipeline("lwie_prompt_blocks_keep", 256)? } else { usual.pipeline("lwie_prompt_recurrent_keep", 256)? },
-            copy: usual.pipeline("lwie_prompt_copy", COPIED / 16)?,
         })
     }
 
-    /// Advances the state and gives the output rows, after a barrier. `copies` have the
-    /// rows before each copy, ascending, with the places of its state and of its raw
-    /// rows. The rows after a copy go on from it as another chunk would.
-    #[allow(clippy::too_many_arguments)] // The chunk, its copies and where a stage ends.
-    pub fn encode(
-        &self, command: &mut Command, views: &StateRows<'_>, chunk: &[u32; 5], rows: usize, copies: &[(usize, [View; 2])], ends: &Ends<'_>,
-    ) -> io::Result<()> {
-        let mut first = 0;
-        // Where the tape has the three tokens before the next row.
-        let (mut before, mut last) = (views.tape, [chunk[2], chunk[3], chunk[4]]);
-        for (row, [state, raw]) in copies {
-            self.part(command, &StateRows { tape: before, ..*views }, (chunk[1] != 0, last), first..*row, raw, ends)?;
-            command.dispatch::<u32>(&self.copy, &[views.state, state], &[], state.length() / COPIED);
-            if *row == rows {
-                command.dispatch::<u32>(&self.copy, &[raw, views.tape], &[], raw.length() / COPIED);
-            }
-            command.barrier();
-            (first, before, last) = (*row, raw, [0, 1, 2]);
-        }
-        if first < rows {
-            self.part(command, &StateRows { tape: before, ..*views }, (chunk[1] != 0, last), first..rows, views.tape, ends)?;
-        }
-        Ok(())
-    }
-
-    /// Goes through some rows of a chunk, and leaves the raw rows of the last three tokens
-    /// in `kept`. `before` says whether the state is empty at the start of the chunk, and
-    /// where the tape has the three tokens before the part.
-    fn part(
-        &self, command: &mut Command, views: &StateRows<'_>, before: (bool, [u32; 3]), part: Range<usize>, kept: &View, ends: &Ends<'_>,
-    ) -> io::Result<()> {
-        let rows = part.len();
-        let from = |view: &View, bytes: usize| view.part(part.start * bytes, rows * bytes);
-        let value = if self.form.rounds() { SHORT } else { FLOAT };
-        let [projected, gates, output] = [
-            from(views.projected, recurrent::Recurrent::PROJECTED_BYTES / FLOAT * value)?,
-            from(views.gates, recurrent::Recurrent::GATE_BYTES)?, from(views.output, VALUES * SHORT)?,
-        ];
-        let views = &StateRows { projected: &projected, gates: &gates, output: &output, ..*views };
-        let (empty, [a, b, c]) = before;
-        let chunk = &[rows as u32, u32::from(empty && part.start == 0), a, b, c];
+    /// Advances the state and gives the output rows, after a barrier.
+    pub fn encode(&self, command: &mut Command, views: &StateRows<'_>, chunk: &[u32; 5], rows: usize, ends: &Ends<'_>) -> io::Result<()> {
         let StateRows { state, tape, weights, projected, gates, pairs, values, factors, solved, output } = *views;
         let products = [tape, projected, gates, &weights.convolution, &weights.a, &weights.bias];
         let (Some(first), Some(outputs)) = (&self.inputs, &self.outputs) else {
@@ -213,9 +168,9 @@ impl PromptState {
             ends(command, "recurrent step, solve")?;
             let views = [state, pairs, solved, projected, tape, &weights.convolution, &weights.norm, output];
             command.dispatch(&self.scan, &views, chunk, HEADS);
-            // The scan still reads the tape, which `kept` can be.
+            // The scan still reads the rows that this one writes over.
             command.barrier();
-            command.dispatch(&self.keep, &[tape, projected, kept], chunk, 8);
+            command.dispatch(&self.keep, &[tape, projected], chunk, 8);
             command.barrier();
             return ends(command, "recurrent step, scan");
         };
@@ -254,7 +209,7 @@ impl PromptState {
                 command.dispatch(&self.scan, &[state, pairs, solved, values], chunk, HEADS * (HEAD / BLOCK) / scanning);
             }
         }
-        command.dispatch(&self.keep, &[tape, projected, kept], chunk, 8);
+        command.dispatch(&self.keep, &[tape, projected], chunk, 8);
         command.barrier();
         ends(command, "recurrent step, scan")?;
         command.dispatch(outputs, &[values, projected, &weights.norm, output], chunk, last);
@@ -385,7 +340,7 @@ mod tests {
                 kernels.encode(&mut command, &StateRows {
                     state: &state, tape: &tape, weights: &weights, projected: if form.rounds() { &rounded } else { &inputs }, gates: &gates, pairs: &pairs, values: &values,
                     factors: &factors, solved: &solved, output: &output,
-                }, &chunk, count, &[], &|_, _| Ok(())).unwrap();
+                }, &chunk, count, &|_, _| Ok(())).unwrap();
                 command.commit().wait().unwrap();
                 // SAFETY: the command has ended.
                 unsafe {
