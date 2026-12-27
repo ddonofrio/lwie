@@ -40,7 +40,7 @@ impl Forms {
     /// what the form changes.
     pub const NAMES: &'static [(&'static str, Self)] = &[
         ("experts", Self::EXPERTS), ("grouped", Self::GROUPED),
-        ("sort", Self::SORT), ("router", Self::ROUTER), ("router_two", Self::ROUTER_TWO), ("router_staged", Self::ROUTER_STAGED),
+        ("sort", Self::SORT), ("router", Self::ROUTER), ("router_two", Self::ROUTER_TWO),
         ("router_shared", Self::ROUTER_SHARED),
         ("state_sums", Self::STATE_SUMS), ("state_pairs", Self::STATE_PAIRS), ("state_blocks", Self::STATE_BLOCKS),
         ("state_rounded", Self::STATE_ROUNDED), ("state_joined", Self::STATE_JOINED),
@@ -79,11 +79,8 @@ impl Forms {
     /// The weights of the router wait in the operands of the matrix units for two sets of
     /// 16 rows. It needs `ROUTER`.
     pub const ROUTER_TWO: Self = Self(1 << 20);
-    /// They go through threadgroup memory for 48 rows, and the units read the rows from
-    /// buffers. It goes before `ROUTER_TWO` and needs `ROUTER` too.
-    pub const ROUTER_STAGED: Self = Self(1 << 21);
-    /// The same for four SIMD groups with 16 rows each, which share the weights. It goes
-    /// before `ROUTER_STAGED` and needs `ROUTER` too.
+    /// They go through threadgroup memory, where four SIMD groups with 16 rows each share
+    /// them, and each tile splits its rows. It goes before `ROUTER_TWO` and needs `ROUTER` too.
     pub const ROUTER_SHARED: Self = Self(1 << 22);
 
     /// Whether every form of `other` is in this set.

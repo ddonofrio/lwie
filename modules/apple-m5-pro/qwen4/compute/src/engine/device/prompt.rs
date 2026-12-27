@@ -391,16 +391,14 @@ impl Reader {
 enum RouterForm {
     /// In their operands, for that many sets of 16 rows. With 0 each set writes its own.
     Held(usize),
-    /// In threadgroup memory, for that many SIMD groups, 1 or 4.
-    Staged(usize),
+    /// In threadgroup memory, where four SIMD groups share them.
+    Shared,
 }
 
 impl RouterForm {
     fn of(forms: Forms) -> Self {
         if forms.has(Forms::ROUTER_SHARED) {
-            Self::Staged(4)
-        } else if forms.has(Forms::ROUTER_STAGED) {
-            Self::Staged(1)
+            Self::Shared
         } else if forms.has(Forms::ROUTER_TWO) {
             Self::Held(2)
         } else {
@@ -409,11 +407,10 @@ impl RouterForm {
     }
 
     fn library(self, device: &Device) -> io::Result<Library> {
-        let (held, staged) = match self {
-            Self::Held(sets) => (sets, 0),
-            Self::Staged(simds) => (0, simds),
-        };
-        device.library(prompt::ROUTER_SOURCE, &[("HELD_SETS", held as i64), ("STAGED", staged as i64)])
+        match self {
+            Self::Held(sets) => device.library(prompt::ROUTER_SOURCE, &[("HELD_SETS", sets as i64)]),
+            Self::Shared => device.library(prompt::ROUTER_SOURCE, &[("SHARED", 1)]),
+        }
     }
 }
 
@@ -421,41 +418,27 @@ impl RouterForm {
 struct RouteTiles {
     form: RouterForm,
     scores: Pipeline,
-    /// Splits the rows for `RouterForm::Staged`.
-    halves: Option<Pipeline>,
 }
 
 impl RouteTiles {
     fn new(device: &Device, form: RouterForm) -> io::Result<Self> {
-        let library = form.library(device)?;
-        let (threads, staged) = match form {
-            RouterForm::Held(_) => (256, false),
-            RouterForm::Staged(simds) => (32 * simds, true),
+        let threads = match form {
+            RouterForm::Held(_) => 256,
+            RouterForm::Shared => 128,
         };
-        Ok(Self {
-            form,
-            scores: library.pipeline("lwie_prompt_route_tiles", threads)?,
-            halves: staged.then(|| library.pipeline("lwie_prompt_halves", 256)).transpose()?,
-        })
+        Ok(Self { form, scores: form.library(device)?.pipeline("lwie_prompt_route_tiles", threads)? })
     }
 
     /// Scores the routed experts of `rows` rows. `views` has the weights, the rows and the
-    /// scores. `room` is memory of `ROW` values in FP32 for each row, up to a multiple of 64 rows.
-    fn encode(&self, command: &mut Command, scales: &[f32; 3], views: &[&View; 3], room: &View, rows: usize) -> io::Result<()> {
+    /// scores.
+    fn encode(&self, command: &mut Command, scales: &[f32; 3], views: &[&View; 3], rows: usize) {
         let [weights, factor, back] = scales.map(f32::to_bits);
-        let constants = [rows as u32, weights, factor, back];
-        match (self.form, &self.halves) {
-            (RouterForm::Staged(simds), Some(halves)) => {
-                let half = rows.next_multiple_of(64) * ROW * ROUNDED;
-                let (large, small) = (room.part(0, half)?, room.part(half, half)?);
-                command.dispatch(halves, &[views[1], &large, &small], &constants, (rows * ROW / 4).div_ceil(256));
-                command.barrier();
-                command.dispatch(&self.scores, &[views[0], &large, &small, views[2]], &constants, rows.div_ceil(if simds == 1 { 48 } else { 16 * simds }) * EXPERTS as usize / 32);
-            }
-            (RouterForm::Held(sets), _) => command.dispatch(&self.scores, views, &constants, rows.div_ceil(if sets == 0 { 64 } else { 16 * sets })),
-            (RouterForm::Staged(_), None) => unreachable!("The staged router has both kernels"),
-        }
-        Ok(())
+        let groups = match self.form {
+            RouterForm::Held(0) => rows.div_ceil(64),
+            RouterForm::Held(sets) => rows.div_ceil(16 * sets),
+            RouterForm::Shared => rows.div_ceil(64) * EXPERTS as usize / 32,
+        };
+        command.dispatch(&self.scores, views, &[rows as u32, weights, factor, back], groups);
     }
 }
 
@@ -594,8 +577,6 @@ struct Scratch {
     shared_gate: View,
     shared_up: View,
     shared_hidden: View,
-    /// The rows as `RouterForm::Staged` splits them.
-    router_rows: View,
     /// The routed experts.
     hidden: View,
     outputs: View,
@@ -676,7 +657,7 @@ impl Work {
             float * QUERY_WIDTH, float * KEY_WIDTH, float * KEY_WIDTH, float * INDEX_WIDTH, float * INDEX_QUERY_WIDTH,
             float * OUTPUT_WIDTH, rounded * OUTPUT_WIDTH, ATTENTION_BATCH / 3 * 2, ATTENTION_BATCH / 3, rounded * OUTPUT_WIDTH,
         ]);
-        spans.take(start, [float * SCORES, float * INNER, float * INNER, rounded * INNER, float * ROW]);
+        spans.take(start, [float * SCORES, float * INNER, float * INNER, rounded * INNER]);
         spans.take(start, [routes * INNER * ROUNDED, routes * ROW * options.expert_form().output_bytes()]);
         let mut views = made(&spans)?;
         let mut take = || next(&mut views);
@@ -688,7 +669,7 @@ impl Work {
             state_pairs: take(), state_values: take(), state_factors: take(), state_solved: take(),
             queries: take(), keys: take(), values: take(), index_keys: take(),
             index_queries: take(), rotated: take(), rounded: take(), scores: take(), entry_weights: take(), attended: take(),
-            router_scores: take(), shared_gate: take(), shared_up: take(), shared_hidden: take(), router_rows: take(),
+            router_scores: take(), shared_gate: take(), shared_up: take(), shared_hidden: take(),
             hidden: take(), outputs: take(),
         };
 
@@ -719,7 +700,7 @@ impl Work {
         let shared = rows * (2 * ROW * FLOAT + ROW * ROUNDED + 2 * WEIGHTS);
         let recurrent = rows * (Recurrent::PROJECTED_BYTES + Recurrent::GATE_BYTES + STATE_VALUES * ROUNDED)
             + PromptState::bytes(StateForm::of(options.forms), rows).iter().sum::<usize>();
-        let router = rows * ((SCORES + 2 * INNER + ROW) * FLOAT + INNER * ROUNDED);
+        let router = rows * ((SCORES + 2 * INNER) * FLOAT + INNER * ROUNDED);
         let experts = routes * (INNER * ROUNDED + ROW * options.expert_form().output_bytes());
         let attention = rows * ((QUERY_WIDTH + 2 * KEY_WIDTH + INDEX_WIDTH + INDEX_QUERY_WIDTH + OUTPUT_WIDTH) * FLOAT
             + 2 * OUTPUT_WIDTH * ROUNDED) + ATTENTION_BATCH;
@@ -1782,7 +1763,7 @@ impl Pass<'_> {
     /// Chooses the experts of each row, sorts them, and runs the shared expert.
     fn route(&self, command: &mut Command, block: usize, experts: &Matrices, chunk: &Chunk, rows: usize) -> io::Result<()> {
         let (kernels, scratch) = (self.kernels, &self.work.scratch);
-        let Scratch { exact, router_rows, router_scores, shared_gate, shared_up, shared_hidden, .. } = scratch;
+        let Scratch { exact, router_scores, shared_gate, shared_up, shared_hidden, .. } = scratch;
         let count = [rows as u32];
         let shared = |view, inputs, outputs| Operand { shape: shared_shape(inputs, outputs), view, arranged: false };
         let (first, scored) = if kernels.route_tiles.is_some() { (EXPERTS as usize, 1) } else { (0, SCORES) };
@@ -1792,7 +1773,7 @@ impl Pass<'_> {
             &[rows, first, scored].map(|value| value as u32), tiles.div_ceil(8),
         );
         if let Some((tiles, scales)) = kernels.route_tiles.as_ref().zip(kernels.scales.get(block)) {
-            tiles.encode(command, scales, &[&experts.router, exact, router_scores], router_rows, rows)?;
+            tiles.encode(command, scales, &[&experts.router, exact, router_scores], rows);
         }
         self.ends(command, "router")?;
         self.product(command, shared(&experts.shared_gate, ROW, INNER), &chunk.input, shared_gate, rows);
@@ -1953,7 +1934,7 @@ mod tests {
         for layout in [4, 0] {
             PromptExperts::library(&device, prompt::ExpertForm::BEST, layout).unwrap();
         }
-        for form in (0..=4).map(RouterForm::Held).chain([1, 4].map(RouterForm::Staged)) {
+        for form in (0..=4).map(RouterForm::Held).chain([RouterForm::Shared]) {
             form.library(&device).unwrap();
         }
         for form in StateForm::ALL {
@@ -2091,12 +2072,11 @@ mod tests {
         let scales = [power(largest), power(bound), 1.0 / (power(largest) * power(bound))];
         let first = device.library(prompt::ROWS_SOURCE, &[]).unwrap().pipeline("lwie_prompt_route", 256).unwrap();
         let mut errors = Vec::new();
-        let room = device.buffer(ROWS.next_multiple_of(64) * ROW * FLOAT).unwrap().whole();
-        for form in [None, Some(RouterForm::Held(0)), Some(RouterForm::Held(1)), Some(RouterForm::Held(2)), Some(RouterForm::Held(4)), Some(RouterForm::Staged(1)), Some(RouterForm::Staged(4))] {
+        for form in [None].into_iter().chain([RouterForm::Held(0), RouterForm::Held(1), RouterForm::Held(2), RouterForm::Held(4), RouterForm::Shared].map(Some)) {
             let scores = device.buffer(ROWS.next_multiple_of(64) * SCORES * FLOAT).unwrap().whole();
             let mut command = device.command().unwrap();
             if let Some(form) = form {
-                RouteTiles::new(&device, form).unwrap().encode(&mut command, &scales, &[router, rows, &scores], &room, ROWS).unwrap();
+                RouteTiles::new(&device, form).unwrap().encode(&mut command, &scales, &[router, rows, &scores], ROWS);
             } else {
                 command.dispatch(&first, &[router, shared, rows, &scores], &[ROWS as u32, 0, SCORES as u32], (ROWS.div_ceil(8) * SCORES).div_ceil(8));
             }
