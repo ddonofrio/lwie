@@ -115,10 +115,11 @@ The defaults are the tested configuration. [The reference](plugin/README.md) has
 
 | To | Use |
 | --- | --- |
-| Read only the new part of a conversation at each turn | `lwie -m "$MODEL" --set prefix-snapshots=3`. [A second turn](prefix-reuse.md) at 32,000 tokens then gives its first token after 0.26 s instead of 11.30 s, measured through the SDK. Three copies take up to 200 MB of the room of the experts, and cost 0.5% of the speed of a reply at that length |
+| Go on from more places in earlier text | `lwie -m "$MODEL" --set prefix-snapshots=3`. By default LWIE keeps one copy of its state, so the next turn of a conversation reads only what is new. [Such a turn](prefix-reuse.md) at 32,000 tokens gives its first token after 0.26 s instead of 11.30 s, measured with three copies. Three also serve a new message after tool calls, and another conversation with the same instructions. They cost 0.5% of the speed of a reply at that length. One shows no loss |
 | Run without the draft | `lwie -m "$MODEL" --set draft=off` |
 | Use a draft from another folder | `lwie -m "$MODEL" --set draft=/path/to/folder` |
 | Leave more memory to other programs | `lwie -m "$MODEL" --set memory-ceiling=18000000000`. The module then holds fewer experts and reads more from the SSD |
+| Give the experts the memory that short contexts leave unused | `lwie -m "$MODEL" --set short-saving=0`. [Below](#memory-and-disk) is what it is |
 | Not guess from repeated text | `lwie -m "$MODEL" --set lookup=0`. By default LWIE also tries the tokens that followed the same last three tokens earlier in the request. That speeds up a reply that repeats its text, such as an edit of a file. It does not change what the model can answer |
 | Keep no record of the experts that replies used | `lwie -m "$MODEL" --set expert-uses=off`. [Below](#what-the-service-remembers) is what the record is |
 | Get the same reply every time | Send a `seed` with the request, and keep the load settings. This can cost speed |
@@ -126,11 +127,13 @@ The defaults are the tested configuration. [The reference](plugin/README.md) has
 
 ## Memory and disk
 
-The [memory plan](compute/README.md#memory-plan) is a calculation from the sizes of the parts. The process stays under 20.03 GB by plan. This includes 0.90 GB that stays empty for a future image model. The whole model does not fit, so the module keeps the recently used experts in memory, reads a missing one from the SSD, and reads the rows of the n-gram table from the second file. **The files therefore have to stay in place while the model is loaded.**
+The [memory plan](compute/README.md#memory-plan) is a calculation from the sizes of the parts. The process stays under 20.03 GB by plan. This includes 0.90 GB that stays empty for a future image model, and 0.38 GB more that stays unused while the context holds up to 12,288 tokens. During a request the process took [18.8 GB at 4,000 tokens and 19.1 GB at 32,000](../../../benchmarks/results/qwen4-memory/README.md) at its peak, measured through the SDK.
+
+The whole model does not fit, so the module keeps the recently used experts in memory, reads a missing one from the SSD, and reads the rows of the n-gram table from the second file. It also reads the rows of the token embedding and of two tables of the draft from their files, which saves 0.57 GB. **The files, the draft too, therefore have to stay in place while the model is loaded.**
 
 During a reply, a monitor also shows a steady flow of small reads: 16 KiB of the model file about every 0.1 ms. They keep the SSD from resting, so that a missing expert arrives sooner. They end 20 ms after the last pass, and an idle service reads nothing. None of this writes to the disk.
 
-A longer context leaves room for fewer experts, by the plan about 8,530 of 10,240 at 131,072 tokens against 9,380 at an empty context.
+A longer context leaves room for fewer experts. Of 10,240, the store held about 9,380 at 4,000 tokens and 9,350 at 32,000. The plan leaves about 8,800 at 131,072.
 
 ### While no request runs
 
@@ -159,7 +162,7 @@ The service writes one file of 41 KB in its folder, `$LWIE_HOME`, with a name li
 | What you see | Why, and what to do |
 | --- | --- |
 | A long prompt cannot be stopped at once | The service notices that a client has left at the first token of the reply |
-| Every message of a conversation reads all of it again | That is the default. Load with `--set prefix-snapshots=3` to read only what is new |
+| A message of a conversation reads all of it again | LWIE keeps one place to go on from, at the end of the last prompt. A new message after tool calls, another conversation in between, or a change in earlier messages can lead back to the start. `--set prefix-snapshots=3` keeps two places more |
 | `Install a profile for GGUF header …` | The first file is not the one of step 2. Check its sum |
 | `Multiple profiles match this GGUF header` | The folder of `LWIE_PROFILE_DIR` holds a copy of the profile. Run `lwie stop`, `unset LWIE_PROFILE_DIR`, and load again |
 | `No compatible module for …` | The rest of the message says why, for example that the module targets another chip |
