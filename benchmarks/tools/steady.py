@@ -112,12 +112,14 @@ def judge(samples, windows=None):
     if not windows:
         reasons.append("no timed interval")
     # A sample across an edge of an interval also holds what ran beside it. It counts only where a short interval has no other
-    busy = [row for row in inside if row["busy"] >= FULL]
+    # After a pause the clock takes up to half a second to rise, so the first busy sample after one says nothing about heat
+    rising = [row for before, row in zip(clocks, clocks[1:]) if before["busy"] < FULL <= row["busy"] and overlap(row, windows)]
+    busy = [row for row in inside if row["busy"] >= FULL and row not in rising]
     full = [row for row in busy if overlap(row, windows) == row["end_ns"] - row["start_ns"]] or busy
     weight = sum(row["end_ns"] - row["start_ns"] for row in full)
     length = sum(end - start for start, end in windows)
     # A reply or a short interval has few busy samples or none. The temperature and the fan then speak alone, and `clock_share` says so
-    found = {"busy_s": weight / 1e9, "samples": len(inside), "clock_share": sum(overlap(row, windows) for row in full) / length if length else 0}
+    found = {"busy_s": weight / 1e9, "samples": len(inside), "clock_share": sum(overlap(row, windows) for row in full) / length if length else 0, "rising_s": sum(overlap(row, windows) for row in rising) / 1e9}
     if weight:
         found |= {
             "mhz": sum(row["mhz"] * (row["end_ns"] - row["start_ns"]) for row in full) / weight,
