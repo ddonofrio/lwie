@@ -1,0 +1,13 @@
+tokens	visit	arm	first token ms	busy ms	footprint GB	blocks a list
+4000	1	+attention_tiles+four_lists	1782.8	1727.9	18.836	635
+4000	1	+attention_tiles	1811.1	1757.6	18.836	0
+4000	1	best	1886.3	1836.0	18.836	0
+4000	2	best	1888.5	1836.1	18.836	0
+4000	2	+attention_tiles	1808.6	1757.3	18.836	0
+4000	2	+attention_tiles+four_lists	1778.6	1727.3	18.836	635
+32000	1	+attention_tiles+pair_lists	14420.2	14341.0	18.842	691
+32000	1	+attention_tiles	14692.6	14612.7	18.842	0
+32000	1	best	15600.1	15517.1	18.842	0
+32000	2	best	15565.6	15485.6	18.842	0
+32000	2	+attention_tiles	14633.6	14553.8	18.842	0
+32000	2	+attention_tiles+pair_lists	14366.5	14295.9	18.842	691

@@ -8,7 +8,8 @@ pub const SIZES: [usize; 5] = [1, 2, 4, 8, 16];
 /// The numbers a request starts from.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Costs {
-    /// Milliseconds of a pass, by its rows less one. Only the differences count.
+    /// Milliseconds of a cycle, by the rows of its pass less one. Only the differences
+    /// count.
     pub pass: [f64; ROWS],
     /// Milliseconds that a row takes more than `pass` says, without a sibling before
     /// it and with one. A second child of a row shares more experts with the rows
@@ -23,15 +24,16 @@ pub struct Costs {
 }
 
 impl Costs {
-    /// Trees over a code text on the Mac mini, with almost every expert in memory
-    /// (`.agents/investigations/qwen4-40.md`), and the rate that the replay of issue
-    /// #121 gives with them. The timed trees keep their time: their rows 2, 3 and 6
-    /// have no sibling before them, and the others have one.
+    /// Whole cycles on the Mac mini with the experts that they missed: medians by their
+    /// rows, from 17,659 cycles up to 8 rows and from a few for each size above
+    /// (`benchmarks/results/qwen4-speculation`). By the replay of issue #121 they choose
+    /// better rows than the times of passes alone. It also models the first rate, and
+    /// what a row takes beside a sibling (`.agents/investigations/qwen4-40.md`).
     pub const MEASURED: Self = Self {
-        pass: [12.9, 15.1, 17.7, 19.1, 20.4, 21.3, 22.0, 22.5, 24.9, 25.5, 26.3, 26.7, 27.4, 28.0, 28.5, 28.9],
-        alone: [0.0, 0.0, 0.0, 0.169, 0.169, 0.0, 0.203, 0.204, 0.204, 0.204, 0.204, 0.204, 0.204, 0.204, 0.204, 0.204],
-        beside: [0.0, 0.0, -0.137, 0.0, 0.0, -0.2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-        rate: 0.11,
+        pass: [13.67, 15.12, 16.22, 17.04, 18.00, 18.68, 19.45, 20.64, 22.4, 22.9, 23.5, 23.6, 23.9, 24.5, 24.9, 25.4],
+        alone: [0.0, 0.0, 0.0, 0.186, 0.186, 0.0, 0.223, 0.224, 0.224, 0.224, 0.224, 0.224, 0.224, 0.224, 0.224, 0.224],
+        beside: [0.0, 0.0, -0.151, 0.0, 0.0, -0.22, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        rate: 0.14,
         sizes: [0.0; SIZES.len()],
     };
 
@@ -96,6 +98,10 @@ impl Pace {
         Self { costs, repeatable, sums: Sums::default(), cycles: 0, gains: [0.0; SIZES.len()] }
     }
 
+    pub fn repeatable(&self) -> bool {
+        self.repeatable
+    }
+
     fn spread(&self) -> f64 {
         let mean = self.sums.pass / self.sums.cycles;
         (self.sums.squares / self.sums.cycles - mean * mean).max(0.0)
@@ -147,14 +153,20 @@ impl Pace {
     }
 
     /// The size of the next pass, up to `most` rows: the one whose rows gave the
-    /// most over the last cycles, less what the size costs by itself.
-    pub fn size(&self, most: usize) -> usize {
+    /// most over the last cycles, less what the size costs by itself. `ahead` has
+    /// the chances of guesses that are known already, at least which a row may hold.
+    pub fn size(&self, most: usize, ahead: &[f64]) -> usize {
         let holds = |size: &usize| *size <= most.max(1);
         if self.cycles == 0 || self.explores() {
             let other = if self.cycles > 0 && self.sums.pass / self.sums.cycles > self.costs.pass[5] { 4 } else { 8 };
             return SIZES.into_iter().filter(holds).rfind(|&size| size <= other).unwrap_or(1);
         }
-        let worth = |index: usize| self.gains[index] - self.costs.sizes[index] * self.rate();
+        // Copied tokens follow each other, so none stands beside another.
+        let floors = self.floors();
+        let known = |size: usize| -> f64 {
+            ahead.iter().zip(&floors[1..size]).map(|(chance, floor)| chance - floor).take_while(|&gain| gain >= 0.0).sum()
+        };
+        let worth = |index: usize| self.gains[index].max(known(SIZES[index])) - self.costs.sizes[index] * self.rate();
         let allowed = SIZES.iter().filter(|size| holds(size)).count();
         let best = (0..allowed).rev().max_by(|&a, &b| worth(a).total_cmp(&worth(b)));
         best.map_or(1, |index| SIZES[index])

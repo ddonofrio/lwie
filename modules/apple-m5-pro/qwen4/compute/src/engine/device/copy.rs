@@ -1,10 +1,10 @@
 //! Copies of what a text leaves in the recurrent blocks and in the n-gram stage, the
 //! only parts of a session that cannot go back.
 
-use super::prompt::COPIED;
 use super::{invalid, Engine, Mix, Session, FLOAT, ROW};
 use crate::engine::Aside;
 use crate::metal::View;
+use crate::prompt::recurrent::COPIED;
 use crate::ngram::history::REACH;
 use crate::ngram::kernels::FACTORS;
 use crate::ngram::store::Window;
@@ -86,7 +86,7 @@ impl Engine {
         for index in 0..self.recurrent_blocks() {
             let [state, raw] = copy.block(index)?;
             for (from, to) in [(state, session.memory.state(index)), (raw, session.memory.tape(index))] {
-                command.dispatch::<u32>(&reader.kernels.copy, &[&from, &to], &[], from.length() / COPIED);
+                command.dispatch::<u32>(&reader.kernels.recurrent.copy, &[&from, &to], &[], from.length() / COPIED);
             }
         }
         command.commit().wait()?;

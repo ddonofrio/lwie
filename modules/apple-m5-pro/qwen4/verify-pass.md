@@ -1,5 +1,7 @@
 # The verify pass
 
+> **Speeds on this page are provisional.** [Why](../../../benchmarks/results/README.md#speed-is-being-measured-again)
+
 [Back to the module](README.md) · Investigation [QWEN4-40](../../../.agents/investigations/qwen4-40.md) · [The plain step](plain-step.md)
 
 A verify pass reads up to 16 tokens at once and gives the best ones to follow each. The first one is the last known token of the text and the others are guesses. On the M5 Pro a tree of 8 rows takes 22.3 ms and one row 12.7. [The results](../../../benchmarks/results/qwen4-verify-pass/README.md) have every size.
@@ -28,4 +30,4 @@ Passes of different sizes use different kernels, and some round their rows to BF
 
 ## Measurements
 
-Rows of 8 agree with Splash as well as the plain step does. The other sizes and trees are still to be scored. [The timing program](compute/DEVELOPMENT.md#time-the-verify-pass) gives the cost by rows and compares the forms of a pass. [The fidelity protocol](../../../benchmarks/qwen4-fidelity.md) reads the reference texts in chains of every compiled size, and once in trees, where refused rows stand beside the text. The same program replays the passes of a recorded generation.
+Passes of 1, 2, 4, 8 and 16 rows and trees all reach the fidelity marks. Their first choices differ from those of one-row passes in about 3% of the positions, so a reply can depend on the sizes of its passes. [The timing program](compute/DEVELOPMENT.md#time-the-verify-pass) gives the cost by rows and compares the forms of a pass. [The fidelity protocol](../../../benchmarks/qwen4-fidelity.md) reads the reference texts in chains of every compiled size, and once in trees, where refused rows stand beside the text. The same program replays the passes of a recorded generation.

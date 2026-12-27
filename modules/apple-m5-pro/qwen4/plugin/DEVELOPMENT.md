@@ -16,7 +16,7 @@ The first compares 200,000 random texts over the whole vocabulary. The second re
 
 ## Compare the routes
 
-The engine's program, the SDK and HTTP have to give the same token IDs for the same seed. Build the workspace in release mode, set `LWIE_PROFILE_DIR` to the `profiles` folder, and name the module's library in `LWIE_MODULE_PATH`. `prompts.txt` has a line of token IDs for each prompt. The arm `1x4r` is the shape that a request with a seed gets. All three run at temperature 1, so the check covers the path of the seed too.
+The engine's program, the SDK and HTTP have to give the same token IDs for the same seed. Build the workspace in release mode and name the module's library in `LWIE_MODULE_PATH`. `prompts.txt` has a line of token IDs for each prompt. The arm `1x4r` is the shape that a request with a seed gets. All three run at temperature 1, so the check covers the path of the seed too.
 
 ```sh
 cargo run --release --locked --manifest-path modules/apple-m5-pro/qwen4/compute/Cargo.toml --example speculate -- MODEL DRAFT prompts.txt 1024 --seed 7 --arms 1x4r --stops 248044,248046 > program.jsonl
@@ -39,12 +39,14 @@ The lines hold the experts that the traffic in between had to read. A run in whi
 
 ## Time a second turn
 
-[The program](../../../../sdk/examples/turns.rs) takes the frozen prompts of issue #42. `turn` prints the time to the first token of a second turn that goes on, of one with an edited reply, and of the same turn read whole. `generate` compares the rate of replies with 0 to 3 copies of the state, on prompts with instructions, a query and the result of a call, so that each has its place. `NAME:COUNT` takes the first characters of a text. The program sets `expert_uses` to `off` unless its settings name it, so every load starts alike.
+[The program](../../../../sdk/examples/turns.rs) takes the frozen prompts of issue #42. `turn` prints the time to the first token of a second turn that goes on, of one with an edited reply, and of the same turn read whole. `generate` prints the time of whole prompts and the rate of their replies, with the `prefix_snapshots` of its settings. The prompts have instructions, a query and the result of a call, so that each copy has its place. Each round has its own seed: processes with another number of copies give the same `reply`, and only their cost differs. `NAME:COUNT` takes the first characters of a text. The program sets `expert_uses` to `off` unless its settings name it, so every load starts alike.
 
 ```sh
 cargo run --release --locked -p lwie --example turns -- MODEL prompts.json code-32k:32000,code-32k 3 turn > turns.jsonl
-cargo run --release --locked -p lwie --example turns -- MODEL prompts.json code-32k 2 generate > copies.jsonl
+cargo run --release --locked -p lwie --example turns -- MODEL prompts.json code-32k:16000,code-32k 4 generate settings.json > copies.jsonl
 ```
+
+Time each process under [the rule for a steady Mac](../../../../benchmarks/steady.md), in mirrored order, and leave out the line `first visit`.
 
 The first reply is sent back without its reasoning field, so its text also shows whether the template gives back the tokens that the model wrote: `cached_tokens` then counts nearly the whole first turn.
 

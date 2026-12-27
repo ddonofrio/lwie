@@ -1,5 +1,7 @@
 # Where a Splash decode cycle spends its time
 
+> **Speeds on this page are provisional.** [Why](../../../benchmarks/results/README.md#speed-is-being-measured-again)
+
 [Back to the module](README.md) · Journal entry [QWEN4-12](../../../.agents/investigations/qwen4-12.md) · [Issue #44](https://github.com/ddonofrio/lwie/issues/44)
 
 Measured on 2026-12-24 on the Mac mini (M5 Pro, 24 GiB, macOS 27.2.1, AC power) with Splash 1.9.1 at `4250b8664936b2cfb21d556bea517c9dfe1961a8`. All 57 runs finished. Paths under `runtime/` and `dev/` belong to that tree. Each table names its runs, and [Commands](#commands) holds the command of each run.

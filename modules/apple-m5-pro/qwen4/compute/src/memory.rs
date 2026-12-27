@@ -19,10 +19,6 @@ pub const CONTEXT: u64 = 131_072;
 pub const EXPERT_BYTES: u64 = 1_703_936;
 /// All the routed experts of the trunk.
 pub const ALL_EXPERTS: u64 = LAYERS as u64 * EXPERTS;
-/// The largest store that stayed for ten minutes with swap level on the Mac mini,
-/// beside no keys and values. Swap grew while larger ones were filled (QWEN4-30).
-/// Issue 108 is to lift this.
-pub const MOST_SLOTS: u64 = 8866;
 /// A prompt goes through all the experts of a block, so the store never holds fewer.
 pub const FEWEST_SLOTS: u64 = EXPERTS;
 
@@ -37,12 +33,13 @@ pub struct Limits {
     pub image_reserve: u64,
     /// Tokens that the context can reach.
     pub context: u64,
+    /// A smaller store than the bytes allow, for a model with fewer experts or a test.
     pub most_slots: u64,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { ceiling: CEILING, image_reserve: IMAGE_RESERVE, context: CONTEXT, most_slots: MOST_SLOTS }
+        Self { ceiling: CEILING, image_reserve: IMAGE_RESERVE, context: CONTEXT, most_slots: ALL_EXPERTS }
     }
 }
 
@@ -56,7 +53,7 @@ pub struct Parts {
     pub state: u64,
     /// Rows of the n-gram table. A larger cache found as many on replies (QWEN4-37).
     pub ngram_cache: u64,
-    /// Scores and selection keys of the output head, for passes of up to 16 rows.
+    /// Scores, norms and selection of the output head, for passes of up to 16 rows.
     pub head: u64,
     /// Scores and lists of the blocks that attention chooses in a long context.
     pub choice: u64,
@@ -74,9 +71,9 @@ impl Parts {
             draft: 406_208_512,
             state: state_bytes((LAYERS - LAYERS / ATTENTION_INTERVAL) as u64),
             ngram_cache: 32 << 20,
-            head: 16_389_120,
-            choice: 8_455_168,
-            process: 500_000_000,
+            head: 20_503_360,
+            choice: 3_350_528,
+            process: 100_000_000,
         }
     }
 

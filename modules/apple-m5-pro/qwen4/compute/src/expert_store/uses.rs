@@ -17,8 +17,8 @@ use std::thread::JoinHandle;
 /// The chance counts for this many tokens of a reply. A shorter reply weighs less.
 const REACH: f64 = 256.0;
 /// Past this weight the earlier replies count half, so that the file follows
-/// what a person does now.
-const MOST_WEIGHT: f32 = 64.0;
+/// what a person does now. QWEN4-57 has the count behind it.
+const MOST_WEIGHT: f32 = 16.0;
 const MARK: &[u8; 8] = b"LWIEUSE2";
 /// The mark and the model.
 const HEAD: usize = MARK.len() + size_of::<u64>();

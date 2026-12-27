@@ -37,6 +37,17 @@ pub enum Format {
     IQ4_NL,
 }
 
+/// The nearest value of BF16, and of two as near the one that ends in a zero bit, as
+/// `bfloat(x)` rounds in Metal.
+pub fn to_bf16(value: f32) -> u16 {
+    let bits = value.to_bits();
+    ((bits + 0x7fff + (bits >> 16 & 1)) >> 16) as u16
+}
+
+pub fn from_bf16(value: u16) -> f32 {
+    f32::from_bits(u32::from(value) << 16)
+}
+
 fn invalid_input(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
@@ -124,7 +135,7 @@ impl Format {
         match self {
             Self::F32 => output[0] = f32::from_le_bytes([block[0], block[1], block[2], block[3]]),
             Self::F16 => output[0] = half_to_f32(word(block, 0)),
-            Self::BF16 => output[0] = f32::from_bits(u32::from(word(block, 0)) << 16),
+            Self::BF16 => output[0] = from_bf16(word(block, 0)),
             Self::Q8_0 => {
                 let scale = scale(block, 0)?;
                 for (out, &code) in output.iter_mut().zip(&block[2..]) {

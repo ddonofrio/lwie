@@ -1,5 +1,7 @@
 # Splash baseline for Qwen4-35B-A3B on Apple M5 Pro
 
+> **Speeds on this page are provisional.** [Why](../README.md#speed-is-being-measured-again)
+
 Measured on 24 December 2026 for [issue #42](https://github.com/ddonofrio/lwie/issues/42). Splash 1.9.1 ran with the maintainer's launch settings on a Mac mini with Apple M5 Pro and 24 GiB. The [investigation](../../../.agents/investigations/qwen4-10.md) holds the experiment record and the plan fixed before the main visits.
 
 > **Correction of 24 December 2026.** The version merged with [pull request 70](https://github.com/ddonofrio/lwie/pull/70) gave wrong figures for tokens per cycle and milliseconds per cycle. They were too high, by about a fifth in series L, because they divided by a counter of Splash that leaves some cycles out. This version [counts every cycle](#what-a-cycle-is). The rates, the memory and the times to the first token are unaffected.

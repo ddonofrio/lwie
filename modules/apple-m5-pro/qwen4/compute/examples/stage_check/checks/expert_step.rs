@@ -1,6 +1,6 @@
 use super::{Check, Setup};
 use lwie_qwen4_metal::check::Report;
-use lwie_qwen4_metal::expert_step::{ExpertStep, Guess, Guesses, Matrices, Mechanism, Operands, Options, Pass};
+use lwie_qwen4_metal::expert_step::{ExpertStep, Guess, Guesses, Matrices, Mechanism, Operands, Options, Output, Pass};
 use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots, ABSENT};
 use lwie_qwen4_metal::gguf::Tensor;
 use lwie_qwen4_metal::qwen4::{EXPERTS, WIDTH};
@@ -149,8 +149,9 @@ fn bounds(setup: &Setup<'_>, block: usize, row: &[f32], chosen: &[u32], weights:
 struct Outputs {
     expected: Vec<f32>,
     found: Vec<f32>,
-    /// Ten times the limit of the mean. A row with a larger error gets what rounding
-    /// can do to each of its values, which is more where the terms cancel.
+    /// What rounding can do to each value whose error is over ten times the limit of
+    /// the mean, which happens where the terms cancel. The others need no bound, so
+    /// the share in the report is that of the values that need one.
     bounds: Vec<f32>,
 }
 
@@ -162,9 +163,11 @@ impl Outputs {
         let (expected, found, limit) = (scaled(expected), scaled(found), 10.0 * OUTPUT);
         let within = expected.iter().zip(&found).all(|(one, other)| f64::from((one - other).abs()) <= limit);
         if within {
-            self.bounds.extend(expected.iter().map(|_| limit as f32));
+            self.bounds.extend(expected.iter().map(|_| f32::INFINITY));
         } else {
-            self.bounds.extend(exact()?.into_iter().map(|bound| (bound / size).max(limit) as f32));
+            self.bounds.extend(exact()?.into_iter().zip(expected.iter().zip(&found)).map(|(bound, (one, other))| {
+                if f64::from((one - other).abs()) <= limit { f32::INFINITY } else { (bound / size) as f32 }
+            }));
         }
         self.expected.extend(expected);
         self.found.extend(found);
@@ -195,7 +198,7 @@ impl Check for Steps {
             // SAFETY: the chain ends here, and nothing else uses the store.
             let finished = unsafe {
                 let mut chain = self.step.begin(Pass { rows, session: 0, token: first }, self.step.mechanism())?;
-                let operands = Operands { input: &rows_in, stream_weights: &stream_weights, streams: &streams };
+                let operands = Operands { input: &rows_in, stream_weights: &stream_weights, streams: &streams, output: Output::Streams };
                 self.step.encode(&mut chain, &mut self.store, block, &self.matrices[block], operands)?;
                 self.step.finish(chain, &mut self.store)?
             };

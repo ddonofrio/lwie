@@ -230,6 +230,12 @@ pub enum Kernel { Q8MatVec, PrepareHeads, Attention, Convolution, DeltaInputs, D
     AttentionMatrixMerge,
     #[cfg(feature = "speculative")]
     Spec(SpecLayout, SpecWidth),
+    /// A projection of eight positions in the matrix units, which round.
+    #[cfg(feature = "sequences")]
+    SpecMatrix(SpecLayout, SpecWidth),
+    /// The largest input of a projection, for the checks.
+    #[cfg(all(test, feature = "sequences"))]
+    SpecPeak,
     #[cfg(feature = "speculative")]
     SpecCopy,
     #[cfg(feature = "speculative")]

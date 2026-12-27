@@ -8,9 +8,10 @@ mod small;
 use lwie_qwen4_metal::check::{difference, Report};
 use lwie_qwen4_metal::engine::{Engine, Form, Session, Settings};
 use lwie_qwen4_metal::metal::{Device, HARDWARE};
-use lwie_qwen4_metal::prompt::Options;
+use lwie_qwen4_metal::prompt::{product, Cut, ExpertForm, Few, Forms, Options, Probe};
 use lwie_qwen4_metal::reference::{KeyValues, Reference, Run, Stage};
-use small::{engine, Small, CAPTURES, SLOTS, VOCABULARY};
+use lwie_qwen4_metal::routing::{EXPERTS, USED};
+use small::{engine, Small, BLOCKS, CAPTURES, SLOTS, VOCABULARY};
 use std::fs::OpenOptions;
 
 const WIDTH: usize = 2048;
@@ -19,12 +20,16 @@ const PROMPT: usize = 150;
 const STEPS: usize = 4;
 /// Twice that of the plain step, because every product rounds its rows to BF16.
 const LIMIT: f64 = 2e-2;
+/// How far what one mixer gives may be from the reference over the same rows. In the
+/// emulation the usual forms give up to 3.0e-3, and `state_rounded` up to 3.8e-3.
+const MIXER_LIMIT: f64 = 6e-3;
 /// Between the last expert of a row and the one after it, over the best score. The
 /// rounding of a chunk has swapped two experts that were 0.019 apart.
 const MARGIN: f32 = 0.02;
 /// Chunks of 64 rows in groups of two, so a prompt has three and two groups.
 const OPTIONS: Options =
-    Options { width: 64, group: 2, sets: 4, rooms: 2, ahead_from: 100, borrow: false, window: 100, prime: 0, hand_over: true };
+    Options { width: 64, group: 2, products: product::Selection::ByMatrix, rooms: 2, room: 32, ahead_from: 100, probe: Probe::NONE, borrow: false, window: 100, prime: 0, hand_over: true, experts: ExpertForm::COPIED, apart: false,
+        forms: Forms::BEST, checks: false, mixes: product::Staged::BEST, few: Few::NONE };
 
 fn text() -> Vec<u32> {
     // Some n-grams come twice.
@@ -102,6 +107,9 @@ fn captured(run: &Run, tokens: usize, held: usize) -> Vec<f32> {
     rows
 }
 
+/// One SIMD group for gate and up, and outputs in BF16.
+const ROUNDED: ExpertForm = ExpertForm { cut: Cut::Both, sets: 4, step: 32, rounded: true, ..ExpertForm::PAIR };
+
 /// One test, because the model takes a while to write.
 #[test]
 fn a_prompt_leaves_what_plain_steps_leave() {
@@ -158,8 +166,25 @@ fn a_prompt_leaves_what_plain_steps_leave() {
     let mut own = engine(&device, &small, Settings::default());
     for (name, first, options) in [
         ("after three steps", 3, OPTIONS),
-        ("after one step", 1, Options { sets: 1, group: 1, prime: 4, ..OPTIONS }),
-        ("one chunk, read by routes", 0, Options { width: 192, ahead_from: 1000, sets: 2, ..OPTIONS }),
+        ("after one step", 1, Options { products: product::Selection::One(product::Form::Sets(1)), group: 1, prime: 4, experts: ExpertForm::PAIR, ..OPTIONS }),
+        ("experts of a whole group", 2, Options { forms: Forms::GROUPED, experts: ROUNDED, ..OPTIONS }),
+        ("whole group, read by routes", 2, Options { forms: Forms::GROUPED, ahead_from: 1000, experts: ExpertForm::PAIR, ..OPTIONS }),
+        ("one chunk, read by routes", 0, Options { width: 192, ahead_from: 1000, products: product::Selection::One(product::Form::Sets(2)), apart: true, experts: ROUNDED, ..OPTIONS }),
+        ("products of held weights", 3, Options { products: product::Selection::One(product::Form::Held(product::Held { inputs: 64, once: true, ..product::Held::new(3) })), ..OPTIONS }),
+        ("staged products of small batches", 0, Options { products: product::Selection::One(product::Form::Staged(product::Staged { batch: 32, gather: true, ..product::Staged::new(48) })), ..OPTIONS }),
+        ("joined mixes", 3, Options { width: 192, forms: Forms::MIXES, ..OPTIONS }),
+        ("streams stored once", 0, Options { width: 192, forms: Forms::MIXES | Forms::MIX_ONCE, ..OPTIONS }),
+        // 128 rows end with a tile that takes 16 rows again, and 20 with one that most rows miss.
+        ("mixes whose tiles do not fit the rows", 0, Options { width: 128, forms: Forms::MIXES | Forms::MIX_ONCE, ..OPTIONS }),
+        ("joined mixes of 32 rows", 1, Options {
+            width: 192, forms: Forms::MIXES | Forms::MIX_ONCE, mixes: product::Staged { gather: true, ..product::Staged::new(32) }, ..OPTIONS
+        }),
+        ("ahead after one block", 0, Options { width: 192, ahead_from: 1000, probe: Probe { blocks: 1, waited: 1_000_000_000, ahead: 0, ..Probe::BEST }, room: 4, ..OPTIONS }),
+        ("weights of the streams from the norm", 1, Options { width: 192, forms: Forms::MIXES | Forms::MIX_ONCE | Forms::MIX_INJECT, ..OPTIONS }),
+        ("the same in four parts", 0, Options { mixes: product::Staged { parts: 4, ..product::Staged::BEST }, forms: Forms::BEST, ..OPTIONS }),
+        ("small rooms", 0, Options { width: 192, ahead_from: 1000, room: 4, ..OPTIONS }),
+        ("mixes in four parts", 0, Options { mixes: product::Staged { parts: 4, ..product::Staged::BEST }, forms: Forms::BEST, ..OPTIONS }),
+        ("the form of few tokens", 0, Options { few: Few { tokens: usize::MAX, ..Few::BEST }, forms: Forms::BEST, ..OPTIONS }),
     ] {
         let mut session = own.session().unwrap();
         for &token in &text[..first] {
@@ -169,6 +194,8 @@ fn a_prompt_leaves_what_plain_steps_leave() {
         let read = [first..PROMPT - 2, PROMPT - 2..PROMPT].map(|part| own.prompt(&mut session, &text[part], &options).unwrap());
         // Four tokens use some experts that no step has brought, and the store then has them.
         assert_eq!(read[0].primed > 0, options.prime > 0);
+        // The first block lacks enough experts for the two others that the prompt routes.
+        assert!(options.probe.blocks == 0 || read[0].ahead == 2, "{} blocks", read[0].ahead);
         let found = go_on(&mut own, &mut session, &text[PROMPT..]);
         compare(name, &steps, &found, &clear, &mut report);
     }
@@ -217,6 +244,12 @@ fn no_bit_depends_on_the_store_or_on_the_time_of_a_read() {
     let forms = [("groups of two chunks", OPTIONS), ("one chunk", Options { width: 192, ..OPTIONS })];
     let empty = forms.map(|(_, options)| rows(&mut own, options));
     assert_eq!(own.counters().read, 0);
+    // These forms of the experts take their rows and sums in the same order.
+    let first = rows(&mut own, Options { forms: Forms::NONE, ..OPTIONS });
+    for (forms, experts) in [(Forms::NONE, ExpertForm::PAIR), (Forms::GROUPED, ExpertForm::COPIED), (Forms::GROUPED, ExpertForm { sets: 8, ..ExpertForm::PAIR })] {
+        let found = rows(&mut own, Options { forms, experts, ..OPTIONS });
+        assert!(found == first, "{forms:?} and {experts:?} give other bits");
+    }
     // The steps bring some of the experts into the store.
     for steps in [0, 3] {
         let mut session = own.session().unwrap();
@@ -234,6 +267,189 @@ fn no_bit_depends_on_the_store_or_on_the_time_of_a_read() {
     }
 }
 
+/// The recurrent state or the attention of each block alone: the reference starts from
+/// the rows that the kernels read, so no rounding goes from one block into the next.
+/// Chunks of 64 rows hand the state on.
+#[test]
+fn each_mixer_alone_agrees() {
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        println!("{} has no matrix units, so no prompt pass", device.name());
+        return;
+    }
+    let text = text();
+    let small = Small::new(&text);
+    let reference = small.reference();
+    let mut own = engine(&device, &small, Settings::default());
+    own.trace_mixers(text.len()).unwrap();
+    let mut report = Report::default();
+    for (name, forms) in [
+        ("usual", Forms::BEST), ("state_blocks", Forms::BEST | Forms::STATE_BLOCKS), ("state_rounded", Forms::BEST | Forms::STATE_ROUNDED),
+        ("state_sums", Forms::BEST - Forms::STATE_JOINED),
+    ] {
+        let mut session = own.session().unwrap();
+        own.score_prompt(&mut session, &text, &Options { forms, ..OPTIONS }, 0, &mut |_, _, _| {}).unwrap();
+        for block in 0..BLOCKS {
+            let [input, output] = own.mixer_rows(block, text.len());
+            let expected = reference.mixer(block, &input, KeyValues::Int8).unwrap();
+            report.compare_rounded(format!("{name}, block {block}"), MIXER_LIMIT, &expected, &output);
+        }
+    }
+    println!("{report}");
+    assert!(report.passed(), "{report}");
+}
+
+/// The other sort, the other layouts of the recurrent state and the
+/// experts over a whole group change no bit. The other experts and routers and the state in
+/// blocks of rows sum in another order. That can swap two experts with nearly the same score,
+/// which changes the later rows too, so the reference takes the experts of each form.
+/// Each of these has to be one of its best too, but for a near tie.
+#[test]
+fn every_form_of_the_kernels_gives_the_same_rows() {
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        println!("{} has no matrix units, so no prompt pass", device.name());
+        return;
+    }
+    let text = text();
+    let small = Small::new(&text);
+    let reference = small.reference();
+    let mut own = engine(&device, &small, Settings::default());
+    let mut rows = |forms: Forms| {
+        let mut session = own.session().unwrap();
+        let options = Options { width: 128, forms, checks: true, ..OPTIONS };
+        let mut found = Vec::new();
+        let read = own.score_prompt(&mut session, &text, &options, 0, &mut |_, hidden, _| found.extend_from_slice(hidden)).unwrap();
+        println!("{forms:?}: {} of {} rows have other experts than sums in f64", read.strays, read.checked);
+        assert!(read.checked > 0 && read.strays <= 1);
+        (found, read.chosen)
+    };
+    let mut report = Report::default();
+    let mut compare = |forms: Forms, (found, chosen): &(Vec<f32>, Vec<Vec<u32>>)| {
+        // How far under the best score of its row a taken expert lies below one left out.
+        let mut furthest = 0.0_f32;
+        let see = |stage: Stage<'_>| {
+            let Stage::Experts { block, input, .. } = stage else { return Ok(()) };
+            let (order, scores) = reference.best_experts(block, input, EXPERTS)?;
+            let rows = order.chunks(EXPERTS).zip(scores.chunks(EXPERTS));
+            for ((order, scores), taken) in rows.zip(chosen[block].as_chunks::<USED>().0) {
+                assert!(order.iter().filter(|expert| taken.contains(expert)).count() == USED, "a row takes an expert twice");
+                let lowest = order.iter().rposition(|expert| taken.contains(expert)).unwrap();
+                furthest = furthest.max((scores[USED - 1] - scores[lowest]) / scores[0].abs());
+            }
+            Ok(())
+        };
+        let expected = reference.run_through(&text, KeyValues::Int8, &[], chosen, see).unwrap();
+        println!("{forms:?}: a taken expert is at most {furthest:.4} of the best score below the eighth");
+        assert!(furthest <= MARGIN, "{forms:?} takes experts that are not among the best");
+        report.compare_rounded(format!("{forms:?}"), LIMIT, &expected.hidden, found);
+    };
+    let first = rows(Forms::NONE);
+    compare(Forms::NONE, &first);
+    let bits = |rows: &[f32]| rows.iter().map(|value| value.to_bits()).collect::<Vec<_>>();
+    for forms in [Forms::SORT, Forms::GROUPED, Forms::STATE_SUMS, Forms::STATE_PAIRS, Forms::GROUPED | Forms::SORT | Forms::STATE_SUMS] {
+        assert!(bits(&rows(forms).0) == bits(&first.0), "{forms:?}");
+    }
+    let routers = [Forms::ROUTER, Forms::ROUTER | Forms::ROUTER_TWO, Forms::ROUTER | Forms::ROUTER_STAGED, Forms::ROUTER | Forms::ROUTER_SHARED];
+    for form in [Forms::EXPERTS, Forms::STATE_BLOCKS, Forms::STATE_ROUNDED, Forms::STATE_JOINED, Forms::ATTENTION_TILES, Forms::BEST - Forms::MIX_INJECT, Forms::BEST].into_iter().chain(routers) {
+        compare(form, &rows(form | Forms::SORT));
+    }
+    println!("{report}");
+    assert!(report.passed(), "{report}");
+}
+
+/// A prompt that goes on from a copy of the state starts a chunk at a multiple of 64
+/// tokens, and has to leave what the whole prompt leaves.
+#[test]
+fn the_ends_of_the_chunks_change_no_bit() {
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        println!("{} has no matrix units, so no prompt pass", device.name());
+        return;
+    }
+    let text = text();
+    let small = Small::new(&text);
+    let mut own = engine(&device, &small, Settings::default());
+    for form in [Forms::STATE_BLOCKS, Forms::STATE_ROUNDED, Forms::STATE_JOINED] {
+        // Chunks of 64, 64 and 22 rows, of 128 and 22, and one of 150.
+        let [short, long, whole] = [64, 128, 192].map(|width| {
+            let mut session = own.session().unwrap();
+            let options = Options { width, forms: Forms::BEST | form, ..OPTIONS };
+            let window = own.prompt(&mut session, &text[..PROMPT], &options).unwrap().window.unwrap();
+            // SAFETY: the prompt has ended.
+            let rows = unsafe { window.read::<u32>(0, 100 * CAPTURES.len() * WIDTH) };
+            let state: Vec<u32> = (0..3).flat_map(|index| session.state(index)).map(f32::to_bits).collect();
+            (rows, state)
+        });
+        for (width, found) in [(64, short), (128, long)] {
+            let changed = |one: &[u32], other: &[u32]| one.iter().zip(other).filter(|(one, other)| one != other).count();
+            let changed = (changed(&whole.0, &found.0), changed(&whole.1, &found.1));
+            assert_eq!(changed, (0, 0), "{form:?}, chunks of {width}: values of the rows and of the state");
+        }
+    }
+}
+
+/// The same past the tokens that every row sees. There the rows choose blocks, and
+/// neighbors read one list, which has to join the same rows wherever a chunk starts.
+#[test]
+fn the_ends_of_the_chunks_change_no_bit_of_a_row_that_chooses() {
+    const TOKENS: usize = 2150;
+    const FROM: usize = 2040;
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        println!("{} has no matrix units, so no prompt pass", device.name());
+        return;
+    }
+    let text: Vec<u32> = (0..TOKENS as u64).map(|i| (i * i * 37 % u64::from(VOCABULARY)) as u32).collect();
+    let mut own = engine(&device, &Small::new(&text), Settings::default());
+    // The rows after the last block, from `FROM` or the second start on.
+    let mut read = |forms: Forms, width: usize, second: usize| {
+        let mut session = own.session().unwrap();
+        let options = Options { width, forms, ..OPTIONS };
+        if second > 0 {
+            own.prompt(&mut session, &text[..second], &options).unwrap();
+        }
+        let mut rows: Vec<Vec<u32>> = Vec::new();
+        let first = FROM.saturating_sub(second);
+        own.score_prompt(&mut session, &text[second..], &options, first, &mut |_, hidden, _| rows.push(hidden.iter().map(|value| value.to_bits()).collect())).unwrap();
+        assert_eq!(rows.len(), TOKENS - second - first);
+        rows
+    };
+    // The second start is one that a copy of the state can have: a multiple of 64 with the
+    // state in blocks, the default, and any place with the walk row by row.
+    let walk = Forms::BEST - Forms::STATE_JOINED;
+    for (forms, cuts) in [(Forms::BEST, &[(64, 0), (512, 2112)][..]), (walk, &[(512, 2116)])] {
+        let whole = read(forms, 512, 0);
+        for &(width, second) in cuts {
+            let found = read(forms, width, second);
+            let first = TOKENS - found.len();
+            let other: Vec<_> = (first..TOKENS).filter(|&position| whole[position - FROM] != found[position - first]).collect();
+            assert!(other.is_empty(), "{forms:?}, chunks of {width}, second start {second}: {} rows have other bits, first {}", other.len(), other[0]);
+        }
+    }
+}
+
+/// Storing the streams once a block changes no bit.
+#[test]
+fn streams_stored_once_change_no_bit() {
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        println!("{} has no matrix units, so no prompt pass", device.name());
+        return;
+    }
+    let text = text();
+    let small = Small::new(&text);
+    let mut own = engine(&device, &small, Settings::default());
+    let [twice, once] = [Forms::MIXES, Forms::MIXES | Forms::MIX_ONCE].map(|forms| {
+        let options = Options { width: 192, forms, ..OPTIONS };
+        let (mut session, mut found) = (own.session().unwrap(), Vec::new());
+        own.score_prompt(&mut session, &text[..PROMPT], &options, 0, &mut |_, hidden, _| found.extend(hidden.iter().map(|value| value.to_bits()))).unwrap();
+        found
+    });
+    let changed = twice.iter().zip(&once).filter(|(one, other)| one != other).count();
+    assert_eq!((changed, once.len()), (0, twice.len()));
+}
+
 /// The experts of the last rows come from the rooms of the pass. The steps after the
 /// prompt find them in the store, and give the same bits as if they had read them.
 #[test]
@@ -245,10 +461,12 @@ fn the_experts_of_the_last_rows_stay_without_another_read() {
     }
     let text = text();
     let small = Small::new(&text);
-    // The second prompt finds a full store, so experts have to leave.
+    // The second prompt finds the experts of the first one in the store. This model uses
+    // fewer experts than the store has slots, so none has to leave.
+    let other: Vec<u32> = text[..PROMPT - 20].iter().rev().map(|token| (token * 5 + 3) % VOCABULARY).collect();
     let run = |options: Options| {
         let mut own = engine(&device, &small, Settings::default());
-        [&text[..PROMPT], &text[7..PROMPT - 20]].map(|prompt| {
+        [&text[..PROMPT], &other[..]].map(|prompt| {
             let mut session = own.session().unwrap();
             let read = own.prompt(&mut session, prompt, &options).unwrap();
             let before = own.counters().read;
@@ -257,14 +475,16 @@ fn the_experts_of_the_last_rows_stay_without_another_read() {
         })
     };
     let without = run(OPTIONS);
-    // The last 60 rows use more experts than the store has slots.
+    // The last 60 rows reach into the chunk before the last one.
     for (prime, ahead_from) in [(12, 100), (12, 1000), (60, 100)] {
         let with = run(Options { prime, ahead_from, ..OPTIONS });
+        assert!(with[0].1.primed > 0);
         for ((left, _, reads), (own, read, own_reads)) in without.iter().zip(&with) {
             println!("{prime} rows, ahead from {ahead_from}: {} experts stay, {} of them read apart, then {own_reads} reads against {reads}",
                 read.primed, read.primed_apart);
             assert!(own.hidden == left.hidden && own.captures == left.captures && own.state == left.state);
-            assert!(prime > 12 || read.primed > 2 * read.primed_apart && own_reads < reads);
+            // The second prompt can find all of them in the store, and then none has to come.
+            assert!(prime > 12 || read.primed >= 2 * read.primed_apart && own_reads < reads);
         }
     }
 }
@@ -313,23 +533,43 @@ fn rows_that_choose_their_blocks_are_those_of_the_reference() {
     }).unwrap();
     let (_, stored) = stored.unwrap();
 
-    let mut own = engine(&device, &small, Settings::default());
-    let mut session = own.session().unwrap();
-    let mut found = Vec::new();
-    let wide = Options { width: 512, ..OPTIONS };
-    own.score_prompt(&mut session, &text[..FIRST], &wide, FROM, &mut |_, hidden, _| found.extend_from_slice(hidden)).unwrap();
-    own.score_prompt(&mut session, &text[FIRST..TOKENS - 1], &OPTIONS, 0, &mut |_, hidden, _| found.extend_from_slice(hidden)).unwrap();
-    own.step(&mut session, text[TOKENS - 1]).unwrap();
-    found.extend(own.hidden());
-
-    for (name, rows) in [("rows that see every token", FROM..2051), ("rows that choose", 2051..TOKENS)] {
-        let part = &found[(rows.start - FROM) * WIDTH..(rows.end - FROM) * WIDTH];
-        astray(name, &run.hidden[rows.start * WIDTH..rows.end * WIDTH], part, &clear[rows]);
-    }
-    let kept = session.stored(0).unwrap();
-    astray("stored keys", &stored.keys, &kept.keys, &clear);
-    astray("stored values", &stored.values, &kept.values, &clear);
     // A block of tokens has a clear key if its four tokens are clear.
     let marks: Vec<_> = clear.as_chunks::<4>().0.iter().map(|four| four == &[true; 4]).collect();
-    astray("keys of the blocks", &stored.block_keys, &kept.block_keys, &marks);
+    for forms in [Forms::NONE, Forms::NEAR_BLOCKS | Forms::ATTENTION_TILES, Forms::ATTENTION_TILES | Forms::PAIR_LISTS] {
+        println!("{forms:?}");
+        let mut own = engine(&device, &small, Settings::default());
+        let mut session = own.session().unwrap();
+        let mut found = Vec::new();
+        let wide = Options { width: 512, forms, ..OPTIONS };
+        own.score_prompt(&mut session, &text[..FIRST], &wide, FROM, &mut |_, hidden, _| found.extend_from_slice(hidden)).unwrap();
+        own.score_prompt(&mut session, &text[FIRST..TOKENS - 1], &Options { forms, ..OPTIONS }, 0, &mut |_, hidden, _| found.extend_from_slice(hidden)).unwrap();
+        own.step(&mut session, text[TOKENS - 1]).unwrap();
+        found.extend(own.hidden());
+
+        for (name, rows) in [("rows that see every token", FROM..2051), ("rows that choose", 2051..TOKENS)] {
+            let part = &found[(rows.start - FROM) * WIDTH..(rows.end - FROM) * WIDTH];
+            astray(name, &run.hidden[rows.start * WIDTH..rows.end * WIDTH], part, &clear[rows]);
+        }
+        let kept = session.stored(0).unwrap();
+        astray("stored keys", &stored.keys, &kept.keys, &clear);
+        astray("stored values", &stored.values, &kept.values, &clear);
+        astray("keys of the blocks", &stored.block_keys, &kept.block_keys, &marks);
+    }
+}
+
+#[test]
+fn a_probe_reads_ahead_where_the_mac_mini_gained() {
+    // Rows, experts used that were absent over 40 blocks, absent experts, and whether reading
+    // all of them ahead took less time than waiting for the routes (QWEN4-82).
+    // The cases at 384 rows are from QWEN4-83.
+    for (rows, lacked, absent, ahead) in [
+        (64, 430, 1064, false), (128, 562, 1064, false), (384, 683, 1064, true), (384, 99, 1024, false),
+        (512, 775, 1064, true), (512, 221, 1024, false), (1024, 929, 1127, true),
+    ] {
+        for probe in [Probe::BEST, Probe { blocks: 4, ..Probe::BEST }] {
+            let left = 40 - probe.blocks;
+            let found = probe.reads_ahead(rows, left, absent * left / 40, lacked * probe.blocks / 40);
+            assert_eq!(found, ahead, "{rows} rows, {lacked} experts, {} blocks", probe.blocks);
+        }
+    }
 }

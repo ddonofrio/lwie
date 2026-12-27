@@ -7,7 +7,7 @@ use std::error::Error;
 use std::io;
 
 /// Tokens of the text that the case `repeated` goes on with, again and again.
-const CYCLE: usize = 4;
+pub const CYCLE: usize = 4;
 
 /// The milliseconds of a step.
 struct Sample {
@@ -39,12 +39,12 @@ impl Sample {
     }
 }
 
-fn median(mut values: Vec<f64>) -> f64 {
+pub fn median(mut values: Vec<f64>) -> f64 {
     values.sort_unstable_by(f64::total_cmp);
     values[values.len() / 2]
 }
 
-fn mean(values: impl ExactSizeIterator<Item = f64>) -> f64 {
+pub fn mean(values: impl ExactSizeIterator<Item = f64>) -> f64 {
     let count = values.len() as f64;
     values.sum::<f64>() / count
 }
@@ -77,7 +77,11 @@ impl Turns {
         let count = self.arms.len();
         let mut samples: Vec<Vec<Option<Sample>>> = (0..count).map(|_| (0..steps).map(|_| None).collect()).collect();
         for turn in 0..count {
-            let arm = |index| (round + turn + if self.by_step { index } else { 0 }) % count;
+            // Odd rounds turn the other way, so that no arm always follows the same one.
+            let arm = |index: usize| {
+                let ahead = if self.by_step { index % count } else { 0 };
+                (round + turn + if round.is_multiple_of(2) { ahead } else { count - ahead }) % count
+            };
             for (index, stepped) in read(engine, text, steps, |index| self.arms[arm(index)].1)?.iter().enumerate() {
                 samples[arm(index)][index] = Some(Sample::new(stepped));
             }
@@ -100,14 +104,14 @@ impl Turns {
 }
 
 /// The two texts, which end with the steps to time.
-struct Cases {
-    steps: usize,
-    text: Vec<u32>,
-    repeated: Vec<u32>,
+pub struct Cases {
+    pub steps: usize,
+    pub text: Vec<u32>,
+    pub repeated: Vec<u32>,
 }
 
-fn cases(texts: &[Vec<u32>], line: usize, arguments: &[String]) -> Result<Cases, Box<dyn Error>> {
-    let (from, steps) = (number(arguments, "--from", 850)?, number(arguments, "--steps", 200)?);
+pub fn cases(texts: &[Vec<u32>], line: usize, steps: usize, arguments: &[String]) -> Result<Cases, Box<dyn Error>> {
+    let (from, steps) = (number(arguments, "--from", 850)?, number(arguments, "--steps", steps)?);
     let text = texts.get(line).ok_or_else(|| format!("There is no line {line}"))?;
     if from < CYCLE || steps == 0 || from + steps > text.len() {
         return Err(format!("{steps} steps from token {from} do not fit a text of {} tokens", text.len()).into());
@@ -121,8 +125,8 @@ fn cases(texts: &[Vec<u32>], line: usize, arguments: &[String]) -> Result<Cases,
 /// Runs the dispatches of a step again with and without the barriers between
 /// them, after every step that missed no expert.
 pub fn waits(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
-    let Cases { steps, repeated: text, .. } = cases(texts, number(arguments, "--line", 0)?, arguments)?;
-    let whole = Replay { waits: true, passes: true, rest: true };
+    let Cases { steps, repeated: text, .. } = cases(texts, number(arguments, "--line", 0)?, 200, arguments)?;
+    let whole = Replay::WHOLE;
     let arms = [
         ("whole", whole),
         ("again", whole),
@@ -143,7 +147,7 @@ pub fn waits(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> R
         own.push((stepped.times[0].end - stepped.times[0].start) * 1e3);
         for place in 0..arms.len() {
             let arm = (index + place) % arms.len();
-            let ran = engine.replay(&session, &mut spare, arms[arm].1)?;
+            let (ran, _) = engine.replay(&session, &mut spare, arms[arm].1)?;
             times[arm].push((ran.end - ran.start) * 1e3);
             counts[arm] = (ran.dispatches, ran.barriers);
         }
@@ -162,9 +166,9 @@ pub fn waits(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> R
 }
 
 pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
-    let rounds = number(arguments, "--rounds", 3)?;
-    let Cases { steps, text, repeated } = cases(texts, number(arguments, "--line", 0)?, arguments)?;
-    let other = cases(texts, number(arguments, "--other", 2)?, arguments)?.text;
+    let rounds = number(arguments, "--rounds", 4)?;
+    let Cases { steps, text, repeated } = cases(texts, number(arguments, "--line", 0)?, 200, arguments)?;
+    let other = cases(texts, number(arguments, "--other", 2)?, 200, arguments)?.text;
 
     let best = Form::default();
     let one = Form { early: false, ..best };

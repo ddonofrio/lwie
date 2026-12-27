@@ -101,7 +101,7 @@ impl Rows {
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub(crate) use device::rotation;
+pub use device::rotation;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub use device::{Cache, Form, Kernels, Norms, Products, Read, Step, MOST_TOKENS, SOURCE};
 
@@ -138,7 +138,7 @@ mod device {
     pub(super) const OPEN_BYTES: usize = POOL as usize * INDEX_WIDTH * FLOAT;
 
     /// The cosines of a position and then its sines.
-    pub(crate) fn rotation(position: u32) -> [f32; 2 * PAIRS] {
+    pub fn rotation(position: u32) -> [f32; 2 * PAIRS] {
         static STEPS: LazyLock<[f64; PAIRS]> =
             LazyLock::new(|| std::array::from_fn(|pair| ROPE_BASE.powf(-2.0 * pair as f64 / (2 * PAIRS) as f64)));
         let steps: &[f64; PAIRS] = &STEPS;
@@ -203,7 +203,7 @@ mod device {
         }
 
         /// Makes room for `tokens` tokens, and gives the memory of all of them.
-        pub(crate) fn reserve(&mut self, device: &Device, tokens: u64) -> io::Result<Vec<View>> {
+        pub fn reserve(&mut self, device: &Device, tokens: u64) -> io::Result<Vec<View>> {
             while (self.extents.len() as u64) * EXTENT_TOKENS < tokens {
                 let extent = device.buffer(extent_bytes() as usize)?;
                 assert!(self.extents.len() < EXTENTS, "A sequence holds at most {MOST_TOKENS} tokens");
@@ -458,6 +458,8 @@ mod device {
         units: Option<Units>,
         form: Option<Form>,
         keep: Pipeline,
+        /// Bytes of a value of an attended row.
+        value: usize,
     }
 
     impl Kernels {
@@ -503,6 +505,7 @@ mod device {
                 units,
                 form: None,
                 keep: exact.pipeline("lwie_attention_keep", 32)?,
+                value: if value("ROUNDED") == Some(1) { 2 } else { FLOAT },
             })
         }
 
@@ -512,6 +515,14 @@ mod device {
         pub fn always(self, form: Form) -> Self {
             assert!(matches!(form, Form::Registers { .. }) || self.units.is_some(), "This GPU has no matrix units");
             Self { form: Some(form), ..self }
+        }
+
+        /// Keeps the partial sums where `other` does. The two then never run at once.
+        pub fn sharing(mut self, other: &Self) -> Self {
+            if let (Some(own), Some(other)) = (&mut self.units, &other.units) {
+                own.partial = other.partial.clone();
+            }
+            self
         }
 
         /// The form of a pass. A GPU without the matrix units takes registers. `store`
@@ -550,8 +561,8 @@ mod device {
         }
 
         /// Attends from each row to all the tokens it sees, at most `ATTENDED`.
-        /// `output` takes `OUTPUT_WIDTH` values for each row. A form with parts has a
-        /// barrier inside.
+        /// `output` takes `OUTPUT_WIDTH` values for each row, of f32, or of BF16 with
+        /// the macro `ROUNDED`. A form with parts has a barrier inside.
         pub fn attend(&self, command: &mut Command, step: &Step<'_>, output: &View) {
             assert!(step.rows.longest() <= ATTENDED, "A row that sees {} tokens has to choose among them", step.rows.longest());
             self.attend_to(command, step, None, output);
@@ -561,7 +572,7 @@ mod device {
         pub(super) fn attend_to(&self, command: &mut Command, step: &Step<'_>, lists: Option<&View>, output: &View) {
             let Step { cache, block, rows, products, queries } = *step;
             let count = rows.count();
-            assert!(queries.length().min(output.length()) >= count * OUTPUT_WIDTH * FLOAT);
+            assert!(queries.length() >= count * OUTPUT_WIDTH * FLOAT && output.length() >= count * OUTPUT_WIDTH * self.value);
             assert!(products.queries.length() >= count * QUERY_WIDTH * FLOAT);
             let heads = match (self.choose(rows), &self.units) {
                 (Form::Units { parts }, Some(units)) => return units.attend(command, step, lists, output, parts),

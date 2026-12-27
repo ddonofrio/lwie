@@ -5,6 +5,7 @@
 //! the file and in memory. So each span is widened to whole pages, and its
 //! bytes start inside the first one.
 
+use super::KeepAwake;
 use crate::files::ModelFiles;
 use crate::gguf::{Directory, Tensor};
 use crate::memory::EXPERT_BYTES;
@@ -79,6 +80,24 @@ impl ExpertFiles {
         self.readers = Readers::new(reading.threads)?;
         self.piece = Self::pages(reading.piece);
         Ok(())
+    }
+
+    /// A thread that, while a pass holds it, reads one page of the experts and
+    /// sleeps for `every`, so that the SSD does not rest between two reads of
+    /// experts. The bytes go nowhere.
+    pub fn keep_awake(&self, every: Duration) -> io::Result<KeepAwake> {
+        let source = self.source.clone();
+        let mut memory = vec![0; 2 * PAGE];
+        let start = memory.as_ptr().align_offset(PAGE);
+        KeepAwake::new(every, move |count| {
+            // Steps of the golden ratio come near no recent place.
+            let place = (count + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            let tensor = &source.tensors[(place % source.tensors.len() as u64) as usize][0];
+            // Whole pages that lie inside the tensor.
+            let pages = tensor.bytes / PAGE as u64 - 1;
+            let offset = (tensor.offset / PAGE as u64 + 1 + (place >> 32) % pages) * PAGE as u64;
+            source.files.read_pages(tensor.part, offset, &mut memory[start..][..PAGE], PAGE)
+        })
     }
 
     fn pages(bytes: usize) -> usize {

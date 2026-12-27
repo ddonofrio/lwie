@@ -14,11 +14,12 @@
 
 - **The window of the draft is lent, not added.** The captured rows leave the pass, so the store grows back without their bytes until the next one.
 - **A failed read waits.** The helper threads hold commands that the pass sent them. After an error they first tell the pass to stop and then wait for all of those, because the store takes their memory back. Two tests fail a read and a fetch at each place.
+- **It brings the engine's long contexts with it.** The pass needs the choice of blocks and the store that gives up memory, so this change holds the engine part of [issue #92](https://github.com/ddonofrio/lwie/issues/92) with its tests. Without it the engine refuses a context past 2,051 tokens. The fidelity and the times at long contexts stay open there.
 - **Addresses without a residency set.** The virtual GPU of GitHub's Mac gives none. There every dispatch names the buffers whose address was taken. The Mac mini has the set and does nothing more.
 
 ## Validation
 
-Nothing has run on the Mac yet. The device code ran on Linux in an emulator that compiles the Metal source as C++ and replaces the bridge. It checks results, missing barriers and missing waits. It says nothing about speed and does not replace the Mac.
+The device tests pass on the Mac mini, and no time has been measured there. Before that, the device code ran on Linux in an emulator that compiles the Metal source as C++ and replaces the bridge. It checks results, missing barriers and missing waits. It says nothing about speed and does not replace the Mac.
 
 On the small made model of four blocks, 150 tokens in chunks of 64 leave rows, scores and captured rows within 1.1% (root mean square) of the scalar reference, and plain steps after the prompt go on within 0.8% of plain steps from the start. The comparison leaves out tokens whose eighth and ninth expert score within 2% of the best, because rounding decides those on every route. The test passes too when commands run late and when the dispatches between two barriers run in reverse.
 

@@ -1,11 +1,16 @@
 use super::run::{number, option};
+use lwie_qwen4_metal::attention;
 use lwie_qwen4_metal::check::difference;
+use lwie_qwen4_metal::dense_product::Decode;
 use lwie_qwen4_metal::engine::{Engine, Prompt, Session};
 use lwie_qwen4_metal::memory::EXPERT_BYTES;
 use lwie_qwen4_metal::metal::footprint;
 use lwie_qwen4_metal::ngram::store::ROW_BYTES;
-use lwie_qwen4_metal::prompt::Options;
-use lwie_qwen4_metal::qwen4::WIDTH;
+use lwie_qwen4_metal::output::Scored;
+use lwie_qwen4_metal::prompt::product::{Form, Held, Selection, Staged};
+use lwie_qwen4_metal::prompt::state::distance;
+use lwie_qwen4_metal::prompt::{Few, Forms, Options, Probe};
+use lwie_qwen4_metal::qwen4::{LAYERS, WIDTH};
 use lwie_qwen4_metal::reference::DRAFT_BLOCKS;
 use std::error::Error;
 use std::time::Instant;
@@ -18,27 +23,118 @@ const ROW_READ: usize = 4096;
 const STEPS: &str = "steps";
 /// Steps after a prompt whose mean `prime` prints apart.
 const EARLY: usize = 64;
+/// Last tokens of another text whose experts enter the store, with `--after`.
+const OTHER: usize = 256;
 
 /// The forms of the pass. Each differs from `best` in one thing.
-fn arms() -> Vec<(&'static str, Options)> {
+fn arms() -> Vec<(String, Options)> {
     let best = Options::default();
-    vec![
+    let parts = |parts| Few { tokens: usize::MAX, parts, ..Few::NONE };
+    let room = |room| Few { tokens: usize::MAX, room, ..Few::NONE };
+    let probe = |blocks| Probe { blocks, ..Probe::NONE };
+    let named = [
         ("best", best),
         ("again", best),
         ("width-1024", Options { width: 1024, group: 8, ..best }),
         ("width-4096", Options { width: 4096, group: 2, ..best }),
         ("group-1", Options { group: 1, ..best }),
         ("group-2", Options { group: 2, ..best }),
-        ("sets-2", Options { sets: 2, ..best }),
-        ("sets-8", Options { sets: 8, ..best }),
+        // Before the forms of issues 169 to 175 were the default.
+        ("first", Options { products: Form::Sets(4).into(), forms: Forms::NONE, ..best }),
+        ("outputs-1", Options { products: Selection::WithOutputs(Form::BEST), ..best }),
+        ("one-form", Options { products: Selection::One(Form::BEST), ..best }),
+        // Four SIMD groups in a threadgroup for the output matrices of the mixers.
+        ("sets-4", Options { products: Form::Sets(4).into(), ..best }),
+        ("sets-2", Options { products: Form::Sets(2).into(), ..best }),
+        ("sets-8", Options { products: Form::Sets(8).into(), ..best }),
+        // The products of the mixes with other sizes.
+        ("mixes-64", Options { mixes: Staged { height: 64, ..Staged::BEST }, ..best }),
+        // The first product of a mix with its inputs shared among SIMD groups.
+        ("parts-2", Options { few: parts(2), ..best }),
+        ("parts-4", Options { few: parts(4), ..best }),
         ("rooms-2", Options { rooms: 2, ..best }),
         ("rooms-4", Options { rooms: 4, ..best }),
-        ("by-routes", Options { ahead_from: usize::MAX, ..best }),
+        // Fewer experts wait for each other, and less memory leaves the store.
+        ("room-4", Options { few: room(4), ..best }),
+        ("room-8", Options { few: room(8), ..best }),
+        ("room-16", Options { few: room(16), ..best }),
+        // What prompts of few tokens take, for none and for all.
+        ("few-0", Options { few: Few::NONE, ..best }),
+        ("few-all", Options { few: Few { tokens: usize::MAX, ..Few::BEST }, ..best }),
+        ("few-all-routes", Options { few: Few { tokens: usize::MAX, ..Few::BEST }, ahead_from: usize::MAX, probe: Probe::NONE, ..best }),
+        // The experts of the last tokens stay in the store.
+        ("prime-64", Options { prime: 64, ..best }),
+        // A pass that waits for the routes of its first blocks, and then decides.
+        ("probe-0", Options { probe: probe(0), ..best }),
+        ("probe-0-few-0", Options { probe: probe(0), few: Few::NONE, ..best }),
+        ("probe-1", Options { probe: probe(1), ..best }),
+        ("probe-4", Options { probe: probe(4), ..best }),
+        ("by-routes", Options { ahead_from: usize::MAX, probe: Probe::NONE, ..best }),
         ("ahead", Options { ahead_from: 0, ..best }),
         // Its memory comes on top of the plan. Only for prompts of one short chunk.
         ("no-borrow", Options { borrow: false, ..best }),
+        // Counts the rows whose experts are not those of sums in f64. No times.
+        ("checks", Options { checks: true, group: 1, ..best }),
+        // Prints the time of each stage of the pass too.
+        ("stages", Options { apart: true, ..best }),
         (STEPS, best),
-    ]
+    ];
+    let staged = Staged::new(48);
+    let quick = Staged { decode: Decode::Subnormal, ..staged };
+    // Each has the name that `Form::name` gives it.
+    let forms = [
+        staged,
+        // The form before `by-matrix`.
+        quick,
+        Staged { step: 64, ..quick },
+        Staged { step: 64, gather: true, ..quick },
+        Staged { batch: 32, ..quick },
+        Staged { batch: 32, gather: true, ..quick },
+        Staged { batch: 32, gather: true, simds: 1, ..quick },
+    ].map(Form::Staged);
+    let held = Held { decode: Decode::Subnormal, ..Held::new(2) };
+    let forms = forms.into_iter().chain([held, Held { once: true, ..held }, Held { sets: 3, ..held }, Held { inputs: 64, ..held }, Held { sets: 3, inputs: 64, ..held }].map(Form::Held));
+    named.map(|(name, options)| (name.to_owned(), options)).into_iter()
+        .chain(forms.flat_map(|products| {
+            [("", false), ("stages-", true)].map(|(stages, apart)| (stages.to_owned() + &products.name(), Options { products: products.into(), apart, ..best }))
+        }))
+        .collect()
+}
+
+/// An arm of `arms`, or `best`, `stages` or another one with forms: `+sort` is the
+/// best one with that form too, `stages-sort` is `stages` without it, `+all` has every
+/// form and `-all` none.
+/// `@pair-4` at the end runs the routed experts in that form (`ExpertForm`).
+pub fn arm(name: &str) -> Result<Options, String> {
+    if let Some((name, form)) = name.split_once('@') {
+        let options = arm(name)?;
+        // The switch would put its own form in the place of `copied`.
+        return Ok(Options { experts: form.parse()?, forms: options.forms - Forms::EXPERTS, ..options });
+    }
+    let known = arms();
+    // The longest name, because `sets-8` is an arm of its own.
+    let base = known.iter().filter(|(known, _)| name.strip_prefix(known.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with(['+', '-'])))
+        .max_by_key(|(known, _)| known.len());
+    let (mut options, mut rest) = match base {
+        Some((known, options)) => (*options, &name[known.len()..]),
+        None if name.starts_with(['+', '-']) => (Options::default(), name),
+        None => {
+            let names: Vec<_> = known.iter().map(|(name, _)| name.as_str()).collect();
+            return Err(format!("Unknown arm {name}. There are {}", names.join(", ")));
+        }
+    };
+    while let Some(sign) = rest.chars().next() {
+        let end = rest[1..].find(['+', '-']).map_or(rest.len(), |end| end + 1);
+        let form = match &rest[1..end] {
+            "all" => Forms::all(),
+            form => Forms::named(form).ok_or_else(|| {
+                format!("Unknown form {form}. There are {}", Forms::NAMES.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(", "))
+            })?,
+        };
+        options.forms = if sign == '+' { options.forms | form } else { options.forms - form };
+        rest = &rest[end..];
+    }
+    Ok(options)
 }
 
 fn list(arguments: &[String], name: &str, default: &str) -> Result<Vec<String>, String> {
@@ -46,7 +142,8 @@ fn list(arguments: &[String], name: &str, default: &str) -> Result<Vec<String>, 
 }
 
 /// Times prompts cut from the longest text, and the first token after each. The
-/// arms take turns, in an order that turns around each visit.
+/// arms take turns, in an order that turns around each visit. With `--after 1024` each
+/// of them follows that many tokens of another text, whose last ones choose what the store holds.
 pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
     let text = texts.iter().max_by_key(|text| text.len()).ok_or("Pass a text")?;
     let lengths = list(arguments, "--tokens", "1000")?.iter().map(|length| length.parse()).collect::<Result<Vec<usize>, _>>()?;
@@ -54,14 +151,18 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
         return Err(format!("A prompt takes 2 to {} tokens of this text", text.len()).into());
     }
     let names = list(arguments, "--arms", "best,again")?;
-    let known = arms();
-    let arms = names.iter().map(|name| known.iter().find(|(known, _)| known == name).ok_or_else(|| {
-        format!("Unknown arm {name}. There are {}", known.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(", "))
-    })).collect::<Result<Vec<_>, _>>()?;
+    let arms = names.iter().map(|name| Ok((name.as_str(), arm(name)?))).collect::<Result<Vec<_>, String>>()?;
     let visits = number(arguments, "--visits", 2)?;
+    let other = match number(arguments, "--after", 0)? {
+        0 => None,
+        tokens => {
+            let other = texts.iter().filter(|other| *other != text).find_map(|other| other.get(..tokens));
+            Some(other.ok_or_else(|| format!("Pass another text of at least {tokens} tokens"))?)
+        }
+    };
     println!(
         "tokens\tvisit\tarm\tfirst token ms\tprompt ms\ttokens/s\tspan ms\tbusy ms\twaiting ms\texperts read\treading ms\tn-gram groups\t\
-         fetching ms\tGB read\twork MB\tfootprint GB\ttoken"
+         fetching ms\tGB read\twork MB\tfootprint GB\tblocks a list\ttoken\tnext\tmargin"
     );
     for length in lengths {
         for visit in 0..=visits {
@@ -69,7 +170,12 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
             if visit % 2 == 1 {
                 order.reverse();
             }
-            for &&(name, options) in &order {
+            for &(name, options) in &order {
+                if let Some(other) = other {
+                    let primed = Options { prime: OTHER, ..Options::default() };
+                    let mut session = engine.session()?;
+                    engine.prompt(&mut session, other, &primed)?;
+                }
                 engine.prepare_prompt(&options)?;
                 let before = engine.counters().bytes;
                 let mut session = engine.session()?;
@@ -82,7 +188,7 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
                 } else {
                     engine.prompt(&mut session, &text[..length - 1], &options)?
                 };
-                let token = engine.step(&mut session, text[length - 1])?.best[0].id;
+                let best = engine.step(&mut session, text[length - 1])?.best;
                 let first = start.elapsed().as_secs_f64();
                 // The first round leaves the store as every later one finds it.
                 if visit == 0 {
@@ -92,11 +198,19 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
                 let bytes = engine.counters().bytes - before + read.reads as u64 * EXPERT_BYTES
                     + (read.ngram_reads * GROUP_ROWS * ROW_READ.max(ROW_BYTES)) as u64;
                 println!(
-                    "{length}\t{visit}\t{name}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{}\t{:.1}\t{}\t{:.1}\t{:.2}\t{:.0}\t{:.3}\t{token}",
+                    "{length}\t{visit}\t{name}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{}\t{:.1}\t{}\t{:.1}\t{:.2}\t{:.0}\t{:.3}\t{:.0}\t{}\t{}\t{:.3}",
                     first * 1e3, ms(read.total), length as f64 / first, ms(read.span), ms(read.busy), ms(read.waiting), read.reads,
                     ms(read.reading), read.ngram_reads, ms(read.fetching), bytes as f64 / 1e9, read.memory as f64 / 1e6,
-                    footprint()? as f64 / 1e9,
+                    footprint()? as f64 / 1e9, read.joined[1] as f64 / read.joined[0].max(1) as f64,
+                    best[0].id, best[1].id, best[0].score - best[1].score,
                 );
+                if options.checks {
+                    println!("# {} of {} rows have other experts than sums in f64", read.strays, read.checked);
+                }
+                println!("# before {:.1} ms, memory {:.1} ms, after {:.1} ms, {} blocks read ahead", ms(read.before), ms(read.made), ms(read.after), read.ahead);
+                for (stage, time, commands) in &read.stages {
+                    println!("# {stage}\t{:.1} ms\t{commands} commands", ms(*time));
+                }
             }
         }
     }
@@ -184,6 +298,154 @@ pub fn repeat(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> 
             let bits = |row: &[f32]| row.iter().map(|value| value.to_bits()).collect::<Vec<_>>();
             let changed = rows.chunks(width).zip(first.chunks(width)).filter(|(row, first)| bits(row) != bits(first)).count();
             println!("{}\t{visit}\t{:.1}\t{changed}", ["ahead", "by-routes"][arm], read.total.as_secs_f64() * 1e3);
+        }
+    }
+    Ok(())
+}
+
+/// Goes back to copies of the state inside a prompt, reads the rest of it anew and
+/// compares what is left with what a pass without copies leaves. The passes after a
+/// copy end their chunks in other places, which may change no bit. The program fails if
+/// one does. The last token takes a plain step, as in a conversation.
+pub fn resume(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
+    let tokens = number(arguments, "--tokens", 9000)?;
+    let text = texts.iter().max_by_key(|text| text.len()).and_then(|text| text.get(..=tokens)).ok_or("Pass a longer text")?;
+    let (last, before) = text.split_last().expect("a text with a token more");
+    let cuts = list(arguments, "--cuts", "1024,2048,2112,2176,2560,4160,6208,8000,8960")?;
+    let cuts = cuts.iter().map(|cut| cut.parse()).collect::<Result<Vec<usize>, _>>()?;
+    // The comparison takes every score, where a reply leaves most of them as estimates.
+    engine.form.scored = Scored::All;
+    let options = Options::default();
+    let left = |engine: &mut Engine, session: &mut Session| -> Result<[Vec<f32>; 3], Box<dyn Error>> {
+        engine.step(session, *last)?;
+        let scores = engine.scores();
+        engine.settle(session)?;
+        let state = (0..LAYERS - attention::BLOCKS).flat_map(|index| session.state(index)).collect();
+        let mut stored = Vec::new();
+        for index in 0..attention::BLOCKS {
+            let block = session.stored(index)?;
+            [block.keys, block.values, block.block_keys].into_iter().for_each(|values| stored.extend(values));
+        }
+        Ok([stored, state, scores])
+    };
+    let mut session = engine.session()?;
+    engine.prompt(&mut session, before, &options)?;
+    let expected = left(engine, &mut session)?;
+    let mut copies = engine.copies(&mut session, cuts.len(), text.len() as u64)?;
+    if copies.len() < cuts.len() {
+        return Err(format!("There is memory for {} copies only", copies.len()).into());
+    }
+    copies.iter_mut().zip(&cuts).for_each(|(copy, &cut)| copy.position = cut);
+    engine.restart(&mut session, text.len() as u64);
+    engine.prompt_with_copies(&mut session, before, &options, &copies)?;
+    println!("from\tkeys and values with other bits\tstate\tscores");
+    let mut changed = 0;
+    let mut compare = |name: &str, found: [Vec<f32>; 3]| {
+        let counts = [0, 1, 2].map(|part| {
+            assert_eq!(expected[part].len(), found[part].len());
+            expected[part].iter().zip(&found[part]).filter(|(a, b)| a.to_bits() != b.to_bits()).count()
+        });
+        println!("{name}\t{}\t{}\t{}", counts[0], counts[1], counts[2]);
+        changed += usize::from(counts != [0; 3]);
+    };
+    compare("whole with copies", left(engine, &mut session)?);
+    // A copy goes back over what the one after it read.
+    for copy in copies.iter().rev() {
+        let rest = &before[copy.position..];
+        engine.resume(&mut session, copy, &text[..copy.position], text.len() as u64)?;
+        engine.prompt(&mut session, rest, &options.as_whole(before.len(), rest.len()))?;
+        compare(&copy.position.to_string(), left(engine, &mut session)?);
+    }
+    if changed > 0 {
+        return Err(format!("{changed} passes left other bits").into());
+    }
+    Ok(())
+}
+
+/// Reads the start of a text by the pass in each arm, and compares the recurrent state
+/// and the last rows with those of the first arm. A plain step then reads the next
+/// token, so that the line of an arm ends in the best tokens after it. With `--blocks`
+/// a line follows for each arm with the distance of every block's state.
+pub fn compare(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
+    let tokens = number(arguments, "--tokens", 4000)?;
+    let text = texts.iter().max_by_key(|text| text.len()).and_then(|text| text.get(..=tokens)).ok_or("Pass a longer text")?;
+    let (next, text) = text.split_last().expect("a text with a token more");
+    let blocks = arguments.iter().any(|argument| argument == "--blocks");
+    let width = DRAFT_BLOCKS.len() * WIDTH as usize;
+    let mut first: Option<(Vec<Vec<f32>>, Vec<f32>)> = None;
+    println!("arm\tstate values with other bits\tmean distance of a block's state, 2^-24\tlargest\tlast row with other bits\tits distance, 2^-24\tbest tokens after the next one");
+    for name in list(arguments, "--arms", "best-state_joined,best,+state_pairs,+state_blocks,+state_rounded,steps")? {
+        let mut session = engine.session()?;
+        let row: Vec<f32> = if name == STEPS {
+            for &token in text {
+                engine.step(&mut session, token)?;
+            }
+            // SAFETY: the steps have ended.
+            unsafe { session.captures().read(Session::place(tokens as u32 - 1) * width, width) }
+        } else {
+            let options = arm(&name)?;
+            let window = engine.prompt(&mut session, text, &options)?.window.ok_or("The engine captures no rows")?;
+            // SAFETY: the prompt has ended.
+            unsafe { window.read((tokens - 1) % options.window.min(tokens) * width, width) }
+        };
+        let states: Vec<_> = (0..LAYERS - attention::BLOCKS).map(|index| session.state(index)).collect();
+        let (expected, expected_row) = first.get_or_insert_with(|| (states.clone(), row.clone()));
+        let changed = |a: &[f32], b: &[f32]| a.iter().zip(b).filter(|(a, b)| a.to_bits() != b.to_bits()).count();
+        let away = |expected: &[f32], found: &[f32]| distance(&expected.iter().map(|&value| f64::from(value)).collect::<Vec<_>>(), found);
+        let bits: usize = expected.iter().zip(&states).map(|(a, b)| changed(a, b)).sum();
+        let distances: Vec<f64> = expected.iter().zip(&states).map(|(a, b)| away(a, b)).collect();
+        let best = engine.step(&mut session, *next)?.best;
+        let best: Vec<_> = best[..3].iter().map(|token| format!("{} {:.3}", token.id, token.score)).collect();
+        println!(
+            "{name}\t{bits}\t{:.1}\t{:.1}\t{}\t{:.1}\t{}", distances.iter().sum::<f64>() / distances.len() as f64,
+            distances.iter().fold(0.0_f64, |most, &one| most.max(one)), changed(expected_row, &row), away(expected_row, &row), best.join(", "),
+        );
+        if blocks {
+            println!("# {name}\t{}", distances.iter().map(|one| format!("{one:.0}")).collect::<Vec<_>>().join("\t"));
+        }
+    }
+    Ok(())
+}
+
+/// Finds the block where the rows of an arm leave those of the first one. `main` has the
+/// engine capture the row after every block but the last. A line has a block, the mean
+/// distance of the last 512 rows of the prompt and the largest one, the distances of the
+/// last four, and that of the row of a plain step that then reads the next token.
+pub fn trace(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
+    const ROWS: usize = 512;
+    let tokens = number(arguments, "--tokens", 3999)?;
+    if tokens < ROWS {
+        return Err(format!("A trace needs {ROWS} tokens").into());
+    }
+    let text = texts.iter().max_by_key(|text| text.len()).and_then(|text| text.get(..=tokens)).ok_or("Pass a longer text")?;
+    let (blocks, row) = (LAYERS - 1, WIDTH as usize);
+    let width = blocks * row;
+    let mut first: Option<(Vec<f32>, Vec<f32>)> = None;
+    println!("arm\tafter block\tmean distance of {ROWS} rows\tlargest\tthe last four rows\tthe step after them");
+    for name in list(arguments, "--arms", "best-attention_tiles-pair_lists,best")? {
+        let mut session = engine.session()?;
+        let window = engine.prompt(&mut session, &text[..tokens], &Options { window: ROWS, ..arm(&name)? })?.window
+            .ok_or("The engine captures no rows")?;
+        // SAFETY: the prompt has ended.
+        let rows: Vec<f32> = unsafe { window.read(0, ROWS * width) };
+        drop(window);
+        let best = engine.step(&mut session, text[tokens])?.best;
+        // SAFETY: the step has ended.
+        let step: Vec<f32> = unsafe { session.captures().read(Session::place(tokens as u32) * width, width) };
+        println!("# {name}\t{}", best[..3].iter().map(|token| format!("{} {:.3}", token.id, token.score)).collect::<Vec<_>>().join(", "));
+        let Some((expected, expected_step)) = &first else {
+            first = Some((rows, step));
+            continue;
+        };
+        let away = |expected: &[f32], found: &[f32], at: usize| difference(&expected[at..][..row], &found[at..][..row]).mean;
+        for block in 0..blocks {
+            // The places turn with the position.
+            let at = |back: usize| away(expected, &rows, (tokens - 1 - back) % ROWS * width + block * row);
+            let all: Vec<f64> = (0..ROWS).map(at).collect();
+            println!(
+                "{name}\t{block}\t{:.2e}\t{:.2e}\t{}\t{:.2e}", all.iter().sum::<f64>() / ROWS as f64, all.iter().fold(0.0_f64, |most, &one| most.max(one)),
+                all[..4].iter().rev().map(|one| format!("{one:.2e}")).collect::<Vec<_>>().join(" "), away(expected_step, &step, block * row),
+            );
         }
     }
     Ok(())

@@ -1,0 +1,11 @@
+{
+  "about": "A cycle in milliseconds, summed from kernels measured alone with every expert in memory. It is not a measured pass.",
+  "parts": {
+    "experts": {"1": 2.33, "2": 3.83, "4": 5.60, "8": 8.13, "16": 11.9},
+    "dense": {"1": 6.92, "2": 7.48, "4": 8.63, "8": 9.63, "16": 10.50}
+  },
+  "sources": "Experts: PR 77, both products in one dispatch. 16 rows are not measured: the estimate takes 0.29 ms for each of 13 more distinct experts. Dense products with the head, all at once: PR 101. The shared expert is in both, so 0.5 ms are taken off. Draft: between its bytes at full rate and Splash's 1.77 ms. Rest: small kernels 1.25, handoffs 0.3, missing experts 0.75, from issue 54.",
+  "pass": {"1": 8.75, "2": 10.81, "4": 13.73, "8": 17.26, "16": 21.90},
+  "draft": 1.4,
+  "rest": 2.3
+}
