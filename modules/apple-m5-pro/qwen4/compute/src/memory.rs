@@ -29,6 +29,9 @@ pub const EXTENT_TOKENS: u64 = 4096;
 /// Splash's process keeps its size up to about this context and then grows with keys
 /// and values: 17.87 GB on short prompts, 18.12 at 32,000 tokens and 18.86 at 100,000.
 pub const SHORT_TOKENS: u64 = 3 * EXTENT_TOKENS;
+/// `Limits::short_saving` of the module. With the tables read from their files it keeps the
+/// process within 1 GB of Splash's at every length.
+pub const SHORT_SAVING: u64 = 434_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
