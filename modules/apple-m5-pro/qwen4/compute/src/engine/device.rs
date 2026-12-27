@@ -15,7 +15,9 @@ use crate::ngram::kernels::{Kernels as NgramKernels, State as NgramState, Tensor
 use crate::model::Model;
 use crate::order::Order;
 use crate::ngram::store::{Reads, RowStore, Window, TOKEN_BYTES};
-use crate::output::{parts, Candidate, Head, Scored, Selection, MOST_KEPT};
+use crate::output::penalties::{History, Penalties, Stored};
+use crate::output::sampler::{self, Uniforms};
+use crate::output::{parts, Candidate, Head, Scored, Selection, MOST_KEPT, WHOLE_ERROR};
 use crate::qwen4::{bind, Mixer, Trunk, NGRAM_BLOCK, WIDTH};
 use crate::recurrent::{self, Memory, Recurrent, Step, Tape};
 use crate::reference::DRAFT_BLOCKS;
@@ -36,11 +38,25 @@ const ROW: usize = WIDTH as usize;
 /// keys, the values and the index queries.
 const _: () = assert!((QUERY_WIDTH + 2 * KEY_WIDTH + INDEX_QUERY_WIDTH) * FLOAT <= Recurrent::PROJECTED_BYTES);
 
+/// A sampler that can draw tokens after the best ones that a step gives. It needs the
+/// score of every token.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Wider {
+    /// It cuts the vocabulary somewhere. A step also adds the weights of all tokens at
+    /// this temperature, which mostly shows where.
+    Cut(f32),
+    /// `Settings::is_uncut` of the sampler. It reads the scores of each row, so the sum
+    /// is of no use to it.
+    Uncut,
+}
+
 /// What a load fixes.
 #[derive(Debug, Clone)]
 pub struct Settings {
     /// Best tokens that a step gives.
     pub keep: usize,
+    /// What [`Engine::odds`] needs for a sampler that can draw tokens after those.
+    pub wider: Option<Wider>,
     /// Blocks whose output a session keeps for the draft, as the next mixer reads it.
     pub captures: Vec<usize>,
     /// Computes in registers, without the matrix units, and in the same way for
@@ -63,7 +79,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { keep: 20, captures: DRAFT_BLOCKS.to_vec(), registers: false, register_stages: Vec::new(), experts: Options::default(), uses: None, awake: Some(Duration::from_micros(100)) }
+        Self { keep: 20, wider: None, captures: DRAFT_BLOCKS.to_vec(), registers: false, register_stages: Vec::new(), experts: Options::default(), uses: None, awake: Some(Duration::from_micros(100)) }
     }
 }
 
@@ -335,6 +351,8 @@ pub struct Engine {
     rows: RowStore,
     /// The uses of earlier replies, if the settings name a file for them.
     saved: Option<UsesFile>,
+    /// Chooses the one token that stands for all that were not selected.
+    others: Uniforms,
     /// Every pass holds it.
     awake: Option<KeepAwake>,
     /// What reads prompts, from the first one on.
@@ -342,6 +360,14 @@ pub struct Engine {
     device: Device,
     /// Whether the last pass stored the rows of the head in BF16.
     head_rounded: bool,
+    /// Whether the last pass scored every token, without estimates.
+    all_scored: bool,
+}
+
+/// Whether a pass of the session cannot leave tokens with an estimate of their score:
+/// penalties can lift any of them, and a wider sampler can draw any of them.
+fn needs_every_score(session: &Session, settings: &Settings) -> bool {
+    session.penalties.is_some() || settings.wider.is_some()
 }
 
 /// What one text has left behind.
@@ -357,6 +383,8 @@ pub struct Session {
     /// A place for each of the last `MOST_ROWS` tokens, with the row of every
     /// captured block one after another.
     captures: View,
+    /// The tokens that the text has, for a request with penalties.
+    penalties: Option<Stored>,
     /// The rows of the last `verify`, until `keep`.
     open: Option<Tree>,
     /// Set while a pass runs. It stays set after an error.
@@ -446,9 +474,11 @@ impl Engine {
             awake: Self::keeper(&store, settings.awake)?,
             settings, store, rows,
             saved: None,
+            others: Uniforms::new(0),
             reader: None,
             device: device.clone(),
             head_rounded: false,
+            all_scored: false,
         })
     }
 
@@ -492,6 +522,7 @@ impl Engine {
             share: self.room.as_ref().map(Room::share),
             ngram: NgramState::new(&self.device, MOST_ROWS)?,
             captures: self.device.buffer(MOST_ROWS * capture)?.whole(),
+            penalties: None,
             open: None,
             broken: false,
         })
@@ -585,6 +616,7 @@ impl Engine {
     fn pass(&mut self, session: &mut Session, tree: &Tree, keeps: bool) -> io::Result<Stepped<Vec<Vec<Candidate>>>> {
         self.make_room(session, u64::from(session.tokens) + tree.rows() as u64)?;
         self.head_rounded = self.kernels.rounded.is_some() && tree.rows() >= self.form.rounded.head;
+        self.all_scored = self.form.scored == Scored::All || needs_every_score(session, &self.settings);
         session.broken = true;
         let _held = self.awake.as_ref().map(KeepAwake::hold);
         let mechanism = if self.form.host_step { Mechanism::HostStep } else { self.experts.mechanism() };
@@ -618,6 +650,10 @@ impl Engine {
         unsafe {
             session.ngram.place(&tree.parents);
             kernels.work.tokens.write(0, &tree.tokens);
+            if let Some(stored) = &mut session.penalties {
+                let along = tree.along(&stored.history);
+                stored.place(along);
+            }
         }
         let step = session.tape.pass(&tree.parents);
         let arrived = AtomicBool::new(false);
@@ -681,8 +717,9 @@ impl Engine {
         if plain && last.tokens == 0 || last.broken || self.experts.scratches() < 2 * blocks {
             return Err(invalid("A replay needs a finished pass and two scratches for each block".into()));
         }
-        let Self { form, settings, kernels, experts, store, device, head_rounded, .. } = self;
+        let Self { form, settings, kernels, experts, store, device, head_rounded, all_scored, .. } = self;
         *head_rounded &= !replay.rest;
+        *all_scored &= !replay.rest;
         spare.tokens = last.tokens - u32::from(plain);
         // No later step may read what this leaves.
         spare.broken = true;
@@ -765,14 +802,14 @@ impl Engine {
     }
 
     /// The scores of the whole vocabulary after the last step. Panics unless
-    /// `Form::scored` asks for all.
+    /// `Form::scored`, the sampler of `serve` or penalties made that step score all.
     pub fn scores(&self) -> Vec<f32> {
         self.scores_after(0)
     }
 
     /// The same after a row of the last pass.
     pub fn scores_after(&self, row: usize) -> Vec<f32> {
-        assert!(self.form.scored == Scored::All, "The form leaves the scores of most tokens as estimates");
+        assert!(self.all_scored, "The form leaves the scores of most tokens as estimates");
         // SAFETY: a pass waits for its commands.
         unsafe { self.kernels.head.scores(row) }
     }
@@ -849,6 +886,55 @@ impl Engine {
         Ok(())
     }
 
+    /// Makes the next passes give what `odds` needs for `sampler`, and starts its
+    /// random numbers from `seed`.
+    pub fn serve(&mut self, sampler: &sampler::Settings, seed: u64) -> io::Result<()> {
+        self.set_keep(sampler.kept())?;
+        self.settings.wider = sampler.is_wider().then(|| {
+            if sampler.is_uncut() { Wider::Uncut } else { Wider::Cut(sampler.temperature as f32) }
+        });
+        // Other numbers than those of the draws, which start from the same seed.
+        self.others = Uniforms::new(!seed);
+        Ok(())
+    }
+
+    /// Makes the next passes of the session change their scores by `penalties`, over
+    /// the `prompt` and what follows it. The best tokens, `odds` and `scores` then all
+    /// see the changed scores. Comes before the last token of the prompt is read.
+    pub fn penalize(&self, session: &mut Session, penalties: Penalties, prompt: &[u32]) -> io::Result<()> {
+        penalties.validate()?;
+        if penalties == Penalties::NONE {
+            session.penalties = None;
+            return Ok(());
+        }
+        let history = History::new(penalties, prompt);
+        match &mut session.penalties {
+            Some(stored) => stored.restart(history),
+            none => *none = Some(Stored::new(&self.device, history, self.kernels.vocabulary)?),
+        }
+        Ok(())
+    }
+
+    /// The odds of the tokens after a row of the last pass, whose best tokens are
+    /// `best`. `position` is the place in the text of the token to draw, so the same row
+    /// gives the same odds however often it is asked. `serve` came before that pass with
+    /// the same sampler. Reads the scores of the whole vocabulary only when the selected
+    /// tokens do not decide the row.
+    pub fn odds(&self, sampler: &sampler::Settings, row: usize, position: u32, best: &[Candidate]) -> io::Result<Vec<sampler::Share>> {
+        if !sampler.is_wider() {
+            return sampler.odds(best);
+        }
+        if sampler.is_uncut() {
+            return sampler.odds_with_one_other(best, &self.scores_after(row), self.others.at(position, 0));
+        }
+        // SAFETY: a pass waits for its commands.
+        let whole = unsafe { self.kernels.head.whole(row) };
+        match sampler.odds_within(best, whole.into(), WHOLE_ERROR)? {
+            Some(odds) => Ok(odds),
+            None => sampler.odds_of(&self.scores_after(row)),
+        }
+    }
+
     pub fn slots(&self) -> usize {
         self.store.slots()
     }
@@ -880,6 +966,9 @@ impl Session {
         self.ngram.history.keep(kept.iter().copied());
         if let Some(&last) = kept.last() {
             self.window = tree.windows[last];
+        }
+        if let Some(Stored { history, .. }) = &mut self.penalties {
+            (self.tokens..).zip(kept).for_each(|(position, &row)| history.add(position, tree.tokens[row]));
         }
         self.tokens += kept.len() as u32;
     }
@@ -1140,7 +1229,16 @@ impl Kernels {
         let last = self.pieces(rounded.head, count);
         self.mix(encoder, &last.mixes, &self.output_mix, left, hidden, count)?;
         let in_bf16 = self.rounded.is_some() && count >= rounded.head;
-        self.head.encode(encoder.command(), hidden, in_bf16, None, settings.keep, &work.best, count, plan.form.scored);
+        let (command, penalties) = (encoder.command(), plan.session.penalties.as_ref());
+        if needs_every_score(plan.session, settings) {
+            let temperature = match settings.wider {
+                Some(Wider::Cut(temperature)) => Some(temperature),
+                Some(Wider::Uncut) | None => None,
+            };
+            self.head.encode_all(command, hidden, in_bf16, penalties, temperature, settings.keep, &work.best, count);
+        } else {
+            self.head.encode(command, hidden, in_bf16, None, settings.keep, &work.best, count, plan.form.scored);
+        }
         if encoder.apart {
             encoder.parts.push(Part::Head);
         }

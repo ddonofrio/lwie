@@ -1,3 +1,4 @@
+use crate::reasoning::{Piece, Split};
 use crate::{worker::Event, Access, App, Result};
 use axum::{
     body::to_bytes,
@@ -12,7 +13,12 @@ use axum::{
 };
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::mpsc::Receiver;
+
+/// A stream sends something at least this often, so that no client gives up while the
+/// engine reads a long prompt.
+pub(crate) const SILENCE: Duration = Duration::from_secs(2);
 
 pub fn routes(app: App) -> Router {
     Router::new()
@@ -63,11 +69,10 @@ async fn local_request(req: Request, next: axum::middleware::Next) -> Response {
             .get("content-type")
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| {
-                v.split(';')
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .eq_ignore_ascii_case("application/json")
+                let kind = v.split(';').next().unwrap_or("").trim();
+                let kind = kind.to_ascii_lowercase();
+                kind == "application/json"
+                    || (kind.starts_with("application/") && kind.ends_with("+json"))
             })
     {
         return error(415, "Use Content-Type application/json");
@@ -75,7 +80,8 @@ async fn local_request(req: Request, next: axum::middleware::Next) -> Response {
     next.run(req).await
 }
 
-pub(crate) fn error(code: u16, message: &str) -> Response {
+/// The body of an error.
+pub(crate) fn problem(code: u16, message: &str) -> Value {
     let (kind, reason) = match code {
         400 if message.starts_with(lwie::CONTEXT_EXCEEDED) => {
             ("invalid_request_error", "context_length_exceeded")
@@ -86,11 +92,11 @@ pub(crate) fn error(code: u16, message: &str) -> Response {
         500 => ("server_error", "server_error"),
         _ => ("invalid_request_error", "invalid_request"),
     };
-    let mut res = (
-        StatusCode::from_u16(code).unwrap(),
-        Json(json!({"error":{"message":message,"type":kind,"param":null,"code":reason}})),
-    )
-        .into_response();
+    json!({"error":{"message":message,"type":kind,"param":null,"code":reason}})
+}
+pub(crate) fn error(code: u16, message: &str) -> Response {
+    let status = StatusCode::from_u16(code).unwrap();
+    let mut res = (status, Json(problem(code, message))).into_response();
     if code == 401 {
         res.headers_mut()
             .insert("www-authenticate", "Bearer".parse().unwrap());
@@ -161,6 +167,9 @@ async fn complete(State(app): State<App>, req: Request) -> Response {
     generate(app, req, false).await
 }
 
+/// The bytes of the longest stop string.
+const MOST_STOP: usize = 1 << 16;
+
 pub(crate) fn translate(body: &mut Value, chat: bool) -> Result<(Value, Vec<u32>)> {
     let mut req = json!({"overrides":{}});
     let mut ids = Vec::new();
@@ -176,21 +185,27 @@ pub(crate) fn translate(body: &mut Value, chat: bool) -> Result<(Value, Vec<u32>
     for key in [
         "functions",
         "function_call",
-        "response_format",
         "logit_bias",
         "logprobs",
         "suffix",
-        "best_of",
         "echo",
     ] {
-        if body
-            .get(key)
-            .is_some_and(|v| !v.is_null() && v != false && v != &json!([]))
-        {
+        let empty = [json!(null), json!(false), json!([]), json!({})];
+        if body.get(key).is_some_and(|v| !empty.contains(v)) {
             return Err(format!(
                 "Use plain text generation. This route does not support {key}"
             ));
         }
+    }
+    if !matches!(
+        body["response_format"]["type"].as_str(),
+        None | Some("text")
+    ) || !matches!(body["response_format"], Value::Null | Value::Object(_))
+    {
+        return Err("Use plain text generation. This route does not constrain the output to a response_format".into());
+    }
+    if !(body["best_of"].is_null() || body["best_of"] == 1) {
+        return Err("Use best_of=1".into());
     }
     for k in [
         "temperature",
@@ -209,10 +224,12 @@ pub(crate) fn translate(body: &mut Value, chat: bool) -> Result<(Value, Vec<u32>
             req["overrides"][k] = body[k].clone();
         }
     }
+    // The name that vLLM and Splash use.
+    if body["repeat_penalty"].is_null() && !body["repetition_penalty"].is_null() {
+        req["overrides"]["repeat_penalty"] = body["repetition_penalty"].clone();
+    }
+    // The newer name wins.
     if !body["max_completion_tokens"].is_null() {
-        if !body["max_tokens"].is_null() {
-            return Err("Choose one output length parameter".into());
-        }
         req["overrides"]["max_tokens"] = body["max_completion_tokens"].clone();
     }
     if let Some(n) = req["overrides"].get("max_tokens") {
@@ -237,11 +254,14 @@ pub(crate) fn translate(body: &mut Value, chat: bool) -> Result<(Value, Vec<u32>
             _ => return Err("Use a stop string or a list of strings".into()),
         };
         if stops.len() > 4
-            || stops
-                .iter()
-                .any(|s| s.as_str().is_none_or(|s| s.is_empty() || s.len() > 256))
+            || stops.iter().any(|s| {
+                s.as_str()
+                    .is_none_or(|s| s.is_empty() || s.len() > MOST_STOP)
+            })
         {
-            return Err("Supply up to four stop strings of 1 to 256 bytes".into());
+            return Err(format!(
+                "Supply up to four stop strings of 1 to {MOST_STOP} bytes"
+            ));
         }
         req["stop"] = json!(stops);
     }
@@ -251,22 +271,31 @@ pub(crate) fn translate(body: &mut Value, chat: bool) -> Result<(Value, Vec<u32>
             .filter(|v| !v.is_empty())
             .ok_or("Pass a list of messages")?;
         for m in messages {
+            if !m.is_object() {
+                return Err("Pass each message as an object".into());
+            }
             if let Some(parts) = m["content"].as_array() {
                 let mut text = String::new();
                 for p in parts {
-                    if p["type"] != "text" {
-                        return Err("Use text content parts".into());
-                    }
-                    text.push_str(p["text"].as_str().ok_or("Supply text")?);
+                    let part = match p["type"].as_str() {
+                        Some("text" | "input_text" | "output_text") => &p["text"],
+                        Some("refusal") => &p["refusal"],
+                        _ => return Err("Use text content parts".into()),
+                    };
+                    text.push_str(part.as_str().ok_or("Supply text")?);
                 }
                 m["content"] = json!(text);
             }
             let calls = tool_calls(m)?;
-            if !m["content"].is_string() && !(calls && m["content"].is_null()) {
+            if m["content"].is_null() && !calls {
+                m["content"] = json!("");
+            }
+            if !(m["content"].is_string() || m["content"].is_null()) {
                 return Err("Supply text for each message".into());
             }
         }
         req["messages"] = body["messages"].take();
+        req["mark_reasoning"] = json!(true);
         if let Some(tools) = tools(body)? {
             req["tools"] = tools;
         }
@@ -298,7 +327,7 @@ fn tools(body: &Value) -> Result<Option<Value>> {
         _ => return Err("Pass tools as a list".into()),
     };
     for tool in list {
-        if tool["type"] != "function" {
+        if !(tool["type"].is_null() || tool["type"] == "function") {
             return Err("Declare each tool with type function".into());
         }
         if tool["function"]["name"].as_str().is_none_or(str::is_empty) {
@@ -323,7 +352,8 @@ fn tools(body: &Value) -> Result<Option<Value>> {
 }
 
 /// Normalize an assistant message's `tool_calls`: each call's arguments
-/// become a JSON object. Returns whether the message holds calls.
+/// become a JSON object. A module decides about those that are none, such as a
+/// call that an output limit cut. Returns whether the message holds calls.
 fn tool_calls(message: &mut Value) -> Result<bool> {
     let Some(calls) = message.get_mut("tool_calls") else {
         return Ok(false);
@@ -342,17 +372,15 @@ fn tool_calls(message: &mut Value) -> Result<bool> {
         if function["name"].as_str().is_none_or(str::is_empty) {
             return Err("Name the function of each tool call".into());
         }
-        let arguments = match function["arguments"].take() {
+        function["arguments"] = match function["arguments"].take() {
             Value::Null => json!({}),
             Value::String(text) if text.trim().is_empty() => json!({}),
-            Value::String(text) => serde_json::from_str(&text)
-                .map_err(|_| "Pass tool call arguments as a JSON object")?,
+            Value::String(text) => match serde_json::from_str(&text) {
+                Ok(Value::Object(arguments)) => arguments.into(),
+                _ => text.into(),
+            },
             v => v,
         };
-        if !arguments.is_object() {
-            return Err("Pass tool call arguments as a JSON object".into());
-        }
-        function["arguments"] = arguments;
     }
     Ok(!calls.is_empty())
 }
@@ -403,14 +431,46 @@ impl Reply {
         v
     }
 }
-fn usage(stats: &Value) -> Value {
+/// The change that a piece of the reply makes to its message.
+fn delta(piece: Piece) -> Value {
+    let mut delta = json!({});
+    if !piece.reasoning.is_empty() {
+        delta["reasoning_content"] = json!(piece.reasoning);
+    }
+    if !piece.answer.is_empty() || piece.reasoning.is_empty() {
+        delta["content"] = json!(piece.answer);
+    }
+    delta
+}
+fn usage(stats: &Value, split: &Split) -> Value {
     let p = stats["prompt_tokens"].as_u64().unwrap_or_default();
     let n = stats["completion_tokens"].as_u64().unwrap_or_default();
     json!({"prompt_tokens":p,"completion_tokens":n,"total_tokens":p+n,
-        "prompt_tokens_details":{"cached_tokens":stats["cached_tokens"].as_u64().unwrap_or_default()}})
+        "prompt_tokens_details":{"cached_tokens":stats["cached_tokens"].as_u64().unwrap_or_default()},
+        "completion_tokens_details":{"reasoning_tokens":split.tokens}})
 }
 fn event(v: Value) -> std::result::Result<SseEvent, std::convert::Infallible> {
     Ok(SseEvent::default().data(v.to_string()))
+}
+/// The first event of a reply, or the answer to a request that fails before it. A
+/// stream does not wait for it longer than `SILENCE`.
+async fn first(
+    rx: &mut Receiver<Event>,
+    streams: bool,
+) -> std::result::Result<Option<Event>, Response> {
+    let event = if streams {
+        match tokio::time::timeout(SILENCE, rx.recv()).await {
+            Ok(event) => event,
+            Err(_) => return Ok(None),
+        }
+    } else {
+        rx.recv().await
+    };
+    match event {
+        None => Err(error(500, "Generation stopped")),
+        Some(Event::Error(e)) => Err(error(400, &e)),
+        first => Ok(first),
+    }
 }
 async fn generate(app: App, req: Request, chat: bool) -> Response {
     let arrival = Instant::now();
@@ -424,12 +484,16 @@ async fn generate(app: App, req: Request, chat: bool) -> Response {
     let Ok(mut body) = serde_json::from_slice::<Value>(&data) else {
         return error(400, "Supply a JSON request");
     };
-    let Some(model) = body["model"].as_str().map(str::to_owned) else {
-        return error(400, "Supply a model ID");
+    // Only one model is resident, so a request without a name means that one.
+    let named = match &body["model"] {
+        Value::Null => "",
+        Value::String(name) => name,
+        _ => return error(400, "Supply a model ID"),
     };
-    if resident(&app).is_none_or(|m| m["id"] != model) {
-        return unavailable();
-    }
+    let model = match resident(&app).and_then(|m| m["id"].as_str().map(str::to_owned)) {
+        Some(id) if named.is_empty() || named == id => id,
+        _ => return unavailable(),
+    };
     let declared = json!({"tools":body["tools"].clone(),"tool_choice":body["tool_choice"].clone(),
         "parallel_tool_calls":body["parallel_tool_calls"].clone()});
     if responses {
@@ -463,40 +527,51 @@ async fn generate(app: App, req: Request, chat: bool) -> Response {
         usage: body["stream_options"]["include_usage"] == true,
         parallel: body["parallel_tool_calls"] != false,
     };
-    let Some(first) = rx.recv().await else {
-        return error(500, "Generation stopped");
+    let streams = body["stream"] == true;
+    let first = match first(&mut rx, streams).await {
+        Ok(first) => first,
+        Err(refusal) => return refusal,
     };
-    if let Event::Error(e) = first {
-        return error(400, &e);
-    }
     if responses {
         return crate::responses::send(
             &reply.model,
             &reply.id,
             reply.created,
-            body["stream"] == true,
+            streams,
             &declared,
             first,
             rx,
         )
         .await;
     }
-    if body["stream"] == true {
+    let mut split = Split::default();
+    if streams {
+        // Clients that time out on missing events do not count comments.
+        let mut alive = KeepAlive::new().interval(SILENCE);
+        if chat {
+            let nothing = reply.chunk(json!({}), Value::Null);
+            alive = alive.event(SseEvent::default().data(nothing.to_string()));
+        }
         let stream = async_stream::stream! {
-            let mut item=Some(first);
             if chat{yield event(reply.chunk(json!({"role":"assistant","content":""}),Value::Null));}
+            let mut begun=false;
+            let mut item=match first{Some(first)=>Some(first),None=>rx.recv().await};
             while let Some(next)=item{
                 match next{
+                    Event::Thinking=>split.open(),
                     Event::Token(id,text)=>{
-                        if !text.is_empty()||reply.details{
-                            let mut v=reply.chunk(json!({"content":text}),Value::Null);
+                        begun=true;
+                        let piece=split.token(&text);
+                        if piece!=Piece::default()||reply.details{
+                            let mut v=reply.chunk(delta(piece),Value::Null);
                             if reply.details{v["lwie_token_id"]=json!(id);}
                             yield event(v);
                         }
                     }
                     Event::End(stats)=>{
-                        if stats["tail"].as_str().is_some_and(|s|!s.is_empty()){
-                            yield event(reply.chunk(json!({"content":stats["tail"]}),Value::Null));
+                        let last=split.end(stats["tail"].as_str().unwrap_or(""));
+                        if last!=Piece::default(){
+                            yield event(reply.chunk(delta(last),Value::Null));
                         }
                         let calls=generated_calls(&stats,&reply.id,reply.parallel);
                         for (i,call) in calls.iter().enumerate(){
@@ -509,51 +584,54 @@ async fn generate(app: App, req: Request, chat: bool) -> Response {
                         if reply.details{v["lwie_timing"]=stats["timing"].clone();}
                         yield event(v);
                         if reply.usage{
-                            let mut v=reply.message(json!([]),true);v["usage"]=usage(&stats);yield event(v);
+                            let mut v=reply.message(json!([]),true);v["usage"]=usage(&stats,&split);yield event(v);
                         }
                         yield Ok(SseEvent::default().data("[DONE]"));break;
                     }
-                    Event::Error(e)=>{yield event(json!({"error":{"message":e,"type":"server_error"}}));break;}
+                    Event::Error(e)=>{
+                        yield event(problem(if begun{500}else{400},&e));
+                        yield Ok(SseEvent::default().data("[DONE]"));break;
+                    }
                 }
                 item=rx.recv().await;
             }
         };
-        return Sse::new(stream)
-            .keep_alive(KeepAlive::default())
-            .into_response();
+        return Sse::new(stream).keep_alive(alive).into_response();
     }
-    let mut output = String::new();
+    let mut output = Piece::default();
     let mut tokens = Vec::new();
-    let mut item = Some(first);
+    let mut item = first;
     while let Some(next) = item {
         match next {
+            Event::Thinking => split.open(),
             Event::Token(id, text) => {
-                output.push_str(&text);
+                output.add(split.token(&text));
                 if reply.details {
                     tokens.push(id)
                 }
             }
             Event::End(stats) => {
-                output.push_str(stats["tail"].as_str().unwrap_or(""));
+                output.add(split.end(stats["tail"].as_str().unwrap_or("")));
                 let mut choice =
                     json!({"index":0,"finish_reason":stats["finish_reason"],"logprobs":null});
                 let calls = generated_calls(&stats, &reply.id, reply.parallel);
-                if chat && !calls.is_empty() {
-                    let content = if output.trim().is_empty() {
-                        Value::Null
-                    } else {
-                        json!(output)
-                    };
-                    choice["message"] =
-                        json!({"role":"assistant","content":content,"tool_calls":calls});
-                    choice["finish_reason"] = json!("tool_calls");
-                } else if chat {
-                    choice["message"] = json!({"role":"assistant","content":output})
+                if chat {
+                    choice["message"] = json!({"role":"assistant","content":output.answer});
+                    if !output.reasoning.is_empty() {
+                        choice["message"]["reasoning_content"] = json!(output.reasoning);
+                    }
+                    if !calls.is_empty() {
+                        if output.answer.trim().is_empty() {
+                            choice["message"]["content"] = Value::Null;
+                        }
+                        choice["message"]["tool_calls"] = json!(calls);
+                        choice["finish_reason"] = json!("tool_calls");
+                    }
                 } else {
-                    choice["text"] = json!(output)
+                    choice["text"] = json!(output.answer)
                 }
                 let mut result = reply.message(json!([choice]), false);
-                result["usage"] = usage(&stats);
+                result["usage"] = usage(&stats, &split);
                 if reply.details {
                     result["lwie_token_ids"] = json!(tokens);
                     result["lwie_timing"] = stats["timing"].clone();

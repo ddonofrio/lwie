@@ -150,6 +150,56 @@ fn discovery_can_refresh_without_replacing_a_resident() {
     assert_eq!(LIVE.get(), 1);
 }
 
+#[test]
+fn numbers_that_mean_no_choice_become_settings() {
+    let mut e = engine();
+    e.load("a.gguf", &json!({})).unwrap();
+    // The bundled profile has a seed, so -1 has to draw one.
+    let drawn = |e: &Engine| e.resolve(&json!({"seed":-1})).unwrap()["settings"]["seed"].clone();
+    assert!(drawn(&e).is_u64() && drawn(&e) != drawn(&e));
+    let seed = &e.resolve(&json!({"seed":-2})).unwrap()["settings"]["seed"];
+    assert_eq!(*seed, json!(u64::MAX - 1));
+    for top_k in [-1, 0, 129] {
+        assert!(e.resolve(&json!({ "top_k": top_k })).is_err());
+    }
+    let resident = &mut e.active.as_mut().unwrap().config;
+    resident["features"] = json!(["any-top-k"]);
+    resident["options"]["seed"]["default"] = Value::Null;
+    for (top_k, kept) in [(-1, 0), (0, 0), (129, 129), (1_000_000, 1_000_000)] {
+        let found = e.resolve(&json!({ "top_k": top_k })).unwrap();
+        assert_eq!(found["settings"]["top_k"], kept);
+    }
+    assert!(e.resolve(&json!({"top_k":-2})).is_err());
+    assert!(e.resolve(&json!({"seed":-1})).unwrap()["settings"]["seed"].is_null());
+}
+
+#[test]
+fn penalties_over_the_whole_text_have_no_window() {
+    let mut e = engine();
+    e.profiles[0].settings["penalty_last_n"].take();
+    // A module with a window needs its size.
+    assert!(e.load("a.gguf", &json!({})).is_err());
+    let mut manifest = TestModel::describe();
+    manifest["features"] = json!(["text-penalties"]);
+    let mut profile = e.profiles[0].clone();
+    let own = profile.settings.as_object_mut().unwrap();
+    own.remove("penalty_last_n");
+    let config = configuration(&manifest, &profile).unwrap();
+    assert_eq!(config["options"]["presence_penalty"]["minimum"], -2);
+    let set = |changes: Value| apply(&mut config.clone(), &changes, "request");
+    set(json!({"presence_penalty":-2,"frequency_penalty":1.5,"repeat_penalty":0.9,"top_k":128}))
+        .unwrap();
+    for wrong in [
+        json!({"presence_penalty":2.1}),
+        json!({"frequency_penalty":-2.1}),
+        json!({"repeat_penalty":0}),
+        json!({"penalty_last_n":64}),
+        json!({"top_k":0}),
+    ] {
+        assert!(set(wrong.clone()).is_err(), "{wrong}");
+    }
+}
+
 struct Other(TestModel);
 impl Module for Other {
     fn describe() -> Value {
@@ -256,7 +306,12 @@ fn a_profile_can_leave_the_seed_open() {
     assert_eq!(seen(json!({})), Ok((Value::Null, json!(false))));
     assert_eq!(seen(json!({"seed":0})), Ok((json!(0), json!(true))));
     assert_eq!(seen(json!({"seed":null})), Ok((Value::Null, json!(false))));
-    assert!(seen(json!({"seed":-1})).is_err());
+    assert_eq!(seen(json!({"seed":-1})), Ok((Value::Null, json!(false))));
+    assert_eq!(
+        seen(json!({"seed":-2})),
+        Ok((json!(u64::MAX - 1), json!(true)))
+    );
+    assert!(seen(json!({"seed":0.5})).is_err());
     e.set(&json!({"seed":7})).unwrap();
     assert_eq!(e.info().unwrap()["settings"]["seed"], 7);
     // A profile with a seed keeps it.
@@ -271,8 +326,7 @@ fn the_qwen4_profile_holds_the_launch_settings() {
         .into_iter()
         .find(|bundled| bundled.id == "qwen4-35b-a3b")
         .unwrap();
-    let manifest =
-        json!({"id":"apple-m5-pro/qwen4","options":{"context":{"scope":"load","default":131072}}});
+    let manifest = json!({"id":"apple-m5-pro/qwen4","features":["any-top-k","text-penalties"],"options":{"context":{"scope":"load","default":131072}}});
     let config = configuration(&manifest, &profile).unwrap();
     assert_eq!(config["template"], "qwen4");
     let settings = &config["settings"];

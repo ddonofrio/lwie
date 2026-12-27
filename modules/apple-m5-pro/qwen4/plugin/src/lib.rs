@@ -234,7 +234,7 @@ struct Qwen4 {
 impl Module for Qwen4 {
     fn describe() -> Value {
         json!({"id":"apple-m5-pro/qwen4","hardware":"Apple M5 Pro","architecture":ARCHITECTURE,
-            "version":env!("CARGO_PKG_VERSION"),"options":options()})
+            "version":env!("CARGO_PKG_VERSION"),"options":options(),"features":["any-top-k","text-penalties"]})
     }
     fn probe(path: &str) -> Result<Value> {
         inspect(path).map_err(|e| e.to_string())

@@ -8,7 +8,7 @@ mod small;
 
 use lwie_qwen4_metal::engine::{Engine, Session, Settings};
 use lwie_qwen4_metal::metal::{Device, HARDWARE};
-use lwie_qwen4_metal::output::sampler;
+use lwie_qwen4_metal::output::{penalties::Penalties, sampler};
 use lwie_qwen4_metal::prompt::{product::{Selection, Staged}, ExpertForm, Few, Forms, Options, Probe, ROOM};
 use lwie_qwen4_metal::speculation::conversation::{Conversation, Prompt};
 use lwie_qwen4_metal::speculation::{Costs, Generation, Joined, Nothing, Reply, Seeded, Shape};
@@ -290,7 +290,7 @@ fn bench() -> Option<(Bench, Vec<u32>)> {
 }
 
 fn ask(tokens: &[u32], exact: bool) -> Prompt<'_> {
-    Prompt { tokens, stable: &[300], exact }
+    Prompt { tokens, stable: &[300], exact, penalties: Penalties::NONE }
 }
 
 #[test]
@@ -353,6 +353,26 @@ fn a_conversation_goes_back_to_a_copy_or_starts_anew() {
     let (reused, found, _) = bench.turn(&mut own, ask(&text[..310], false), 2);
     assert_eq!(reused, 0);
     assert_same("after an error", &first, &found);
+}
+
+#[test]
+fn penalties_count_the_text_that_was_there_already_and_end_with_the_request() {
+    let Some((mut bench, text)) = bench() else { return };
+    let some = Penalties { presence: 0.5, frequency: 0.25, repetition: 1.5 };
+    let next = [&text[..305], &text[400..460]].concat();
+    let with = Prompt { penalties: some, ..ask(&next, true) };
+    let (_, plain, _) = bench.turn(&mut Conversation::new(3), ask(&next, true), 4);
+    let (_, cold, replied) = bench.turn(&mut Conversation::new(3), with, 4);
+    assert!(cold != plain, "the penalties change no score, so this test shows nothing");
+
+    let mut own = Conversation::new(3);
+    bench.turn(&mut own, Prompt { penalties: some, ..ask(&text[..310], false) }, 6);
+    let (reused, warm, again) = bench.turn(&mut own, with, 4);
+    assert_eq!((reused, &again), (256, &replied));
+    assert_same("with penalties", &cold, &warm);
+    let (reused, after, _) = bench.turn(&mut own, ask(&next, true), 4);
+    assert_eq!(reused, 256);
+    assert_same("without them again", &plain, &after);
 }
 
 /// The first mix product of a prompt of few tokens adds in another order. An exact
