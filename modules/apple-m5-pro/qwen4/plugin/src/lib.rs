@@ -3,6 +3,7 @@ use compute::{
     gguf::{self, Directory, ARCHITECTURE},
     memory::{self, Limits, Parts, Plan},
     qwen4,
+    speculation::{LONGEST, SHORTEST},
     tokenizer::Tokenizer,
 };
 use generate::Loaded;
@@ -27,6 +28,9 @@ const TEMPLATE: &str = "qwen4";
 const CONTEXT: RangeInclusive<u64> = 2..=1_048_576;
 /// The folder that `auto` loads from the directory of the model.
 const DRAFT_FOLDER: &str = "dflash2";
+/// Copied guesses gain on a reply that repeats its text, and leave others as they are
+/// (QWEN4-53).
+const LOOKUP: usize = 3;
 /// No Mac has more memory than this, and no sum of the plan's sizes overflows.
 const LARGEST: u64 = 1 << 40;
 
@@ -36,7 +40,8 @@ fn options() -> Value {
         "memory_ceiling":{"default":memory::CEILING,"minimum":1,"maximum":LARGEST,"scope":"load","help":"Bytes that the process stays under. Experts take what the other parts leave"},
         "image_reserve":{"default":memory::IMAGE_RESERVE,"minimum":0,"maximum":LARGEST,"scope":"load","help":"Bytes left empty for an image model"},
         "draft":{"default":"auto","choices":["auto","off","PATH"],"scope":"load","help":"Draft model: auto (the folder dflash2 beside the model), off, or a folder"},
-        "expert_uses":{"default":"auto","choices":["auto","off","PATH"],"scope":"load","help":"File that remembers which experts earlier replies used, to load those first: auto (in the directory of the service), off, or a path"}
+        "expert_uses":{"default":"auto","choices":["auto","off","PATH"],"scope":"load","help":"File that remembers which experts earlier replies used, to load those first: auto (in the directory of the service), off, or a path"},
+        "lookup":{"default":LOOKUP,"minimum":0,"maximum":LONGEST,"scope":"load","help":"Tokens that have to repeat before their continuation in the text is a guess too (3 to 64). 0 copies none"}
     })
 }
 
@@ -48,6 +53,7 @@ struct Settings {
     image_reserve: u64,
     draft: String,
     expert_uses: String,
+    lookup: usize,
 }
 
 impl Default for Settings {
@@ -58,6 +64,7 @@ impl Default for Settings {
             image_reserve: memory::IMAGE_RESERVE,
             draft: "auto".into(),
             expert_uses: "auto".into(),
+            lookup: LOOKUP,
         }
     }
 }
@@ -84,6 +91,9 @@ impl Settings {
         }
         if read.draft.is_empty() {
             return Err("Use auto, off or a folder for draft".into());
+        }
+        if read.lookup != 0 && !(SHORTEST..=LONGEST).contains(&read.lookup) {
+            return Err(format!("Use 0 or {SHORTEST} to {LONGEST} for lookup"));
         }
         if read.expert_uses.is_empty() {
             return Err("Use auto, off or a file for expert_uses".into());
@@ -238,7 +248,7 @@ impl Module for Qwen4 {
                     service_folder().as_deref(),
                     &fingerprint(&directory)?,
                 );
-                let engine = Loaded::load(directory, plan, found, uses)?;
+                let engine = Loaded::load(directory, plan, found, uses, settings.lookup)?;
                 io::Result::Ok(Self { engine, tokenizer })
             };
             load().map_err(|e| e.to_string())
