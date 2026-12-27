@@ -1,7 +1,7 @@
-//! Rows of the token embedding, read from the model's file when a pass needs them.
+//! Matrices with a row for each token, read from their file when a pass needs them.
 //!
-//! A pass reads one row of 1,408 bytes for each of its tokens, and the whole matrix
-//! takes 350 MB. So the rows used last stay in memory, and the others come from the
+//! A pass reads one row of 1,408 bytes of the embedding for each of its tokens, and the
+//! whole matrix takes 350 MB. So the rows used last stay in memory, and the others come from the
 //! SSD. These reads go through the system's file cache, whose pages do not count as
 //! memory of the process and leave when another program needs them.
 
@@ -12,13 +12,14 @@ use std::io;
 use std::os::unix::fs::FileExt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// A row of the matrix: 2,048 values in Q5_K.
+/// A row of the embedding: 2,048 values in Q5_K.
 pub const ROW: usize = WIDTH as usize / 256 * 176;
-/// Rows that stay in memory. At the start they are those of the lowest IDs, which
-/// the tokenizer gives to the most frequent tokens.
+/// The rows of the embedding.
+pub type Embeddings = Rows<ROW>;
+/// Rows of the embedding that stay in memory.
 pub const HELD: usize = 8192;
-/// What `Rows` takes.
-pub const BYTES: u64 = (HELD * (ROW + size_of::<u32>() + 1) + VOCABULARY as usize * size_of::<u16>()) as u64;
+/// What `Embeddings` takes.
+pub const BYTES: u64 = Embeddings::bytes(HELD, VOCABULARY as usize) as u64;
 
 /// Reads that run at once.
 const READERS: usize = 16;
@@ -28,8 +29,10 @@ const PAGE: u64 = 16_384;
 /// The mark of a token without a place.
 const ABSENT: u16 = u16::MAX;
 
+/// A matrix in a file with a row of `ROW` bytes for each token. At the start it holds the
+/// rows of the lowest IDs, which the tokenizer gives to the most frequent tokens.
 #[derive(Debug)]
-pub struct Rows {
+pub struct Rows<const ROW: usize> {
     file: File,
     /// Where the matrix starts in the file.
     start: u64,
@@ -45,16 +48,24 @@ pub struct Rows {
     read: usize,
 }
 
-impl Rows {
+impl Embeddings {
     pub fn open(directory: &Directory, matrix: &Tensor) -> io::Result<Self> {
         let path = &directory.parts[matrix.part].path;
-        File::open(path).and_then(|file| Self::of(file, matrix.offset, matrix.bytes as usize / ROW))
+        File::open(path).and_then(|file| Self::of(file, matrix.offset, matrix.bytes as usize / ROW, HELD))
             .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
     }
+}
 
-    /// `rows` rows from byte `start` of the file on.
-    pub fn of(file: File, start: u64, rows: usize) -> io::Result<Self> {
-        let count = rows.min(HELD);
+impl<const ROW: usize> Rows<ROW> {
+    /// The memory for `held` rows of a matrix of `rows`.
+    pub const fn bytes(held: usize, rows: usize) -> usize {
+        held * (ROW + size_of::<u32>() + 1) + rows * size_of::<u16>()
+    }
+
+    /// A matrix of `rows` rows from byte `start` of the file on, of which `held` stay in memory.
+    pub fn of(file: File, start: u64, rows: usize, held: usize) -> io::Result<Self> {
+        let count = rows.min(held);
+        assert!(count > 0 && count < usize::from(ABSENT));
         let mut held = vec![0; count * ROW];
         file.read_exact_at(&mut held, start)?;
         let mut places = vec![ABSENT; rows];

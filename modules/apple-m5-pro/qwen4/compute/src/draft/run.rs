@@ -1,5 +1,6 @@
 //! The run of the draft on the device.
 
+use super::links::Links;
 use super::list::{List, Span, LISTED, NOBODY};
 use super::pack::{pack_tile, packed_bytes, round_bf16, widen, GROUP, TILE};
 use super::sizes::{split_bytes, Work, Window, ALIGNMENT, ROPE_ROWS, STEP_WORDS, TILES};
@@ -7,8 +8,8 @@ use super::{
     Folder, Sizes, Vocabulary, ATTENTION, BLOCK, CANDIDATES, DYNAMIC, HEAD, HEADS, INNER, KV, KV_HEADS, LEVELS, MOST_ROWS,
     QKV, RANK, SOURCE, WIDTH, WINDOW,
 };
-use crate::embedding::Table;
 use crate::decode::Format;
+use crate::embedding::Table;
 use crate::metal::{Buffer, Command, Device, Pipeline, View};
 use crate::qwen4::VOCABULARY;
 use std::borrow::Cow;
@@ -39,11 +40,14 @@ pub struct Tuning {
     /// 30% fewer bytes of it, and the scores are estimates.
     pub low_bits: bool,
     pub remainder: bool,
+    /// Whether the two tables that link the guesses stay in their file. The host then
+    /// scores the links after a run.
+    pub stream_books: bool,
 }
 
 impl Default for Tuning {
     fn default() -> Self {
-        Self { window: Window::default(), parts: 8, step_columns: 32, pieces: 8, gate_pieces: 4, row_tiles: 1, head_pieces: 4, low_bits: true, remainder: true }
+        Self { window: Window::default(), parts: 8, step_columns: 32, pieces: 8, gate_pieces: 4, row_tiles: 1, head_pieces: 4, low_bits: true, remainder: true, stream_books: false }
     }
 }
 
@@ -70,7 +74,8 @@ pub struct Guesses {
     pub ids: [[u32; CANDIDATES]; LEVELS],
     pub scores: [[f32; CANDIDATES]; LEVELS],
     /// [level][candidate of the level before][candidate]: the score after that
-    /// candidate, and its odds. The first level has place 0 only.
+    /// candidate, and its odds. The first level has place 0 only. With the links scored
+    /// by the host there are no odds.
     pub table: Vec<f32>,
     pub odds: Vec<f32>,
 }
@@ -146,6 +151,13 @@ fn encode(command: &mut Command, plan: &[Vec<Dispatch<'_>>]) {
     }
 }
 
+#[derive(Debug)]
+enum Books {
+    /// The table by the token before, and then the one by the token after.
+    Resident(Buffer),
+    Streamed(Box<Mutex<Links>>),
+}
+
 /// A loaded draft with the state of one sequence.
 #[derive(Debug)]
 pub struct Draft {
@@ -153,7 +165,9 @@ pub struct Draft {
     /// Dispatches that may run at the same time, in the order of a run.
     plan: Vec<Vec<Planned>>,
     work: Vec<View>,
-    books: Buffer,
+    books: Books,
+    /// The rows that the last products of a run read, with their norms.
+    last: View,
     embedding: Table,
     list: List,
     /// The weights of the first norm.
@@ -177,13 +191,18 @@ impl Draft {
     pub fn load(device: &Device, folder: &Folder, embedding: &Table, head: &View, tuning: Tuning) -> io::Result<Self> {
         let sizes = Sizes::new(folder, tuning.window);
         let weights = Weights::load(device, folder, &sizes)?;
-        let (books, cache, listed) = (device.buffer(sizes.books)?, device.buffer(sizes.cache)?, device.buffer(sizes.listed)?);
-        let half = sizes.books / 2;
-        for (index, name) in ["predecessor_codebook", "successor_codebook"].iter().enumerate() {
-            let view = books.view(index * half, half)?;
-            // SAFETY: no command uses the new buffer yet.
-            folder.fill(&format!("candidate_selector.{name}"), unsafe { view.bytes_mut() })?;
-        }
+        let (cache, listed) = (device.buffer(sizes.cache)?, device.buffer(sizes.listed)?);
+        let books = if tuning.stream_books {
+            Books::Streamed(Box::new(Mutex::new(Links::open(folder)?)))
+        } else {
+            let (books, half) = (device.buffer(sizes.books)?, sizes.books / 2);
+            for (index, name) in ["predecessor_codebook", "successor_codebook"].iter().enumerate() {
+                let view = books.view(index * half, half)?;
+                // SAFETY: no command uses the new buffer yet.
+                folder.fill(&format!("candidate_selector.{name}"), unsafe { view.bytes_mut() })?;
+            }
+            Books::Resident(books)
+        };
         let memory = device.buffer(sizes.work)?;
         let mut end = 0;
         let work = Work::ALL.iter().map(|part| {
@@ -196,6 +215,7 @@ impl Draft {
         let mut draft = Self {
             pipelines: pipelines(device, folder, head.length() / HEAD_ROW, tuning)?,
             plan: Vec::new(),
+            last: work[Work::InputA as usize].clone(),
             work,
             books,
             embedding: embedding.clone(),
@@ -211,7 +231,7 @@ impl Draft {
             held: 0..0,
             taken: if tuning.window.in_matrix_units() { BLOCK } else { 0 },
         };
-        draft.plan = draft.plan(folder.layers, &weights, head, &listed.whole(), &cache, tuning)?;
+        (draft.plan, draft.last) = draft.plan(folder.layers, &weights, head, &listed.whole(), &cache, tuning)?;
         // The rows of the guesses begin with the same token in every run.
         for row in 1..BLOCK {
             // SAFETY: no command uses the new buffers yet.
@@ -228,7 +248,7 @@ impl Draft {
 
     fn plan(
         &self, layers: usize, weights: &Weights, head: &View, listed: &View, cache: &Buffer, tuning: Tuning,
-    ) -> io::Result<Vec<Vec<Planned>>> {
+    ) -> io::Result<(Vec<Vec<Planned>>, View)> {
         let one = |name, kernel, views: Vec<View>, constants: Vec<u32>, groups| Planned { name, kernel, views, constants, groups };
         let rows = |name, matrix: &View, split: View, output: View, outputs: usize, context: bool| {
             let groups = outputs / (TILE * tuning.row_tiles);
@@ -314,7 +334,6 @@ impl Draft {
         }
         plan[0].push(one("listed rows", Kernel::List, vec![head.clone(), listed.clone(), self.at(Work::Changed)], vec![], Groups::Fixed(LISTED / TILE)));
 
-        let half = self.books.length() / 2;
         plan.push(vec![
             rows("selector keys", &weights.keys, input.clone(), self.at(Work::Keys), RANK, false),
             one("head", Kernel::Head, vec![
@@ -325,11 +344,14 @@ impl Draft {
         plan.push(vec![one("best tokens", Kernel::Select, vec![
             self.at(Work::Logits), self.at(Work::TileBests), self.at(Work::Ids), self.at(Work::Scores), self.at(Work::Listed),
         ], vec![], Groups::Fixed(LEVELS))]);
-        plan.push(vec![one("odds", Kernel::Follow, vec![
-            self.at(Work::Ids), self.at(Work::Scores), self.at(Work::Keys), input, self.books.view(0, half)?,
-            self.books.view(half, half)?, self.at(Work::Table), self.at(Work::Odds), step,
-        ], vec![], Groups::Fixed(LEVELS))]);
-        Ok(plan)
+        if let Books::Resident(books) = &self.books {
+            let half = books.length() / 2;
+            plan.push(vec![one("odds", Kernel::Follow, vec![
+                self.at(Work::Ids), self.at(Work::Scores), self.at(Work::Keys), input.clone(), books.view(0, half)?,
+                books.view(half, half)?, self.at(Work::Table), self.at(Work::Odds), step,
+            ], vec![], Groups::Fixed(LEVELS))]);
+        }
+        Ok((plan, input))
     }
 
     /// The dispatches of a run that adds up to `most_rows` rows of `captures` to
@@ -519,7 +541,7 @@ impl Draft {
     ///
     /// # Safety
     /// The command of the run has ended, and no other one of this draft runs.
-    pub unsafe fn guesses(&self) -> Guesses {
+    pub unsafe fn guesses(&self) -> io::Result<Guesses> {
         let mut found = Guesses {
             ids: [[0; CANDIDATES]; LEVELS],
             scores: [[0.0; CANDIDATES]; LEVELS],
@@ -533,10 +555,35 @@ impl Draft {
                 found.ids[level].copy_from_slice(&self.work[Work::Ids as usize].read(level * CANDIDATES, CANDIDATES));
                 found.scores[level].copy_from_slice(&self.work[Work::Scores as usize].read(level * CANDIDATES, CANDIDATES));
             }
-            found.table = self.work[Work::Table as usize].read(0, table);
-            found.odds = self.work[Work::Odds as usize].read(0, table);
+            match &self.books {
+                Books::Resident(_) => {
+                    found.table = self.work[Work::Table as usize].read(0, table);
+                    found.odds = self.work[Work::Odds as usize].read(0, table);
+                }
+                Books::Streamed(links) => {
+                    let anchor = self.work[Work::Step as usize].read::<u32>(2, 1)[0];
+                    let keys: Vec<_> = (0..LEVELS).map(|level| self.keys(level)).collect();
+                    let keys = keys.try_into().expect("a level each");
+                    found.table = links.lock().expect("a read does not panic").table(anchor, &found.ids, &found.scores, &keys)?;
+                }
+            }
         }
-        found
+        Ok(found)
+    }
+
+    /// What a level's row gives the links, times the factor of its norm.
+    ///
+    /// # Safety
+    /// As `guesses`.
+    unsafe fn keys(&self, level: usize) -> [f32; RANK] {
+        let squares_at = 8 * WIDTH + WIDTH / GROUP * BLOCK;
+        // SAFETY: the caller states that nothing writes the buffers.
+        let (keys, squares) = unsafe {
+            (self.work[Work::Keys as usize].read::<f32>((level + 1) * RANK, RANK), self.last.read::<f32>(squares_at, WIDTH / GROUP * BLOCK))
+        };
+        let square: f32 = squares.iter().skip(level + 1).step_by(BLOCK).sum();
+        let factor = 1.0 / (square / WIDTH as f32 + self.epsilon).sqrt();
+        std::array::from_fn(|place| keys[place] * factor)
     }
 
     /// The scores of a level's candidates after any token, computed on the host.
@@ -544,27 +591,21 @@ impl Draft {
     ///
     /// # Safety
     /// As `guesses`.
-    pub unsafe fn scores_after(&self, guesses: &Guesses, level: usize, token: u32) -> [f32; CANDIDATES] {
-        let input = &self.plan.last().expect("a run has dispatches")[0].views[3];
-        let squares_at = 8 * WIDTH + WIDTH / GROUP * BLOCK;
-        // SAFETY: the caller states that nothing writes the buffers.
-        let (keys, squares, before) = unsafe {
-            (
-                self.work[Work::Keys as usize].read::<f32>((level + 1) * RANK, RANK),
-                input.read::<f32>(squares_at, WIDTH / GROUP * BLOCK),
-                self.books.whole().read::<u16>(token as usize * RANK, RANK),
-            )
+    pub unsafe fn scores_after(&self, guesses: &Guesses, level: usize, token: u32) -> io::Result<[f32; CANDIDATES]> {
+        let ids = &guesses.ids[level];
+        // SAFETY: the caller's promise, here and below.
+        let keys = unsafe { self.keys(level) };
+        let (before, after) = match &self.books {
+            Books::Resident(books) => {
+                let row = |row: usize| unsafe { books.whole().read::<u16>(row * RANK, RANK) }.into_iter().map(widen);
+                (row(token as usize).collect::<Vec<_>>(), ids.iter().flat_map(|&id| row(VOCABULARY as usize + id as usize)).collect())
+            }
+            Books::Streamed(links) => links.lock().expect("a read does not panic").rows(token, ids)?,
         };
-        let square: f32 = squares.iter().skip(level + 1).step_by(BLOCK).sum();
-        let factor = 1.0 / (square / WIDTH as f32 + self.epsilon).sqrt();
-        std::array::from_fn(|place| {
-            let row = VOCABULARY as usize + guesses.ids[level][place] as usize;
-            // SAFETY: as above.
-            let after = unsafe { self.books.whole().read::<u16>(row * RANK, RANK) };
-            let edge: f32 = keys.iter().zip(&before).zip(&after)
-                .map(|((key, &left), &right)| widen(left) * key * factor * widen(right)).sum();
+        Ok(std::array::from_fn(|place| {
+            let edge: f32 = keys.iter().zip(&before).zip(&after[place * RANK..]).map(|((key, left), right)| left * key * right).sum();
             guesses.scores[level][place] + edge
-        })
+        }))
     }
 }
 

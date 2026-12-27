@@ -44,11 +44,13 @@ pub struct Limits {
     pub short_saving: u64,
     /// Reads the rows of the token embedding from the file.
     pub stream_embedding: bool,
+    /// Reads the rows of the draft's two tables from their file.
+    pub stream_draft: bool,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { ceiling: CEILING, image_reserve: IMAGE_RESERVE, context: CONTEXT, most_slots: ALL_EXPERTS, short_saving: 0, stream_embedding: false }
+        Self { ceiling: CEILING, image_reserve: IMAGE_RESERVE, context: CONTEXT, most_slots: ALL_EXPERTS, short_saving: 0, stream_embedding: false, stream_draft: false }
     }
 }
 

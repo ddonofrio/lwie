@@ -2,7 +2,7 @@
 
 use crate::metal::{Command, Device, Pipeline, View};
 use crate::qwen4::{STREAM_WIDTH, WIDTH};
-use crate::token_rows::{Rows, ROW};
+use crate::token_rows::{Embeddings, ROW};
 use std::io;
 use std::sync::{Arc, Mutex};
 
@@ -17,7 +17,7 @@ pub enum Table {
     /// The whole matrix, in the order of the file.
     Resident(View),
     /// The file, with the rows used last in memory. The engine and the draft share them.
-    Streamed(Arc<Mutex<Rows>>),
+    Streamed(Arc<Mutex<Embeddings>>),
 }
 
 impl Table {

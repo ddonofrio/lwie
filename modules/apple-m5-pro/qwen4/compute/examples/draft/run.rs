@@ -138,7 +138,7 @@ fn guess(target: &Target, draft: &mut Draft, text: &Text, start: usize, joined: 
     draft.encode(&mut command, &text.captures, joined, Vocabulary::of(&text.tokens[..start]));
     let times = command.commit().wait()?;
     // SAFETY: the command has ended.
-    Ok((unsafe { draft.guesses() }, times))
+    Ok((unsafe { draft.guesses()? }, times))
 }
 
 fn record(target: &Target, folder: &Folder, texts: &[Text], output: &Path, tuning: Tuning) -> Outcome<()> {
@@ -158,7 +158,7 @@ fn record(target: &Target, folder: &Folder, texts: &[Text], output: &Path, tunin
             for level in 0..LEVELS {
                 let token = tokens[start - 1 + level];
                 // SAFETY: no command runs.
-                let scores = unsafe { draft.scores_after(&guesses, level, token) };
+                let scores = unsafe { draft.scores_after(&guesses, level, token)? };
                 let place = if level == 0 { Some(0) } else { guesses.ids[level - 1].iter().position(|&id| id == token) };
                 if let Some(place) = place {
                     let at = (level * CANDIDATES + place) * CANDIDATES;

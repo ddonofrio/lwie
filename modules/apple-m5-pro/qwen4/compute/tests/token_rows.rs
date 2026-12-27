@@ -7,14 +7,14 @@ fn row(token: u32) -> Vec<u8> {
     (0..ROW).map(|byte| (token.wrapping_mul(2_654_435_761).wrapping_add(byte as u32 * 97) >> 13) as u8).collect()
 }
 
-fn rows(name: &str, count: usize) -> Rows {
+fn rows(name: &str, count: usize) -> Rows<ROW> {
     let path = std::env::temp_dir().join(format!("lwie-token-rows-{name}-{}", std::process::id()));
     let mut bytes = vec![7; START];
     (0..count as u32).for_each(|token| bytes.extend(row(token)));
     fs::write(&path, &bytes).unwrap();
     let file = File::open(&path).unwrap();
     fs::remove_file(&path).unwrap();
-    Rows::of(file, START as u64, count).unwrap()
+    Rows::of(file, START as u64, count, HELD).unwrap()
 }
 
 #[test]

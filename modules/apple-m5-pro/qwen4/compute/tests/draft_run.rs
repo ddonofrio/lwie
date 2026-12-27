@@ -126,7 +126,7 @@ impl Setup {
             command.commit().wait().unwrap();
         }
         // SAFETY: the last command has ended.
-        unsafe { draft.guesses() }
+        unsafe { draft.guesses() }.unwrap()
     }
 }
 
@@ -286,7 +286,7 @@ fn the_groups_of_the_rows_change_no_bit() {
             command.commit().wait().unwrap();
         }
         // SAFETY: the last command has ended.
-        let found = unsafe { draft.guesses() };
+        let found = unsafe { draft.guesses() }.unwrap();
         let bits = |values: &[f32]| values.iter().map(|value| value.to_bits()).collect::<Vec<_>>();
         (found.ids, bits(found.scores.as_flattened()), bits(&found.table), bits(&found.odds))
     };
@@ -313,7 +313,7 @@ fn a_text_that_goes_back_leaves_no_row_behind() {
             command.commit().wait().unwrap();
         }
         // SAFETY: the last command has ended.
-        let found = unsafe { draft.guesses() };
+        let found = unsafe { draft.guesses() }.unwrap();
         (found.ids, found.scores, found.table)
     };
     let mut plain = setup.load(Tuning::default());
@@ -362,7 +362,7 @@ fn the_odds_are_those_of_the_scores() {
         for place in 0..if level == 0 { 1 } else { CANDIDATES } {
             let token = if level == 0 { 77 } else { found.ids[level - 1][place] };
             // SAFETY: no command of the draft runs.
-            let scores = unsafe { draft.scores_after(&found, level, token) };
+            let scores = unsafe { draft.scores_after(&found, level, token) }.unwrap();
             let at = (level * CANDIDATES + place) * CANDIDATES;
             let expected = odds(scores, 0.8, 0.9);
             for candidate in 0..CANDIDATES {
@@ -484,5 +484,19 @@ fn the_high_bits_alone_give_the_scores_in_the_middle() {
             }
         }
         assert!(shared * 2 > found.ids.as_flattened().len(), "only {shared} candidates are in all three");
+    }
+}
+
+/// The host scores the links as the last kernel does, from rows that it reads.
+#[test]
+fn the_host_scores_the_same_links() {
+    let Some(setup) = setup() else { return };
+    let mut held = setup.load(Tuning::default());
+    let mut read = setup.load(Tuning { stream_books: true, ..Tuning::default() });
+    let [held, read] = [&mut held, &mut read].map(|draft| setup.guesses(draft, ROWS, 5, Vocabulary::Whole));
+    assert_eq!((held.ids, held.scores), (read.ids, read.scores));
+    assert!(held.table[..CANDIDATES].iter().zip(&held.scores[0]).any(|(link, score)| link != score));
+    for (at, (kernel, host)) in held.table.iter().zip(&read.table).enumerate().filter(|(at, _)| !(CANDIDATES..CANDIDATES * CANDIDATES).contains(at)) {
+        assert!((kernel - host).abs() < LIMIT, "{kernel} and {host} at {at}");
     }
 }

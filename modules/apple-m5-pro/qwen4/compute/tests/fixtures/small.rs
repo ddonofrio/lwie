@@ -250,7 +250,7 @@ mod device {
     use lwie_qwen4_metal::metal::Device;
     use lwie_qwen4_metal::ngram::store::{Reads, RowStore};
     use lwie_qwen4_metal::output::Scored;
-    use lwie_qwen4_metal::token_rows::Rows;
+    use lwie_qwen4_metal::token_rows::Embeddings;
     use std::sync::{Arc, Mutex};
 
     /// The usual form with the scores of all tokens, for `Engine::scores`.
@@ -273,7 +273,7 @@ mod device {
         let files = ModelFiles::open(&small.directory).unwrap();
         let weights = Weights::load(device, &files, &Layout::with(&trunk, streams)).unwrap();
         let table = if streams {
-            Table::Streamed(Arc::new(Mutex::new(Rows::open(&small.directory, trunk.embedding).unwrap())))
+            Table::Streamed(Arc::new(Mutex::new(Embeddings::open(&small.directory, trunk.embedding).unwrap())))
         } else {
             Table::Resident(weights.view(trunk.embedding).unwrap().clone())
         };
