@@ -120,7 +120,7 @@ The products of the mixers, of the shared expert and of the n-gram stage take th
 
 | Form | Where | How |
 | --- | --- | --- |
-| [`staged.metal`](compute/src/prompt/staged.metal) | Quantized matrices | A SIMD group decodes 32 inputs of 32 outputs into threadgroup memory, and the matrix units multiply them by 48 rows that they read from the buffer. In the end the sums meet in threadgroup memory, and each lane stores four neighbors at once |
+| [`staged.metal`](compute/src/prompt/staged.metal) | Quantized matrices | A SIMD group decodes 32 inputs of 32 outputs into threadgroup memory, and the matrix units multiply them by 48 rows that they read from the buffer. In the end the sums meet in threadgroup memory, and each lane stores four neighbors at once. The output matrices of the mixers, Q8_0 with 4,096 inputs, have four such SIMD groups in a threadgroup, and the others one |
 | [`held.metal`](compute/src/prompt/held.metal) | BF16 matrices, and up to 256 outputs | The weights of 32 inputs wait in the operands of the matrix units while two sets of 16 rows take them |
 | [`product.metal`](compute/src/prompt/product.metal) | Only an arm of the timing program | The first form, with weights and sums in registers |
 
@@ -128,12 +128,12 @@ An arm with the name of a form, such as `held-2-1-subnormal`, gives it to all ma
 
 ### The mixes
 
-A mix adds the output of the block before to the streams, norms them, multiplies twice, and gates the mean of the streams. The first two of its forms are the default, and [QWEN4-78](../../../.agents/investigations/qwen4-78.md) has their evidence and the forms that lost:
+A mix adds the output of the block before to the streams, norms them, multiplies twice, and gates the mean of the streams. Its three forms are the default, and [QWEN4-78](../../../.agents/investigations/qwen4-78.md) has their evidence and the forms that lost:
 
 | Form | What it does | Bits |
 | --- | --- | --- |
 | `mixes` | Three dispatches and not five. Both products take [`staged.metal`](compute/src/prompt/staged.metal), and the small step after each runs in its kernel: the first gives the low rows and the weights of the streams, and the second the mean of the gated streams | Within the limit of the pass |
 | `mixonce` | A block stores its streams once, at the second mix, and the norms add the outputs that wait. Needs `mixes` | Those of `mixes` |
-| `mixinject`, off | [The norm](compute/src/prompt/mix_norm.metal) also computes the weights of the streams, and the first product then has 256 outputs, over held weights. Needs `mixes` | Within the limit of the pass. [Open](../../../.agents/investigations/qwen4-78.md): the odds after a long prompt |
+| `mixinject` | [The norm](compute/src/prompt/mix_norm.metal) also computes the weights of the streams, and the first product then has 256 outputs, over held weights. Needs `mixes` | Within the limit of the pass |
 
 `Options::mixes` holds the size of the two products, and `Options::few` what changes for a prompt of few tokens.
