@@ -28,7 +28,7 @@ The last block only stores its keys and values, because nothing reads its rows. 
 
 The router reads its rows in FP32, and the matrix units take no such numbers. So `router.metal` splits each weight and each row value into two FP16 values that add up to it within 2^-24, and multiplies three of the four pairs. The sums are in FP32, and the experts are those of sums in f64. The sort runs on 32 threadgroups with eight experts each. [Both together](../../../.agents/investigations/qwen4-77.md) save 5% of the time to the first token at 4,000 tokens.
 
-`router_two`, on by default, writes the weights of the router into the operands of the matrix units once for two sets of 16 rows. That takes 49 ms off a prompt of 4,000 tokens. `router_staged` puts them into threadgroup memory for 48 rows. It is off: it wins 5 to 10 ms for prompts of 65 to 257 tokens and loses from 1,025 on, so it needs a choice by the rows of a chunk.
+`router_shared`, on by default, splits the rows once into a buffer and keeps the weights in threadgroup memory, where four SIMD groups with 16 rows each share them. Splash's router divides its work in the same way. It takes [7 to 11 ms off most prompts of 65 to 769 tokens](../../../benchmarks/results/qwen4-prompt-products/README.md#four-simd-groups-that-share-the-weights) against `router_two`, the default before, which writes the weights into the operands of the matrix units once for two sets of 16 rows. `router_two` runs without `router_shared`. `router_staged` gives one SIMD group 48 rows. It is off.
 
 ## Attention
 
@@ -46,7 +46,7 @@ A tile over the whole history has four rows, and the matrix units read the store
 | Reads | The absent experts of the next blocks, in one of three rooms |
 | Caller | Encodes the commands, and waits only for the other two |
 
-A room or a set is filled again once the commands that read it have ended. A group with fewer than `Options::ahead_from` rows waits for its routes and reads only the experts that it uses. A larger one uses nearly all of them, so the reads run ahead of the routes.
+A room or a set is filled again once the commands that read it have ended. A group with fewer than `Options::ahead_from` rows waits for its routes and reads only the experts that it uses. A larger one uses nearly all of them, so the reads run ahead of the routes. After its first two blocks a smaller group decides again (`Options::probe`): if they lacked so many experts that waiting would take longer, it reads all the absent experts of the later blocks ahead ([QWEN4-83](../../../.agents/investigations/qwen4-83.md)). The bits are the same either way.
 
 A pass that reads up to `Few::tokens` tokens takes rooms of 8 experts and not 32, so its experts run after fewer arrivals and less memory leaves the store. Two SIMD groups also share the inputs of the first product of a mix, because its few tiles leave GPU cores idle. The limit counts the tokens that the pass reads, not those of the conversation. The shared product adds in another order, so a row can have other bits than in a longer pass ([QWEN4-82](../../../.agents/investigations/qwen4-82.md)).
 
@@ -120,7 +120,7 @@ The products of the mixers, of the shared expert and of the n-gram stage take th
 
 | Form | Where | How |
 | --- | --- | --- |
-| [`staged.metal`](compute/src/prompt/staged.metal) | Quantized matrices | A SIMD group decodes 32 inputs of 32 outputs into threadgroup memory, and the matrix units multiply them by 48 rows that they read from the buffer. In the end the sums meet in threadgroup memory, and each lane stores four neighbors at once |
+| [`staged.metal`](compute/src/prompt/staged.metal) | Quantized matrices | A SIMD group decodes 32 inputs of 32 outputs into threadgroup memory, and the matrix units multiply them by 48 rows that they read from the buffer. In the end the sums meet in threadgroup memory, and each lane stores four neighbors at once. The output matrices of the mixers, Q8_0 with 4,096 inputs, have four such SIMD groups in a threadgroup, and the others one |
 | [`held.metal`](compute/src/prompt/held.metal) | BF16 matrices, and up to 256 outputs | The weights of 32 inputs wait in the operands of the matrix units while two sets of 16 rows take them |
 | [`product.metal`](compute/src/prompt/product.metal) | Only an arm of the timing program | The first form, with weights and sums in registers |
 
@@ -128,12 +128,12 @@ An arm with the name of a form, such as `held-2-1-subnormal`, gives it to all ma
 
 ### The mixes
 
-A mix adds the output of the block before to the streams, norms them, multiplies twice, and gates the mean of the streams. The first two of its forms are the default, and [QWEN4-78](../../../.agents/investigations/qwen4-78.md) has their evidence and the forms that lost:
+A mix adds the output of the block before to the streams, norms them, multiplies twice, and gates the mean of the streams. Its three forms are the default, and [QWEN4-78](../../../.agents/investigations/qwen4-78.md) has their evidence and the forms that lost:
 
 | Form | What it does | Bits |
 | --- | --- | --- |
 | `mixes` | Three dispatches and not five. Both products take [`staged.metal`](compute/src/prompt/staged.metal), and the small step after each runs in its kernel: the first gives the low rows and the weights of the streams, and the second the mean of the gated streams | Within the limit of the pass |
 | `mixonce` | A block stores its streams once, at the second mix, and the norms add the outputs that wait. Needs `mixes` | Those of `mixes` |
-| `mixinject`, off | [The norm](compute/src/prompt/mix_norm.metal) also computes the weights of the streams, and the first product then has 256 outputs, over held weights. Needs `mixes` | Within the limit of the pass. [Open](../../../.agents/investigations/qwen4-78.md): the odds after a long prompt |
+| `mixinject` | [The norm](compute/src/prompt/mix_norm.metal) also computes the weights of the streams, and the first product then has 256 outputs, over held weights. Needs `mixes` | Within the limit of the pass |
 
 `Options::mixes` holds the size of the two products, and `Options::few` what changes for a prompt of few tokens.

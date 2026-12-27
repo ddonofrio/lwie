@@ -62,7 +62,7 @@ alone "$BENCHPY" -B "$PROTO/memory.py" "$WORK" measure --round 2
 "$BENCHPY" -B "$PROTO/publish.py" readme "$SERIES" README.md
 ```
 
-The last command replaces the Performance section of the repository README, with charts. The charts of the earlier studies were withdrawn at the maintainer's request, so run it only when the maintainer asks for new ones.
+The last command replaces the Performance section of the repository README, with its tables and charts.
 
 ## Rebuild the figures offline
 

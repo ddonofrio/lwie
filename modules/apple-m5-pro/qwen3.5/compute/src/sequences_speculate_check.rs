@@ -143,6 +143,39 @@ fn sequences_speculative_joint_returns_each_sequence_alone_ids_on_the_dumps() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// Eight requests over the two fixtures that end one after another, so the
+/// wide passes go on with fewer and fewer. They round, so a reply may leave the one its request gets alone:
+/// the check prints where, and asks for most replies whole.
+#[cfg(feature = "mtp")]
+#[test]
+#[ignore = "loads OmniCoder and its head and generates on the GPU; requires exclusive machine access"]
+fn eight_requests_that_end_at_different_times_keep_their_replies() {
+    let texts = [PYTHON, QUIJOTE_TEXT].map(|text| crate::text::encode(&tokenizer(), text).unwrap());
+    let prompts: Vec<&[u32]> = (0..8).map(|s| &texts[s % 2][s / 2 * 200..][..400]).collect();
+    let max: Vec<usize> = (0..8).map(|s| 40 + 24 * s).collect();
+    let file = fs::File::open(env::var_os("LWIE_TEST_GGUF").expect("point at OmniCoder Q8_0")).unwrap();
+    let len = file.metadata().unwrap().len();
+    let mut model = NativeModel::load_sequences(io::BufReader::new(file), len, 400 + 208 + 2 * MAX_WIDTH, 8).unwrap();
+    model.enable_speculation().unwrap();
+    model.set_fp16_prefill(true).unwrap();
+    let own: Vec<Vec<u32>> = (0..8).map(|s| plain_alone(&mut model, s, prompts[s], max[s])).collect();
+    model.set_matrix_products(true).unwrap();
+    let mut head = load_head(&model).expect("point LWIE_MTP_GGUF at the head");
+    let run = generate_speculative(&mut model, &prompts, &max, u32::MAX, Some(&mut head)).unwrap();
+    let mut whole = 0;
+    for s in 0..8 {
+        let got = &run.joint.sequences[s].output;
+        let first = got.iter().zip(&own[s]).position(|(x, y)| x != y);
+        println!("SEQ_STAGGERED sequence={s} tokens={} first_difference={first:?} rows={:?} head={:?} lookup={:?}",
+            got.len(), run.rows[s], run.head[s], run.lookup[s]);
+        assert_eq!(got.len(), max[s]);
+        whole += usize::from(first.is_none());
+    }
+    println!("SEQ_STAGGERED whole={whole} steps_by_live={:?}", run.joint.steps_by_live);
+    assert!(run.joint.steps_by_live[8] > 0 && run.joint.steps_by_live[1..8].iter().any(|&steps| steps > 0));
+    assert!(whole >= 6, "{whole} of 8 replies are those of the request alone");
+}
+
 /// IDs of a prompt named in `LWIE_SEQ_PROMPTS`: `python` (the 3,000-ID
 /// fixture), `quijote` (the first 3,000 IDs of the Don Quixote fixture), a
 /// dump name in `LWIE_TEST_DUMPS`, or a path to an IDs file.

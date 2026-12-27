@@ -5,6 +5,7 @@ use lwie_qwen4_metal::check::difference;
 use lwie_qwen4_metal::dense_product::MOST_ROWS;
 use lwie_qwen4_metal::engine::{Engine, Session};
 use lwie_qwen4_metal::prompt::Options;
+use lwie_qwen4_metal::output::Scored;
 use lwie_qwen4_metal::reference::DRAFT_BLOCKS;
 use std::error::Error;
 use std::fs::{self, File};
@@ -62,6 +63,7 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
         true => Options { window: texts.iter().map(Vec::len).max().unwrap_or(1), ..options },
         false => options,
     };
+    engine.form.scored = Scored::All;
     let mut repeated = 0;
     // Scored positions by the rows of their pass.
     let mut scored = [0; MOST_ROWS + 1];
