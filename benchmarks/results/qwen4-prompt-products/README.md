@@ -99,7 +99,7 @@ The same idea as in "held", for the scores of the experts. `router_two` writes t
 
 ### Four SIMD groups that share the weights
 
-`router_shared` against `router_two`, the default before, on the Mac mini at `0cdc4cdc`, 2026-12-26, under [the rule for timings](../../steady.md): the fan at its maximum, and every run accepted. All visits come from one process for the lengths up to 769 tokens and one for 1,025 and 4,000, with the arms in mirrored order. The rule asks for four processes of each arm, so the pairs carry the sign of a difference here, and a comparison over processes has to confirm its size. That tree holds the forms of [issue #211](https://github.com/ddonofrio/lwie/issues/211) too, off in these arms. The differences are `router_shared` minus `router_two`, visit by visit. [router-shared.tsv](router-shared.tsv) has every visit.
+**These times are not provisional.** They follow [the rule for timings](../../steady.md): the fan at its maximum, and every run accepted. `router_shared` against `router_two`, the default before, on the Mac mini at `0cdc4cdc`, 2026-12-26. All visits come from one process for the lengths up to 769 tokens and one for 1,025 and 4,000, with the arms in mirrored order. The rule asks for four processes of each arm, so the pairs carry the sign of a difference here, and a comparison over processes has to confirm its size. That tree holds the forms of [issue #211](https://github.com/ddonofrio/lwie/issues/211) too, off in these arms. The differences are `router_shared` minus `router_two`, visit by visit. [router-shared.tsv](router-shared.tsv) has every visit.
 
 | Tokens | Visits | First token, `router_two` | First token, median | Mean, 95% interval | Range | Faster visits | GPU time, median | Faster visits |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -119,3 +119,39 @@ The same idea as in "held", for the scores of the experts. `router_two` writes t
 - **The scores of the fidelity gate have the same bits** with both forms at `98af632b`: the logits, hidden rows and captured blocks of its texts of 1,062 to 1,073 tokens. That was seen on these texts and is no promise for others. The gate passes with 95.43% of first choices and 95.94% of odds. The marks are 94.51% and 95.07%.
 - An earlier run at `98af632b` gave -2.1 ms at 1,025 tokens and -10.3 at 4,000. Its fan was automatic, so this table replaces it.
 - Swap went from 742 to 728 MB.
+
+### Rows that stay near the matrix units
+
+[Issue #211](https://github.com/ddonofrio/lwie/issues/211) and [QWEN4-91](../../../.agents/investigations/qwen4-91.md). Two changes to `router_shared`, in the same session and under the same rule. `near` runs the eight tiles of the same rows side by side. `direct` lets a tile split its own rows, so no kernel writes them before. The tables name the forms by the words that `0cdc4cdc` gives them after `router_`.
+
+| Form | Router, 32,000 tokens, two visits | Router, 99,000 tokens, one visit |
+| --- | ---: | ---: |
+| `router_shared` before | 292.9 and 294.3 ms | 905.2 ms |
+| `near` | 256.4 and 256.8 ms | - |
+| `direct` | 251.3 and 249.3 ms | - |
+| **`near` and `direct`** | **236.9 and 237.0 ms** | **734.7 ms** |
+| `near`, `direct` and `joined` | 289.1 and 290.3 ms | - |
+| `near`, `direct` and `rounded` | 208.9 and 209.0 ms | - |
+
+`near` and `direct` together against `router_shared` before, visit by visit:
+
+| Tokens | Visits | First token, before | First token, median | Mean, 95% interval | Range | Faster visits | GPU time, median | Faster visits |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 65 | 12 | 193.0 ms | -1.4 ms | -1.4 (-3.2 to +0.3) | -5.7 to +4.2 | 9 | -0.2 ms | 8 |
+| 129 | 12 | 237.2 ms | -3.6 ms | -3.9 (-6.5 to -1.3) | -11.1 to +3.3 | 10 | -0.5 ms | 7 |
+| 257 | 12 | 299.4 ms | +3.4 ms | +2.5 (-0.9 to +5.8) | -7.7 to +9.3 | 4 | +0.9 ms | 4 |
+| 449 | 12 | 378.4 ms | +0.7 ms | +1.7 (-1.3 to +4.8) | -3.9 to +10.6 | 4 | +1.1 ms | 3 |
+| 513 | 12 | 314.9 ms | -0.2 ms | +0.1 (-1.6 to +1.8) | -4.5 to +5.5 | 6 | -3.8 ms | 9 |
+| 769 | 12 | 326.6 ms | -0.7 ms | -1.0 (-1.7 to -0.4) | -3.1 to +0.3 | 10 | -0.9 ms | 12 |
+| 1,025 | 8 | 415.6 ms | -2.1 ms | -1.7 (-3.4 to -0.1) | -4.1 to +1.7 | 6 | -1.0 ms | 8 |
+| 4,000 | 8 | 1,477.8 ms | -8.9 ms | -9.4 (-12.6 to -6.2) | -16.5 to -5.4 | 8 | -7.6 ms | 8 |
+| 32,000 | 3 | 12,100.6 ms | -48.8 ms | -51.3 (-128.2 to +25.6) | -62.8 to -42.3 | 3 | -58.4 ms | 3 |
+| 99,000 | 1 | 39,965 ms | -147 ms | - | - | 1 | -152 ms | 1 |
+
+- **The router's stage is 19% shorter at both lengths**, and whole prompts of 1,025 and 4,000 tokens take 0.4% and 0.6% less. At 32,000 all three visits are faster, by 42 to 63 ms, but three are too few for the interval to leave out zero. One process ran the visits of each table row.
+- **Under 1,025 tokens it is mixed.** The first token gains at 129 and 769 tokens. At 65, 257, 449 and 513 the intervals hold zero. At 449 the GPU works 2.5 ms longer in the mean (+0.7 to +4.4), about 1%. So 257 and 449 tokens have to be timed again. The visits of these lengths ran in a session of their own.
+- **It changes no bit.** The unit test on the M5 Pro compared the scores of 130 rows bit by bit, and the first token, the next one and their margin are the same at every length.
+- **`joined` loses.** One run over 64 inputs takes longer than the two over 32 that it replaces. It is not in the code either.
+- **`rounded` is the shortest and changes the choice of experts.** 11 of 4,992 rows of a prompt of 4,000 tokens take other experts than sums in f64, and the margin of the first token goes from 1.747 to 5.095 there. It would save about 28 ms more of 12,050. It has not run the fidelity gate and is not in the code.
+- **Splash's kernel takes 0.53 s at most** for 99,885 tokens in another session, so this one is still slower. Its three products need about 0.5 s at the peak of the units.
+- Swap went from 742 to 728 MB. The visits are in [router-rate.tsv](router-rate.tsv) and [router-rate-stages.tsv](router-rate-stages.tsv).
