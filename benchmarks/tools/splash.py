@@ -80,6 +80,7 @@ def endpoints(start, first, last, end, tokens):
 
 
 def problems(visit, limit, splash=True):
+    """What keeps a visit from counting. A second turn (series T) may find the first one in a cache."""
     found = []
     if visit["error"]:
         return ["error"]
@@ -87,7 +88,7 @@ def problems(visit, limit, splash=True):
     cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
     shared = (visit["metrics"].get("cache") or {}).get("deduplicated_tokens")
     # lwied reports its cached tokens in the usage alone.
-    if cached != 0 or splash and (visit["timings"].get("cache_n"), shared) != (0, 0):
+    if visit.get("series") != "T" and (cached != 0 or splash and (visit["timings"].get("cache_n"), shared) != (0, 0)):
         found.append("cached prompt tokens")
     if count != limit:
         found.append(f"{count} output tokens")
@@ -211,6 +212,13 @@ class Sampler(threading.Thread):
             self.done.wait(0.1)
 
 
+def second_turn(record, request):
+    """What a client sends to go on from a visit: its messages, the whole reply and one more request."""
+    sent = json.loads(record["request_body"])
+    reply = {"role": "assistant", "content": record["text"], "reasoning_content": record["reasoning"]}
+    return {"messages": [*sent["messages"], reply, {"role": "user", "content": request}], "cache_salt": sent["cache_salt"]}
+
+
 def visit(model, pids, series, name, prompt, limit, sampling=True, splash=True, details=True):
     body = {
         "model": model,
@@ -228,6 +236,8 @@ def visit(model, pids, series, name, prompt, limit, sampling=True, splash=True, 
         body["seed"] = 1  # LWIE then repeats a reply, whatever its store holds
     if not splash and details:
         body["lwie_details"] = True  # Its result then has the seed, the cycles and the passes
+    if isinstance(prompt, dict):
+        body |= prompt
     sent = json.dumps(body)
     record = {"series": series, "prompt": name, "limit": limit, "cache_salt": body["cache_salt"], "request_body": sent, "sampler": sampling, "details": details, "before": host(pids, splash)}
     request = urllib.request.Request(BASE + "/v1/chat/completions", sent.encode(), {"Content-Type": "application/json"})

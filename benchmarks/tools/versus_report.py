@@ -78,10 +78,17 @@ def copied(visit):
 
 
 def reasons(visit):
-    """Whether the reply has reasoning. lwied streams it before </think>, and Splash in a field of its own."""
+    """Whether the reply has reasoning. It has a field of its own, but from lwied before 0.56.0, where it came in the text before </think>."""
+    if visit["reasoning"].strip():
+        return True
     if visit["series"].startswith("E") and "</think>" not in visit["text"]:  # Asked for without reasoning, so lwied's text is the reply
-        return bool(visit["reasoning"].strip())
-    return bool((visit["text"].partition("</think>")[0] if visit["engine"] == "lwie" else visit["reasoning"]).strip())
+        return False
+    return visit["engine"] == "lwie" and not from_defaults(visit) and bool(visit["text"].partition("</think>")[0].strip())
+
+
+def from_defaults(visit):
+    """Whether this visit asked LWIE for nothing beside the reply. Every tree before 0.56.0 was asked for its passes."""
+    return visit["engine"] == "lwie" and visit.get("details") is False
 
 
 def per(milliseconds):
@@ -98,6 +105,8 @@ def facts(visit):
     return {
         **{name: visit.get(name) for name in ("engine", "stage", "process", "round", "series", "prompt", "tok_s", "ttft_s", "request_s", "peak_footprint_bytes", "peak_metal_bytes", "finish")},
         "tokens": count,
+        "prompt_tokens": visit["usage"].get("prompt_tokens"),
+        "cached_tokens": (visit["usage"].get("prompt_tokens_details") or {}).get("cached_tokens"),
         "seed": visit.get("result", {}).get("seed"),
         "slots": (visit.get("result", {}).get("experts") or {}).get("slots"),
         "pass_rows": [len(one["parents"]) for one in visit.get("result", {}).get("passes") or []],
@@ -447,7 +456,7 @@ def reduce(rows, processes, plan, fidelity, bets, extended=()):
     wanted = first["rounds"] * first["processes"].count("lwie") if first else 0
     planned, waiting = expected(plan, extended, wanted)
     # A visit that only precedes an added one also has to stay under the ceiling.
-    goals = {"Speed": speed(main, planned, waiting), "Fidelity": faithful(fidelity), "Memory": memory([row for row in rows if isinstance(row["round"], int) and not with_uses(row)], [row for row in processes if not with_uses(row)], plan["memory_ceiling_bytes"])}
+    goals = {"Speed": speed(main, planned, waiting), "Fidelity": (None, ["not run again in this series"]) if plan.get("defaults") else faithful(fidelity), "Memory": memory([row for row in rows if isinstance(row["round"], int) and not with_uses(row)], [row for row in processes if not with_uses(row)], plan["memory_ceiling_bytes"])}
     return {"rows": rows, "counted": counted, "processes": processes, "main": main, "depth": depth, "goals": goals,
             "result": joined([mark for mark, _ in goals.values()]), "fidelity": fidelity, "bets": bets, "plan": plan, "wanted": wanted, "extended": list(extended),
             "start": starts([row for row in counted if length_of(row) == "start"], processes),
@@ -603,7 +612,7 @@ def table(head, body, right=()):
 
 
 def ordered(cells):
-    order = [(series, prompt) for series in "LG" for prompt in SHORT] + [("D", prompt) for prompt in DEPTH]
+    order = [(series, prompt) for series in "LG" for prompt in SHORT] + [(series, prompt) for series in "DT" for prompt in DEPTH]
     return [(key, cells[key]) for key in order if key in cells]
 
 
@@ -692,7 +701,7 @@ def repeat_part(found):
     own = found["repeat"]
     text = ["Three requests give a text and ask for it again with a small change: a file of code (`edit`), a longer one (`edit-long`) and prose (`edit-prose`). Reasoning is off. "
             "E has the sampling of the launch and EG temperature 0. An engine can guess the next tokens from the text of the request here, at almost no cost. "
-            "Splash does so in every such request, and no option turns it off. How many copied tokens it checks follows from the rows of a cycle, so it also runs with `--verify-rows all`, which always takes the most. Its launch leaves that at `auto`. "
+            "Splash does so in every such request, and no option turns it off. " + ("How many copied tokens it checks follows from the rows of a cycle, so it also runs with `--verify-rows all`, which always takes the most. Its launch leaves that at `auto`. " if own["wide"] or not own["cells"] else "") +
             "**These figures stand apart.** They hold for replies that repeat their request and for no others. They are in no other table, and the acceptance does not use them.", ""]
     if not own["cells"]:
         return [*text, "Not measured."]
@@ -700,7 +709,8 @@ def repeat_part(found):
     counts = [("LWIE", "cells", "lwie"), ("Splash as launched", "cells", "splash"), ("Splash with `--verify-rows all`", "wide", "splash")]
     counts = [(name, [cell["tok_s"][engine] for cell in own[group].values()]) for name, group, engine in counts if own[group]]
     text += ["Visits to each request: " + ", ".join(f"{name} {reach_of([side['visits'] for side in sides])} in {reach_of([side['processes'] for side in sides])} processes" for name, sides in counts) + ".", ""]
-    for metric in ("tok_s", "tokens_per_cycle", "ms_per_cycle", "request_s"):
+    usual = found["plan"].get("defaults")
+    for metric in ("tok_s", "ttft_s", "request_s") if usual else ("tok_s", "tokens_per_cycle", "ms_per_cycle", "request_s"):
         text += [f"**{METRICS[metric][0]}**", "", *comparison(cells, metric), ""]
     if own["wide"]:
         for metric in ("tok_s", "request_s"):
@@ -713,7 +723,8 @@ def repeat_part(found):
         text += [f"Splash's higher median comes from: {', '.join(best)}. Compare LWIE with that one.", ""] if best else []
     lengths = [f"{series} `{prompt}` {number(ours, 0)} and {number(theirs, 0)}" for (series, prompt), (ours, theirs) in own["lengths"].items()]
     text += [f"Median tokens of a reply, LWIE and Splash: {', '.join(lengths)}. A reply ends where the text does, so a request's time depends on its length too."]
-    text += ["", "LWIE did not report copied tokens, so this may be LWIE without copied guesses." if own["copied"] is None else f"LWIE kept {number(own['copied'], 0)} copied tokens in the median reply."]
+    if not usual:
+        text += ["", "LWIE did not report copied tokens, so this may be LWIE without copied guesses." if own["copied"] is None else f"LWIE kept {number(own['copied'], 0)} copied tokens in the median reply."]
     if own["reasoned"]:
         text += ["", f"**{own['reasoned']} replies have reasoning although the request turned it off.**"]
     return text
@@ -757,6 +768,21 @@ def paired_note(found):
     if pairs == {True}:
         return "Each process of LWIE is paired with its neighbor of Splash, and both methods follow the differences of the pairs. " + ("In `depth` the two share their place in the order and the length of the text, to three tokens, and not the text. " if found["plan"].get("new_texts") else "")
     return "The processes are not paired, or not all of them. " if pairs else ""
+
+
+def second_turns(found):
+    """The first token of a follow-up, which either engine can start from what it kept of the first turn."""
+    own, body = [row for row in found["counted"] if row["series"] == "T"], []
+    for prompt in DEPTH:
+        for engine, name in NAMES.items():
+            side = [row for row in own if (row["prompt"], row["engine"]) == (prompt, engine)]
+            if side:
+                columns = [([row[field] or 0 for row in side], digits) for field, digits in (("prompt_tokens", 0), ("cached_tokens", 0), ("ttft_s", 3))]
+                body.append([f"`{prompt}`", name, *(ranged({"median": statistics.median(values), "low": min(values), "high": max(values), "visits": len(values)}, digits) for values, digits in columns)])
+    if not body:
+        return []
+    return ["**The second turn (T)**", "", "It sends the first turn again with its whole reply and a short request. An engine reads what it did not keep.", "",
+            *table(["First turn", "Engine", "Tokens of the prompt", "Not read again", "First token, s"], body), ""]
 
 
 def visits_part(found):
@@ -937,7 +963,7 @@ def first_token(found):
 
 
 def write(found, title, warning=None, about=None):
-    main, depth = ordered(found["main"]), ordered(found["depth"])
+    main, depth, usual = ordered(found["main"]), ordered(found["depth"]), found["plan"].get("defaults")
     text = [f"# {title}", ""]
     if warning:
         text += [f"**{warning}**", ""]
@@ -955,34 +981,37 @@ def write(found, title, warning=None, about=None):
     text += comparison(main, "tok_s") if main else ["Not measured."]
     text += ["", "The rate divides N − 1 tokens by the time from the first to the last emission, at the client, for both engines.", "", *visits_part(found), "### Noise", ""]
     text += noise(main) if main else ["Not measured."]
-    text += ["", "## Cycles", ""]
-    for metric in ("tokens_per_cycle", "ms_per_cycle"):
-        text += [f"**{METRICS[metric][0]}**", "", *(comparison(main, metric) if main else ["Not measured."]), ""]
-    text += ["A cycle is every pass of the target, also one that checks no guess: the change of `scheduler.decode_batches` in Splash and `speculation.cycles` in LWIE.", "", "## Latency", ""]
+    text += [""]
+    if not usual:  # LWIE's default replies name no cycles
+        text += ["## Cycles", ""]
+        for metric in ("tokens_per_cycle", "ms_per_cycle"):
+            text += [f"**{METRICS[metric][0]}**", "", *(comparison(main, metric) if main else ["Not measured."]), ""]
+        text += ["A cycle is every pass of the target, also one that checks no guess: the change of `scheduler.decode_batches` in Splash and `speculation.cycles` in LWIE.", ""]
+    text += ["## Latency", ""]
     for metric in ("ttft_s", "request_s"):
         text += [f"**{METRICS[metric][0]}**", "", *(comparison(main, metric) if main else ["Not measured."]), ""]
     text += ["## Prompts by length", "", *deep(depth), ""]
     if depth:
-        for metric in ("tok_s", "ttft_s", "tokens_per_cycle", "ms_per_cycle"):
+        for metric in ("tok_s", "ttft_s", "request_s") if usual else ("tok_s", "ttft_s", "tokens_per_cycle", "ms_per_cycle"):
             text += [f"**{METRICS[metric][0]}**", "", *comparison(depth, metric), ""]
         if found["first_long"]:
             text += ["**First token of the first long prompt after a load, s**", "", *comparison(found["first_long"], "ttft_s"), "",
                      "Each process begins with this visit. It is what a user gets on the first long prompt, takes longer than the later ones even at a steady clock, and is in no other table.", ""]
-        text += ["**Where LWIE's first token goes, s**", "", *first_token(found), ""]
-    text += ["A long prompt slower than Splash's does not fail the version. The `code` row is the short prompt in the same processes. LWIE runs without prefix reuse. By default its copies of a long prompt's state take the place of up to 117 experts, so these rows can be a little faster than a user sees." + (" [LWIE as it ships](#lwie-as-it-ships) measures that." if "shipped" in found["plan"]["stages"] else ""), "", "## Memory", "", *memory_table(found), "",
+        text += second_turns(found) if usual else ["**Where LWIE's first token goes, s**", "", *first_token(found), ""]
+    text += ["A long prompt slower than Splash's does not fail the version. The `code` row is the short prompt in the same processes. " + ("LWIE runs with its default settings." if usual else "LWIE runs without prefix reuse. By default its copies of a long prompt's state take the place of up to 117 experts, so these rows can be a little faster than a user sees.") + (" [LWIE as it ships](#lwie-as-it-ships) measures that." if "shipped" in found["plan"]["stages"] else ""), "", "## Memory", "", *memory_table(found), "",
              f"The ceiling is {found['plan']['memory_ceiling_bytes'] / 1e9:.2f} GB and holds for the highest visit. Each figure is the median peak of the visits, with the lowest and the highest and their number. The last column decides nothing.{fresh_note(found)}", "", "## Fidelity", "", *fidelity_part(found["fidelity"]), "",
              *(["## LWIE with the file of expert uses", "", *start_part(found), ""] if "start" in found["plan"]["stages"] else []),
              *(["## Replies that repeat the request", "", *repeat_part(found), ""] if "repeat" in found["plan"]["stages"] else []),
              *(["## LWIE as it ships", "", *shipped_part(found), ""] if "shipped" in found["plan"]["stages"] else []),
-             "## The bets of the design", "", "A bet is \"not measured\" when no run timed it apart. The comparison times all of them together.", "", *bets_table(found["bets"]), "", "## Conditions", ""]
+             *([] if usual else ["## The bets of the design", "", "A bet is \"not measured\" when no run timed it apart. The comparison times all of them together.", "", *bets_table(found["bets"]), ""]), "## Conditions", ""]
     text += conditions(found) if any(not row.get("adopted") for row in found["processes"]) else ["Not recorded."]
     text += steady_part(found)
-    text += ["", "No request of the comparison carried a seed" + (", and those of [LWIE as it ships](#lwie-as-it-ships) carry one on purpose" if "shipped" in found["plan"]["stages"] else "") + ". LWIE reports the one it drew, which [visits.tsv](visits.tsv) lists. Splash draws one for each request and does not report it, so its check compares the texts alone.",
+    text += ["", "No request of the comparison carried a seed" + (", and those of [LWIE as it ships](#lwie-as-it-ships) carry one on purpose" if "shipped" in found["plan"]["stages"] else "") + ". " + ("The check of independent replies compares the texts." if usual else "LWIE reports the one it drew, which [visits.tsv](visits.tsv) lists. Splash draws one for each request and does not report it, so its check compares the texts alone."),
              "", "## Irregular replies", "", *irregular(found), "", "Every visit, counted or not, has a line in [visits.tsv](visits.tsv).", ""]
     return "\n".join(text)
 
 
-COLUMNS = ("engine", "stage", "process", "round", "series", "prompt", "seed", "tokens", "tok_s", "ttft_s", "request_s", "cycles", "experts_read", "prompt_experts_read", "slots", "copied", "peak_footprint_bytes", "wired_peak_bytes", "peak_swap_bytes", "mhz", "gpu_c_max", "finish", "left_out")
+COLUMNS = ("engine", "stage", "process", "round", "series", "prompt", "seed", "prompt_tokens", "cached_tokens", "tokens", "tok_s", "ttft_s", "request_s", "cycles", "experts_read", "prompt_experts_read", "slots", "copied", "peak_footprint_bytes", "wired_peak_bytes", "peak_swap_bytes", "mhz", "gpu_c_max", "finish", "left_out")
 
 
 def tabulated(rows):

@@ -35,6 +35,7 @@ TEXTS = "new-texts.json"
 STARTUP = 900  # Seconds. A first load reads the whole model
 LOADS = 3  # Tries of a process, see `Again`
 TRIES = 3  # Of a visit
+NEXT = "Name the most serious of these mistakes in one sentence."  # The second turn of a conversation, series T
 SPARES = 6  # New texts of a length, at least, for visits that are made again
 
 
@@ -278,7 +279,7 @@ def independent(engine, visits):
         found.append("a request carries a seed")
     if one["reasoning"] + one["text"] == other["reasoning"] + other["text"]:
         found.append("both replies have the same text")
-    if engine == "lwie":  # Splash draws a seed for each request and does not report it
+    if engine == "lwie" and any(visit.get("details", True) for visit in visits):  # Splash draws a seed for each request and does not report it
         seeds = [visit["result"].get("seed") for visit in visits]
         if None in seeds:
             found.append("no seed is reported")
@@ -320,11 +321,22 @@ def judged(held, record):
     return steady.judge(list(held.samples), [(start, end)])
 
 
-def timed(held, file, verdicts, visits, again, prompts, process, *rest, **common):
-    """Makes the visits. One during which the Mac was not steady is kept, left out and made again."""
+def timed(held, file, verdicts, visits, again, prompts, process, pids, tokens, turn_tokens, **common):
+    """Makes the visits. One during which the Mac was not steady is kept, left out and made again.
+
+    A visit of series T goes on from the one before it. It is made again after a new first turn, which does not count.
+    """
+    before = None
     for one in visits:
         for left in reversed(range(TRIES)):
-            record, = splash.measure(file, [one], prompts, process, *rest, **common)
+            if one[1] == "T":
+                if left < TRIES - 1:
+                    before, = splash.measure(file, [("again", "D", one[2])], prompts, process, pids, tokens, **common)
+                if before is None or before["error"]:
+                    raise Refused("A second turn has no first one to go on from")
+                record, = splash.measure(file, [one], {one[2]: splash.second_turn(before, NEXT)}, process, pids, turn_tokens, **common)
+            else:
+                before = record = splash.measure(file, [one], prompts, process, pids, tokens, **common)[0]
             long = one[:2] == ("warm-up", "D")  # The report shows this one apart
             if held is None or not (isinstance(one[0], int) or long):
                 break
@@ -369,7 +381,7 @@ def drive(arm, name, stage, chosen, plan, prompts, args, first, discarded=False)
             if engine == "splash" and args.lengths and not (args.out / TEXTS).exists():
                 new_texts.make(args.out / TEXTS, wanted(plan))
             cells = [tuple(cell.split(":")) for cell in chosen["cells"]]
-            common = {"sampler": args.sampler, "pause": args.pause, "splash": engine == "splash", "engine": engine, "stage": stage}
+            common = {"sampler": args.sampler, "pause": args.pause, "splash": engine == "splash", "engine": engine, "stage": stage, "details": "off" if plan.get("defaults") else "on"}
             with out.open("a", encoding="utf-8") as file:
                 found = None
                 if first:
@@ -383,9 +395,10 @@ def drive(arm, name, stage, chosen, plan, prompts, args, first, discarded=False)
                 if chosen.get("warm_up") and not fresh:  # The first long visit of a process takes longer, most in Splash
                     visits[0] = ("warm-up", *chosen["warm_up"].split(":"))
                 if discarded:  # It costs no new text
-                    visits = [("discarded", *cell) for cell in cells if not chosen.get("new_texts") or cell[1] in prompts]
+                    few = [tuple(cell.split(":")) for cell in chosen["discarded"]] if "discarded" in chosen else [cell for cell in cells if cell[0] != "T"]
+                    visits = [("discarded", *cell) for cell in few if not chosen.get("new_texts") or cell[1] in prompts]
                 own = pool(args, plan, prompts, stage) if chosen.get("new_texts") and not discarded else prompts
-                timed(held, file, args.out / "verdicts.jsonl", visits, not fresh, own, process, pids, plan["tokens"], **common)
+                timed(held, file, args.out / "verdicts.jsonl", visits, not fresh, own, process, pids, plan["tokens"], plan.get("turn_tokens"), **common)
             after = versus_report.swap_bytes(splash.shell("sysctl -n vm.swapusage"))
             note("end", load_s=load, started=state, ended=server.report(), swap_after_bytes=after, checked=found)
         except BaseException as error:
@@ -401,7 +414,7 @@ def wanted(plan):
     uses = Counter()
     for stage in plan["stages"].values():
         if stage.get("new_texts"):
-            uses.update({cell.split(":")[1]: len(stage["processes"]) * stage["rounds"] * count for cell, count in Counter(stage["cells"]).items()})
+            uses.update({cell.split(":")[1]: len(stage["processes"]) * stage["rounds"] * count for cell, count in Counter(stage["cells"]).items() if not cell.startswith("T:")})
             if "warm_up" in stage:
                 uses[stage["warm_up"].split(":")[1]] += len(stage["processes"])
     return {name: (tokens, uses[name] + max(SPARES, uses[name] // 8)) for name, tokens in plan.get("new_texts", {}).items() if uses[name]}
@@ -412,7 +425,7 @@ def pool(args, plan, prompts, stage):
     file = args.out / TEXTS
     if not file.exists():
         raise Refused("The new texts are made while a Splash runs, and none has run")
-    used = Counter(row["prompt"] for row in lines(args.out / "visits.jsonl") if (plan["stages"].get(row["stage"]) or {}).get("new_texts") and row["round"] != "discarded")
+    used = Counter(row["prompt"] for row in lines(args.out / "visits.jsonl") if (plan["stages"].get(row["stage"]) or {}).get("new_texts") and row["round"] != "discarded" and row["series"] != "T")
     return new_texts.Pool(prompts, json.loads(file.read_text(encoding="utf-8")), used)
 
 
@@ -429,11 +442,13 @@ def run(args):
         raise Refused("Give the file of expert uses with --uses, which keeps it out of the main figure")
     if any("lwie-default" in plan["stages"][stage]["processes"] for stage in stages) and settings(args.set).get("prefix_snapshots") != 0:
         raise Refused("The stage of LWIE as it ships needs --set prefix_snapshots=0 for the other load, or both are the same")
+    if plan.get("defaults") and set(settings(args.set)) - {"draft"}:
+        raise Refused("The plan compares LWIE with its default settings, so --set may name the draft alone")
     if args.uses:
         frozen(args.uses, plan)
     elif any("lwie-uses" in plan["stages"][stage]["processes"] for stage in stages):
         raise Refused("The second figure of LWIE needs --uses FILE. Make it with `versus uses`, or name the other stages with --stages")
-    args.engines = {"splash": Splash(args, plan), "splash-all": Splash(args, plan, rows="all"), "lwie": Lwie(args, plan), "lwie-uses": Lwie(args, plan, args.uses), "lwie-default": Lwie(args, plan, shipped=True)}
+    args.engines = {"splash": Splash(args, plan), "splash-all": Splash(args, plan, rows="all"), "lwie": Lwie(args, plan, shipped=plan.get("defaults", False)), "lwie-uses": Lwie(args, plan, args.uses), "lwie-default": Lwie(args, plan, shipped=True)}
     args.bases = [args.engines[engine].base for engine in ("splash", "lwie")]
     args.last, args.lengths = None, any(plan["stages"][stage].get("new_texts") for stage in stages)
     copy = args.out / "plan.json"

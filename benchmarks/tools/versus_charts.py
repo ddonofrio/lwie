@@ -45,6 +45,7 @@ GROUPS = {
     "length-long": ("depth", "D", LONG, "Prompts of 4,000 to 129,000 tokens", GREEDY),
     "edit-sampled": ("repeat", "E", EDITS, "Text written again with a change", SAMPLED),
     "edit-greedy": ("repeat", "EG", EDITS, "Text written again with a change", GREEDY),
+    "second-turn": ("depth", "T", {"code-4k": 4000, "code-32k": 32000}, "Second turn of a conversation", GREEDY),
 }
 
 
@@ -58,18 +59,28 @@ def value(row, field):
     return row[field]
 
 
-def arms(group):
-    return (SPLASH, ALL, LWIE) if GROUPS[group][0] == "repeat" else (SPLASH, LWIE)
+def drawn(measure, group, plan):
+    """Whether a plan has this chart. A second turn is about its first token alone."""
+    stage, series, *_ = GROUPS[group]
+    if stage not in plan["stages"] or MEASURES[measure][1] == "Memory" and group not in MEMORY:
+        return False
+    return series != "T" or measure == "first-token" and any(cell.startswith("T:") for cell in plan["stages"][stage]["cells"])
 
 
-def points(rows, measure, group):
+def arms(group, plan):
+    """The engines of a chart, LWIE last."""
+    stage = GROUPS[group][0]
+    return (SPLASH, ALL, LWIE) if stage == "repeat" and ALL in plan["stages"][stage]["processes"] else (SPLASH, LWIE)
+
+
+def points(rows, measure, group, shown=(SPLASH, LWIE)):
     """`{prompt: {arm: figures}}` of a chart, and what is missing in it."""
     field = MEASURES[measure][0]
     stage, series, prompts = GROUPS[group][:3]
     found, gaps = {}, []
     for prompt in prompts:
         sides = {}
-        for arm in arms(group):
+        for arm in shown:
             own = {}
             for row in rows:
                 # The visits that a block added to `main` are of the same request in the same place, so they count
@@ -106,7 +117,7 @@ def number_of(counts):
 def draw(file, chart, measure, group):
     _, title, axis, digits, _ = MEASURES[measure]
     _, _, prompts, subject, sampling = GROUPS[group]
-    order, shown = list(prompts), arms(group)
+    order, shown = list(prompts), list(next(iter(chart.values())))
     fig, ax = plt.subplots(figsize=(10, 5.6))
     fig.subplots_adjust(left=0.1, right=0.965, top=0.77, bottom=0.2)
     fig.text(0.055, 0.923, f"{TITLES.get(measure, title)} · {subject}", weight="bold", fontsize=17, color=INK)
@@ -148,14 +159,14 @@ def side_by_side(charts, only=None):
         _, title, axis, digits, _ = MEASURES[measure]
         unit = re.search(r"\((.+)\)$", axis)[1]
         for prompt, sides in chart.items():
-            for arm in arms(group)[:-1]:
+            for arm in list(sides)[:-1]:
                 stands = standing(sides, arm, measure)
                 if only not in (None, stands):
                     continue
                 theirs, ours = sides[arm], sides[LWIE]
                 shown = [f"{one['median']:.{digits}f} ({one['low']:.{digits}f} to {one['high']:.{digits}f})" for one in (theirs, ours)]
                 change = f"{ours['median'] - theirs['median']:+.2f} GB" if unit == "GB" else f"{ours['median'] / theirs['median'] - 1:+.1%}"  # The allowance of memory is 1 GB and not a share
-                body.append([f"{TITLES.get(measure, title)}, {unit}", f"`{prompt}`, {GROUPS[group][4]}", "all rows verified" if arm == ALL else "as launched", *shown, change, stands, ours["processes"], ours["visits"]])
+                body.append([f"{TITLES.get(measure, title)}, {unit}", f"`{prompt}`{', second turn' if GROUPS[group][1] == 'T' else ''}, {GROUPS[group][4]}", "all rows verified" if arm == ALL else "as launched", *shown, change, stands, ours["processes"], ours["visits"]])
     return tables.table(["Figure", "Request", "Splash", "Splash 1.9.1", "LWIE", "LWIE against Splash", "Standing", "Processes", "Replies"], body, right=(3, 4, 5, 7, 8)) if body else []
 
 
@@ -175,16 +186,16 @@ def make(found, title, folder, about=None):
             old.unlink()
     charts, gaps, lost = {}, [], []
     for measure in MEASURES:
-        for group, (stage, *_) in GROUPS.items():
-            if stage not in found["plan"]["stages"] or MEASURES[measure][1] == "Memory" and group not in MEMORY:
+        for group in GROUPS:
+            if not drawn(measure, group, found["plan"]):
                 continue
-            chart, missing = points(found["counted"], measure, group)
+            chart, missing = points(found["counted"], measure, group, arms(group, found["plan"]))
             if missing:
                 gaps += [f"{measure}-{group}: {one}" for one in missing]
                 continue
             charts[measure, group] = chart
             lost += [f"{measure}-{group}: {prompt}, LWIE {sides[LWIE]['median']:.3f} against {sides[arm]['median']:.3f} of {NAMES[arm]}, {standing(sides, arm, measure)}"
-                     for prompt, sides in chart.items() for arm in arms(group)[:-1] if worse(sides, arm, measure)]
+                     for prompt, sides in chart.items() for arm in list(sides)[:-1] if worse(sides, arm, measure)]
             draw(images / f"{measure}-{group}", chart, measure, group)
     text = [f"# {title}", "", "[Method](../../qwen4-comparison.md) · [All tables](README.md) · [Every reply](visits.tsv)", "", *([about, ""] if about else [])]
     for section in dict.fromkeys(one[1] for one in MEASURES.values()):
