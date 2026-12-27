@@ -12,7 +12,7 @@ use crate::attention::{
 };
 use crate::decode::{from_bf16, Format};
 use crate::dense_product::{self, Choice, Rows, Shape, MOST_ROWS};
-use crate::embedding::ROW_BYTES;
+use crate::embedding::{Table, ROW_BYTES};
 use crate::expert_step::Matrices;
 use crate::expert_store::{self, Placed, Slots, CHUNK, STAGE_BYTES};
 use crate::memory::EXPERT_BYTES;
@@ -500,6 +500,8 @@ impl Spans {
 /// What the host prepares for one chunk.
 struct HostRows {
     tokens: View,
+    /// The rows of the embedding, if they come from the file.
+    embedded: Option<View>,
     rotations: View,
     packed: View,
 }
@@ -624,8 +626,9 @@ struct Work {
 }
 
 impl Work {
-    /// For groups of `count` chunks of up to `rows` rows, a multiple of 64.
-    fn new(device: &Device, options: &Options, rows: usize, count: usize) -> io::Result<Self> {
+    /// For groups of `count` chunks of up to `rows` rows, a multiple of 64. The host
+    /// brings `embedded` bytes of the embedding for each row.
+    fn new(device: &Device, options: &Options, rows: usize, count: usize, embedded: usize) -> io::Result<Self> {
         let (mut memory, mut chunk_memory) = (0, 0);
         let mut made = |spans: &Spans| {
             memory += spans.most;
@@ -635,9 +638,12 @@ impl Work {
 
         let mut spans = Spans::new();
         spans.take(0, [rows * 4, ring(options.width) * ROTATION * FLOAT, rows * TOKEN_BYTES]);
+        if embedded > 0 {
+            spans.take(spans.next, [rows * embedded]);
+        }
         let host = (0..SETS).map(|_| (0..count).map(|_| {
             let mut views = made(&spans)?;
-            Ok(HostRows { tokens: next(&mut views), rotations: next(&mut views), packed: next(&mut views) })
+            Ok(HostRows { tokens: next(&mut views), rotations: next(&mut views), packed: next(&mut views), embedded: views.next() })
         }).collect::<io::Result<_>>()).collect::<io::Result<_>>()?;
 
         let grouped = options.grouped();
@@ -706,9 +712,9 @@ impl Work {
     }
 
     /// The bytes that `new` takes, within 1%.
-    fn bytes(options: &Options, rows: usize, count: usize) -> usize {
+    fn bytes(options: &Options, rows: usize, count: usize, embedded: usize) -> usize {
         let routes = Self::expert_rows(options, rows, count) * USED;
-        let host = ring(options.width) * ROTATION * FLOAT + rows * (TOKEN_BYTES + 4);
+        let host = ring(options.width) * ROTATION * FLOAT + rows * (TOKEN_BYTES + 4 + embedded);
         let chunk = rows * (ROW_BYTES + ROW * FLOAT + ROW * ROUNDED + 128);
         let shared = rows * (2 * ROW * FLOAT + ROW * ROUNDED + 2 * WEIGHTS);
         let recurrent = rows * (Recurrent::PROJECTED_BYTES + Recurrent::GATE_BYTES + STATE_VALUES * ROUNDED)
@@ -890,7 +896,7 @@ impl Engine {
     fn needed(&self, options: &Options, rows: usize, count: usize, tokens: usize, end: usize) -> usize {
         let chosen = if end > ATTENDED as usize { self.kernels.choice.prompt_bytes(end) } else { 0 };
         // The last page has the addresses of the extents.
-        Work::bytes(options, rows, count) + self.window_bytes(options, end) + self.tail_bytes(options, tokens) + chosen
+        Work::bytes(options, rows, count, self.kernels.embedding_table.staged()) + self.window_bytes(options, end) + self.tail_bytes(options, tokens) + chosen
             + expert_store::PAGE
     }
 
@@ -914,7 +920,7 @@ impl Engine {
     ) -> io::Result<(Prompt, Vec<Vec<u16>>)> {
         let end = session.tokens as usize + tokens.len();
         let begun = Instant::now();
-        let work = Work::new(&self.device, options, rows, count)?;
+        let work = Work::new(&self.device, options, rows, count, self.kernels.embedding_table.staged())?;
         // SAFETY: no command of this session is running, and the work is new.
         unsafe {
             let [values, factors] = session.ngram.committed();
@@ -957,8 +963,9 @@ impl Engine {
             let (done, used) = channel();
             let (arrive, arrivals) = channel();
             let (host, rooms, groups) = (&work.host, &work.rooms, &groups);
+            let table_rows = &own.embedding_table;
             let fetch = |windows: &[Window], rows: &mut [u8]| table.fetch(windows, rows).map(|fetched| fetched.read);
-            let preparing = scope.spawn(move || prepare_groups(fetch, tokens, start, groups, host, options.width, &free, prepare));
+            let preparing = scope.spawn(move || prepare_groups(fetch, table_rows, tokens, start, groups, host, options.width, &free, prepare));
             let files = &files;
             let load = |keys: &[u32], room: &Buffer| {
                 // SAFETY: the room has `Options::room` places, starts on a page, and no command reads it now.
@@ -1084,19 +1091,19 @@ fn finish(commands: impl IntoIterator<Item = Running>, times: &mut Vec<Times>) -
 /// Every command that comes through `free` has ended when this returns.
 #[allow(clippy::too_many_arguments)] // The operands of one thread.
 fn prepare_groups(
-    fetch: impl FnMut(&[Window], &mut [u8]) -> io::Result<usize>, tokens: &[u32], window: Window, groups: &[&[Span]],
+    fetch: impl FnMut(&[Window], &mut [u8]) -> io::Result<usize>, table: &Table, tokens: &[u32], window: Window, groups: &[&[Span]],
     host: &[Vec<HostRows>], width: usize, free: &Receiver<Vec<Running>>, prepared: Sender<Prepared>,
 ) -> io::Result<Measured> {
     let mut measured = Measured::default();
     // This drops `prepared`, so after an error the pass ends and sends no more.
-    let outcome = fill_sets(fetch, tokens, window, groups, host, ring(width), free, prepared, &mut measured);
+    let outcome = fill_sets(fetch, table, tokens, window, groups, host, ring(width), free, prepared, &mut measured);
     let ended = finish(free.iter().flatten(), &mut measured.times);
     outcome.and(ended).map(|()| measured)
 }
 
 #[allow(clippy::too_many_arguments)] // As above.
 fn fill_sets(
-    mut fetch: impl FnMut(&[Window], &mut [u8]) -> io::Result<usize>, tokens: &[u32], mut window: Window, groups: &[&[Span]],
+    mut fetch: impl FnMut(&[Window], &mut [u8]) -> io::Result<usize>, table: &Table, tokens: &[u32], mut window: Window, groups: &[&[Span]],
     host: &[Vec<HostRows>], ring: usize, free: &Receiver<Vec<Running>>, prepared: Sender<Prepared>, measured: &mut Measured,
 ) -> io::Result<()> {
     for (index, group) in groups.iter().enumerate() {
@@ -1107,7 +1114,7 @@ fn fill_sets(
         let set = index % host.len();
         for (span, rows) in group.iter().zip(&host[set]) {
             // SAFETY: the commands that read the set have ended, here and below.
-            unsafe { rows.tokens.write(0, &tokens[span.rows.clone()]) };
+            unsafe { table.place(&tokens[span.rows.clone()], &rows.tokens, rows.embedded.as_ref())? };
         }
         if prepared.send(Prepared::Tokens(set)).is_err() {
             return Ok(());
@@ -1552,7 +1559,7 @@ impl Pass<'_> {
         let mut waiting = block > 0;
         let [before, after] = [block + 1, block].map(|block| &chunk.weights[block % 2]);
         if block == 0 {
-            self.own.embedding.encode(command, &self.own.embedding_matrix, &host.tokens, &chunk.streams, rows);
+            self.own.embedding.encode(command, self.own.embedding_table.matrix(host.embedded.as_ref()), &host.tokens, &chunk.streams, rows);
             command.barrier();
             self.ends(command, "embedding")?;
         }
@@ -2023,12 +2030,14 @@ mod tests {
         let spans: Vec<_> = (0..4).map(|chunk| Span { rows: chunk * 64..(chunk + 1) * 64, position: chunk * 64 }).collect();
         let groups: Vec<_> = spans.chunks(1).collect();
         let view = |bytes| slow.device.buffer(bytes).unwrap().whole();
+        let table = Table::Resident(view(4));
         let host: Vec<_> = (0..SETS).map(|_| vec![HostRows {
-            tokens: view(64 * 4), rotations: view(ring(64) * ROTATION * FLOAT), packed: view(64 * TOKEN_BYTES),
+            tokens: view(64 * 4), embedded: None, rotations: view(ring(64) * ROTATION * FLOAT), packed: view(64 * TOKEN_BYTES),
         }]).collect();
         for fails in 0..4 {
             let ((freed, free), (prepare, preparations)) = (channel(), channel());
             let mut fetches = 0;
+            let table = &table;
             let fetch = |_: &[Window], _: &mut [u8]| {
                 fetches += 1;
                 if fetches > fails { Err(io::Error::other("a failed fetch")) } else { Ok(1) }
@@ -2036,7 +2045,7 @@ mod tests {
             let error = std::thread::scope(|scope| {
                 let (groups, host) = (&groups, &host);
                 let window = Window::START;
-                let preparing = scope.spawn(move || prepare_groups(fetch, &[1; 256], window, groups, host, 64, &free, prepare));
+                let preparing = scope.spawn(move || prepare_groups(fetch, table, &[1; 256], window, groups, host, 64, &free, prepare));
                 while let Ok(prepared) = preparations.recv() {
                     if matches!(prepared, Prepared::All) {
                         freed.send(vec![slow.command(), slow.command()]).unwrap();
@@ -2143,7 +2152,7 @@ mod tests {
         let device = Device::open().unwrap();
         for (width, count, rooms) in [(64, 1, 2), (512, 2, 3)] {
             let options = Options { width, rooms, ..Options::default() };
-            let (taken, planned) = (Work::new(&device, &options, width, count).unwrap().memory, Work::bytes(&options, width, count));
+            let (taken, planned) = (Work::new(&device, &options, width, count, 0).unwrap().memory, Work::bytes(&options, width, count, 0));
             assert!(taken.abs_diff(planned) * 100 <= taken, "{taken} bytes, and {planned} in the plan");
         }
         let mut choice = BlockChoice::new(&device).unwrap();
@@ -2191,7 +2200,7 @@ mod tests {
                 let extents = cache.reserve(&device, (first + ROWS) as u64).unwrap();
                 let addresses: Vec<_> = extents.iter().map(|extent| extent.address().unwrap()).collect();
                 let addresses = device.buffer_of(&addresses).unwrap().whole();
-                let work = Work::new(&device, &options, ROWS, 1).unwrap();
+                let work = Work::new(&device, &options, ROWS, 1, 0).unwrap();
                 let (scratch, rotations) = (&work.scratch, &work.host[0][0].rotations);
                 let mut kernels = Attention::new(&device, ROWS).unwrap();
                 if let Some((rows, macros)) = tiles {

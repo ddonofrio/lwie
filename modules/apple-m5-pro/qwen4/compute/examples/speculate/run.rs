@@ -248,9 +248,10 @@ pub fn main() -> Outcome<()> {
     let start = Instant::now();
     let folder = if folder == "none" { None } else { Some(Folder::open(Path::new(folder))?) };
     let directory = gguf::open(Path::new(path))?;
-    let mut parts = Parts::planned(Layout::new(&qwen4::bind(&directory)?.trunk).total());
+    let streams = named("--stream-embedding");
+    let mut parts = Parts::planned(Layout::with(&qwen4::bind(&directory)?.trunk, streams).total());
     parts.draft = folder.as_ref().map_or(0, |folder| Sizes::planned(folder).total() as u64);
-    let plan = plan(parts, options.number("--image-reserve")?, options.number("--slots")?)?;
+    let plan = plan(parts, options.number("--image-reserve")?, options.number("--slots")?, streams)?;
     let mut model = Model::load(directory, plan)?;
     if let Some(folder) = &folder {
         model.add_draft(folder)?;
@@ -336,8 +337,8 @@ fn per(counts: &Counts, value: f64) -> f64 {
 }
 
 /// The plan, with the reserve for images moved until the store has `slots`.
-fn plan(parts: Parts, reserve: Option<u64>, slots: Option<u64>) -> Outcome<Plan> {
-    let mut limits = Limits::default();
+fn plan(parts: Parts, reserve: Option<u64>, slots: Option<u64>, stream_embedding: bool) -> Outcome<Plan> {
+    let mut limits = Limits { stream_embedding, ..Limits::default() };
     limits.image_reserve = reserve.unwrap_or(limits.image_reserve);
     let first = Plan::new(limits, parts)?;
     let Some(slots) = slots else { return Ok(first) };

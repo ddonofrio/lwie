@@ -11,7 +11,7 @@ use lwie_qwen4_metal::metal::{Device, HARDWARE};
 use lwie_qwen4_metal::prompt::{product, Cut, ExpertForm, Few, Forms, Options, Probe};
 use lwie_qwen4_metal::reference::{KeyValues, Reference, Run, Stage};
 use lwie_qwen4_metal::routing::{EXPERTS, USED};
-use small::{engine, Small, BLOCKS, CAPTURES, SLOTS, VOCABULARY};
+use small::{engine, streaming, Small, BLOCKS, CAPTURES, SLOTS, VOCABULARY};
 use std::fs::OpenOptions;
 
 const WIDTH: usize = 2048;
@@ -572,4 +572,26 @@ fn a_probe_reads_ahead_where_the_mac_mini_gained() {
             assert_eq!(found, ahead, "{rows} rows, {lacked} experts, {} blocks", probe.blocks);
         }
     }
+}
+
+/// The rows of the embedding are the same bytes from the file, so every bit stays.
+#[test]
+fn a_streamed_embedding_gives_the_same_bits() {
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        println!("{} has no matrix units, so no prompt pass", device.name());
+        return;
+    }
+    let text = text();
+    let small = Small::new(&text);
+    let run = |mut own: Engine| {
+        let mut session = own.session().unwrap();
+        let mut scored = Vec::new();
+        own.score_prompt(&mut session, &text[..PROMPT], &OPTIONS, 0, &mut |_, _, scores| scored.extend_from_slice(scores)).unwrap();
+        let after = go_on(&mut own, &mut session, &text[PROMPT..]);
+        (scored, after.hidden)
+    };
+    let (held, read) = (run(engine(&device, &small, Settings::default())), run(streaming(&device, &small, Settings::default())));
+    assert!(held.0 == read.0, "the rows of the prompt differ");
+    assert!(held.1 == read.1, "the rows of the steps differ");
 }

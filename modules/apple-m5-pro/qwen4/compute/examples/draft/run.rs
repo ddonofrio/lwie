@@ -2,6 +2,7 @@ use lwie_qwen4_metal::draft::list::{Span, LISTED};
 use lwie_qwen4_metal::draft::{
     Dispatch, Draft, Folder, Guesses, Request, Sizes, Tuning, Vocabulary, Window, BLOCK, CANDIDATES, LEVELS, MOST_ROWS, TILE, WINDOW,
 };
+use lwie_qwen4_metal::embedding::Table;
 use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::gguf::{self, Directory};
 use lwie_qwen4_metal::metal::{footprint, Device, Times, View, HARDWARE};
@@ -49,7 +50,7 @@ struct Text {
 
 struct Target {
     device: Device,
-    embedding: View,
+    embedding: Table,
     head: View,
 }
 
@@ -71,7 +72,7 @@ pub fn main() -> Outcome<()> {
     }
     let directory = gguf::open(Path::new(model))?;
     let target = Target {
-        embedding: tensor(&device, &directory, "token_embd.weight")?,
+        embedding: Table::Resident(tensor(&device, &directory, "token_embd.weight")?),
         head: tensor(&device, &directory, "output.weight")?,
         device,
     };

@@ -8,6 +8,7 @@ mod fixture;
 use lwie_qwen4_metal::draft::list::Span;
 use lwie_qwen4_metal::draft::pack::round_bf16;
 use lwie_qwen4_metal::draft::{Draft, Folder, Guesses, Request, Sizes, Tuning, Vocabulary, Window, CANDIDATES, LEVELS, MOST_ROWS, SOURCE};
+use lwie_qwen4_metal::embedding::Table;
 use lwie_qwen4_metal::output::parts::{split, HIGH_BYTES};
 use lwie_qwen4_metal::metal::{Device, View, HARDWARE};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -100,7 +101,7 @@ fn setup() -> Option<Setup> {
 
 impl Setup {
     fn load(&self, tuning: Tuning) -> Draft {
-        Draft::load(&self.device, &self.folder, &self.embedding, &self.head, tuning).unwrap()
+        Draft::load(&self.device, &self.folder, &Table::Resident(self.embedding.clone()), &self.head, tuning).unwrap()
     }
 
     /// The guesses after `rows` rows, which join the window `share` at a time.

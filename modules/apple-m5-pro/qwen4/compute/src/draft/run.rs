@@ -7,6 +7,7 @@ use super::{
     Folder, Sizes, Vocabulary, ATTENTION, BLOCK, CANDIDATES, DYNAMIC, HEAD, HEADS, INNER, KV, KV_HEADS, LEVELS, MOST_ROWS,
     QKV, RANK, SOURCE, WIDTH, WINDOW,
 };
+use crate::embedding::Table;
 use crate::decode::Format;
 use crate::metal::{Buffer, Command, Device, Pipeline, View};
 use crate::qwen4::VOCABULARY;
@@ -153,7 +154,7 @@ pub struct Draft {
     plan: Vec<Vec<Planned>>,
     work: Vec<View>,
     books: Buffer,
-    embedding: View,
+    embedding: Table,
     list: List,
     /// The weights of the first norm.
     first_norm: Vec<f32>,
@@ -170,10 +171,10 @@ pub struct Draft {
 }
 
 impl Draft {
-    /// `embedding` is the target's `token_embd.weight` in the order of the file.
+    /// `embedding` is that of the target.
     /// `head` is its `output.weight` in that of `output::parts`, which it
     /// has to have before the first run.
-    pub fn load(device: &Device, folder: &Folder, embedding: &View, head: &View, tuning: Tuning) -> io::Result<Self> {
+    pub fn load(device: &Device, folder: &Folder, embedding: &Table, head: &View, tuning: Tuning) -> io::Result<Self> {
         let sizes = Sizes::new(folder, tuning.window);
         let weights = Weights::load(device, folder, &sizes)?;
         let (books, cache, listed) = (device.buffer(sizes.books)?, device.buffer(sizes.cache)?, device.buffer(sizes.listed)?);
@@ -478,12 +479,11 @@ impl Draft {
 
     /// Puts a token's embedding into the first rows of a run.
     unsafe fn open_row(&self, row: usize, token: u32) -> io::Result<()> {
-        let span = Format::Q5_K.row_bytes(WIDTH as u64, u64::from(token)..u64::from(token) + 1)?;
+        let stored = self.embedding.row(token)?;
         let mut values = vec![0.0; WIDTH];
         let view = &self.work[Work::Open as usize];
         // SAFETY: nothing writes the weights, and the caller has the rows alone.
         unsafe {
-            let stored: Vec<u8> = self.embedding.read(span.start as usize, (span.end - span.start) as usize);
             Format::Q5_K.decode(&stored, &mut values)?;
             view.write(row * WIDTH, &values);
         }
