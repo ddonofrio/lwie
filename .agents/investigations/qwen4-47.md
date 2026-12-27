@@ -1,6 +1,6 @@
 # QWEN4-47 · Is the first version of LWIE faster than Splash on Qwen4, with its fidelity and inside the memory ceiling?
 
-**Status.** Open · **Stage.** Prototype · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, one request at a time · **Opened.** 2026-12-24
+**Status.** Confirmed for speed, fidelity and the memory ceiling. The rule on swap fails · **Stage.** Prototype · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, one request at a time · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -25,7 +25,14 @@ Expected precision, from the baseline: 64 visits show a difference of 2 to 3 tok
 ## Evidence
 
 - Programs: [versus.py](../../benchmarks/tools/versus.py), [versus_report.py](../../benchmarks/tools/versus_report.py), [their tests](../../benchmarks/tests/test_versus.py)
-- **Missing.** Every measurement of LWIE.
+- Results: [report](../../benchmarks/results/qwen4-m5-pro/report.md), [tables](../../benchmarks/results/qwen4-m5-pro/README.md), [every visit](../../benchmarks/results/qwen4-m5-pro/visits.tsv). They are of commit `0e2ab156`, which joins pull requests, and not of `main`
+- Speed, series L, LWIE less Splash in tokens/s: `code` +53.9 (+51.5 to +56.6), `code-new` +64.9 (+61.3 to +71.1), `prose` +33.9 (+31.8 to +35.2), `prose-new` +40.4 (+38.6 to +43.4). On new texts of every length the medians are 19.6% to 62.5% higher
+- First token: 50% to 78% less up to 1,024 tokens, level at 4,000 and 100,000, 4.2% less at 32,000 and 1.5% at 129,000
+- Fidelity: 95.56% to 95.92% of first choices in the replays and 95.61% in the prompt pass, where the mark is 94.51%
+- Memory: LWIE's highest visit is 19.37 GB, under 20.03. Its median peak is 1.35 GB above Splash's on short prompts and at 4,000 tokens, 1.12 at 32,000, 0.39 at 100,000 and 0.05 below at 129,000
+- Swap: it grew in 17 of 40 counted processes of LWIE by 0.1 to 4.4 MiB, in a discarded one by 125.9 MiB, and in one of 48 of Splash by 191.3 MiB. The cause is not known
+- After the last block half of the interval is 4.91 tokens/s on `code-new` (wanted 3.5) and 2.55 on `code` (wanted 2.5)
+- **Missing.** The stages `start` and `shipped`, and a run of `main`.
 
 ## History
 
@@ -40,6 +47,8 @@ Expected precision, from the baseline: 64 visits show a difference of 2 to 3 tok
 - 2026-12-25 · Took the rest of 60 s out again and put the runs on the steady testbed: the fan held at its maximum, the clock recorded, and a visit whose clock fell made again. Another session found that heat lowers the clock and that rest alone does not hold it. The figures of the two sessions above were taken without this rule, so the report uses none of them. `depth` got the lengths 64, 256 and 1,024 and a new text for each visit, because a text read before is faster.
 - 2026-12-25 · Took the final testbed: it refuses a visit whose mean clock is under 99% of the highest. Its sessions showed that the first long visit of a process takes longer even at a steady clock, most in Splash, which would have favored LWIE at 32,000 tokens. Each process of `depth` now warms up with a text of that length.
 
+- 2026-12-27 · Ran `depth`, `main` with its four added blocks, `repeat` and the fidelity passes. The rule on swap was not loosened after the result.
+
 ## Next step
 
-Run the protocol on the Mac once issues #91, #92 and #93 have generated there.
+Run `start` and `shipped`. Then measure `main` once it has what the measured commit had.

@@ -279,10 +279,14 @@ def memory(rows, processes, ceiling):
         peaks = [row["peak_footprint_bytes"] for row in rows if row["engine"] == "lwie" and row["prompt"] in prompts and row["peak_footprint_bytes"]]
         marks.append(max(peaks) < ceiling if peaks else None)
         notes.append(f"{name}: highest of {len(peaks)} visits {max(peaks) / 1e9:.2f} GB" if peaks else f"{name}: not measured")
-    grown = [row["swap_growth_bytes"] for row in processes if row["engine"] == "lwie"]
-    known = grown and None not in grown
-    marks.append(max(grown) <= 0 if known else None)
-    notes.append(f"swap: at most {max(grown) / (1 << 20):+.1f} MiB over the state before a start, in {len(grown)} processes" if known else "swap: not measured")
+    for engine, name in NAMES.items():
+        grown = [row["swap_growth_bytes"] for row in processes if row["engine"] == engine]
+        known = grown and None not in grown
+        if engine == "lwie":
+            marks.append(max(grown) <= 0 if known else None)
+        elif not known:
+            continue
+        notes.append(f"swap, {name}: grew in {sum(one > 0 for one in grown)} of {len(grown)} processes, at most {max(grown) / (1 << 20):+.1f} MiB over the state before the start{'' if engine == 'lwie' else '. It decides nothing'}" if known else "swap: not measured")
     return joined(marks), notes
 
 
@@ -334,12 +338,13 @@ def read(out, adopted=()):
         for note in lines(out / "processes.jsonl"):
             notes.setdefault(note["process"], {})[note["event"]] = note
     if (out / "visits.jsonl").exists():
-        refused = {(one["process"], one["start_ns"]): "; ".join(one["reasons"]) for one in verdicts(out) if not one["accepted"]}
+        judged = {(one["process"], one["start_ns"]): one for one in verdicts(out)}
         for visit in lines(out / "visits.jsonl"):
-            if reason := refused.get((visit["process"], visit.get("start_ns"))):
-                visit["problems"].append(NOT_STEADY + reason)
+            steady = judged.get((visit["process"], visit.get("start_ns")), {})
+            if not steady.get("accepted", True):
+                visit["problems"].append(NOT_STEADY + "; ".join(steady["reasons"]))
             if not (adopted and visit["engine"] == "splash"):
-                rows.append(facts(visit))
+                rows.append(facts(visit) | {"mhz": steady.get("mhz"), "gpu_c_max": steady.get("gpu_c_max")})
     judged = verdicts(out)
     for name, events in notes.items():
         start, end = events["start"], events.get("end")
@@ -769,9 +774,9 @@ def visits_part(found):
         if not added:
             why = f"The planned {found['wanted']}. The interval was narrow enough"
         else:
-            before = ", then ".join(f"±{one['half_widths_tok_s'][prompt]:.1f}" for one in added)
+            before = ", then ".join(f"±{one['half_widths_tok_s'][prompt]:.2f}" for one in added)
             why = f"The interval was {before} after the visits so far, so {len(added)} of at most {limit} blocks were added. " + ("It is narrow enough now" if now[prompt] <= most else "**It is still too wide at the limit**" if len(added) == limit else "**The run stopped before the next decision**")
-        body.append([f"L `{prompt}`", *(cell["tok_s"][engine]["visits"] for engine in NAMES), f"±{now[prompt]:.1f}", f"±{most}", f"{rule['smallest_lead_tok_s'][prompt]}", why])
+        body.append([f"L `{prompt}`", *(cell["tok_s"][engine]["visits"] for engine in NAMES), f"±{now[prompt]:.2f}", f"±{most:.2f}", f"{rule['smallest_lead_tok_s'][prompt]}", why])
     text = table(["Series and prompt", "LWIE", "Splash", "Half the interval now, tokens/s", "Wanted", "Smallest lead to show, tokens/s", "Why this number"], body)
     return ["### Visits for each prompt", "", f"The rule was fixed before the series: a prompt whose interval of the difference is wider than wanted gets another block of processes, at most {limit}. It reads the width alone and never which engine is ahead. The width is set so that a true lead of the size given is shown at least four times in five. A smaller lead can stay unseen.", "", *text, ""]
 
@@ -929,11 +934,13 @@ def first_token(found):
     return table(["Prompt", "First token", "The engine reads the prompt", "It makes the state", "The rest", "Visits"], body) if body else ["LWIE reported no time of its own."]
 
 
-def write(found, title, warning=None):
+def write(found, title, warning=None, about=None):
     main, depth = ordered(found["main"]), ordered(found["depth"])
     text = [f"# {title}", ""]
     if warning:
         text += [f"**{warning}**", ""]
+    if about:
+        text += [about, ""]
     text += ["**The acceptance is not decided.**" if found["result"] is None else f"**The version {MARK[found['result']]} the acceptance.**", ""]
     text += table(["Goal", "Result", "What decided it"], [[goal, f"**{MARK[mark]}**", "<br>".join(notes)] for goal, (mark, notes) in found["goals"].items()])
     text += unseen(found["plan"])
@@ -973,12 +980,22 @@ def write(found, title, warning=None):
     return "\n".join(text)
 
 
-COLUMNS = ("engine", "stage", "process", "round", "series", "prompt", "seed", "tokens", "tok_s", "ttft_s", "request_s", "cycles", "experts_read", "prompt_experts_read", "slots", "copied", "peak_footprint_bytes", "wired_peak_bytes", "peak_swap_bytes", "finish", "left_out")
+COLUMNS = ("engine", "stage", "process", "round", "series", "prompt", "seed", "tokens", "tok_s", "ttft_s", "request_s", "cycles", "experts_read", "prompt_experts_read", "slots", "copied", "peak_footprint_bytes", "wired_peak_bytes", "peak_swap_bytes", "mhz", "gpu_c_max", "finish", "left_out")
 
 
 def tabulated(rows):
     shown = lambda value: "" if value is None else f"{value:.4f}" if isinstance(value, float) else str(value)  # noqa: E731
-    return "\n".join(["\t".join(COLUMNS), *("\t".join(shown(row[name]) for name in COLUMNS) for row in rows)]) + "\n"
+    return "\n".join(["\t".join(COLUMNS), *("\t".join(shown(row.get(name)) for name in COLUMNS) for row in rows)]) + "\n"
+
+
+def published(notes):
+    """The lines of `processes.jsonl` that name neither the programs nor the folders of the Mac."""
+    for note in notes:
+        before, testbed, identity = note["before"], note.get("testbed") or {}, note.get("identity")
+        yield json.dumps({name: note[name] for name in ("event", "process", "engine", "stage", "after", "wall", "wired_before_bytes", "load_s", "swap_after_bytes", "checked", "reason") if name in note} | {
+            "before": {name: before[name] for name in ("free_disk_bytes", "swap_bytes")},
+            "testbed": {name: testbed[name] for name in ("waited_s", "rested_s", "gpu_c", "rpm", "rpm_max", "held", "system_w", "energy_mode") if name in testbed},
+        } | ({"identity": {name: identity[name] for name in ("lwied_sha256", "module_sha256", "serve_sh_sha256", "verify_rows", "uses_sha256") if name in identity}} if identity else {}))
 
 
 def options(parser):
@@ -987,6 +1004,7 @@ def options(parser):
     parser.add_argument("--bets", type=Path, required=True)
     parser.add_argument("--to", type=Path, required=True, help="folder that receives report.md with the charts, README.md with all tables, and visits.tsv")
     parser.add_argument("--splash-visits", type=Path, nargs="+", default=[], help="records of Splash from another session, for a dry run")
+    parser.add_argument("--about", type=Path, help="Markdown that opens both reports: what was measured, and what a reader has to know first")
     parser.add_argument("--title", default="LWIE and Splash on Qwen4-35B-A3B, Apple M5 Pro")
     parser.set_defaults(action=report)
 
@@ -996,15 +1014,18 @@ def report(args):
     record = args.out / "fidelity.json"
     found = reduce(rows, processes, json.loads(args.plan.read_text()), json.loads(record.read_text()) if record.exists() else None, json.loads(args.bets.read_text()), extension(args.out))
     warning = "Dry run. Splash's visits come from another session, so no figure here is a result." if args.splash_visits else None
+    about = args.about.read_text(encoding="utf-8").strip() if args.about else None
     args.to.mkdir(parents=True, exist_ok=True)
-    (args.to / "README.md").write_text(write(found, args.title, warning), encoding="utf-8")
+    (args.to / "README.md").write_text(write(found, args.title, warning, about), encoding="utf-8")
     (args.to / "visits.tsv").write_text(tabulated(rows), encoding="utf-8")
+    if (args.out / "processes.jsonl").exists():
+        (args.to / "processes.jsonl").write_text("".join(f"{line}\n" for line in published(lines(args.out / "processes.jsonl"))), encoding="utf-8")
     for goal, (mark, notes) in found["goals"].items():
         print(f"{goal}: {MARK[mark]}. {'; '.join(notes)}")
     print(f"The version: {MARK[found['result']]}")
     from tools import versus_charts  # It needs matplotlib, which the runs do not
 
-    gaps, lost = versus_charts.make(found, args.title, args.to)
+    gaps, lost = versus_charts.make(found, args.title, args.to, about)
     for words, own in (("No chart, because a point is missing", gaps), ("LWIE's median is worse here. If it is measured again, then with every point of its stage", lost)):
         print(*(f"{words}: {one}" for one in own), sep="\n")
     return {True: 0, False: 1, None: 2}[found["result"]]

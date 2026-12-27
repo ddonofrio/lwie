@@ -166,7 +166,7 @@ def swap(processes):
                         [[row["process"], tables.NAMES[row["engine"]], *(shown(row.get(f"swap_{name}_bytes")) for name in ("before", "highest", "after"))] for row in processes if row.get("finished")], right=(2, 3, 4))
 
 
-def make(found, title, folder):
+def make(found, title, folder, about=None):
     """Draws the charts and writes `report.md`. Returns the gaps and the points where LWIE's median is worse."""
     images = folder / "charts"
     images.mkdir(parents=True, exist_ok=True)
@@ -186,7 +186,7 @@ def make(found, title, folder):
             lost += [f"{measure}-{group}: {prompt}, LWIE {sides[LWIE]['median']:.3f} against {sides[arm]['median']:.3f} of {NAMES[arm]}, {standing(sides, arm, measure)}"
                      for prompt, sides in chart.items() for arm in arms(group)[:-1] if worse(sides, arm, measure)]
             draw(images / f"{measure}-{group}", chart, measure, group)
-    text = [f"# {title}", "", "[Method](../../qwen4-comparison.md) · [All tables](README.md) · [Every reply](visits.tsv)", ""]
+    text = [f"# {title}", "", "[Method](../../qwen4-comparison.md) · [All tables](README.md) · [Every reply](visits.tsv)", "", *([about, ""] if about else [])]
     for section in dict.fromkeys(one[1] for one in MEASURES.values()):
         own = [key for key in charts if MEASURES[key[0]][1] == section]
         if own:

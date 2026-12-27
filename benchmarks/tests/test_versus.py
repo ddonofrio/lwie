@@ -287,7 +287,10 @@ class Acceptance(unittest.TestCase):
         self.assertIsNone(judge(rows)["goals"]["Memory"][0])
         rows += deep({"splash": 100, "lwie": 100})
         self.assertTrue(judge(rows)["goals"]["Memory"][0])
-        self.assertIs(judge(rows, growth=1)["goals"]["Memory"][0], False)
+        passes, notes = judge(rows, growth=1 << 20)["goals"]["Memory"]
+        self.assertIs(passes, False)
+        for name in ("LWIE", "Splash"):  # The growth of both is shown, and LWIE's decides
+            self.assertRegex("\n".join(notes), rf"swap, {name}: grew in (\d+) of \1 processes, at most \+1\.0 MiB")
         high = copy.deepcopy(rows)
         high[-1]["peak_footprint_bytes"] = PLAN["memory_ceiling_bytes"]
         self.assertIs(judge(high)["goals"]["Memory"][0], False)
@@ -540,11 +543,19 @@ class Runs(unittest.TestCase):
         self.assertEqual(len(self.rows("visits.jsonl")), len(visits))
         to = self.out.parent / "report"
         plan = self.out / "plan.json"
-        code = versus.main(["report", str(self.out), "--plan", str(plan), "--bets", str(FOLDER / "bets.json"), "--to", str(to)])
+        about = self.out.parent / "about.md"
+        about.write_text("What this run measured.\n")
+        code = versus.main(["report", str(self.out), "--plan", str(plan), "--bets", str(FOLDER / "bets.json"), "--to", str(to), "--about", str(about)])
         self.assertEqual(code, 1)  # The stand-in for LWIE is the slower one
         self.assertIn("| depth-lwie-1 | LWIE | 281 | 281 | 281 |", (to / "report.md").read_text())
         self.assertTrue(all(row["wired_peak_bytes"] == 0 for row in versus_report.read(self.out)[0]))
         text = (to / "README.md").read_text()
+        for name in ("README.md", "report.md"):
+            self.assertIn("\n\nWhat this run measured.\n\n", (to / name).read_text())
+        published = (to / "processes.jsonl").read_text()
+        self.assertEqual(len(published.splitlines()), len(self.rows("processes.jsonl")))
+        for private in ("busiest", "disturbing", "engines", "vm_stat", "/Users/", str(self.out)):
+            self.assertNotIn(private, published)
         self.assertIn("| depth-lwie-1 | LWIE |", text)
         self.assertIn("| 8265 |", text)
         self.assertEqual(len((to / "visits.tsv").read_text().splitlines()), len(visits) + 1)

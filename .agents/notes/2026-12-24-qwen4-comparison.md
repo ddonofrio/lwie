@@ -1,6 +1,6 @@
 # Prepare the comparison of LWIE and Splash on Qwen4
 
-[Issue #95](https://github.com/ddonofrio/lwie/issues/95) decides whether the first Qwen4 version meets its goal. This change adds what could be written before the engine generates: [the protocol](../../benchmarks/qwen4-comparison.md), [the runner](../../benchmarks/tools/versus.py) and [the report](../../benchmarks/tools/versus_report.py). No engine has run under them.
+[Issue #95](https://github.com/ddonofrio/lwie/issues/95) decides whether the first Qwen4 version meets its goal. This change adds what could be written before the engine generates: [the protocol](../../benchmarks/qwen4-comparison.md), [the runner](../../benchmarks/tools/versus.py) and [the report](../../benchmarks/tools/versus_report.py). The engines ran under them on 26 and 27 December: [the report](../../benchmarks/results/qwen4-m5-pro/report.md).
 
 ## Choices
 
@@ -17,4 +17,4 @@
 
 **Dry run, no result about LWIE.** On Linux a stand-in for `lwied` answered all 521 visits of the plan, its warm-ups and its checks at 95 tokens/s, with replies of 32 tokens. Splash's side were the 512 main visits and 9 long ones recorded for issue #42, reduced on the Mac to one line each. The report came out whole and says that the version fails, on each of the four prompts. For Splash it gives the medians, ranges, intervals and corrected cycles that the baseline publishes, from the same visits by other code.
 
-Open: every run on the Mac, in [QWEN4-47](../investigations/qwen4-47.md). The bets wait for their tickets.
+Open: the stages `start` and `shipped`, in [QWEN4-47](../investigations/qwen4-47.md). The bets wait for their tickets.
