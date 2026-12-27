@@ -109,7 +109,8 @@ mod device {
     use lwie_qwen4_metal::decode::Format;
     use lwie_qwen4_metal::dense_product::{arrange::arrange, Bits, Choice, Decode, Kernel, Rows, Shape};
     use lwie_qwen4_metal::metal::{ByteOrder, Device, View, HARDWARE};
-    use lwie_qwen4_metal::output::{best_of, parts::split, Candidate, Head, Scored, Selection, MOST_KEPT, MOST_SKIPPING};
+    use lwie_qwen4_metal::output::penalties::{History, Penalties, Stored};
+    use lwie_qwen4_metal::output::{best_of, parts::split, Candidate, Head, Scored, Selection, MOST_KEPT, MOST_SKIPPING, WHOLE_ERROR};
 
     const INPUTS: usize = 2048;
     /// A multiple of four and more than the inputs.
@@ -214,6 +215,65 @@ mod device {
                 assert_eq!(skipped > 0, rows <= MOST_SKIPPING || alike, "{rows} rows skipped {skipped} tokens");
             }
             assert!(one.iter().all(|own| *own == one[0]));
+        }
+    }
+
+    /// A penalty can lift a token that a bound on the scores before it leaves out, and a
+    /// request without a limit reads every score.
+    #[test]
+    fn a_request_that_needs_every_score_gets_them() {
+        let device = Device::open().unwrap();
+        let mut random = Random(13);
+        let (outputs, count, keep) = (2068, 3, 20);
+        let shape = Shape { format: Format::Q6_K, inputs: INPUTS, outputs };
+        let mut matrix = matrix(&mut random, INPUTS, outputs);
+        let mut weights = vec![0.0; INPUTS * outputs];
+        shape.format.decode(&matrix, &mut weights).unwrap();
+        // The plain rows, without the last ones, whose scores leave the range of f32.
+        let hidden = rows(&mut random, &matrix, &weights, outputs);
+        split(&mut matrix, INPUTS, 4).unwrap();
+        let [matrix, halves] = [device.buffer_of(&matrix).unwrap().whole(), {
+            let halves: Vec<u16> = hidden.iter().map(|value| (value.to_bits() >> 16) as u16).collect();
+            device.buffer_of(&halves).unwrap().whole()
+        }];
+        let hidden = device.buffer_of(&hidden).unwrap().whole();
+        let best = device.buffer(Selection::bytes(keep, count)).unwrap().whole();
+        // SAFETY: no command uses the matrix yet.
+        let head = unsafe { Head::new(&device, &matrix, shape, MOST, false).unwrap() };
+        for rounded in [false, true] {
+            if rounded && device.name() != HARDWARE {
+                continue;
+            }
+            let input = Rows { view: if rounded { &halves } else { &hidden }, stride: STRIDE };
+            let run = |penalties: Option<&Stored>, temperature: Option<f32>| -> Vec<(Vec<Candidate>, Vec<f32>, f32)> {
+                let mut command = device.command().unwrap();
+                head.encode_all(&mut command, input, rounded, penalties, temperature, keep, &best, count);
+                command.commit().wait().unwrap();
+                // SAFETY: the only command that uses them has ended.
+                (0..count).map(|row| unsafe { (Selection::read(&best, keep, row), head.scores(row), head.whole(row)) }).collect()
+            };
+            // Wide enough that the sum does not come from the best token alone.
+            let temperature = 50.0;
+            let plain = run(None, Some(temperature));
+            for (row, (best, scores, whole)) in plain.iter().enumerate() {
+                assert_eq!(*best, best_of(scores, None, keep), "row {row}");
+                let sum: f64 = scores.iter().map(|score| ((f64::from(*score) - f64::from(best[0].score)) / f64::from(temperature)).exp()).sum();
+                assert!((f64::from(*whole) / sum - 1.0).abs() < WHOLE_ERROR, "row {row}: {whole} for {sum}");
+            }
+            // Of the first row, a token in the middle of the order with a positive score.
+            let order = best_of(&plain[0].1, None, outputs);
+            let lifted = order.iter().skip(outputs / 4).find(|one| one.score > 0.0).unwrap().id;
+            let penalties = Penalties { repetition: 1e-3, ..Penalties::NONE };
+            let mut stored = Stored::new(&device, History::new(penalties, &[lifted]), outputs).unwrap();
+            // SAFETY: no command runs.
+            unsafe { stored.place(vec![Vec::new(); count]) };
+            for (row, (best, scores, _)) in run(Some(&stored), None).iter().enumerate() {
+                let mut expected = plain[row].1.clone();
+                stored.history.penalize(&mut expected, &[]);
+                assert_eq!(*best, best_of(scores, None, keep), "row {row}");
+                assert!(scores.iter().zip(&expected).all(|(a, b)| (a - b).abs() <= b.abs() * 1e-6), "row {row}");
+                assert!(row > 0 || best[0].id == lifted);
+            }
         }
     }
 

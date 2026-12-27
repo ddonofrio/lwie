@@ -259,4 +259,22 @@ The device selects up to 128 tokens, the most that the [SDK](../../../sdk/README
 
 The two runs differ by at most 0.001 ms. So a request with the largest top_k costs 0.11 ms a pass more than one with 20, and the best 20 keep the time they had before the change.
 
-`Settings::kept` returns `None` for top_k 0, which means the whole vocabulary, and above 128. No request reaches either. For them `encode_scores` and `best_of` on the CPU are exact and take 15 ms a row. Splash takes any top_k on the device, and 0, -1 or a number past the vocabulary as no limit (`docs/api.md:364-369` and `runtime/ops/Sampling.cpp:21-26` at `4250b866`). In LWIE that needs a wider limit in the SDK and a selection of its own.
+**top_k 0, or above 128** ([issue #147](https://github.com/ddonofrio/lwie/issues/147)). The device selects the best 128 tokens, and a third kernel, `lwie_whole_weight`, adds the weights of the whole vocabulary relative to the best token. `Settings::odds_within` then knows between which two values the sum lies that top_p measures. If top_p cuts at the same token for both, the 128 hold every token that can be drawn, and their odds are those of a full sort. Otherwise the host reads the scores of that row and sorts only as many as it needs (`Settings::odds_of`). A pass of a request with top_k 1 to 128 runs the same kernels as before.
+
+**Nothing cut**, which is top_k 0 with top_p 1. Every token can be drawn, and listing them all takes about 27 ms a row on the CPU of a Linux machine. `Settings::odds_with_one_other` gives the best 128 and one other token instead, drawn by its share among the others and with the odds of all of them. The draw, and the test of a guess, then give every token its true odds on average over that draw. It adds no error but rounding, and takes 0.8 ms on the same machine. Splash selects on the device here too (`runtime/ops/Sampling.cpp:21-26` at `4250b866`).
+
+**Not measured yet:** the time of the third kernel and of the host on the M5 Pro (`head_time`, arm `Whole`), and in how many rows of real text the 128 are not enough.
+
+### Penalties
+
+A request with a penalty changes the scores of the tokens that its text already has, before the selection and at temperature 0 too. The rule is that of Splash (`runtime/metal/kernels/decode/sampling.metal:603-668` and `runtime/ops/Sampling.cpp:113-134` at `4250b866`):
+
+- The repetition penalty divides a positive score and multiplies a negative one, for each token of the prompt or the reply.
+- Then the frequency penalty times the number of times that the reply has the token, and the presence penalty once, are taken away.
+- There is no window. The prompt counts only as a mark, and every token of the reply is counted (`Sampling::rebuildPenaltyWords`, `runtime/ops/Sampling.cpp:113-135`, and `countPenaltyTokens`, 138-143). So the profile has no `penalty_last_n`.
+
+[`History`](compute/src/output/penalties.rs) lists each token of the text once, with its count. A row that tests a guess has a text of its own, so the tokens of its path have entries of their own, and those of its siblings do not count. The kernel [`lwie_penalize`](compute/src/output/penalties.metal) changes the scores in place, one thread for each entry and row. The selection, the weight of the vocabulary and the host then all read the changed scores, so a token that a penalty lifts into the best ones is found.
+
+**These passes read the whole head.** A bound on the scores before a penalty says nothing about those after it, and a request that can draw any token needs all of them. So with a penalty, or with a wider top_k, `Head::encode_all` takes the product with both parts and skips no token.
+
+A request without penalties encodes the same commands as before. One with them holds 2 MB more and waits twice more in the head. The draft does not know the penalties, so a strong one makes more of its guesses fail. That costs speed and changes no reply. **Not measured yet:** the time on the M5 Pro (`Penalize` in the example `head_time`), and the tokens that a pass gives with common values (`--repeat 1.1` in the example `speculate`).

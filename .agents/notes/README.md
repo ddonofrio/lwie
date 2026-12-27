@@ -132,6 +132,8 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Copy guesses for Qwen4 from the request's own text](2026-12-24-qwen4-copied-guesses.md)
 - [Serve Qwen4 through the SDK and HTTP: tokenizer, prompt, delivery, profile and the connection to the engine](2026-12-24-qwen4-serving.md)
 - [Cut what a missing Qwen4 expert costs, with a store that starts with the experts of earlier replies](2026-12-24-qwen4-miss-cost.md)
+- [Weigh the shared expert in the device test of the Qwen4 expert step](2026-12-24-qwen4-expert-step-test.md)
+- [Accept what a client of Splash sends](2026-12-25-splash-client-requests.md)
 - [Read the rows of Qwen4's dense products in BF16](2026-12-24-qwen4-bf16-rows.md)
 - [Share the rows of a pass among the threadgroups of the Qwen4 expert step](2026-12-25-qwen4-rows-shared.md)
 - [Lift the cap on the Qwen4 expert store: the device has to write it as it fills](2026-12-25-qwen4-store-fill.md)

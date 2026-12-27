@@ -337,7 +337,9 @@ impl<G: Guesser> Engine for Joined<'_, G> {
     }
 
     fn odds(&mut self, row: usize) -> io::Result<Vec<Share>> {
-        Ok(self.sampler.odds(&self.best[row])?.into_iter().map(|share| (share.id, share.odds)).collect())
+        let depth = std::iter::successors(Some(row), |&row| self.rows.1[row]).count();
+        let position = self.session.tokens() + depth as u32;
+        Ok(self.engine.odds(&self.sampler, row, position, &self.best[row])?.into_iter().map(|share| (share.id, share.odds)).collect())
     }
 
     fn settle(&mut self, kept: &[usize]) -> io::Result<()> {
