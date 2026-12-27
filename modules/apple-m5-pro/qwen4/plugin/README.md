@@ -15,6 +15,9 @@ Read the [development guide](DEVELOPMENT.md) before changing this library. This 
 | --- | --- | --- |
 | `context` | 131072 | Tokens that the context can reach |
 | `memory_ceiling` | 20030000000 | Bytes that the process stays under |
+| `short_saving` | 434000000 | Bytes under the ceiling that stay unused while the context holds up to 12,288 tokens, to stay [within 1 GB of Splash's memory](../../../../benchmarks/results/qwen4-memory/README.md). Longer contexts take them for keys and values. 0 gives them to the experts |
+| `stream_embedding` | true | Reads the rows of the token embedding from the model's file and holds those used last, 12 MB in place of 350 |
+| `stream_draft` | true | The same for the draft's two tables of links, 18 MB in place of 254. The host then scores the links. [No loss of rate is shown](../../../../benchmarks/results/qwen4-memory/README.md#rate) as long as the system's file cache holds the tables, which a load reads once |
 | `image_reserve` | 901939200 | Bytes left empty for an image model |
 | `prefix_snapshots` | 0 | Copies of the recurrent state, 0 to 8, from which the next prompt can start. Each takes 66 MB. [Three cost 0.5% of the generation rate](../../../../benchmarks/results/qwen4-prefix-reuse/README.md) at 32,000 tokens. 0 reads every prompt from its first token. 3 lets [a follow-up turn](../prefix-reuse.md) read only what is new |
 | `draft` | `auto` | `auto` loads the folder `dflash2` beside the model, or beside the target of its link. A path loads that folder. `off` loads none |
