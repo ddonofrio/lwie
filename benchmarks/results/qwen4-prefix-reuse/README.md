@@ -2,13 +2,13 @@
 
 [Back to the results](../README.md) · Journal entry [QWEN4-46](../../../.agents/investigations/qwen4-46.md) · [How the reuse works](../../../modules/apple-m5-pro/qwen4/prefix-reuse.md)
 
-**A second turn of a conversation of 32,000 tokens gives its first token after 0.26 s, where a whole prompt takes 11.30 s.** Keeping three copies of the recurrent state for this costs 0.5% of the generation rate at that length.
+**A second turn of a conversation of 32,000 tokens gives its first token after 0.26 s, where a whole prompt takes 11.30 s.** Keeping three copies of the recurrent state for this costs 0.5% of the generation rate at that length. So the reuse is off by default until the maintainer decides on that trade, and `prefix_snapshots=3` turns it on.
 
 Measured on 27 December 2026 on a Mac mini with M5 Pro and 24 GiB, macOS, fan at its maximum, High Power, with LWIE at `fe5e96c21` through the SDK and the DFlash2 draft. The testbed of [the steady rule](../../steady.md) accepted all 13 processes. The mean GPU clock was 1,620 MHz.
 
 ## First token of a second turn
 
-Four processes with three copies, eight readings of each row, medians with the range. The first turn has a system message, a user message, a call of a tool and its result, with a reply of 200 tokens.
+Four processes with three copies, eight readings of each row, medians with the range. The first turn is one user message with code and a reply of up to 200 tokens. The second adds that reply and a short request.
 
 | Second turn | Tokens | Not read again | First token, s |
 | --- | ---: | ---: | ---: |
@@ -23,7 +23,7 @@ The whole prompt comes after another request, so it shares nothing. Two prompts 
 
 ## What the copies cost
 
-Whole prompts, each with its reply of up to 1,024 tokens. Eight processes in the order 3003 0330, four seeds each, equal in both arms. All replies were equal with three copies and with none, so the arms differ in cost alone. The first visit of each process is left out.
+Whole prompts with instructions, a user message, a tool call and its result, so that each makes all three copies. Each has a reply of up to 1,024 tokens. Eight processes in the order 3003 0330, four seeds each, equal in both arms. All replies were equal with three copies and with none, so the arms differ in cost alone. The first visit of each process is left out.
 
 | Prompt, tokens | Copies | Expert slots | Tokens/s of each process | First token, median and range, s |
 | ---: | ---: | ---: | ---: | ---: |

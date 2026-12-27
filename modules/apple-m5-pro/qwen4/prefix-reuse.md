@@ -26,7 +26,7 @@ The last token of a prompt is always read, because its row gives the first token
 
 Copies go to the end of the prompt, the end of the last user query and the end of the system instructions. The second serves the next turn when the reasoning is dropped, and the third another conversation with the same instructions. A position moves back to a multiple of 64, so up to 63 tokens are read again. The default form of the recurrent state in [the prompt pass](prompt-pass.md), `state_joined`, takes 16 rows at once and sets its scales anew every 64 rows. The forms that go row by row, `state_sums` and `state_pairs`, allow every multiple of four, because four tokens share an index key in [the attention](attention.md). `Options::copy_step` tells which. Two copies are at least 256 tokens apart, and so is the first one from the start: a short prompt makes none. That distance is a choice without a measurement.
 
-`prefix_snapshots` sets the number of copies, 0 to 8. With more than three, those of earlier prompts stay while the text still holds them. Zero reuses nothing.
+`prefix_snapshots` sets the number of copies, 0 to 8. **It is 0 by default, which reuses nothing**, because three copies cost 0.5% of the generation rate at 32,000 tokens and the maintainer has still to decide on that trade. Three have the places above. With more, those of earlier prompts stay while the text still holds them.
 
 ## A request with a seed
 

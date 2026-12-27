@@ -1,6 +1,6 @@
 # QWEN4-46 · What does reusing the start of a Qwen4 prompt save, and what do its copies cost?
 
-**Status.** Open · **Stage.** Prototype · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro with 24 GiB, one conversation · **Opened.** 2026-12-24
+**Status.** Confirmed for the first token, with a cost in the rate · **Stage.** Validation · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro with 24 GiB, one conversation · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -42,8 +42,10 @@
 
 ## Decision
 
-Open. The falsifier holds for the rate at 32,000 tokens, so the reuse is a trade and not free. Proposed to the maintainer: keep three copies by default. A reply of 1,024 tokens then takes about 0.03 s longer, and one follow-up turn saves 11 s. Allocating a copy only at the second prompt would make that prompt read everything, which is the case that the reuse is for. A prompt already makes only the copies that it has places for, and none under 256 tokens.
+Open: the maintainer decides on the default. The falsifier holds for the rate at 32,000 tokens, so the reuse is a trade and not free. A gain goes on by default only if it harms no other metric, so the copies are **off by default** (`prefix_snapshots` 0) until then.
+
+The proposal is to turn three on. A reply of 1,024 tokens takes about 0.03 s longer at that length, and one follow-up turn saves 11 s. To allocate a copy only at the second prompt, as the rule above says, would make that prompt read everything, which is the case that the reuse is for. A prompt already makes only the copies that it has places for, and none under 256 tokens.
 
 ## Next step
 
-Take the maintainer's answer for the default.
+Take the maintainer's answer, and set `prefix::COPIES` to 3 if it is yes.

@@ -16,7 +16,7 @@ Read the [development guide](DEVELOPMENT.md) before changing this library. This 
 | `context` | 131072 | Tokens that the context can reach |
 | `memory_ceiling` | 20030000000 | Bytes that the process stays under |
 | `image_reserve` | 901939200 | Bytes left empty for an image model |
-| `prefix_snapshots` | 3 | Copies of the recurrent state, 0 to 8, from which the next prompt can start. Each takes 66 MB. 0 reads every prompt from its first token |
+| `prefix_snapshots` | 0 | Copies of the recurrent state, 0 to 8, from which the next prompt can start. Each takes 66 MB. [Three cost 0.5% of the generation rate](../../../../benchmarks/results/qwen4-prefix-reuse/README.md) at 32,000 tokens. 0 reads every prompt from its first token. 3 lets [a follow-up turn](../prefix-reuse.md) read only what is new |
 | `draft` | `auto` | `auto` loads the folder `dflash2` beside the model, or beside the target of its link. A path loads that folder. `off` loads none |
 | `expert_uses` | `auto` | [A small file](../expert-store.md#the-uses-of-earlier-replies) that remembers which experts the replies used, so that a load puts those in memory first. `auto` keeps one for each model in the directory of the service (`LWIE_HOME`, or `~/.lwie`), and none if that does not exist. A path names another file. `off` keeps none |
 | `lookup` | 3 | From how many repeated tokens on [the text's own continuation](../speculation.md#guesses-copied-from-the-text) is a guess too, 3 to 64. 0 copies none |

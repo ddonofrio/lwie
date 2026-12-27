@@ -35,7 +35,7 @@ build)
     cargo build --release --locked -p lwie-module-qwen4
     cargo build --release --locked -p lwie --example repeat --example turns
     (cd "$engine" && cargo test --release --locked --no-run --test prefix --test draft_run --test prompt --test speculation_device --test room && cargo build --release --locked --example plain_step)
-    python3 -c 'import json,sys; json.dump({"draft":sys.argv[1]}, open(sys.argv[2],"w"))' "$draft" "$out/settings.json"
+    python3 -c 'import json,sys; json.dump({"draft":sys.argv[1],"prefix_snapshots":3}, open(sys.argv[2],"w"))' "$draft" "$out/settings.json"
     git rev-parse HEAD | tee "$out/commit.txt" ;;
 tests)
     cd "$engine"
