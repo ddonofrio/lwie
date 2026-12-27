@@ -28,7 +28,9 @@ The last block only stores its keys and values, because nothing reads its rows. 
 
 The router reads its rows in FP32, and the matrix units take no such numbers. So `router.metal` splits each weight and each row value into two FP16 values that add up to it within 2^-24, and multiplies three of the four pairs. The sums are in FP32, and the experts are those of sums in f64. The sort runs on 32 threadgroups with eight experts each. [Both together](../../../.agents/investigations/qwen4-77.md) save 5% of the time to the first token at 4,000 tokens.
 
-`router_shared`, on by default, splits the rows once into a buffer and keeps the weights in threadgroup memory, where four SIMD groups with 16 rows each share them. Splash's router divides its work in the same way. It takes [7 to 11 ms off most prompts of 65 to 769 tokens](../../../benchmarks/results/qwen4-prompt-products/README.md#four-simd-groups-that-share-the-weights) against `router_two`, the default before, which writes the weights into the operands of the matrix units once for two sets of 16 rows. `router_two` runs without `router_shared`. `router_staged` gives one SIMD group 48 rows. It is off.
+`router_shared`, on by default, keeps the weights in threadgroup memory, where four SIMD groups with 16 rows each share them, as in Splash's router. It takes [7 to 11 ms off most prompts of 65 to 769 tokens](../../../benchmarks/results/qwen4-prompt-products/README.md#four-simd-groups-that-share-the-weights) against `router_two`, the default before, which writes the weights into the operands of the matrix units once for two sets of 16 rows. `router_two` runs without `router_shared`.
+
+Each of its tiles splits its own rows, and the eight tiles of the same rows run side by side, so that they can find the rows in the cache. That takes [9 ms off a prompt of 4,000 tokens and 49 off one of 32,000](../../../benchmarks/results/qwen4-prompt-products/README.md#rows-that-stay-near-the-matrix-units) and changes no bit.
 
 ## Attention
 
