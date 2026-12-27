@@ -25,7 +25,7 @@ The speed reports and charts of Qwen3.5 were withdrawn that day, because their r
 - [Prompts of Qwen4 in LWIE](qwen4-prompt/README.md) gives the first token from 40 to 99,000 tokens, before and after the faster kernels, the time of each stage, and the agreement with Splash by the prompt route.
 - [Qwen4 after prompts of 8,000 and 32,000 tokens](qwen4-long-context/README.md) gives the agreement with Splash there, of replies and of the prompt's own rows, and the time and memory of passes up to 97,000 tokens.
 - [Dense products of a Qwen4 prompt](qwen4-prompt-products/README.md) gives the time of each form beside Splash's kernels, and what the fastest saves in whole prompts.
-- [The reused start of a Qwen4 prompt](qwen4-prefix-reuse/README.md) has the programs of the runs. Their figures are still missing.
+- [The reused start of a Qwen4 prompt](qwen4-prefix-reuse/README.md) gives the first token of a second turn beside a whole prompt, what the copies of the state cost generation, and the check of their bits.
 - [Routed experts of a Qwen4 prompt](qwen4-prompt-experts/README.md) gives the time of each form beside Splash's kernels, and what the fastest saves in whole prompts.
 - [SDK and service overhead](sdk-2026-12-20/README.md) records output checks and memory of the standalone Metal path, embedded SDK and HTTP delivery.
 - [Splash's predictions on Qwen4](qwen4-splash-baseline/reference.md) are the reference for LWIE's fidelity, with the noise of Splash against itself and the pass mark.

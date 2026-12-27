@@ -105,4 +105,4 @@ So the halves are not the cause. The cause is one FP32 sum over all 2,048 inputs
 
 ## Next step
 
-[Issue #211](https://github.com/ddonofrio/lwie/issues/211) brings the router closer to the rate of the matrix units. Its pull request takes `router_staged` out of the code.
+[Issue #211](https://github.com/ddonofrio/lwie/issues/211) brought the router closer to the rate of the matrix units and took `router_staged` out of the code ([QWEN4-91](qwen4-91.md)).

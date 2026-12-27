@@ -17,4 +17,4 @@
 
 [The tests of the plan](../../modules/apple-m5-pro/qwen4/compute/src/prefix.rs), of the memory account, of the positions that the template gives and of the setting ran on Linux. [The device tests](../../modules/apple-m5-pro/qwen4/compute/tests/prefix.rs) ran on Linux in the emulator of [the prompt pass](2026-12-24-qwen4-prompt-pass.md), on a small made model.
 
-Open: everything on the Mac, in [QWEN4-46](../investigations/qwen4-46.md).
+On the Mac mini the device tests, the bits of resumed prompts on the real model and the check of seeds pass. [The report](../../benchmarks/results/qwen4-prefix-reuse/README.md) has the times, and [QWEN4-46](../investigations/qwen4-46.md) the decision.

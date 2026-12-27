@@ -1,6 +1,6 @@
 # QWEN4-46 · What does reusing the start of a Qwen4 prompt save, and what do its copies cost?
 
-**Status.** Open · **Stage.** Prototype · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro with 24 GiB, one conversation · **Opened.** 2026-12-24
+**Status.** Confirmed for the first token, with a cost in the rate · **Stage.** Validation · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro with 24 GiB, one conversation · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -27,14 +27,25 @@
 - Runs: [the program](../../sdk/examples/turns.rs)
 - On Linux, on a small made model in an emulator of the device, a resumed prompt leaves the bits of a whole one. The emulator serves missing experts through the host step, computes the matrix units in scalar code, and says nothing about time.
 - The first such run found a fault outside this change: a routed expert that had just arrived from the SSD was multiplied in another order than a resident one, so a plain step gave other bits on a store that lacked it. The expert step of [issue #84](https://github.com/ddonofrio/lwie/issues/84) had already removed that difference, and this branch now holds it.
-- On the Mac mini, on 2026-12-25, every device test passed in a tree that joins the open pull requests of the engine, at `128a75dc`, with the six of [`prefix`](../../modules/apple-m5-pro/qwen4/compute/tests/prefix.rs) among them. The prompt pass has had other kernels since, with which they pass in the emulator.
-- **Missing.** Every measurement on the Mac mini, and the bit comparison on its GPU with the present kernels.
+- **On the Mac mini**, at `fe5e96c21`, all runs accepted by the testbed ([report](../../benchmarks/results/qwen4-prefix-reuse/README.md)):
+  - A second turn of 32,220 tokens gives its first token after 0.259 s, against 11.296 s read whole. One of 4,994 tokens takes 0.211 s against 1.757
+  - Three copies cost 0.5% of the generation rate at 32,033 tokens: 181.4 to 181.5 tokens/s in four processes, against 182.2 to 182.5. This **contradicts the prediction** of a change below the noise. At 4,805 tokens the ranges overlap
+  - They take 96 and 116 slots, where the arithmetic gave 116 to 117
+  - No bit of the real model differs in prompts of 9,000 and 32,000 tokens resumed at 14 places, 20 of 20 replies with a seed repeat, and all 34 device tests pass
+- **Not measured.** One and two copies, other texts, and the distance of 256 tokens between copies.
 
 ## History
 
 - 2026-12-24 · Opened before the first run on the device.
 - 2026-12-26 · The measurement follows the rule for a steady Mac, still before the first run. Copies stand at multiples of 64 tokens, with the new default form of the recurrent state. The run now also reads `prepare_ms` of a prompt of 100,000 tokens for [QWEN4-45](qwen4-45.md).
+- 2026-12-27 · Ran on the Mac mini. The reuse saves 11 s of a second turn at 32,000 tokens, and three copies cost 0.5% of the rate there.
+
+## Decision
+
+Open: the maintainer decides on the default. The falsifier holds for the rate at 32,000 tokens, so the reuse is a trade and not free. A gain goes on by default only if it harms no other metric, so the copies are **off by default** (`prefix_snapshots` 0) until then.
+
+The proposal is to turn three on. A reply of 1,024 tokens takes about 0.03 s longer at that length, and one follow-up turn saves 11 s. To allocate a copy only at the second prompt, as the rule above says, would make that prompt read everything, which is the case that the reuse is for. A prompt already makes only the copies that it has places for, and none under 256 tokens.
 
 ## Next step
 
-Run the device tests, the bits of a resumed prompt on the real model past 2,051 tokens (`plain_step … resume`), the check of seeds and the two series on the Mac mini.
+Take the maintainer's answer, and set `prefix::COPIES` to 3 if it is yes.

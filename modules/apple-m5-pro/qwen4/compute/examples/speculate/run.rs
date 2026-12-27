@@ -5,15 +5,15 @@ use lwie_qwen4_metal::engine::{self, Engine};
 use lwie_qwen4_metal::memory::{Limits, Parts, Plan, EXPERT_BYTES};
 use lwie_qwen4_metal::metal::{energy, footprint, Device};
 use lwie_qwen4_metal::model::Model;
-use lwie_qwen4_metal::output::{sampler::Settings, Scored};
+use lwie_qwen4_metal::output::{penalties::Penalties, sampler::Settings, Scored};
 use lwie_qwen4_metal::speculation::{
-    read_prompt, Costs, Counts, Cycle, DFlash, Draws, Generation, Guesser, Joined, Nothing, Pass, Recorded, Reply, Seeded, Shape, Span, Spent,
-    LONGEST, ROWS, SHORTEST,
+    read_prompt, Costs, Counts, Cycle as Recording, DFlash, Draws, Engine as Cycle, Generation, Guesser, Guesses, Joined, Nothing, Reply, Seeded,
+    Shape, Share, Span, Spent, LONGEST, ROWS, SHORTEST,
 };
 use lwie_qwen4_metal::{gguf, prompt, qwen4};
 use serde_json::{json, Value};
 use std::hash::{BuildHasher, Hasher, RandomState};
-use std::{error::Error, fs, path::{Path, PathBuf}, time::{Duration, Instant, SystemTime}};
+use std::{error::Error, fs, io, path::{Path, PathBuf}, time::{Duration, Instant, SystemTime}};
 
 type Outcome<T> = Result<T, Box<dyn Error>>;
 
@@ -91,9 +91,9 @@ impl Options {
 
     /// Refuses a misspelled option, which would otherwise measure the default.
     fn validate(&self) -> Outcome<()> {
-        const NAMES: [&str; 16] = [
+        const NAMES: [&str; 17] = [
             "--temperature", "--seed", "--arms", "--visits", "--slots", "--image-reserve", "--row", "--rate", "--stops", "--prompts",
-            "--check", "--registers", "--replays", "--uses", "--learn", "--awake",
+            "--check", "--registers", "--replays", "--uses", "--learn", "--awake", "--repeat",
         ];
         let mut place = 0;
         while let Some(name) = self.0.get(place) {
@@ -106,9 +106,81 @@ impl Options {
     }
 }
 
+/// A pass that the loop chose. `plain_step score` can replay it over another text.
+struct Pass {
+    /// For each row the one it follows, or -1 for the first.
+    parents: Vec<i64>,
+    /// The rows whose tokens joined the text.
+    kept: Vec<usize>,
+    missing: u64,
+    /// The rows that the pass was encoded for.
+    size: usize,
+    /// The whole cycle, from the start of its draft to the start of the next one.
+    milliseconds: f64,
+}
+
+/// An engine of the loop that notes its passes.
+struct Recorded<E> {
+    engine: E,
+    size: usize,
+    began: Instant,
+    passes: Vec<Pass>,
+}
+
+impl<E: Cycle> Recorded<E> {
+    /// Ends a cycle.
+    fn note(&mut self, kept: &[usize]) {
+        let now = Instant::now();
+        if let Some(pass) = self.passes.last_mut() {
+            pass.kept = kept.to_vec();
+            pass.milliseconds = (now - self.began).as_secs_f64() * 1e3;
+        }
+        self.began = now;
+    }
+}
+
+impl<E: Cycle> Cycle for Recorded<E> {
+    fn draft(&mut self, text: &[u32], kept: &[usize]) -> io::Result<()> {
+        self.note(kept);
+        self.engine.draft(text, kept)
+    }
+
+    fn prepare(&mut self, size: usize) -> io::Result<()> {
+        self.size = size;
+        self.engine.prepare(size)
+    }
+
+    fn guesses(&mut self) -> io::Result<Guesses> {
+        self.engine.guesses()
+    }
+
+    fn verify(&mut self, tokens: &[u32], parents: &[Option<usize>]) -> io::Result<()> {
+        let parents_or_first = parents.iter().map(|parent| parent.map_or(-1, |row| row as i64)).collect();
+        self.passes.push(Pass { parents: parents_or_first, kept: Vec::new(), missing: 0, size: self.size, milliseconds: 0.0 });
+        self.engine.verify(tokens, parents)
+    }
+
+    fn finish(&mut self) -> io::Result<u64> {
+        let missing = self.engine.finish()?;
+        self.passes.last_mut().expect("a pass was started").missing = missing;
+        Ok(missing)
+    }
+
+    fn odds(&mut self, row: usize) -> io::Result<Vec<Share>> {
+        self.engine.odds(row)
+    }
+
+    fn settle(&mut self, kept: &[usize]) -> io::Result<()> {
+        self.note(kept);
+        self.engine.settle(kept)
+    }
+}
+
 /// What every reply of a run shares.
 struct Setting {
     sampler: Settings,
+    /// Of the text that a reply already has. The draft does not know them.
+    penalties: Penalties,
     seed: u64,
     count: usize,
     costs: Costs,
@@ -123,7 +195,7 @@ struct Done {
     spent: Spent,
     passes: Vec<Pass>,
     /// Empty without a profile.
-    cycles: Vec<Cycle>,
+    cycles: Vec<Recording>,
     prompt: f64,
     seconds: f64,
 }
@@ -152,6 +224,7 @@ pub fn main() -> Outcome<()> {
     let (check, registers) = (named("--check"), named("--registers"));
     let setting = Setting {
         sampler: Settings { temperature: options.number("--temperature")?.unwrap_or(1.0), ..Settings::LAUNCH },
+        penalties: Penalties { repetition: options.number("--repeat")?.unwrap_or(1.0), ..Penalties::NONE },
         seed: options.number("--seed")?.unwrap_or_else(fresh_seed),
         count: count.parse()?,
         costs: Costs {
@@ -167,6 +240,9 @@ pub fn main() -> Outcome<()> {
     }
     if check && setting.sampler.temperature != 0.0 {
         return Err("--check needs --temperature 0".into());
+    }
+    if check && setting.penalties != Penalties::NONE {
+        return Err("--check compares with plain steps, which take no --repeat".into());
     }
     if named("--learn") && options.text("--uses")?.is_none() {
         return Err("--learn needs --uses, the file that it writes".into());
@@ -302,6 +378,7 @@ fn reply(
     let mut draws = Seeded::new(seed);
     let start = Instant::now();
     let mut session = engine.session()?;
+    engine.penalize(&mut session, setting.penalties, prompt)?;
     let best = read_prompt(device, engine, &mut session, &mut guesser, prompt, setting.options.as_ref(), &[])?;
     let odds = setting.sampler.odds(&best)?;
     let first = odds[draws.pick(&odds.iter().map(|share| share.odds).collect::<Vec<_>>())].id;
@@ -322,12 +399,12 @@ fn reply(
     if arm.profiled {
         joined.record();
     }
-    let joined = Recorded::new(joined, true);
+    let joined = Recorded { engine: joined, size: 0, began: Instant::now(), passes: Vec::with_capacity(setting.count) };
     let mut generation = Generation::start(joined, [prompt, &[first]].concat(), asked, draws)?;
     while generation.next_tokens()?.is_some() {}
     let seconds = start.elapsed().as_secs_f64();
     let (Recorded { engine: joined, passes, .. }, text, counts) = generation.end()?;
-    Ok(Done { text, counts, spent: joined.spent(), passes: passes.unwrap_or_default(), cycles: joined.cycles(), prompt: prompted, seconds })
+    Ok(Done { text, counts, spent: joined.spent(), passes, cycles: joined.cycles(), prompt: prompted, seconds })
 }
 
 /// The reply beside plain steps that read it. `differing` has the positions where they
@@ -376,7 +453,7 @@ fn compare(engine: &mut Engine, text: &[u32], prompt: usize) -> Outcome<Value> {
 }
 
 /// A recorded cycle. Its times are in milliseconds from its start.
-fn timeline(cycle: &Cycle) -> Value {
+fn timeline(cycle: &Recording) -> Value {
     let from = cycle.span.0;
     let time = |at: f64| ((at - from) * 1e6).round() / 1e3;
     let spans = |spans: &[Span]| spans.iter().map(|span| [time(span.0), time(span.1)]).collect::<Vec<_>>();

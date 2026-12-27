@@ -8,9 +8,10 @@
 
 use std::ops::Range;
 
-/// Copies that a conversation keeps unless told otherwise: at the end of the
-/// prompt, of the last user query and of the system instructions.
-pub const COPIES: usize = 3;
+/// Copies that a conversation keeps unless told otherwise. Three have the end of the
+/// prompt, of the last user query and of the system instructions, and cost 0.5% of the
+/// generation rate at 32,000 tokens. None reuses nothing.
+pub const COPIES: usize = 0;
 pub const MOST_COPIES: usize = 8;
 
 /// Tokens that share an index key of the attention. A text goes back only to a
@@ -166,7 +167,7 @@ mod tests {
     }
 
     fn request<'a>(prompt: &'a [u32], stable: &'a [usize]) -> Request<'a> {
-        Request { prompt, stable, exact: false, window: WINDOW, step: BLOCK, few: 0, limit: COPIES }
+        Request { prompt, stable, exact: false, window: WINDOW, step: BLOCK, few: 0, limit: 3 }
     }
 
     const NOTHING: Held<'_> = Held { text: &[], whole: 0, few: false, copies: &[], window: 0..0 };

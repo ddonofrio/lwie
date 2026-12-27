@@ -35,7 +35,7 @@ fn the_module_describes_itself() {
         ("memory_ceiling", json!(20_030_000_000_u64)),
         ("image_reserve", json!(901_939_200)),
         ("draft", json!("auto")),
-        ("prefix_snapshots", json!(3)),
+        ("prefix_snapshots", json!(0)),
         ("expert_uses", json!("auto")),
         ("lookup", json!(3)),
     ];

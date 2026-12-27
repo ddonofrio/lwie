@@ -16,6 +16,10 @@ A call borrows a frame for its duration. Its operation is one JSON record. The o
 
 A module that provides embeddings lists `embeddings` in `describe` with its `dimensions` and `pooling` modes, and implements `Module::embed`. Text inputs arrive in `input`. Token inputs arrive concatenated in the borrowed array with their sizes in `lengths`. The module calls `Emit::vector` once per input, in order, with the unnormalized values. The values cross the boundary as little-endian `f32` bytes, and `vector` reads them back exactly. Returning false from the callback cancels the remaining inputs. The [embeddings decision](../docs/architecture/embeddings.md) records the contract and its rationale.
 
+A manifest can list `features`. With `any-top-k` the SDK lets every `top_k` through, and 0 means the whole vocabulary. Without it a module gets 1 to 128. With `text-penalties` the presence and frequency penalties go from -2 to 2 and count the reply, `repeat_penalty` can be anything above 0 and counts the prompt too, and no `penalty_last_n` comes. Without it a penalty never favors a token.
+
+A host that wants the reasoning apart from the answer sets `mark_reasoning` in a `run` request. A module that knows it puts `<think>` before the first token of a reply that starts with reasoning, and `</think>` ends it. A module that does not know it changes nothing, and the host then passes the text on as it is.
+
 The SDK sets `seeded` in a `run` request: true when the application or its client chose the seed, and false for the seed of the profile or for none. `generation.seed` is null when the profile sets no seed and nobody chose one. The module then draws its own. A module whose fastest path does not repeat a reply uses the one that does only when it is true.
 
 Use `output_budget` in `run` to fit the requested output within the context. It returns the shared error for a prompt that exceeds the capacity.

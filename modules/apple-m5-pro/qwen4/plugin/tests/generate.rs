@@ -1,6 +1,7 @@
 //! The speculation loop as a request uses it, over a target that counts.
 
-use compute::speculation::{Engine, Guesses, Lattice, Recorded, Seeded, Share, CANDIDATES, LEVELS};
+use compute::output::penalties::Penalties;
+use compute::speculation::{Engine, Guesses, Lattice, Seeded, Share, CANDIDATES, LEVELS};
 use compute::tokenizer::IM_END;
 use lwie_module_qwen4::generate::{asked, reply, report, Retries};
 use lwie_module_qwen4::serve::Sampling;
@@ -90,10 +91,10 @@ fn run(last: u32, budget: usize, take: usize) -> (Vec<u32>, Vec<u32>, u64) {
         temperature: 1.0,
         top_k: 20,
         top_p: 0.95,
+        penalties: Penalties::NONE,
         min_p: 0.0,
         seed: 3,
         repeatable: true,
-        passes: false,
     };
     let mut given = Vec::new();
     let mut deliver = |id| {
@@ -103,8 +104,8 @@ fn run(last: u32, budget: usize, take: usize) -> (Vec<u32>, Vec<u32>, u64) {
     };
     let engine = Counter::new(last, &PROMPT);
     let draws = Seeded::new(sampling.seed);
-    let (recorded, text, counts) = reply(
-        Recorded::new(engine, true),
+    let (engine, text, counts) = reply(
+        engine,
         &PROMPT,
         10,
         asked(&sampling, 0, budget),
@@ -112,19 +113,6 @@ fn run(last: u32, budget: usize, take: usize) -> (Vec<u32>, Vec<u32>, u64) {
         &mut deliver,
     )
     .unwrap();
-    let passes = recorded.passes.unwrap();
-    let engine = recorded.engine;
-    assert_eq!(passes.len() as u64, counts.cycles);
-    // The kept rows of all the passes are the tokens that the target has read.
-    let kept: usize = passes.iter().map(|pass| pass.kept.len()).sum();
-    assert_eq!(kept, engine.read.len() - PROMPT.len());
-    for pass in &passes {
-        assert_eq!((pass.parents[0], pass.kept[0]), (-1, 0));
-        let path = pass.kept.windows(2);
-        assert!(path
-            .into_iter()
-            .all(|pair| pass.parents[pair[1] as usize] == pair[0] as i8));
-    }
     assert_eq!(engine.read, text[..text.len() - 1]);
     let told = report(&counts);
     assert_eq!(told["cycles"], counts.cycles);

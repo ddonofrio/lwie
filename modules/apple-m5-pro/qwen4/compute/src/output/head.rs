@@ -36,6 +36,7 @@
 //! so small that their squares become zero: 256 of them have a norm under 2e-18.
 
 use super::parts::{Norms, HIGH_BYTES, MOST_INPUTS, NORMS};
+use super::penalties::{Penalize, Stored};
 use super::{Selection, BLOCK, MOST_KEPT};
 use crate::decode::Format;
 use crate::dense_product::{Bits, DenseProducts, Rows, Shape, MOST_ROWS};
@@ -106,7 +107,10 @@ pub struct Head {
     /// Whether the size of a pass chooses its formula.
     by_size: bool,
     selection: Selection,
+    penalize: Penalize,
     scores: View,
+    /// The weight of the vocabulary in each row.
+    weights: View,
     row_norms: View,
     cutoffs: View,
     seeds: View,
@@ -142,7 +146,9 @@ impl Head {
             rounded: rounded.then(|| Kernels::new(device, shape, false, true)).transpose()?,
             by_size: !alike,
             selection: Selection::new(device, shape.outputs, rows)?,
+            penalize: Penalize::new(device)?,
             scores: device.buffer(rows * shape.outputs * WORD)?.whole(),
+            weights: device.buffer(rows * WORD)?.whole(),
             row_norms: device.buffer(rows * NORMS * WORD)?.whole(),
             cutoffs: device.buffer(rows * WORD)?.whole(),
             seeds: device.buffer(Selection::bytes(MOST_KEPT, rows))?.whole(),
@@ -194,6 +200,37 @@ impl Head {
         );
         command.barrier();
         self.selection.encode_tokens(command, scores, admitted, keep, best, rows);
+    }
+
+    /// The same for a request that needs the score of every token: one with `penalties`,
+    /// which can lift a token that `encode` would skip, or one that can draw tokens after
+    /// the best `keep`. For that one, `temperature` asks for the weight of the vocabulary,
+    /// which `whole` then reads.
+    #[allow(clippy::too_many_arguments)] // The operands of one step.
+    pub fn encode_all(
+        &self, command: &mut Command, hidden: Rows<'_>, rounded: bool, penalties: Option<&Stored>, temperature: Option<f32>, keep: usize,
+        best: &View, rows: usize,
+    ) {
+        self.encode_scores(command, hidden, rounded, rows);
+        command.barrier();
+        if let Some(stored) = penalties {
+            self.penalize.encode(command, self.stored(), stored, rows);
+            command.barrier();
+        }
+        self.selection.encode(command, self.stored(), None, keep, best, rows);
+        if let Some(temperature) = temperature {
+            // Beside the last kernel of the selection.
+            self.selection.encode_whole(command, self.stored(), None, temperature, &self.weights, rows);
+        }
+    }
+
+    /// The weight of the vocabulary for a row of the last pass, relative to its best token.
+    ///
+    /// # Safety
+    /// No command uses the head during the call.
+    pub unsafe fn whole(&self, row: usize) -> f32 {
+        // SAFETY: the caller leaves the weights alone.
+        unsafe { self.weights.read(row, 1)[0] }
     }
 
     /// Only the scores, for a request that the device does not select for.

@@ -39,7 +39,7 @@ The lines hold the experts that the traffic in between had to read. A run in whi
 
 ## Time a second turn
 
-[The program](../../../../sdk/examples/turns.rs) takes the frozen prompts of issue #42. `turn` prints the time to the first token of a second turn that goes on, of one with an edited reply, and of the same turn read whole. `generate` prints the time of whole prompts and the rate of their replies, with the `prefix_snapshots` of its settings. The prompts have instructions, a query and the result of a call, so that each copy has its place. Each round has its own seed: processes with another number of copies give the same `reply`, and only their cost differs. `NAME:COUNT` takes the first characters of a text. The program sets `expert_uses` to `off` unless its settings name it, so every load starts alike.
+[The program](../../../../sdk/examples/turns.rs) takes the frozen prompts of issue #42. `turn` prints the time to the first token of a second turn that goes on, of one with an edited reply, and of the same turn read whole. `generate` prints the time of whole prompts and the rate of their replies, with the `prefix_snapshots` of its settings. Set that to 3 in `settings.json` to time the reuse, because the default is 0. The prompts have instructions, a query and the result of a call, so that each copy has its place. Each round has its own seed: processes with another number of copies give the same `reply`, and only their cost differs. `NAME:COUNT` takes the first characters of a text. The program sets `expert_uses` to `off` unless its settings name it, so every load starts alike.
 
 ```sh
 cargo run --release --locked -p lwie --example turns -- MODEL prompts.json code-32k:32000,code-32k 3 turn > turns.jsonl

@@ -40,7 +40,7 @@
 - **Processor.** `lwied` took 27.4 to 27.8 s for the four replies, and 4.42 s in one minute without requests, about 7% of a core. That is one measurement, close to the 6% to 7% that [the repeated residency request](../notes/2026-12-25-qwen4-resident.md) takes.
 - **Memory.** The program's footprint was 19.17 to 19.18 GB. `footprint` shows 18 GB for `lwied`, rounded. Swap stayed level.
 - **Limits.** The runs came before [the rule for a steady clock](../../benchmarks/steady.md), so the rates are provisional. The token IDs do not depend on it. Four rounds of one seed. The rate of a reply depends on its text, so these rates do not stand for other seeds and are no comparison with Splash.
-- **Missing.** The time to prepare a prompt of 100,000 tokens (`prepare_ms`) and `session_ms`. The module now takes such prompts, and the Mac run of [QWEN4-46](qwen4-46.md) measures both.
+- **A long prompt.** Rendering and tokenizing 100,030 tokens took 4.9 and 4.5 ms in two visits, under the predicted 50 ms. `session_ms` was 121 ms in the first visit of the process and 18 ms in the second ([report](../../benchmarks/results/qwen4-prefix-reuse/README.md#preparing-a-long-prompt)).
 
 ## History
 
@@ -49,6 +49,7 @@
 - 2026-12-24 · A request without a seed now draws a random one, so visits to a prompt are independent, as in Splash.
 - 2026-12-25 · A load whose probe fails, as when other work holds the GPU, runs the slower host step. `device.experts.mechanism` and the log now say so, and the service repeats the probe. In the emulator the step changes to the faster one between two passes, with the same bits. A comparison refuses a load that is not `spin`.
 - 2026-12-25 · Four rounds on the Mac mini. Every median difference is inside the limit of 1%, and every range holds zero. The largest losses were all in the first round.
+- 2026-12-27 · Timed the preparation of a prompt of 100,000 tokens in the run of [QWEN4-46](qwen4-46.md).
 
 ## Decision
 
@@ -56,4 +57,4 @@ The route through the SDK or HTTP costs no measurable rate, so issue #95 can com
 
 ## Next step
 
-Read `prepare_ms` and `session_ms` of a prompt of 100,000 tokens in the Mac run of [QWEN4-46](qwen4-46.md).
+None.

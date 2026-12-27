@@ -39,6 +39,36 @@ impl Module for Fixture {
         let context = req["module"]["context"].as_u64().unwrap() as usize;
         let requested = req["generation"]["max_tokens"].as_u64().unwrap() as usize;
         let max = output_budget(context, ids.len().max(1), requested)?;
+        // A question that starts with "think" gets reasoning, with its end mark cut
+        // into two tokens. "think late" waits first, and "think fail" breaks off.
+        let asked = req["messages"].as_array().and_then(|m| m.last());
+        let asked = asked.and_then(|m| m["content"].as_str()).unwrap_or("");
+        if asked.starts_with("think") {
+            if asked == "think late" {
+                std::thread::sleep(std::time::Duration::from_millis(2500));
+            }
+            let open: &[u8] = if req["mark_reasoning"] == true {
+                b"<think>Why"
+            } else {
+                b"Why"
+            };
+            let pieces: [&[u8]; 5] = [open, b"?</th", b"ink>", b"\n\nYes", b"."];
+            for (id, piece) in (0..max as u32).zip(pieces) {
+                if !emit.token(id, piece) {
+                    return Err("Stopped".into());
+                }
+                if asked == "think fail" {
+                    return Err("The fixture failed".into());
+                }
+            }
+            let count = max.min(pieces.len());
+            let reason = if count < pieces.len() {
+                "length"
+            } else {
+                "stop"
+            };
+            return Ok(json!({"finish_reason":reason,"prompt_tokens":1,"completion_tokens":count}));
+        }
         let mut count = 0;
         let mut reason = "stop";
         let pieces: [&[u8]; 4] = [b"Hi ", &[0xc3], &[0xa9], b"!"];
@@ -58,9 +88,6 @@ impl Module for Fixture {
         }
         let mut result = json!({"finish_reason":reason,"prompt_tokens":ids.len().max(1),"cached_tokens":ids.len() / 2,
             "completion_tokens":count});
-        if req["details"] == true {
-            result["seed"] = json!(7);
-        }
         // With tools, report one call per declared tool, as a module that
         // parsed its own output would. A query of "broken" returns an
         // incomplete call as text instead.

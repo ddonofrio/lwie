@@ -2,7 +2,7 @@
 
 [Back to the module](README.md) · Journal entry [QWEN4-46](../../../.agents/investigations/qwen4-46.md) · [Issue #94](https://github.com/ddonofrio/lwie/issues/94)
 
-A follow-up turn repeats the conversation so far. The engine keeps the session of the last request and reads only the part of the next prompt that is new. [The plan](compute/src/prefix.rs) decides what a prompt reuses and runs on every machine. [The conversation](compute/src/speculation/conversation.rs) carries it out. Its device tests, on a small made model, passed on an Apple M5 Pro before the prompt pass got its faster kernels. Nothing is timed yet.
+A follow-up turn repeats the conversation so far. The engine keeps the session of the last request and reads only the part of the next prompt that is new. [The plan](compute/src/prefix.rs) decides what a prompt reuses and runs on every machine. [The conversation](compute/src/speculation/conversation.rs) carries it out. On an Apple M5 Pro a second turn at 32,000 tokens gives its first token after 0.26 s, where the whole prompt takes 11.30 s ([report](../../../benchmarks/results/qwen4-prefix-reuse/README.md)).
 
 ## What can go back
 
@@ -26,7 +26,7 @@ The last token of a prompt is always read, because its row gives the first token
 
 Copies go to the end of the prompt, the end of the last user query and the end of the system instructions. The second serves the next turn when the reasoning is dropped, and the third another conversation with the same instructions. A position moves back to a multiple of 64, so up to 63 tokens are read again. The default form of the recurrent state in [the prompt pass](prompt-pass.md), `state_joined`, takes 16 rows at once and sets its scales anew every 64 rows. The forms that go row by row, `state_sums` and `state_pairs`, allow every multiple of four, because four tokens share an index key in [the attention](attention.md). `Options::copy_step` tells which. Two copies are at least 256 tokens apart, and so is the first one from the start: a short prompt makes none. That distance is a choice without a measurement.
 
-`prefix_snapshots` sets the number of copies, 0 to 8. With more than three, those of earlier prompts stay while the text still holds them. Zero reuses nothing.
+`prefix_snapshots` sets the number of copies, 0 to 8. **It is 0 by default, which reuses nothing**, because three copies cost 0.5% of the generation rate at 32,000 tokens and the maintainer has still to decide on that trade. Three have the places above. With more, those of earlier prompts stay while the text still holds them.
 
 ## A request with a seed
 
@@ -38,7 +38,7 @@ The prompt pass then gives a row the bits that it has in a whole prompt. With a 
 
 ## Memory
 
-A copy counts in [the memory plan](compute/README.md#memory-plan). The expert store makes room for it as it does for keys and values, 39 slots a copy. A copy is allocated when a prompt first needs it and serves later prompts. It goes when a prompt has no place for it. If the full context would leave the store too few slots beside a copy, the prompt goes without.
+A copy counts in [the memory plan](compute/README.md#memory-plan). The expert store makes room for it as it does for keys and values, 32 to 39 slots a copy. Three copies cost 0.5% of the generation rate at 32,000 tokens, and no loss is shown at 4,800. A copy is allocated when a prompt first needs it and serves later prompts. It goes when a prompt has no place for it. If the full context would leave the store too few slots beside a copy, the prompt goes without.
 
 A session keeps the memory of its text between requests. A prompt that starts anew or goes back returns the extents past its own length.
 

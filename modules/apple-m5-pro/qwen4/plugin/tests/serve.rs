@@ -1,5 +1,6 @@
 //! Requests against an engine that replays a script, as the host sees them.
 
+use compute::output::penalties::Penalties;
 use compute::tokenizer::{Tokenizer, IM_END, THINK_END, TOOL_CALL, TOOL_CALL_END};
 use lwie_module_api::{Result, CONTEXT_EXCEEDED};
 use lwie_module_qwen4::serve::{run, Engine, Sampling};
@@ -150,6 +151,20 @@ fn with_tools(changes: Value) -> Value {
 const CALL: &str = "<tool_call>\n<function=ping>\n<parameter=city>\nOslo\n</parameter>\n<parameter=days>\n2\n</parameter>\n</function>\n</tool_call>";
 
 #[test]
+fn a_host_that_asks_gets_a_mark_before_the_reasoning() {
+    let marked = |changes: Value, ask: bool| {
+        let mut request = chat(changes);
+        request["mark_reasoning"] = json!(ask);
+        Bench::new("Why.</think>Yes.<|im_end|>").run(&request).0
+    };
+    assert_eq!(marked(json!({}), true), "<think>Why.</think>Yes.");
+    assert_eq!(marked(json!({}), false), "Why.</think>Yes.");
+    // The prompt has closed the reasoning.
+    let off = json!({"enable_thinking":false});
+    assert_eq!(marked(off, true), "Why.</think>Yes.");
+}
+
+#[test]
 fn a_chat_reaches_the_engine_with_the_launch_settings() {
     let mut bench = Bench::new("Why.</think>Yes.<|im_end|>never");
     let (text, result) = bench.run(&chat(json!({})));
@@ -167,24 +182,15 @@ fn a_chat_reaches_the_engine_with_the_launch_settings() {
         temperature: 1.0,
         top_k: 20,
         top_p: 0.95,
+        penalties: Penalties::NONE,
         min_p: 0.0,
         seed: sampling.seed,
         repeatable: false,
-        passes: false,
     };
     assert_eq!(*sampling, launch);
     let budget = &bench.engine.seen[0].2;
     // Without a limit of its own a reply may use all the context, as in the launch.
     assert_eq!(*budget, 4096 - 24 + 1);
-}
-
-#[test]
-fn a_request_for_details_asks_the_engine_for_its_passes() {
-    let mut bench = Bench::new("a<|im_end|>");
-    let mut request = chat(json!({}));
-    request["details"] = json!(true);
-    bench.run(&request);
-    assert!(bench.engine.seen[0].1.passes);
 }
 
 #[test]
@@ -325,14 +331,14 @@ fn what_the_module_cannot_do_is_refused_before_the_engine() {
     let mut bench = Bench::new("a<|im_end|>");
     for (request, needle) in [
         (
-            chat(json!({"presence_penalty":0.5})),
-            "presence_penalty to 0",
+            chat(json!({"presence_penalty":2.5})),
+            "presence_penalty is 2.5",
         ),
         (
-            chat(json!({"frequency_penalty":0.5})),
-            "frequency_penalty to 0",
+            chat(json!({"frequency_penalty":-3})),
+            "frequency_penalty is -3",
         ),
-        (chat(json!({"repeat_penalty":1.1})), "repeat_penalty to 1"),
+        (chat(json!({"repeat_penalty":0})), "repetition_penalty is 0"),
         (chat(json!({"max_tokens":0})), "max_tokens"),
         (
             json!({"generation":generation(json!({}))}),
@@ -358,7 +364,7 @@ fn what_the_module_cannot_do_is_refused_before_the_engine() {
         Ok(Value::Null)
     );
     assert!(bench
-        .run_until(&check(json!({"repeat_penalty":2.0})), &[], 0)
+        .run_until(&check(json!({"repeat_penalty":-1})), &[], 0)
         .1
         .is_err());
 }
