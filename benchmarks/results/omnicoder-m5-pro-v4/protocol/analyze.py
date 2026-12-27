@@ -114,10 +114,39 @@ def join(rows, joint):
                 control.append(dict(case_id=case_id, visit=visit, values=stats["total_ns"],
                                     schedule=row["stats"]["total_ns"]))
                 continue
-            row.update(stats=stats, drafts=None, joint=True, rounds=[r["round"] for r in runs],
+            row.update(stats=stats, drafts=None, joint=True, build=runs[0].get("build"), rounds=[r["round"] for r in runs],
                        runs=[dict(experiment=row["experiment_id"], run=f"joint-{r['round']}-{r['attempt']}", pair="", trial="")
                              for r in runs])
     return control
+
+
+def renew(rows, later):
+    """Put the passes of a later LWIE revision in place of its rows. Return what they replace and the control's values."""
+    found = {(r["study"], r["case_id"], r["arm"], r["visit"]): r for r in rows}
+    kept = {}
+    for r in later:
+        if r["accepted"]:
+            require(all(all(v["same"]) for v in r["visits"].values()), f"Outputs of {r['case_id']} in the later revision")
+            kept.setdefault((r["study"], r["case_id"], r["arm"]), []).append(r)
+    replaced, control = [], []
+    for (study, case_id, arm), runs in sorted(kept.items()):
+        runs.sort(key=lambda r: r["round"])
+        for visit in VISITS:
+            values = [timings(r["visits"][visit]) for r in runs]
+            stats = {m: described([v[m] for v in values]) for m in values[0]}
+            row = found[study, case_id, arm, visit]
+            if arm.startswith(STOCK):
+                control.append(dict(case_id=case_id, arm=arm, visit=visit, **{
+                    m: dict(later=stats[m], published=row["stats"][m]) for m in ("total_ns", "generation_tps")}))
+                continue
+            require(len({(r["version"], r["commit"]) for r in runs}) == 1, "One later revision")
+            replaced.append(dict(study=study, case_id=case_id, arm=arm, visit=visit,
+                                 stats={m: row["stats"][m] for m in REPEATED}, runs=row["runs"]))
+            row.update(stats=stats, rounds=[r["round"] for r in runs], version=runs[0]["version"], commit=runs[0]["commit"],
+                       date=runs[0]["at"][:10], build=runs[0].get("build"),
+                       runs=[dict(experiment=row["experiment_id"], run=f"again-{r['round']}-{r['attempt']}", pair="", trial="")
+                             for r in runs])
+    return replaced, control
 
 
 def refused(joint):
@@ -210,7 +239,7 @@ def machine(bundles, records, joint):
     for r in joint:
         if r["accepted"]:
             for visit, v in r["visits"].items():
-                name = "llama.cpp, joint" if r["arm"].startswith(STOCK) else "LWIE, joint"
+                name = ("llama.cpp, " if r["arm"].startswith(STOCK) else "LWIE, ") + r.get("series", "joint")
                 found.setdefault((name, visit), []).append(dict(v["verdict"], start_c=r["start_c"]))
     return [dict(engine=engine, visit=visit, requests=len(rows), **{
         name: [min(r[name] for r in rows if name in r), max(r[name] for r in rows if name in r)]
@@ -235,11 +264,13 @@ def left_out(bundles, records):
     return found
 
 
-def summarize_all(bundles, joint=()):
+def summarize_all(bundles, joint=(), later=()):
     records = {k: validate(b) for k, b in bundles.items()}
     rows = measured(bundles, records)
     compare_prefix(rows, records)
     control = join(rows, joint)
+    replaced, again = renew(rows, later)
+    joint = [*joint, *later]
     finish(rows)
     engines = dict(bundles["individual"].m["engines"], **bundles["served"].m["engines"])
     return dict(
@@ -255,7 +286,7 @@ def summarize_all(bundles, joint=()):
                  for k, b in bundles.items()},
         versions={arm: engines[arm]["version"] for arm in (STOCK, CANDIDATE)},
         revisions={arm: engines[arm]["commit"] for arm in (STOCK, CANDIDATE)},
-        results=rows)
+        replaced=replaced, later_control=again, results=rows)
 
 
 class Index:
@@ -281,6 +312,12 @@ def label(summary, arm):
     if base == STOCK:
         return "llama.cpp" + (" · MTP" if arm != base else "")
     return f"LWIE {summary['versions'][CANDIDATE]}" + (" · default load" if base == SERVED else " · MTP" if arm != base else "")
+
+
+def named(summary, row):
+    """The label of an arm, with the LWIE version that measured this row."""
+    text = label(summary, row["arm"])
+    return text.replace(summary["versions"][CANDIDATE], row["version"]) if row.get("version") else text
 
 
 def drafting(row):
@@ -332,10 +369,12 @@ def panel_records(bundles, index, spec, visit):
                 continue
             borrowed = "generation_tps" if metric in UNITS else metric
             q = point(b, dict(r, engine=arm, controls=[], stats=dict(r["stats"], **{borrowed: stat})), x, borrowed)
-            q.update(metric=metric, arm=arm, label=label(index.summary, arm) + drafting(r), experiment=r["experiment_id"],
+            q.update(metric=metric, arm=arm, label=named(index.summary, r) + drafting(r) + (f", {r['date']}" if r.get("date") else ""), experiment=r["experiment_id"],
                      manifest_sha256=r["manifest_sha256"], low=None, high=None,
                      color="#006a96" if arm.removesuffix("-mtp") == STOCK else "#b74b09",
                      unit=UNITS[metric][1] if metric in UNITS else q["unit"])
+            # The manifest names the build of the main schedule. Later passes have their own.
+            q.update(r.get("build") or {})
             if stat["n"] > 1 and metric != "accepted_per_verification":
                 q.update(low=stat["minimum"], high=stat["maximum"])
             records.append(q)
@@ -346,7 +385,9 @@ def sample_note(summary, records):
     """The rounds behind the points, and the points that rest on fewer."""
     most = max(r["n"] for r in records)
     fewer = sorted({(r["label"].split(" ")[0], r["x"], r["n"]) for r in records if r["n"] < most})
-    note = f"n = {most}, " + " to ".join(dict.fromkeys(summary["dates"][:1] + summary["dates"][-1:]))
+    seen = {r["revision"] for r in records}
+    dates = sorted({*summary["dates"], *(r["date"] for r in summary["results"] if r.get("commit") in seen)})
+    note = f"n = {most}, " + " to ".join(dict.fromkeys(dates[:1] + dates[-1:]))
     if fewer:
         names = {name for name, _, _ in fewer}
         whole = all(r["n"] < most for r in records if r["label"].split(" ")[0] in names)
@@ -386,12 +427,14 @@ def cells(summary, path):
     with path.open("w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f, lineterminator="\n")
         writer.writerow(["study", "case_id", "arm", "visit", "samples",
-                         *(f"{m}_{s}" for m in METRICS for s in parts), "issues", "experiment", "runs"])
+                         *(f"{m}_{s}" for m in METRICS for s in parts), "issues", "experiment", "runs", "version", "revision"])
         for r in summary["results"]:
+            base = STOCK if r["arm"].startswith(STOCK) else CANDIDATE
             stats = [r["stats"].get(m, {}).get(s) for m in METRICS for s in parts]
             writer.writerow([r["study"], r["case_id"], r["arm"], r["visit"], len(r["runs"]),
                              *("" if v is None else v for v in stats), " | ".join(r["issues"]),
-                             r["experiment_id"], " ".join(x["run"] for x in r["runs"])])
+                             r["experiment_id"], " ".join(x["run"] for x in r["runs"]),
+                             r.get("version") or summary["versions"][base], r.get("commit") or summary["revisions"][base]])
 
 
 def acceptance_bars(spec, records, labels, note, out):
@@ -457,9 +500,9 @@ def memory_figure(summary, out):
     plt.close(fig)
 
 
-def generate(bundles, out, joint=(), memory=()):
+def generate(bundles, out, joint=(), memory=(), later=()):
     out.mkdir(parents=True)
-    summary = summarize_all(bundles, joint)
+    summary = summarize_all(bundles, joint, later)
     summary["memory"] = held(memory)
     write(out / "summary.json", summary)
     cells(summary, out / "cells.csv")

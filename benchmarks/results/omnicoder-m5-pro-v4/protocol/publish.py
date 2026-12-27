@@ -8,7 +8,7 @@ from collections import Counter
 from pathlib import Path
 
 from study import CANDIDATE, ID, ISSUE, ROUNDS, SERVED, STOCK, STUDIES, VISITS, Study
-from analyze import Index, drafting, generate, label, panels
+from analyze import Index, drafting, generate, label, named, panels
 from archive import pack, review, unpack
 from release import checksums, compare, compress_records, restore_records
 from tools.metrics import require
@@ -29,12 +29,14 @@ FIGURES = {
     7: ("Scalability", ""),
     10: ("MTP acceptance", "At most four drafts per verification. The two conversations part at token 770, so both count up to there."),
 }
-SERVICE = "Several requests at once run in the benchmark driver, and with MTP on through the joint loop of LWIE 0.41.0-alpha, changed only to hand over the tokens of each pass. The LWIE service still answers one request at a time."
-DRAFTING = "With MTP on, every LWIE point here uses adaptive drafts, the policy of its ordinary load: from the head and from repeated text, up to eight tokens per pass. Its value at one request therefore differs from the single-request charts, which use four drafts. llama.cpp uses four per request, the only depth measured."
+SERVICE = "Several requests at once run in the benchmark driver, and with MTP on through the joint loop of LWIE, changed only to hand over the tokens of each pass. The LWIE service still answers one request at a time."
+DRAFTING = "With MTP on, every LWIE point here uses adaptive drafts, the policy of its ordinary load: from the head and from repeated text. Its value at one request therefore differs from the single-request charts, which use four drafts. llama.cpp uses four per request, the only depth measured."
 FRONT = (("Prefill speed", "04-single-request-prefill", "prefill_tps", "single-request-prefill"),
          ("Generation speed", "01-single-request-generation", "generation_tps", "single-request-generation"),
          ("Full-request speedup", "03-full-request-speedup", "speedup", "full-request-speedup"))
 UNCHANGED = "The Qwen3.5 engine and the SDK have the same code from this LWIE revision to 0.46.1-alpha, apart from the version number."
+# The commit time of the revision whose build record leaves it out.
+COMMITTED = {"006c8ea0858c443240ec6eb2ac01c260d9c38b89": "2026-12-26T15:39:13Z"}
 METRIC_NAMES = dict(total_ns="Request time", prefill_tps="Prefill", generation_tps="Generation")
 
 
@@ -92,14 +94,19 @@ def package(work, release):
     (release / "SHA256SUMS").write_text(checksums(release))
 
 
-def joint_records(work):
-    """Each joint process with the GPU temperature that it started from."""
-    return [dict(read(p), start_c=read(work / f"conditions/joint/{p.parent.name}.before.json")["gpu_c"])
-            for p in sorted((work / "joint").glob("*/record.json"))]
+def joint_records(work, series="joint"):
+    """Each joint process with its build and the GPU temperature that it started from."""
+    built = read(work / f"{series}-build.json")
+    build = dict(revision=built["commit"], build_sha256=built["binary"])
+    if utc := built.get("revision_utc") or COMMITTED.get(built["commit"]):
+        build["revision_utc"] = utc
+    return [dict(read(p), start_c=read(work / f"conditions/{series}/{p.parent.name}.before.json")["gpu_c"], series=series,
+                 build=None if read(p)["arm"].startswith(STOCK) else build)
+            for p in sorted((work / series).glob("*/record.json"))]
 
 
 def restored(evidence, tmp):
-    """The bundles, the joint passes and the memory records of a published release."""
+    """The bundles, the joint passes, the memory records and the later revision of a published release."""
     work = Path(tmp) / "work"
     unpack(evidence, work)
     for name in STUDIES.values():
@@ -114,19 +121,23 @@ def restored(evidence, tmp):
     if (evidence / "memory").is_dir():
         unpack(evidence / "memory", Path(tmp) / "held")
         memory = [read(p) for p in sorted((Path(tmp) / "held/memory").glob("*/record.json"))]
-    return {k: Study(work / "experiments" / v) for k, v in STUDIES.items()}, joint, memory
+    later = []
+    if (evidence / "again").is_dir():
+        unpack(evidence / "again", Path(tmp) / "later")
+        later = joint_records(Path(tmp) / "later", "again")
+    return {k: Study(work / "experiments" / v) for k, v in STUDIES.items()}, joint, memory, later
 
 
-def refresh(release, joint=None, memory=None):
+def refresh(release, joint=None, memory=None, again=None):
     """Generate the results again, with exported joint passes or memory records in place of earlier ones."""
-    for name, exported in (("joint", joint), ("memory", memory)):
+    for name, exported in (("joint", joint), ("memory", memory), ("again", again)):
         if exported:
             shutil.rmtree(release / "evidence" / name, ignore_errors=True)
             shutil.copytree(exported, release / "evidence" / name)
     shutil.rmtree(release / "results")
     with tempfile.TemporaryDirectory() as tmp:
-        bundles, joint, memory = restored(release / "evidence", tmp)
-        generate(bundles, release / "results", joint, memory)
+        bundles, *extra = restored(release / "evidence", tmp)
+        generate(bundles, release / "results", *extra)
     (release / "SHA256SUMS").write_text(checksums(release))
 
 
@@ -136,8 +147,8 @@ def reproduce(release, destination):
     require(read(evidence / "release.json") == dict(version=1, study=ID, experiments=list(STUDIES.values())),
             "Supported release")
     with tempfile.TemporaryDirectory() as tmp:
-        bundles, joint, memory = restored(evidence, tmp)
-        generate(bundles, destination, joint, memory)
+        bundles, *extra = restored(evidence, tmp)
+        generate(bundles, destination, *extra)
     compare(release / "results", destination)
 
 
@@ -246,6 +257,31 @@ def widest(summary, metric):
     return max(found, key=lambda r: r["spread"])
 
 
+def later(summary):
+    """The rows that a later LWIE revision measured, on the first request."""
+    return [r for r in summary["results"] if r.get("version") and r["visit"] == "first"]
+
+
+def later_section(index):
+    """What the later revision replaced, and how llama.cpp repeated beside it."""
+    summary = index.summary
+    rows = []
+    for old in summary["replaced"]:
+        new = index.row(old["study"], old["case_id"], old["arm"], old["visit"])
+        rows.append([size(old["case_id"]), VISIT_NAMES[old["visit"]], label(summary, old["arm"]), named(summary, new),
+                     *(" / ".join(number(r["stats"][m]["median"] / scale) for r in (old, new)) for m, scale in (("total_ns", 1e9), ("generation_tps", 1)))])
+    if not rows:
+        return []
+    one = later(summary)[0]
+    apart = max(abs(c[m]["later"]["median"] / c[m]["published"]["median"] - 1) for c in summary["later_control"] for m in ("total_ns", "generation_tps"))
+    lead = index.change("scale", SCALE_CASE, CANDIDATE, STOCK, "generation_tps")
+    limit = widest(summary, "total_ns")["spread"]
+    level = f"With MTP off, its generation is level with llama.cpp: the difference is {lead:+.1%}, and rounds of this study lie up to {limit:.1%} apart." if round(lead, 3) <= round(limit, 3) else ""
+    return ["## Eight requests, measured again", "",
+            f"LWIE {one['version']} at [`{one['commit'][:8]}`](https://github.com/ddonofrio/lwie/commit/{one['commit']}) gives the points of eight requests. It ran on {one['date']}, two processes for each point, and every output matched the stock reference. One llama.cpp process for each MTP setting ran beside them, within {apart:.1%} of its published values. This table keeps the values that they replace. Every other LWIE point comes from {summary['versions'][CANDIDATE]}. {level}", "",
+            *table(["Input × lanes", "Visit", "Before", "Now", "Request, before / now (s)", "Generation, before / now (tokens/s)"], rows, 4)]
+
+
 def comparison(index, suffix):
     rows = []
     texts = [("individual", "prose-10000-1024-x1")] if suffix else []
@@ -253,7 +289,8 @@ def comparison(index, suffix):
                         + [("scale", f"code-10000-1024-x{n}") for n in (1, 2, 4, 8)]):
         times = [index.value(study, case, arm + suffix, "total_ns") for arm in (STOCK, CANDIDATE)]
         few = min((index.row(study, case, arm + suffix) or {}).get("stats", {}).get("total_ns", {}).get("n", ROUNDS) for arm in (STOCK, CANDIDATE))
-        rows.append([TITLES[study], size(case) + ("" if few == ROUNDS else f" (LWIE: {few} round)"), *(number(t / 1e9 if t else None) for t in times),
+        rows.append([TITLES[study], size(case) + ("" if few == ROUNDS else f" (LWIE: {few} round)")
+                     + (f" (LWIE {again['version']})" if (again := index.row(study, case, CANDIDATE + suffix) or {}).get("version") else ""), *(number(t / 1e9 if t else None) for t in times),
                      *(percent(index.change(study, case, CANDIDATE + suffix, STOCK + suffix, m))
                        for m in ("total_ns", "prefill_tps", "generation_tps"))])
     return table(["Study", "Input × lanes", "llama.cpp (s)", "LWIE (s)", "Request time", "Prefill", "Generation"], rows, 2)
@@ -274,6 +311,8 @@ def report(root):
     lines += ["## Scope", "",
               f"The test host was a {head['hardware']['device']} with a 15-core Apple M5 Pro CPU, a 16-core GPU, 24 GiB of unified memory and {head['environment']['os']}. It ran in High Power mode with its fan at the maximum. LWIE used {head['engines'][CANDIDATE]['compiler']}. Results apply to these frozen inputs, capacities, builds and settings. {UNCHANGED}", ""]
     rows = [[label(summary, arm), f"`{summary['revisions'][arm][:8]}`", dates, str(ROUNDS)] for arm in (STOCK, CANDIDATE)]
+    rows += [[f"LWIE {version}, eight requests", f"`{commit[:8]}`", date, str(ROUNDS)]
+             for version, commit, date in sorted({(r["version"], r["commit"], r["date"]) for r in later(summary)})]
     lines += table(["Engine", "Revision", "Date (UTC)", "Rounds"], rows, 3)
     counts = [[TITLES[k], f"`{v['experiment_id']}`", str(v["visits"]), str(v["excluded"]), str(v["statuses"].get("mismatch", 0))]
               for k, v in summary["studies"].items()]
@@ -284,7 +323,8 @@ def report(root):
         lines += [f"**MTP {name}, first request.** Request time favours LWIE when the change is negative, and the rates when it is positive.", ""]
         lines += comparison(index, suffix)
         if suffix:
-            lines += [f"The rows named single request use four drafts in both engines. In the rows with 1 to 8 requests LWIE uses adaptive drafts, the policy of its ordinary load, and llama.cpp four per request, the only depth measured. Those LWIE rows come from a later session of the same day, tied to these values by one llama.cpp process per round, within 0.7%. The 10K conversation is left out, because the two texts [part at token 770](#output-parity).", ""]
+            lines += [f"The rows named single request use four drafts in both engines. In the rows with 1 to 8 requests LWIE uses adaptive drafts, the policy of its ordinary load, and llama.cpp four per request, the only depth measured. Those LWIE rows come from later sessions, tied to these values by llama.cpp processes that ran beside them, within 0.7%. The 10K conversation is left out, because the two texts [part at token 770](#output-parity).", ""]
+    lines += later_section(index)
     lines += ["## Repeatability", "",
               "The distance between the two rounds of each point, on the first request. Read a difference between the engines that is smaller than the largest distance of its metric as level.", ""]
     rows = []
@@ -295,7 +335,7 @@ def report(root):
                      f"{label(summary, top['arm'])}, {size(top['case_id'])}"])
     lines += table(["Metric", "Points", "Median", "Largest", "Largest at"], rows)
     lines += ["## The machine", "",
-              "Lowest and highest value over the accepted processes. The joint rows are the later session of several requests with MTP on.", ""]
+              "Lowest and highest value over the accepted processes. The joint rows are the later session of several requests with MTP on, and the rows named again are the eight requests of the later revision.", ""]
     lines += table(["Engine", "Request", "Requests", "GPU at the start (°C)", "GPU clock (MHz)", "Covered by the clock", "Hottest GPU (°C)", "Slowest fan (rpm)"],
                    [[r["engine"], VISIT_NAMES[r["visit"]], str(r["requests"]),
                      *(" to ".join(form(v) for v in r[name]) for name, form in (
@@ -330,7 +370,7 @@ def report(root):
             for arm in (STOCK, CANDIDATE, STOCK + "-mtp", CANDIDATE + "-mtp", SERVED):
                 row = index.row(study, case, arm, visit)
                 if row and row["stats"]:
-                    rows.append([size(case), VISIT_NAMES[visit], label(summary, arm) + drafting(row), str(len(row["runs"])),
+                    rows.append([size(case), VISIT_NAMES[visit], named(summary, row) + drafting(row), str(len(row["runs"])),
                                  *(spread(row["stats"].get(m), 1e9, 3) for m in ("total_ns", "ttft_ns", "generation_ns"))])
     lines += table(["Input × lanes", "Visit", "Arm", "Rounds", "Request (s)", "First token (s)", "Generation (s)"], rows, 3)
 
@@ -378,7 +418,7 @@ def charts_first(lines):
     """Open with the charts. The tables about the runs follow."""
     starts = [i for i, line in enumerate(lines) if line.startswith("## ")] + [len(lines)]
     sections = [lines[a:b] for a, b in zip(starts, starts[1:])]
-    late = ("Side by side", "Scope", "Observed timings", "Output parity", "Repeatability", "The machine", "Excluded requests", "Evidence")
+    late = ("Side by side", "Eight requests, measured again", "Scope", "Observed timings", "Output parity", "Repeatability", "The machine", "Excluded requests", "Evidence")
     ranked = sorted(sections, key=lambda part: late.index(part[0][3:]) + 1 if part[0][3:] in late else 0)
     return lines[:starts[0]] + [line for part in ranked for line in part]
 
@@ -419,9 +459,9 @@ def front(root, where="benchmarks/results/omnicoder-m5-pro-v4"):
     lines += table(["Requests", *(f"{'LWIE' if arm.startswith(CANDIDATE) else 'llama.cpp'}{' · MTP' if arm.endswith('-mtp') else ''}" for arm in pairs)],
                    [[f"{case.rsplit('x', 1)[1]} · {name}", *(show("scale", case, arm) for arm in pairs)]
                     for name, show in (("all complete (s)", seconds), ("generation (tokens/s)", rate)) for case in cases])
-    flat = [index.value("scale", f"code-10000-1024-x{n}", CANDIDATE + "-mtp", "generation_tps") for n in (1, 2, 4, 8)]
+    one = later(summary)[0]
     prose = [rate("individual", "prose-10000-1024-x1", arm + "-mtp") for arm in (STOCK, CANDIDATE)]
-    lines += [f"With MTP, the total generation of LWIE stays between {min(flat):.0f} and {max(flat):.0f} tokens/s from one to eight requests, and llama.cpp's grows to {rate('scale', SCALE_CASE, STOCK + '-mtp')}. llama.cpp also generates faster with eight requests and MTP off, and on [prose with MTP]({rep}#side-by-side): {prose[0]} against {prose[1]} tokens/s. The coding prompt accepts nearly every draft. Rounds differ by up to {apart:.1%}, so read a smaller difference, such as the time of eight requests or the generation of four with MTP, as level.", ""]
+    lines += [f"LWIE {one['version']} gives the rows of eight requests, measured on {one['date']}, and {now} the others. llama.cpp generates faster on [prose with MTP]({rep}#side-by-side): {prose[0]} against {prose[1]} tokens/s. The coding prompt accepts nearly every draft. Rounds differ by up to {apart:.1%}, so read a smaller difference, such as the generation of four requests with MTP or of eight without it, as level.", ""]
     for title, stem, metric, section in FRONT:
         lines += [f"### {title}", ""] + (["Stock llama.cpp with MTP off is 1× at each prompt length.", ""] if metric == "speedup" else [])
         for name in ("off", "on"):
@@ -463,6 +503,7 @@ if __name__ == "__main__":
     p = sub.add_parser("refresh", help="RELEASE [--joint EVIDENCE] [--memory EVIDENCE]")
     p.add_argument("source", type=Path)
     p.add_argument("--joint", type=Path)
+    p.add_argument("--again", type=Path)
     p.add_argument("--memory", type=Path)
     args = cli.parse_args()
     if args.action == "package":
@@ -470,7 +511,7 @@ if __name__ == "__main__":
     elif args.action == "reproduce":
         reproduce(args.source, args.target)
     elif args.action == "refresh":
-        refresh(args.source, args.joint, args.memory)
+        refresh(args.source, args.joint, args.memory, args.again)
     elif args.action == "report":
         args.target.write_text(report(args.source), encoding="utf-8")
     else:
