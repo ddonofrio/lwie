@@ -25,6 +25,7 @@ ARMS["r"] = {"prefix_snapshots": 3, "image_reserve": 901_939_200 - COPIES}
 ARMS["s"] = {"prefix_snapshots": 0, "memory_ceiling": 20_030_000_000 - COPIES}
 LESS = {"stream_embedding": True, "stream_draft": True, "short_saving": 434_000_000}
 ARMS["m"] = LESS | {"prefix_snapshots": 0}
+ARMS["e"] = ARMS["m"] | {"stream_draft": False}
 ARMS["M"] = LESS | {"prefix_snapshots": 3}
 
 
