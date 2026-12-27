@@ -79,13 +79,13 @@ class Judgement(unittest.TestCase):
             pause, rise = clocks(1, mhz=600, busy=60), clocks(1, mhz=1450, start=1)[:1]
             return steady.judge(pause + rise + clocks(2, mhz=mhz, start=1.5) + fans(4), [(SECOND, 3 * SECOND)])
 
-        self.assertEqual((reply(1620)["accepted"], reply(1620)["mhz_min"], reply(1620)["clock_share"]), (True, 1620, 0.75))
+        self.assertEqual((reply(1620)["accepted"], reply(1620)["mhz_min"], reply(1620)["clock_share"], reply(1620)["rising_s"]), (True, 1620, 0.75, 0.5))
         self.assertIn("at 1441 of 1620 MHz", reply(1441)["reasons"][0])
 
     def test_single_busy_samples_between_pauses_show_no_clock_and_leave_the_heat_to_decide(self):
         samples = [row for k in range(9) for row in clocks(1, mhz=600, busy=60, start=k)[:1] + clocks(1, mhz=1441, start=k)[1:]]
         cool, hot = (steady.judge(samples + fans(9, gpu_c=c), [(0, 9 * SECOND)]) for c in (90, 101))
-        self.assertEqual((cool["accepted"], cool["clock_share"], hot["reasons"]), (True, 0, ["the GPU reached 101 C"]))
+        self.assertEqual((cool["accepted"], cool["clock_share"], cool["rising_s"], hot["reasons"]), (True, 0, 4.5, ["the GPU reached 101 C"]))
 
     def test_a_run_with_pauses_is_judged_by_its_heat_and_says_that_no_clock_was_shown(self):
         reply = [(0, 9 * SECOND)]
