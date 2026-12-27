@@ -143,6 +143,7 @@ def renew(rows, later):
             replaced.append(dict(study=study, case_id=case_id, arm=arm, visit=visit,
                                  stats={m: row["stats"][m] for m in REPEATED}, runs=row["runs"]))
             row.update(stats=stats, rounds=[r["round"] for r in runs], version=runs[0]["version"], commit=runs[0]["commit"],
+                       date=runs[0]["at"][:10],
                        runs=[dict(experiment=row["experiment_id"], run=f"again-{r['round']}-{r['attempt']}", pair="", trial="")
                              for r in runs])
     return replaced, control
@@ -318,7 +319,7 @@ def renewed(index, study, arm):
     widths = {}
     for (owner, case_id, name, visit), r in index.rows.items():
         if (owner, name, visit) == (study, arm, "first") and r.get("version"):
-            widths.setdefault(r["version"], []).append(case_id.rsplit("x", 1)[1])
+            widths.setdefault(f"{r['version']}, {r['date']}", []).append(case_id.rsplit("x", 1)[1])
     return "".join(f" ({' and '.join(n)} requests: {version})" for version, n in widths.items())
 
 

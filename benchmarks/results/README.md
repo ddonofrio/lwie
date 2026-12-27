@@ -10,7 +10,7 @@ The speed reports and charts of Qwen3.5 were withdrawn that day, because their r
 
 - [LWIE v0.0.1 on Apple M5 Pro](omnicoder-m5-pro-v2/README.md) holds the data of embedded LWIE and stock llama.cpp across context sizes, native concurrency and multi-token prediction.
 - [Second OmniCoder study](omnicoder-m5-pro-v3/README.md) holds the data of LWIE 0.5.0-alpha with the same workloads.
-- [Third OmniCoder study](omnicoder-m5-pro-v4/README.md) measures LWIE 0.41.0-alpha and llama.cpp side by side on the steady testbed, with one to eight requests, and has the current [report](omnicoder-m5-pro-v4/report.md).
+- [Third OmniCoder study](omnicoder-m5-pro-v4/README.md) measures LWIE 0.41.0-alpha and llama.cpp side by side on the steady testbed, with one to eight requests, the points of eight with LWIE 0.49.0-alpha, and has the current [report](omnicoder-m5-pro-v4/report.md).
 - [Paired generation qualification](paired-0.0.1/README.md) records output verification and the decision about the two defaults.
 - [Splash with Qwen4-35B-A3B on Apple M5 Pro](qwen4-splash-baseline/README.md) gives the speed and memory that LWIE is compared with, and the precision of the figures.
 - [The Qwen4 scalar reference against Splash](qwen4-reference/README.md) gives the agreement of LWIE's exact calculation with Splash, and what rounding alone changes.

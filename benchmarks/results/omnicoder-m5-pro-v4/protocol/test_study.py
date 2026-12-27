@@ -368,13 +368,13 @@ class Values(unittest.TestCase):
         rows = [dict(study="scale", case_id=case, arm=arm, visit=v, stats=old, experiment_id="x", runs=["old"], issues=[])
                 for arm in (STOCK, CANDIDATE) for v in ("first", "reset")]
         run = dict(study="scale", case_id=case, attempt=1, accepted=True, visits=dict(first=visit, reset=visit))
-        later = [dict(run, arm=CANDIDATE, round=n, version="9.0.0", commit="c") for n in (2, 1)] + [dict(run, arm=STOCK, round=1)]
+        later = [dict(run, arm=CANDIDATE, round=n, version="9.0.0", commit="c", at="2026-12-27T10:00:00Z") for n in (2, 1)] + [dict(run, arm=STOCK, round=1)]
         replaced, control = renew(rows, later)
         self.assertEqual([(r["runs"], r["stats"]) for r in replaced], [(["old"], old)] * 2)
         self.assertEqual((rows[2]["version"], rows[2]["rounds"], rows[2]["stats"]["generation_tps"]["median"]), ("9.0.0", [1, 2], 1023))
         self.assertEqual((rows[0]["stats"], len(control)), (old, 2))
         index = Index(dict(results=rows))
-        self.assertEqual(renewed(index, "scale", CANDIDATE), " (8 requests: 9.0.0)")
+        self.assertEqual(renewed(index, "scale", CANDIDATE), " (8 requests: 9.0.0, 2026-12-27)")
         self.assertEqual(renewed(index, "scale", STOCK), "")
 
     def test_excluded_process_is_shown_and_replaced(self):
