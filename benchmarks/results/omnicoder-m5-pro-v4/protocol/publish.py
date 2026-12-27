@@ -8,7 +8,7 @@ from collections import Counter
 from pathlib import Path
 
 from study import CANDIDATE, ID, ISSUE, ROUNDS, SERVED, STOCK, STUDIES, VISITS, Study
-from analyze import Index, drafting, generate, label, panels
+from analyze import Index, drafting, generate, label, named, panels
 from archive import pack, review, unpack
 from release import checksums, compare, compress_records, restore_records
 from tools.metrics import require
@@ -35,6 +35,8 @@ FRONT = (("Prefill speed", "04-single-request-prefill", "prefill_tps", "single-r
          ("Generation speed", "01-single-request-generation", "generation_tps", "single-request-generation"),
          ("Full-request speedup", "03-full-request-speedup", "speedup", "full-request-speedup"))
 UNCHANGED = "The Qwen3.5 engine and the SDK have the same code from this LWIE revision to 0.46.1-alpha, apart from the version number."
+# The commit time of the revision whose build record leaves it out.
+COMMITTED = {"006c8ea0858c443240ec6eb2ac01c260d9c38b89": "2026-12-26T15:39:13Z"}
 METRIC_NAMES = dict(total_ns="Request time", prefill_tps="Prefill", generation_tps="Generation")
 
 
@@ -93,8 +95,13 @@ def package(work, release):
 
 
 def joint_records(work, series="joint"):
-    """Each joint process with the GPU temperature that it started from."""
-    return [dict(read(p), start_c=read(work / f"conditions/{series}/{p.parent.name}.before.json")["gpu_c"], series=series)
+    """Each joint process with its build and the GPU temperature that it started from."""
+    built = read(work / f"{series}-build.json")
+    build = dict(revision=built["commit"], build_sha256=built["binary"])
+    if utc := built.get("revision_utc") or COMMITTED.get(built["commit"]):
+        build["revision_utc"] = utc
+    return [dict(read(p), start_c=read(work / f"conditions/{series}/{p.parent.name}.before.json")["gpu_c"], series=series,
+                 build=None if read(p)["arm"].startswith(STOCK) else build)
             for p in sorted((work / series).glob("*/record.json"))]
 
 
@@ -255,12 +262,6 @@ def later(summary):
     return [r for r in summary["results"] if r.get("version") and r["visit"] == "first"]
 
 
-def named(summary, row):
-    """The label of an arm, with the LWIE version that measured this row."""
-    text = label(summary, row["arm"])
-    return text.replace(summary["versions"][CANDIDATE], row["version"]) if row.get("version") else text
-
-
 def later_section(index):
     """What the later revision replaced, and how llama.cpp repeated beside it."""
     summary = index.summary
@@ -273,8 +274,11 @@ def later_section(index):
         return []
     one = later(summary)[0]
     apart = max(abs(c[m]["later"]["median"] / c[m]["published"]["median"] - 1) for c in summary["later_control"] for m in ("total_ns", "generation_tps"))
+    lead = index.change("scale", SCALE_CASE, CANDIDATE, STOCK, "generation_tps")
+    limit = widest(summary, "total_ns")["spread"]
+    level = f"With MTP off, its generation is level with llama.cpp: the difference is {lead:+.1%}, and rounds of this study lie up to {limit:.1%} apart." if round(lead, 3) <= round(limit, 3) else ""
     return ["## Eight requests, measured again", "",
-            f"LWIE {one['version']} at [`{one['commit'][:8]}`](https://github.com/ddonofrio/lwie/commit/{one['commit']}) gives the points of eight requests. It ran on {one['date']}, two processes for each point, and every output matched the stock reference. One llama.cpp process for each MTP setting ran beside them, within {apart:.1%} of its published values. This table keeps the values that they replace. Every other LWIE point comes from {summary['versions'][CANDIDATE]}.", "",
+            f"LWIE {one['version']} at [`{one['commit'][:8]}`](https://github.com/ddonofrio/lwie/commit/{one['commit']}) gives the points of eight requests. It ran on {one['date']}, two processes for each point, and every output matched the stock reference. One llama.cpp process for each MTP setting ran beside them, within {apart:.1%} of its published values. This table keeps the values that they replace. Every other LWIE point comes from {summary['versions'][CANDIDATE]}. {level}", "",
             *table(["Input × lanes", "Visit", "Before", "Now", "Request, before / now (s)", "Generation, before / now (tokens/s)"], rows, 4)]
 
 
@@ -457,7 +461,7 @@ def front(root, where="benchmarks/results/omnicoder-m5-pro-v4"):
                     for name, show in (("all complete (s)", seconds), ("generation (tokens/s)", rate)) for case in cases])
     one = later(summary)[0]
     prose = [rate("individual", "prose-10000-1024-x1", arm + "-mtp") for arm in (STOCK, CANDIDATE)]
-    lines += [f"LWIE {one['version']} gives the rows of eight requests, measured on {one['date']}, and {now} the others. llama.cpp generates faster on [prose with MTP]({rep}#side-by-side): {prose[0]} against {prose[1]} tokens/s. The coding prompt accepts nearly every draft. Rounds differ by up to {apart:.1%}, so read a smaller difference, such as the generation of four requests with MTP, as level.", ""]
+    lines += [f"LWIE {one['version']} gives the rows of eight requests, measured on {one['date']}, and {now} the others. llama.cpp generates faster on [prose with MTP]({rep}#side-by-side): {prose[0]} against {prose[1]} tokens/s. The coding prompt accepts nearly every draft. Rounds differ by up to {apart:.1%}, so read a smaller difference, such as the generation of four requests with MTP or of eight without it, as level.", ""]
     for title, stem, metric, section in FRONT:
         lines += [f"### {title}", ""] + (["Stock llama.cpp with MTP off is 1× at each prompt length.", ""] if metric == "speedup" else [])
         for name in ("off", "on"):

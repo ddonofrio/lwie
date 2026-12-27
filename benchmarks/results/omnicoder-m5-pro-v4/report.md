@@ -367,7 +367,7 @@ The rows named single request use four drafts in both engines. In the rows with 
 
 ## Eight requests, measured again
 
-LWIE 0.49.0-alpha at [`006c8ea0`](https://github.com/ddonofrio/lwie/commit/006c8ea0858c443240ec6eb2ac01c260d9c38b89) gives the points of eight requests. It ran on 2026-12-27, two processes for each point, and every output matched the stock reference. One llama.cpp process for each MTP setting ran beside them, within 0.2% of its published values. This table keeps the values that they replace. Every other LWIE point comes from 0.41.0-alpha.
+LWIE 0.49.0-alpha at [`006c8ea0`](https://github.com/ddonofrio/lwie/commit/006c8ea0858c443240ec6eb2ac01c260d9c38b89) gives the points of eight requests. It ran on 2026-12-27, two processes for each point, and every output matched the stock reference. One llama.cpp process for each MTP setting ran beside them, within 0.2% of its published values. This table keeps the values that they replace. Every other LWIE point comes from 0.41.0-alpha. With MTP off, its generation is level with llama.cpp: the difference is +2.9%, and rounds of this study lie up to 2.9% apart.
 
 | Input × lanes | Visit | Before | Now | Request, before / now (s) | Generation, before / now (tokens/s) |
 | --- | --- | --- | --- | ---: | ---: |

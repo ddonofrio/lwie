@@ -114,7 +114,7 @@ def join(rows, joint):
                 control.append(dict(case_id=case_id, visit=visit, values=stats["total_ns"],
                                     schedule=row["stats"]["total_ns"]))
                 continue
-            row.update(stats=stats, drafts=None, joint=True, rounds=[r["round"] for r in runs],
+            row.update(stats=stats, drafts=None, joint=True, build=runs[0].get("build"), rounds=[r["round"] for r in runs],
                        runs=[dict(experiment=row["experiment_id"], run=f"joint-{r['round']}-{r['attempt']}", pair="", trial="")
                              for r in runs])
     return control
@@ -143,7 +143,7 @@ def renew(rows, later):
             replaced.append(dict(study=study, case_id=case_id, arm=arm, visit=visit,
                                  stats={m: row["stats"][m] for m in REPEATED}, runs=row["runs"]))
             row.update(stats=stats, rounds=[r["round"] for r in runs], version=runs[0]["version"], commit=runs[0]["commit"],
-                       date=runs[0]["at"][:10],
+                       date=runs[0]["at"][:10], build=runs[0].get("build"),
                        runs=[dict(experiment=row["experiment_id"], run=f"again-{r['round']}-{r['attempt']}", pair="", trial="")
                              for r in runs])
     return replaced, control
@@ -314,13 +314,10 @@ def label(summary, arm):
     return f"LWIE {summary['versions'][CANDIDATE]}" + (" · default load" if base == SERVED else " · MTP" if arm != base else "")
 
 
-def renewed(index, study, arm):
-    """Name the points of an arm that a later LWIE revision measured."""
-    widths = {}
-    for (owner, case_id, name, visit), r in index.rows.items():
-        if (owner, name, visit) == (study, arm, "first") and r.get("version"):
-            widths.setdefault(f"{r['version']}, {r['date']}", []).append(case_id.rsplit("x", 1)[1])
-    return "".join(f" ({' and '.join(n)} requests: {version})" for version, n in widths.items())
+def named(summary, row):
+    """The label of an arm, with the LWIE version that measured this row."""
+    text = label(summary, row["arm"])
+    return text.replace(summary["versions"][CANDIDATE], row["version"]) if row.get("version") else text
 
 
 def drafting(row):
@@ -372,10 +369,12 @@ def panel_records(bundles, index, spec, visit):
                 continue
             borrowed = "generation_tps" if metric in UNITS else metric
             q = point(b, dict(r, engine=arm, controls=[], stats=dict(r["stats"], **{borrowed: stat})), x, borrowed)
-            q.update(metric=metric, arm=arm, label=label(index.summary, arm) + drafting(r) + renewed(index, study, arm), experiment=r["experiment_id"],
+            q.update(metric=metric, arm=arm, label=named(index.summary, r) + drafting(r) + (f", {r['date']}" if r.get("date") else ""), experiment=r["experiment_id"],
                      manifest_sha256=r["manifest_sha256"], low=None, high=None,
                      color="#006a96" if arm.removesuffix("-mtp") == STOCK else "#b74b09",
                      unit=UNITS[metric][1] if metric in UNITS else q["unit"])
+            # The manifest names the build of the main schedule. Later passes have their own.
+            q.update(r.get("build") or {})
             if stat["n"] > 1 and metric != "accepted_per_verification":
                 q.update(low=stat["minimum"], high=stat["maximum"])
             records.append(q)
@@ -386,7 +385,9 @@ def sample_note(summary, records):
     """The rounds behind the points, and the points that rest on fewer."""
     most = max(r["n"] for r in records)
     fewer = sorted({(r["label"].split(" ")[0], r["x"], r["n"]) for r in records if r["n"] < most})
-    note = f"n = {most}, " + " to ".join(dict.fromkeys(summary["dates"][:1] + summary["dates"][-1:]))
+    seen = {r["revision"] for r in records}
+    dates = sorted({*summary["dates"], *(r["date"] for r in summary["results"] if r.get("commit") in seen)})
+    note = f"n = {most}, " + " to ".join(dict.fromkeys(dates[:1] + dates[-1:]))
     if fewer:
         names = {name for name, _, _ in fewer}
         whole = all(r["n"] < most for r in records if r["label"].split(" ")[0] in names)
@@ -426,12 +427,14 @@ def cells(summary, path):
     with path.open("w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f, lineterminator="\n")
         writer.writerow(["study", "case_id", "arm", "visit", "samples",
-                         *(f"{m}_{s}" for m in METRICS for s in parts), "issues", "experiment", "runs"])
+                         *(f"{m}_{s}" for m in METRICS for s in parts), "issues", "experiment", "runs", "version", "revision"])
         for r in summary["results"]:
+            base = STOCK if r["arm"].startswith(STOCK) else CANDIDATE
             stats = [r["stats"].get(m, {}).get(s) for m in METRICS for s in parts]
             writer.writerow([r["study"], r["case_id"], r["arm"], r["visit"], len(r["runs"]),
                              *("" if v is None else v for v in stats), " | ".join(r["issues"]),
-                             r["experiment_id"], " ".join(x["run"] for x in r["runs"])])
+                             r["experiment_id"], " ".join(x["run"] for x in r["runs"]),
+                             r.get("version") or summary["versions"][base], r.get("commit") or summary["revisions"][base]])
 
 
 def acceptance_bars(spec, records, labels, note, out):

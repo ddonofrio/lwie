@@ -55,7 +55,8 @@ def build(work, revision):
         shutil.copy2(work / "target/again/release" / file, folder)
     version = next(x for x in (tree / "Cargo.toml").read_text().splitlines() if x.startswith("version")).split('"')[1]
     write(work / "again-build.json", dict(
-        version=version, commit=commit, instrument=log.splitlines(),
+        version=version, commit=commit, revision_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(
+            subprocess.check_output([*git, "log", "-1", "--format=%ct", commit], text=True)))), instrument=log.splitlines(),
         binary=digest(folder / "benchmark"), library=digest(folder / "liblwie_module_qwen35.dylib")))
     print(version, commit)
 

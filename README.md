@@ -37,7 +37,7 @@ During prompt processing, a block of tokens shares the cost of staging the weigh
 | 4 · generation (tokens/s) | 94.29 | 100.34 | 122.53 | 125.23 |
 | 8 · generation (tokens/s) | 154.53 | 159.08 | 199.20 | 236.36 |
 
-LWIE 0.49.0-alpha gives the rows of eight requests, measured on 2026-12-27, and 0.41.0-alpha the others. llama.cpp generates faster on [prose with MTP](benchmarks/results/omnicoder-m5-pro-v4/report.md#side-by-side): 40.30 against 37.26 tokens/s. The coding prompt accepts nearly every draft. Rounds differ by up to 2.9%, so read a smaller difference, such as the generation of four requests with MTP, as level.
+LWIE 0.49.0-alpha gives the rows of eight requests, measured on 2026-12-27, and 0.41.0-alpha the others. llama.cpp generates faster on [prose with MTP](benchmarks/results/omnicoder-m5-pro-v4/report.md#side-by-side): 40.30 against 37.26 tokens/s. The coding prompt accepts nearly every draft. Rounds differ by up to 2.9%, so read a smaller difference, such as the generation of four requests with MTP or of eight without it, as level.
 
 ### Prefill speed
 
