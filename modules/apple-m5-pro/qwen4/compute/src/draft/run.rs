@@ -557,7 +557,6 @@ impl Draft {
             table: Vec::new(),
             odds: Vec::new(),
         };
-        let start = std::time::Instant::now();
         let table = LEVELS * CANDIDATES * CANDIDATES;
         // SAFETY: the caller states that nothing writes the buffers.
         unsafe {
@@ -577,12 +576,6 @@ impl Draft {
                     found.table = links.lock().expect("a read does not panic").table(anchor, &found.ids, &found.scores, &keys)?;
                 }
             }
-        }
-        static CALLS: std::sync::Mutex<(u32, f64)> = std::sync::Mutex::new((0, 0.0));
-        let mut calls = CALLS.lock().unwrap();
-        *calls = (calls.0 + 1, calls.1 + start.elapsed().as_secs_f64() * 1e3);
-        if calls.0.is_multiple_of(500) {
-            eprintln!("guesses: calls {} ms {:.3}", calls.0, calls.1);
         }
         Ok(found)
     }

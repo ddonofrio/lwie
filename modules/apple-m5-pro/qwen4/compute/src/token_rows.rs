@@ -50,9 +50,6 @@ pub struct Rows<const ROW: usize> {
     hand: usize,
     /// Rows read from the file since the start.
     read: usize,
-    spent: Duration,
-    calls: usize,
-    slow: AtomicUsize,
 }
 
 impl Embeddings {
@@ -79,22 +76,11 @@ impl<const ROW: usize> Rows<ROW> {
         for (place, own) in (0..count as u16).zip(&mut places) {
             *own = place;
         }
-        Ok(Self { file, start, held, tokens: (0..count as u32).collect(), places, used: vec![false; count], hand: 0, read: 0, spent: Duration::ZERO, calls: 0, slow: AtomicUsize::new(0) })
+        Ok(Self { file, start, held, tokens: (0..count as u32).collect(), places, used: vec![false; count], hand: 0, read: 0 })
     }
 
     /// Writes the row of each token, one after another, and returns when all are there.
     pub fn copy(&mut self, tokens: &[u32], output: &mut [u8]) -> io::Result<()> {
-        let start = Instant::now();
-        let done = self.copy_all(tokens, output);
-        self.spent += start.elapsed();
-        self.calls += 1;
-        if self.calls.is_multiple_of(500) {
-            eprintln!("rows {ROW}: calls {} read {} slow {} ms {:.3}", self.calls, self.read, self.slow.load(Ordering::Relaxed), self.spent.as_secs_f64() * 1e3);
-        }
-        done
-    }
-
-    fn copy_all(&mut self, tokens: &[u32], output: &mut [u8]) -> io::Result<()> {
         assert_eq!(output.len(), tokens.len() * ROW, "The output holds a row for each token");
         let output = output.as_chunks_mut::<ROW>().0;
         let mut absent = Vec::new();
@@ -159,7 +145,6 @@ impl<const ROW: usize> Rows<ROW> {
                     self.file.read_exact_at(row, at(token))?;
                 }
                 if alone && start.elapsed() > SLOW {
-                    self.slow.fetch_add(1, Ordering::Relaxed);
                     break;
                 }
             }
