@@ -138,7 +138,7 @@ impl Guesser for DFlash<'_> {
 
     fn guesses(&mut self) -> io::Result<Guesses> {
         // SAFETY: the caller has waited for the run.
-        let found = unsafe { self.draft.guesses() };
+        let found = unsafe { self.draft.guesses()? };
         Ok(Guesses { ids: found.ids, scores: found.table })
     }
 
