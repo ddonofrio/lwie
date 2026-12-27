@@ -1,6 +1,6 @@
 # LWIE and Splash on Qwen4-35B-A3B
 
-**What was measured.** LWIE at commit `0e2ab156f830edb3e2ce5f7168160c4364df708c` and Splash 1.9.1 at `4250b866`, both with Qwen4-35B-A3B UD-IQ4_XS, one request at a time, on a Mac mini with M5 Pro and 24 GB, on 26 and 27 December 2026. LWIE guesses with incoai's DFlash2 draft and Splash with the draft of its own launch. The clock was watched by [the steady testbed](../../steady.md), with the fan at its maximum.
+**What was measured.** LWIE at commit [`0e2ab156f830edb3e2ce5f7168160c4364df708c`](https://github.com/ddonofrio/lwie/tree/0e2ab156f830edb3e2ce5f7168160c4364df708c) and Splash 1.9.1 at `4250b866`, both with Qwen4-35B-A3B UD-IQ4_XS, one request at a time, on a Mac mini with M5 Pro and 24 GB, on 26 and 27 December 2026. LWIE guesses with incoai's DFlash2 draft and Splash with the draft of its own launch. The clock was watched by [the steady testbed](../../steady.md), with the fan at its maximum.
 
 **That commit is not `main`.** It joins pull requests before they were merged. Against `main` at 0.54.3-alpha (`36597bab`) it also has:
 
@@ -11,7 +11,11 @@
 
 `main` itself was not measured.
 
-**Two rules of the plan are not met.** Swap must not grow, and it grew in both engines: in LWIE by 0.1 to 4.4 MiB in 17 of the 40 counted processes and by 125.9 MiB in one that is not counted, in Splash by 191.3 MiB in one of the 48 counted. The rule stays as it was set, so the memory goal fails. And after the last block of visits that the plan allows, half of the 95% interval is 4.91 tokens/s on `code-new`, where 3.5 were wanted, and 2.55 on `code`, where 2.5 were. Both differences are more than ten times as large.
+**Its settings are not the default ones.** LWIE ran with prefix reuse off (`prefix_snapshots` 0) and without the file of expert uses. By default it keeps up to three copies of a prompt's state, which take the place of up to 117 experts, and fills its store from that file. The default was not measured, so its speed and its memory against the ceiling are not known from this report. [Issue #95](https://github.com/ddonofrio/lwie/issues/95) stays open for those runs.
+
+**The memory ceiling** of 20.03 GB is Splash's peak at 100,000 tokens in [the baseline](../qwen4-splash-baseline/README.md) plus 1 GB, one limit for every length. At shorter prompts LWIE can therefore use more than 1 GB above Splash and stay under it.
+
+**Two rules of the plan are not met.** Swap must not grow, and it grew in both engines: in LWIE by 0.1 to 4.4 MiB in 17 of the 40 counted processes and by 125.9 MiB in one that is not counted, in Splash by 191.3 MiB in one of the 48 counted. The rule stays as it was set, so the memory goal fails. [Issue #236](https://github.com/ddonofrio/lwie/issues/236) looks for the cause. And after the last block of visits that the plan allows, half of the 95% interval is 4.91 tokens/s on `code-new`, where 3.5 were wanted, and 2.55 on `code`, where 2.5 were. Both differences are more than ten times as large.
 
 **The version fails the acceptance.**
 
@@ -23,7 +27,7 @@
 
 The series is sized to show a lead of this many tokens/s: 4 on `code`, 6 on `code-new`, 4 on `prose`, 4 on `prose-new`. A smaller true lead can print as "no difference shown", which does not mean that LWIE is not faster.
 
-**LWIE has two figures.** This acceptance and the tables of speed, latency and memory take LWIE without the file of expert uses, so its processes start knowing nothing of earlier replies, as Splash's do. The second figure is [LWIE with the file](#lwie-with-the-file-of-expert-uses), which Splash has no counterpart for. It decides nothing here.
+**LWIE has one figure here.** This acceptance and every table take LWIE without the file of expert uses, so its processes start knowing nothing of earlier replies, as Splash's do. A second figure, with the file, was planned and has not run.
 
 ## How to read the figures
 
@@ -366,6 +370,8 @@ The comparison loads LWIE with prefix reuse off, so that every prompt is read wh
 Not measured.
 
 ## The bets of the design
+
+A bet is "not measured" when no run timed it apart. The comparison times all of them together.
 
 | Bet | Estimate in #54 | Ticket | Measured | On by default |
 | --- | --- | --- | --- | --- |

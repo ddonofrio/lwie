@@ -644,6 +644,8 @@ def fresh_note(found):
 def two_figures(found):
     if "start" not in found["plan"]["stages"]:
         return []
+    if not any(any(found["start"][field].values()) for field in STARTS):
+        return ["", "**LWIE has one figure here.** This acceptance and every table take LWIE without the file of expert uses, so its processes start knowing nothing of earlier replies, as Splash's do. A second figure, with the file, was planned and has not run."]
     return ["", "**LWIE has two figures.** This acceptance and the tables of speed, latency and memory take LWIE without the file of expert uses, so its processes start knowing nothing of earlier replies, as Splash's do. "
             "The second figure is [LWIE with the file](#lwie-with-the-file-of-expert-uses), which Splash has no counterpart for. It decides nothing here."]
 
@@ -972,7 +974,7 @@ def write(found, title, warning=None, about=None):
              *(["## LWIE with the file of expert uses", "", *start_part(found), ""] if "start" in found["plan"]["stages"] else []),
              *(["## Replies that repeat the request", "", *repeat_part(found), ""] if "repeat" in found["plan"]["stages"] else []),
              *(["## LWIE as it ships", "", *shipped_part(found), ""] if "shipped" in found["plan"]["stages"] else []),
-             "## The bets of the design", "", *bets_table(found["bets"]), "", "## Conditions", ""]
+             "## The bets of the design", "", "A bet is \"not measured\" when no run timed it apart. The comparison times all of them together.", "", *bets_table(found["bets"]), "", "## Conditions", ""]
     text += conditions(found) if any(not row.get("adopted") for row in found["processes"]) else ["Not recorded."]
     text += steady_part(found)
     text += ["", "No request of the comparison carried a seed" + (", and those of [LWIE as it ships](#lwie-as-it-ships) carry one on purpose" if "shipped" in found["plan"]["stages"] else "") + ". LWIE reports the one it drew, which [visits.tsv](visits.tsv) lists. Splash draws one for each request and does not report it, so its check compares the texts alone.",

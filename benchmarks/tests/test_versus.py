@@ -615,6 +615,9 @@ class Runs(unittest.TestCase):
         self.assertEqual({arm: len(values) for arm, values in found["start"]["first_tok_s"].items()}, {"splash": 2, "lwie": 2, "lwie-uses": 2})
         text = versus_report.write(found, "T")
         self.assertIn("**LWIE has two figures.**", text)
+        nothing = copy.deepcopy(found)
+        nothing["start"] = versus_report.starts([], [])
+        self.assertIn("was planned and has not run", versus_report.write(nothing, "T"))
         self.assertIn("| Figure | With the file less without |", text)
 
     def test_requests_that_repeat_their_text_stay_apart(self):

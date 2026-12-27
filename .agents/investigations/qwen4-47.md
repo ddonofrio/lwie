@@ -30,7 +30,7 @@ Expected precision, from the baseline: 64 visits show a difference of 2 to 3 tok
 - First token: 50% to 78% less up to 1,024 tokens, level at 4,000 and 100,000, 4.2% less at 32,000 and 1.5% at 129,000
 - Fidelity: 95.56% to 95.92% of first choices in the replays and 95.61% in the prompt pass, where the mark is 94.51%
 - Memory: LWIE's highest visit is 19.37 GB, under 20.03. Its median peak is 1.35 GB above Splash's on short prompts and at 4,000 tokens, 1.12 at 32,000, 0.39 at 100,000 and 0.05 below at 129,000
-- Swap: it grew in 17 of 40 counted processes of LWIE by 0.1 to 4.4 MiB, in a discarded one by 125.9 MiB, and in one of 48 of Splash by 191.3 MiB. The cause is not known
+- Swap: it grew in 17 of 40 counted processes of LWIE by 0.1 to 4.4 MiB, in a discarded one by 125.9 MiB, and in one of 48 of Splash by 191.3 MiB. The cause is not known: [issue #236](https://github.com/ddonofrio/lwie/issues/236)
 - After the last block half of the interval is 4.91 tokens/s on `code-new` (wanted 3.5) and 2.55 on `code` (wanted 2.5)
 - **Missing.** The stages `start` and `shipped`, and a run of `main`.
 
@@ -51,4 +51,4 @@ Expected precision, from the baseline: 64 visits show a difference of 2 to 3 tok
 
 ## Next step
 
-Run `start` and `shipped`. Then measure `main` once it has what the measured commit had.
+Run `shipped` on `main` with its default settings, once it has pull request 132 and issue 211. Then `start`.

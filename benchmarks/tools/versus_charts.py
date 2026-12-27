@@ -200,7 +200,7 @@ def make(found, title, folder, about=None):
     if behind := side_by_side(charts, "Splash ahead"):
         text += ["## Where Splash is ahead", "", *behind, ""]
     if charts:
-        text += ["## Side by side", "", "The median of the replies, and in parentheses the lowest and the highest median of a process. Level: these ranges overlap.", "", *side_by_side(charts), ""]
+        text += ["## Side by side", "", "The median of the replies, and in parentheses the lowest and the highest median of a process. Level: these ranges overlap. The 95% intervals in [all tables](README.md) are the stricter reading, so a point can be level here and have a difference there.", "", *side_by_side(charts), ""]
     text += ["## Swap", "", *swap(found["processes"]), ""]
     (folder / "report.md").write_text("\n".join(text), encoding="utf-8")
     return gaps, lost
