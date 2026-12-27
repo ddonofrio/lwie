@@ -40,7 +40,9 @@ fn arms() -> Vec<(String, Options)> {
         ("group-2", Options { group: 2, ..best }),
         // Before the forms of issues 169 to 175 were the default.
         ("first", Options { products: Form::Sets(4).into(), forms: Forms::NONE, ..best }),
+        ("outputs-1", Options { products: Selection::WithOutputs(Form::BEST), ..best }),
         ("one-form", Options { products: Selection::One(Form::BEST), ..best }),
+        // Four SIMD groups in a threadgroup for the output matrices of the mixers.
         ("sets-4", Options { products: Form::Sets(4).into(), ..best }),
         ("sets-2", Options { products: Form::Sets(2).into(), ..best }),
         ("sets-8", Options { products: Form::Sets(8).into(), ..best }),
@@ -312,7 +314,7 @@ pub fn compare(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) ->
     let width = DRAFT_BLOCKS.len() * WIDTH as usize;
     let mut first: Option<(Vec<Vec<f32>>, Vec<f32>)> = None;
     println!("arm\tstate values with other bits\tmean distance of a block's state, 2^-24\tlargest\tlast row with other bits\tits distance, 2^-24\tbest tokens after the next one");
-    for name in list(arguments, "--arms", "best-state_sums,best,+state_pairs,+state_blocks,+state_rounded,steps")? {
+    for name in list(arguments, "--arms", "best-state_joined,best,+state_pairs,+state_blocks,+state_rounded,steps")? {
         let mut session = engine.session()?;
         let row: Vec<f32> = if name == STEPS {
             for &token in text {

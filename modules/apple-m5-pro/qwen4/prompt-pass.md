@@ -96,10 +96,10 @@ The rows past 2,051 tokens have more forms. `near_blocks`, on by default, scores
 cargo run --release --example prompt_attention_time -- 2 0.5 4098 32000 100000 129000
 ```
 
-The recurrent state has four forms beside the usual one, and [QWEN4-76](../../../.agents/investigations/qwen4-76.md) has their evidence. `state_sums`, the default, and `state_pairs` lay the same operations out so that a thread reads fewer keys, and keep every bit. `state_blocks` takes 16 rows at a time in the matrix units and rounds in other places. `state_rounded` does the same with keys, values and products in BF16, which halves the bytes. It is the fastest, 88 ms against 231 for 4,096 tokens, and its replies pass the fidelity gate after prompts of 8,000 and 32,000 tokens. It is off until the maintainer approves it as the default. This prints how far the state and the last row of each arm are from those of the first:
+The recurrent state has five forms beside the usual one, and [QWEN4-76](../../../.agents/investigations/qwen4-76.md) has their evidence. `state_joined`, the default, takes 16 rows at a time in the matrix units, in two kernels that keep the values and what the rows read out of memory. It takes 99 ms for 4,096 tokens, where `state_sums` takes 232. Its state is as near to exact arithmetic within a unit, 5.0 against 4.2 of 2^-24, and its replies pass the fidelity gate after prompts of 8,000 and 32,000 tokens. `state_sums` and `state_pairs` lay the same operations out so that a thread reads fewer keys, and keep the bits of the walk row by row. Take `state_joined` out to run `state_sums`. `state_blocks` is the default in four kernels. `state_rounded` does the same with keys, values and products in BF16, which halves the bytes. It is the fastest, 88 ms, and stays off because a small loss of fidelity is open ([issue #191](https://github.com/ddonofrio/lwie/issues/191)). This prints how far the state and the last row of each arm are from those of the first:
 
 ```sh
-cargo run --release --example plain_step -- MODEL compare TEXT --tokens 4000 --arms best-state_sums,best,+state_pairs,+state_blocks,+state_rounded,steps
+cargo run --release --example plain_step -- MODEL compare TEXT --tokens 4000 --arms best-state_joined,best,+state_pairs,+state_blocks,+state_rounded,steps
 ```
 
 Another program times the state alone, stage by stage, beside Splash's own kernels over the same made rows. It needs the library of Splash's build at `4250b866`, and stops if a form gives other rows:
@@ -120,7 +120,7 @@ The products of the mixers, of the shared expert and of the n-gram stage take th
 
 | Form | Where | How |
 | --- | --- | --- |
-| [`staged.metal`](compute/src/prompt/staged.metal) | Quantized matrices | A SIMD group decodes 32 inputs of 32 outputs into threadgroup memory, and the matrix units multiply them by 48 rows that they read from the buffer. In the end the sums meet in threadgroup memory, and each lane stores four neighbors at once |
+| [`staged.metal`](compute/src/prompt/staged.metal) | Quantized matrices | A SIMD group decodes 32 inputs of 32 outputs into threadgroup memory, and the matrix units multiply them by 48 rows that they read from the buffer. In the end the sums meet in threadgroup memory, and each lane stores four neighbors at once. The output matrices of the mixers, Q8_0 with 4,096 inputs, have four such SIMD groups in a threadgroup, and the others one |
 | [`held.metal`](compute/src/prompt/held.metal) | BF16 matrices, and up to 256 outputs | The weights of 32 inputs wait in the operands of the matrix units while two sets of 16 rows take them |
 | [`product.metal`](compute/src/prompt/product.metal) | Only an arm of the timing program | The first form, with weights and sums in registers |
 
@@ -128,12 +128,12 @@ An arm with the name of a form, such as `held-2-1-subnormal`, gives it to all ma
 
 ### The mixes
 
-A mix adds the output of the block before to the streams, norms them, multiplies twice, and gates the mean of the streams. The first two of its forms are the default, and [QWEN4-78](../../../.agents/investigations/qwen4-78.md) has their evidence and the forms that lost:
+A mix adds the output of the block before to the streams, norms them, multiplies twice, and gates the mean of the streams. Its three forms are the default, and [QWEN4-78](../../../.agents/investigations/qwen4-78.md) has their evidence and the forms that lost:
 
 | Form | What it does | Bits |
 | --- | --- | --- |
 | `mixes` | Three dispatches and not five. Both products take [`staged.metal`](compute/src/prompt/staged.metal), and the small step after each runs in its kernel: the first gives the low rows and the weights of the streams, and the second the mean of the gated streams | Within the limit of the pass |
 | `mixonce` | A block stores its streams once, at the second mix, and the norms add the outputs that wait. Needs `mixes` | Those of `mixes` |
-| `mixinject`, off | [The norm](compute/src/prompt/mix_norm.metal) also computes the weights of the streams, and the first product then has 256 outputs, over held weights. Needs `mixes` | Within the limit of the pass. [Open](../../../.agents/investigations/qwen4-78.md): the odds after a long prompt |
+| `mixinject` | [The norm](compute/src/prompt/mix_norm.metal) also computes the weights of the streams, and the first product then has 256 outputs, over held weights. Needs `mixes` | Within the limit of the pass |
 
 `Options::mixes` holds the size of the two products, and `Options::few` what changes for a prompt of few tokens.
