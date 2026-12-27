@@ -6,6 +6,7 @@ use lwie_qwen4_metal::engine::{Engine, Prompt, Session};
 use lwie_qwen4_metal::memory::EXPERT_BYTES;
 use lwie_qwen4_metal::metal::footprint;
 use lwie_qwen4_metal::ngram::store::ROW_BYTES;
+use lwie_qwen4_metal::output::Scored;
 use lwie_qwen4_metal::prompt::product::{Form, Held, Selection, Staged};
 use lwie_qwen4_metal::prompt::state::distance;
 use lwie_qwen4_metal::prompt::{Few, Forms, Options, Probe};
@@ -312,6 +313,8 @@ pub fn resume(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> 
     let (last, before) = text.split_last().expect("a text with a token more");
     let cuts = list(arguments, "--cuts", "1024,2048,2112,2176,2560,4160,6208,8000,8960")?;
     let cuts = cuts.iter().map(|cut| cut.parse()).collect::<Result<Vec<usize>, _>>()?;
+    // The comparison takes every score, where a reply leaves most of them as estimates.
+    engine.form.scored = Scored::All;
     let options = Options::default();
     let left = |engine: &mut Engine, session: &mut Session| -> Result<[Vec<f32>; 3], Box<dyn Error>> {
         engine.step(session, *last)?;
