@@ -112,7 +112,9 @@ def judge(samples, windows=None):
     if not windows:
         reasons.append("no timed interval")
     # A sample across an edge of an interval also holds what ran beside it. It counts only where a short interval has no other
-    busy = [row for row in inside if row["busy"] >= FULL]
+    # After a pause the clock takes up to half a second to rise, so the first busy sample after one says nothing about heat
+    risen = [row for before, row in zip([None, *clocks], clocks) if before is None or before["busy"] >= FULL]
+    busy = [row for row in risen if row["busy"] >= FULL and overlap(row, windows)]
     full = [row for row in busy if overlap(row, windows) == row["end_ns"] - row["start_ns"]] or busy
     weight = sum(row["end_ns"] - row["start_ns"] for row in full)
     length = sum(end - start for start, end in windows)
