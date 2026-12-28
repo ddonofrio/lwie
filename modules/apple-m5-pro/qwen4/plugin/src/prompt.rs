@@ -77,17 +77,17 @@ fn trim(text: &str) -> &str {
     text.trim_matches(python_space)
 }
 
-/// How many tokens of `text`, a prompt with its reply, the next prompt can repeat, without the
-/// one that ended the reply. The template trims the reply, so the prompt has no token that
+/// How many tokens of `text`, a prompt of `prompt` tokens with its reply, the next prompt can
+/// repeat, without the one that ended the reply. The template trims the reply, so the prompt has no token that
 /// holds a part of the white space at its end.
-pub fn repeated(tokenizer: &Tokenizer, text: &[u32]) -> usize {
+pub fn repeated(tokenizer: &Tokenizer, text: &[u32], prompt: usize) -> usize {
     let mut count = text.len();
     if text.last().is_some_and(|&id| ends_reply(id)) {
         count -= 1;
     }
-    while let Some(id) = count.checked_sub(1).map(|last| text[last]) {
+    while count > prompt {
         // The white space ends at a control token, and at a part of a character.
-        let bytes = tokenizer.text(id).unwrap_or_default();
+        let bytes = tokenizer.text(text[count - 1]).unwrap_or_default();
         let Ok(own) = std::str::from_utf8(bytes) else {
             break;
         };

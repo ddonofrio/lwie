@@ -313,6 +313,8 @@ fn a_reply_that_ends_in_white_space_is_repeated_up_to_it() {
         ("Go on; \t\n", "Go on;", "", "Go on;"),
         ("Why.</think>Go on;\n  ", "Why.", "Go on;", "Go on;"),
         ("Why.</think>\n\n", "Why.", "", "</think>"),
+        // The walk stops at the prompt.
+        ("\n  ", "", "", "<think>"),
         // A turn that ends by itself can end so too.
         ("Why.</think>Go on.\n<|im_end|>", "Why.", "Go on.", "Go on."),
         // Only the last token is white, and no pass has read it.

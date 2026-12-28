@@ -170,7 +170,7 @@ pub fn run(
     let chat = ids.is_empty() && !request["prompt"].is_string();
     let lasts = |text: &[u32]| {
         if chat {
-            repeated(tokenizer, text)
+            repeated(tokenizer, text, prompt.len())
         } else {
             text.len()
         }
