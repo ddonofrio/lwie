@@ -14,3 +14,5 @@ Issue [#189](https://github.com/ddonofrio/lwie/issues/189). A further row of a p
 ## Open work
 
 The standard error was 1.9% at 97,000 tokens, so a small gain or loss stays possible. A test of the 1% range needs about four times the replies or more, or texts that repeat themselves less than `code-rust`.
+
+A second try takes the prices alone as one of its forms, because this run changed the prices and the limit of the factor together, and one may hide the other. A price that follows the missing experts comes first (issues [#138](https://github.com/ddonofrio/lwie/issues/138) and [#190](https://github.com/ddonofrio/lwie/issues/190)): at 97,000 tokens they take 5.0 ms of a pass of 8 rows, against 0.36 ms a row for the length.
