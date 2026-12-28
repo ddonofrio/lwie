@@ -47,7 +47,7 @@ impl Forms {
         ("sort", Self::SORT), ("router", Self::ROUTER), ("router_two", Self::ROUTER_TWO),
         ("router_shared", Self::ROUTER_SHARED),
         ("state_sums", Self::STATE_SUMS), ("state_pairs", Self::STATE_PAIRS), ("state_blocks", Self::STATE_BLOCKS),
-        ("state_rounded", Self::STATE_ROUNDED), ("state_joined", Self::STATE_JOINED),
+        ("state_rounded", Self::STATE_ROUNDED), ("state_joined", Self::STATE_JOINED), ("state_held", Self::STATE_HELD),
         ("near_blocks", Self::NEAR_BLOCKS), ("sifted_blocks", Self::SIFTED_BLOCKS), ("pair_lists", Self::PAIR_LISTS), ("four_lists", Self::FOUR_LISTS),
         ("attention_tiles", Self::ATTENTION_TILES),
         ("mixes", Self::MIXES), ("mixonce", Self::MIX_ONCE), ("mixinject", Self::MIX_INJECT),
@@ -79,6 +79,9 @@ impl Forms {
     /// `STATE_BLOCKS` with two kernels in place of four. About as exact, with fewer bytes
     /// through memory. It goes before `STATE_SUMS` alone, so that the other forms can be added to it.
     pub const STATE_JOINED: Self = Self(1 << 13);
+    /// The scan of `STATE_JOINED` keeps its values and what the rows read in threadgroup
+    /// memory, and not in its registers. The bits are the same.
+    pub const STATE_HELD: Self = Self(1 << 28);
     /// Sorts the routes on 32 threadgroups, and not on one.
     pub const SORT: Self = Self(1 << 18);
     /// Scores 64 rows by 32 experts at a time in the matrix units.

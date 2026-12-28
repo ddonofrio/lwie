@@ -1,7 +1,7 @@
 #!/bin/bash
 # New prompts and their experts, under benchmarks/steady.md.
 # In modules/apple-m5-pro/qwen4/compute of a clean worktree. Needs MODEL, LONG and OUT (new folder).
-# turn.sh tests | cold | lead | experts | warm | sizes | choice | deep
+# turn.sh tests | cold | lead | experts | warm | sizes | choice | deep | state-tests | state
 set -uo pipefail
 : "${MODEL:?}" "${LONG:?}" "${OUT:?}"
 mkdir -p "$OUT"
@@ -38,6 +38,14 @@ warm) times warm rows-late,best --tokens 1000,4000 ;;
 # The choice of blocks of QWEN4-75: sizes of its kernels with made inputs, and whole prompts.
 sizes) python3 -m tools.steady run "$OUT" sizes -- target/release/examples/prompt_attention_time 2 0.5 4,11,12,13,14,15,16 32000 100000 > "$OUT/sizes.csv" ;;
 choice) times choice best-sifted_blocks,best --tokens 4000,8000,32000 ;;
+# The scan of the recurrent state of QWEN4-96: its bits, its kernels with made rows, and whole prompts.
+state-tests)
+    { cargo test --release --locked --lib every_form_of_the_state -- --nocapture
+      cargo test --release --locked --test prompt --test prefix -- --nocapture; } 2>&1 | tee "$OUT/state-tests.log" | grep -E '^test |^error'
+    cargo build --release --locked --example plain_step --example prompt_state ;;
+state)
+    run state-kernels target/release/examples/prompt_state --forms joined,joined-values,joined-lines,joined-held,blocks
+    times state best,+state_held --tokens 4000,16000 ;;
 # Two processes, 40 s a prompt.
 deep)
     run deep-1 $S "$MODEL" prompt "$LONG" --visits 1 --arms stages-sifted_blocks,stages --tokens 99000

@@ -16,6 +16,9 @@
 //! `-first` for a first product that writes, `-1` to `-8` for the SIMD groups of a
 //! threadgroup that scans, and `-stale` for a scan that never sets its scales anew.
 //!
+//! `joined-values`, `joined-lines` and `joined-held` are `joined` with the values, what the
+//! rows read, or both in threadgroup memory. They have to give the bits of `joined`.
+//!
 //! The first table has the whole chain in one command, and the second one each stage in
 //! commands of its own. The columns are the median, least and most milliseconds of the
 //! device, and the median for two chunks of 30 blocks, as in a prompt of 4,096 tokens.

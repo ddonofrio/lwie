@@ -23,7 +23,7 @@ use crate::ngram::store::{RowStore, Window, TOKEN_BYTES};
 use crate::prompt::experts::{Operands as ExpertOperands, PromptExperts, Stage};
 use crate::prompt::attention::{self as prompt_attention, ring, Attention, Memory};
 use crate::prompt::product::{Form, Operand, Products, Staged, Stored};
-use crate::prompt::recurrent::{PromptState, StateForm, StateRows};
+use crate::prompt::recurrent::{PromptState, StateForm, StateRows, Tuning};
 use crate::prompt::{self, chunks, Forms, Options, Part, ATTENTION_BATCH};
 use crate::qwen4::{EXPERTS, EXPERT_WIDTH, MIX_RANK, NGRAM_BLOCK, STREAMS};
 use crate::recurrent::{self, Recurrent};
@@ -376,7 +376,7 @@ impl Reader {
             capture: rows.pipeline("lwie_prompt_capture", 128)?,
             ngram_keep: rows.pipeline("lwie_prompt_ngram_keep", 32)?,
             tail: rows.pipeline("lwie_prompt_tail", 32)?,
-            recurrent: PromptState::new(device, StateForm::of(forms))?,
+            recurrent: PromptState::tuned(device, StateForm::of(forms), Tuning::of(forms))?,
             experts: PromptExperts::new(device, options.expert_form(), forms.has(Forms::SORT))?,
             attention: {
                 let attention = Attention::new(device, options.width)?;
