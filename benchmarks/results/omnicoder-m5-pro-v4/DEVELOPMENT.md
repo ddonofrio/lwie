@@ -8,7 +8,7 @@ Follow the [benchmark development guide](../../DEVELOPMENT.md) and the [project 
 | [conditions.py](protocol/conditions.py) | The measuring rule: what happens before, during and after each process |
 | [build.sh](protocol/build.sh) | Builds of the current version and the model folders |
 | [run.py](protocol/run.py) | Build identity, pilot and resumable execution |
-| [again.py](protocol/again.py) | Eight requests again with a later LWIE revision |
+| [again.py](protocol/again.py) | One to eight requests again with a later LWIE revision |
 | [analyze.py](protocol/analyze.py) | Values, repeatability, tables and figures |
 | [publish.py](protocol/publish.py) | Evidence release, offline replay, report and README section |
 | [rehearse.py](protocol/rehearse.py) | Synthetic run of the offline path |
