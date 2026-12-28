@@ -55,22 +55,39 @@ The template of the exact kernels takes any number of positions, so both widths 
 | Conversation | | 48.30 to 48.32 | 37.44 to 37.45 |
 
   The branch gives the tokens of `main` on prose and code, with the same 460 and 206 verifications. The conversation leaves the text of llama.cpp at token 770 ([PARITY-01](parity-01.md)), so its times compare different texts.
-- **Ordinary load, 2026-12-28**, the policy choosing the drafts, with the same requests. Each case ran four processes in the order `main`, branch, branch, `main`, every one accepted, and gave the same tokens in both arms. Tokens/s, the first two rows from an earlier session with its own `main`:
+- **Ordinary load, 2026-12-28**, the policy choosing the drafts, with the same requests. Each case ran four processes in the order `main`, branch, branch, `main`, every one accepted, and gave the same tokens in both arms. Three sessions, each with its own `main`. Tokens/s over the whole reply:
 
-| Policy | Case | `main` at `64ad3d7f` | Branch |
+| Estimate of acceptance | Case | `main` at `64ad3d7f` | Branch |
 | --- | --- | ---: | ---: |
-| As in `main` | Prose | 48.88 to 48.97 | 48.37 to 48.52 |
-| As in `main` | Code | 121.81 to 122.15 | 124.02 to 124.19 |
-| Steadier estimate, current draft price | Prose | 48.90 to 48.97 | 49.79 to 49.83 |
-| Steadier estimate, current draft price | Conversation | 48.73 to 48.79 | 49.34 to 49.45 |
-| Steadier estimate, current draft price | Code | 121.83 to 122.19 | 122.17 to 122.48 |
+| Moves 15%, as in `main` | Prose | 48.88 to 48.97 | 48.37 to 48.52 |
+| Moves 15%, as in `main` | Conversation | 48.77 to 48.79 | 48.81 to 48.88 |
+| Moves 15%, as in `main` | Code | 121.81 to 122.15 | 124.02 to 124.19 |
+| Moves 5% | Prose | 48.90 to 48.97 | 49.79 to 49.83 |
+| Moves 5% | Conversation | 48.73 to 48.79 | 49.34 to 49.45 |
+| Moves 5% | Code | 121.83 to 122.19 | 122.17 to 122.48 |
+| **From 15% to 5%, the default** | Prose | 48.27 to 48.91 | 49.65 to 49.76 |
+| **From 15% to 5%, the default** | Conversation | 48.02 to 48.78 | 49.27 to 49.34 |
+| **From 15% to 5%, the default** | Code | 120.88 to 122.13 | 122.33 to 123.89 |
 
-- **Cause of the loss on prose.** Three to five drafts rate within a few percent of each other there. The estimate of acceptance moved 15% with each judged draft, so chance hits asked for four or five where they do not pay, and the cheaper pass of five rows made those counts win the choice more often. The price of a draft was also read once for each reply, while a window over the full vocabulary costs three times as much. The loop of a lone request (`stream_mtp`) now moves the estimate of the head's drafts 5% and reads the price before each choice. On prose it takes 476 passes where `main` takes 483. Code gives back most of what the narrower passes alone gained.
+- **The start of the same replies**, time from the first token in ms, second visit of each process. The estimate that moves 5% from the start lost about 11% on code at 64 tokens. The default is level there:
+
+| Case | Arm | 64 tokens | 128 | 256 |
+| --- | --- | ---: | ---: | ---: |
+| Code | `main` | 654 to 663 | 1,154 to 1,163 | 2,154 to 2,164 |
+| Code | Branch | 655 to 658 | 1,157 to 1,159 | 2,146 to 2,147 |
+| Prose | `main` | 1,364 to 1,397 | 3,029 to 3,083 | 5,595 to 5,677 |
+| Prose | Branch | 1,348 to 1,395 | 2,945 to 2,992 | 5,449 to 5,496 |
+| Conversation | `main` | 1,438 to 1,460 | 2,808 to 2,846 | 5,565 to 5,645 |
+| Conversation | Branch | 1,455 to 1,480 | 2,822 to 2,845 | 5,641 to 5,664 |
+
+  The first visits on code vary more at 64 tokens in both arms: 700 and 741 ms for `main`, 690 and 755 for the branch.
+- **Cause of the loss on prose.** Three to five drafts rate within a few percent of each other there. The estimate of acceptance moved 15% with each judged draft, so chance hits asked for four or five where they do not pay, and the cheaper pass of five rows made those counts win the choice more often. The price of a draft was also read once for each reply, while a window over the full vocabulary costs three times as much. The loop of a lone request (`stream_mtp`) now reads the price before each choice. Its estimate of the head's drafts starts at 15% and moves by the inverse of the drafts judged, as a mean does, until it settles at 5%.
 - **Open.** Several requests at once keep their estimate and take the new widths and costs. This record has no measurement of them.
 
 ## History
 
-- 2026-12-28 · **Confirmed.** With the steadier estimate the ordinary load gains 1.8% on prose and 1.3% on the conversation, and code keeps the speed of `main`.
+- 2026-12-28 · **Confirmed.** An estimate that starts at 15% and settles at 5% gains over `main` on the three whole replies and keeps the speed of code at 64 and 128 tokens.
+- 2026-12-28 · An estimate that moves 5% gains on prose and the conversation, but code takes 11% longer to its first 64 tokens.
 - 2026-12-28 · A first correction went into the loop of several requests, so its run measured the branch without it.
 - 2026-12-28 · The ordinary load on prose loses 1% with the policy of `main`.
 - 2026-12-28 · With four drafts for each step, prose generates about 18% faster than llama.cpp and 28% faster than `main`, with the same tokens.

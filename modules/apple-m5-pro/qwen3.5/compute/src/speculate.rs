@@ -268,32 +268,40 @@ pub fn pass_rate(carried: usize, p: f64, per_proposal: f64) -> f64 {
 /// had proposals but carried none drifts it back towards `PRIOR`, so a
 /// proposer that went quiet is tried again after a few rounds.
 #[derive(Clone, Copy, Debug)]
-pub struct Acceptance(pub f64);
+pub struct Acceptance(pub f64, u32);
 
 impl Acceptance {
     const PRIOR: f64 = 0.5;
     const WEIGHT: f64 = 0.15;
-    /// The weight of `judge_steady`: from 0.03 to 0.08 the replayed replies
-    /// of SPEC-06 take the same time within 0.3%.
+    /// Where the weight of `judge_steady` settles: from 0.03 to 0.06 the
+    /// replayed replies of SPEC-06 take the same time within 0.3%.
     const STEADY: f64 = 0.05;
     const DRIFT: f64 = 0.05;
 
-    pub fn new() -> Self { Self(Self::PRIOR) }
+    pub fn new() -> Self { Self(Self::PRIOR, 0) }
 
     /// After a pass that carried `carried` proposals and kept `accepted`.
-    pub fn judge(&mut self, carried: usize, accepted: usize) { self.judge_by(Self::WEIGHT, carried, accepted); }
+    pub fn judge(&mut self, carried: usize, accepted: usize) {
+        for i in 0..carried.min(accepted + 1) { self.follow(Self::WEIGHT, i < accepted); }
+    }
 
     /// `judge` for the head's drafts of a lone sequence. The head always has
     /// a draft to offer and its acceptance changes slowly. Counts of three to
     /// five drafts rate within a few percent of each other, so an estimate
-    /// that moves by `WEIGHT` asks for the longer ones on chance hits.
-    pub fn judge_steady(&mut self, carried: usize, accepted: usize) { self.judge_by(Self::STEADY, carried, accepted); }
-
-    fn judge_by(&mut self, weight: f64, carried: usize, accepted: usize) {
+    /// that keeps moving by `WEIGHT` asks for the longer ones on chance hits.
+    /// This one starts at `WEIGHT` and moves by the inverse of the drafts it
+    /// has seen, as a mean does, until it settles at `STEADY`. A short reply
+    /// so reaches long drafts as soon as with `judge`.
+    pub fn judge_steady(&mut self, carried: usize, accepted: usize) {
         for i in 0..carried.min(accepted + 1) {
-            let hit = if i < accepted { 1.0 } else { 0.0 };
-            self.0 += weight * (hit - self.0);
+            let weight = (1.0 / (1.0 / Self::WEIGHT + f64::from(self.1))).max(Self::STEADY);
+            self.1 = self.1.saturating_add(1);
+            self.follow(weight, i < accepted);
         }
+    }
+
+    fn follow(&mut self, weight: f64, hit: bool) {
+        self.0 += weight * (if hit { 1.0 } else { 0.0 } - self.0);
     }
 
     /// After a round whose proposals were not carried.
@@ -1297,15 +1305,21 @@ mod tests {
     }
 
     #[test]
-    fn chance_hits_leave_a_steady_estimate_at_three_drafts() {
-        // One whole draft of three lifts the quick estimate past three.
-        let quick = { let mut p = Acceptance::new(); p.judge(3, 3); carry_drafted(7, p.0, 0.038) };
-        let steady = { let mut p = Acceptance::new(); p.judge_steady(3, 3); carry_drafted(7, p.0, 0.038) };
-        assert!(quick > 3 && steady == 3, "quick {quick}, steady {steady}");
-        // A text the head knows still gets the long drafts.
-        let mut p = Acceptance::new();
-        for _ in 0..12 { p.judge_steady(5, 5); }
-        assert!(carry_drafted(7, p.0, 0.038) >= 5);
+    fn a_steady_estimate_starts_quick_and_then_ignores_chance_hits() {
+        let drafts = |p: Acceptance| carry_drafted(7, p.0, 0.038);
+        // Half of the drafts accepted, long enough to settle. One whole draft
+        // of three then lifts the quick estimate past three, not the steady one.
+        let (mut quick, mut steady) = (Acceptance::new(), Acceptance::new());
+        for _ in 0..20 { quick.judge(2, 1); steady.judge_steady(2, 1); }
+        assert_eq!([drafts(quick), drafts(steady)], [3, 3]);
+        quick.judge(3, 3);
+        steady.judge_steady(3, 3);
+        assert!(drafts(quick) > 3 && drafts(steady) == 3, "quick {quick:?}, steady {steady:?}");
+        // At the start of a reply the head knows, both ask for four drafts at once.
+        let (mut quick, mut steady) = (Acceptance::new(), Acceptance::new());
+        quick.judge(3, 3);
+        steady.judge_steady(3, 3);
+        assert_eq!([drafts(quick), drafts(steady)], [4, 4]);
     }
 
     #[test]
@@ -1316,9 +1330,9 @@ mod tests {
         for _ in 0..30 { a.judge(3, 0); }
         assert!(a.0 < 0.01);
         // Only proposals reached are judged: three kept of seven judges four.
-        let mut b = Acceptance(0.5);
+        let mut b = Acceptance::new();
         b.judge(7, 3);
-        let mut c = Acceptance(0.5);
+        let mut c = Acceptance::new();
         for hit in [1.0, 1.0, 1.0, 0.0] { c.0 += Acceptance::WEIGHT * (hit - c.0); }
         assert_eq!(b.0, c.0);
         let low = a.0;
