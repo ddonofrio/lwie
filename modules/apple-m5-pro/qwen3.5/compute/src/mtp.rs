@@ -167,6 +167,9 @@ pub struct HeadWork {
     /// `RMSNorm(residual)·shared_head_norm`, 4,096 FP32: the input of the
     /// vocabulary step and the `h` of the next drafted token.
     pub hidden_out: Slice,
+    /// `hidden_out` of each draft that feeds another one, kept while a draft
+    /// may choose a token without a resident embedding row.
+    pub draft_rows: Slice,
     /// The trunk's final normalized hidden state of the last position it
     /// processed, 4,096 FP32; zero before the first position.
     pub pending: Slice,
@@ -227,6 +230,7 @@ impl HeadPlan {
                 concat: place(2 * WIDTH_BYTES)?,
                 residual: place(WIDTH_BYTES)?,
                 hidden_out: place(WIDTH_BYTES)?,
+                draft_rows: place((MAX_DRAFT - 1) * WIDTH_BYTES)?,
                 pending: place(WIDTH_BYTES)?,
                 tokens: place(MAX_VARIANTS * MAX_DRAFT * size_of::<u32>())?,
                 no_cutoff: place(4 * size_of::<f32>())?,

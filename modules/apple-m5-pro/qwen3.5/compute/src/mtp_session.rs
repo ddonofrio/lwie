@@ -25,6 +25,7 @@ use crate::{
     attention_dispatch::{self as attention, AttentionDispatch, AttentionPath, KvSharing},
     attention_inputs::{KvSlot, KV_FP16_ENABLED, ROTARY_PAIRS},
     embedding,
+    embedding_table::DeviceRows,
     ffn::{self, FfnDispatch},
     metal::{project_q8, Encoder, Kernel, Q8Dispatch, ATTENTION_INPUTS_THREADGROUPS, ATTENTION_INPUTS_THREADS_PER_GROUP},
     mtp::{self as head, rebase, DraftVocab, HeadPlan, BACKLOG_ROWS, MAX_DRAFT, MAX_VARIANTS},
@@ -62,6 +63,8 @@ pub enum Token {
     Host(u32),
     /// Four bytes on the GPU, as a slice of the encoder's buffer table.
     Device(Slice),
+    /// The same, chosen by the previous draft.
+    Drafted(Slice),
 }
 
 /// Arg-max of the first `rows` scores into `token`, ties to the smallest ID,
@@ -99,7 +102,7 @@ pub struct MtpHead {
     /// The pending row still has to be copied into the backlog ring.
     seed: bool,
     /// The second submissions of the speculative loop, timed.
-    clock: TailClock,
+    pub(crate) clock: TailClock,
     /// Catch-ups the backlog ring's bound forced into a pass's buffer.
     clock_flushes: usize,
     /// What each sequence that is not selected keeps of the fields above
@@ -108,6 +111,9 @@ pub struct MtpHead {
     parked: Vec<HeadSequence>,
     /// The selected sequence's draft vocabulary (`DraftVocab::Context`).
     subset: DraftSubset,
+    /// The drafts being encoded take resident embedding rows whatever they
+    /// choose, because [`Self::settle_drafts`] repeats those that lacked one.
+    pub(crate) settles: bool,
     #[cfg(feature = "sequences")]
     prepared_vocab: Option<std::rc::Rc<()>>,
 }
@@ -130,6 +136,8 @@ struct HeadSequence {
 struct DraftSubset {
     ids: Vec<u32>,
     member: Vec<u64>,
+    /// `EmbeddingTable::trims` when the list began: a later trim dropped rows.
+    trims: usize,
     /// Proof that the local first rows were gathered in canonical order from
     /// this prepared model's immutable output. Private rows stay local.
     #[cfg(feature = "sequences")]
@@ -162,6 +170,8 @@ const SUBSET_OUTSIDE: f64 = 0.10;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TailClock {
     pub submissions: usize,
+    /// Submissions that repeated drafts after a token without a resident row.
+    pub repeats: usize,
     pub encode_ms: f64,
     pub wait_ms: f64,
     pub gpu_ms: f64,
@@ -242,7 +252,7 @@ impl MtpHead {
             capacity, origin: 0,
             variants: Vec::new(), rows: Vec::new(),
             caught: 0, backlog: Vec::new(), ring: BACKLOG_ROWS, seed: false, clock: TailClock::default(), clock_flushes: 0,
-            parked: vec![HeadSequence::default(); sequences], subset: DraftSubset::default(),
+            parked: vec![HeadSequence::default(); sequences], subset: DraftSubset::default(), settles: false,
             #[cfg(feature = "sequences")]
             prepared_vocab: None,
         };
@@ -371,6 +381,29 @@ impl MtpHead {
         KvSlot::new(local, self.capacity).ok_or_else(|| bad("Position outside the MTP head's cache"))
     }
 
+    /// Whether the selected sequence drafts among `subset.ids`, whose
+    /// embedding rows `observe_vocab` holds, without a trim since the list began.
+    fn drafts_listed(&self, b: &Bindings) -> bool {
+        matches!(self.variants[..], [DraftVocab::Context(_)]) && !self.subset.full && !self.subset.ids.is_empty()
+            && self.subset.trims == b.embedding.trims()
+    }
+
+    /// Whether a draft may choose a token without a resident embedding row,
+    /// which [`Self::settle_drafts`] then has to look for.
+    fn drafts_open(&self, b: &Bindings) -> bool { self.settles && !self.drafts_listed(b) }
+
+    /// Keep the hidden state of draft `index` of a chain of `k` where a later
+    /// draft may have to be repeated from it. Its output row is written.
+    fn encode_draft_row(&self, e: &mut impl Encoder, b: &Bindings, base: usize, index: usize, k: usize) -> io::Result<()> {
+        if index + 1 >= k || !self.drafts_open(b) || !b.embedding.has_room() { return Ok(()); }
+        let k = self.plan.work();
+        e.dispatch(Kernel::MtpCopy, 32, 128, &[self.slice(k.hidden_out, base), self.draft_row(base, index)], None)
+    }
+
+    fn draft_row(&self, base: usize, index: usize) -> Slice {
+        Self::at(self.slice(self.plan.work().draft_rows, base), index * WIDTH_BYTES)
+    }
+
     /// Embed the token and normalize both inputs to the head projection.
     fn encode_concat(&self, e: &mut impl Encoder, b: &Bindings, base: usize, token: Token,
         hidden: Slice, concat: Slice) -> io::Result<()>
@@ -378,8 +411,15 @@ impl MtpHead {
         let (w, k) = (self.plan.weights(), self.plan.work());
         let embedded = self.slice(k.embedding, base);
         match token {
-            Token::Host(id) => embedding::encode(e, b.embedding, embedded, id)?,
-            Token::Device(id) => e.dispatch(Kernel::MtpEmbed, 32, 128, &[b.embedding, id, embedded], None)?,
+            Token::Host(id) => embedding::encode(e, &b.embedding, embedded, id)?,
+            Token::Device(id) | Token::Drafted(id) => {
+                let listed = matches!(token, Token::Drafted(_)) && (self.settles || self.drafts_listed(b));
+                match b.embedding.device_rows(listed) {
+                    DeviceRows::Whole(table) => e.dispatch(Kernel::MtpEmbed, 32, 128, &[table, id, embedded], None)?,
+                    DeviceRows::Held { rows, slots } =>
+                        e.dispatch(Kernel::MtpEmbedHeld, 32, 128, &[rows, id, embedded, slots], None)?,
+                }
+            }
         }
         e.buffer_barrier()?;
         residual_rms::encode(e, embedded, None, self.slice(w.enorm, base), concat, EPSILON)?;
@@ -551,7 +591,8 @@ impl MtpHead {
     /// own rows. Nothing to do for another variant.
     pub fn start_vocab(&mut self, model: &mut NativeModel, context: &[u32]) -> io::Result<()> {
         let Some(DraftVocab::Context(first)) = self.variants.first().copied() else { return Ok(()) };
-        self.subset = DraftSubset { member: vec![0; (VOCABULARY as usize).div_ceil(64)], ..Default::default() };
+        self.subset = DraftSubset { member: vec![0; (VOCABULARY as usize).div_ceil(64)],
+            trims: model.bindings.embedding.trims(), ..Default::default() };
         let low: Vec<u32> = (0..first).collect();
         self.observe_vocab(model, &low)?;
         self.observe_vocab(model, context)?;
@@ -569,6 +610,7 @@ impl MtpHead {
     pub fn observe_vocab(&mut self, model: &mut NativeModel, ids: &[u32]) -> io::Result<()> {
         if !matches!(self.variants.first(), Some(DraftVocab::Context(_))) || self.subset.member.is_empty() { return Ok(()); }
         let work = *self.plan.work();
+        let listed = self.subset.ids.len();
         for &id in ids {
             if self.subset.ids.len() == head::CONTEXT_ROWS || u64::from(id) >= VOCABULARY { break; }
             if self.subset.holds(id) { continue; }
@@ -581,6 +623,7 @@ impl MtpHead {
             self.subset.ids.push(id);
             self.subset.member[id as usize / 64] |= 1 << (id % 64);
         }
+        model.bindings.embedding.hold(&self.subset.ids[listed..]);
         Ok(())
     }
 
@@ -646,9 +689,10 @@ impl MtpHead {
         self.slot(position + k - 1)?;
         let hidden_out = self.slice(self.plan.work().hidden_out, base);
         for i in first..k {
-            let token = if i == first { anchor } else { Token::Device(self.token_slot(base, variant, i - 1)) };
+            let token = if i == first { anchor } else { Token::Drafted(self.token_slot(base, variant, i - 1)) };
             self.encode_input(e, b, base, token, if i == first { hidden } else { hidden_out })?;
             self.encode_layer(e, b, base, position + i)?;
+            self.encode_draft_row(e, b, base, i, k)?;
             self.encode_vocab(e, b, base, variant, self.token_slot(base, variant, i), prepared_solo)?;
         }
         Ok(())
@@ -690,6 +734,55 @@ impl MtpHead {
             let at = (v * MAX_DRAFT + i) * 4;
             u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
         }).collect()).collect())
+    }
+
+    /// Let the next command's drafts take the resident embedding rows even
+    /// where they choose among the full vocabulary. If they do, returns how
+    /// many rows are held: pass that to [`Self::settle_drafts`] for each
+    /// sequence that drafts, and clear `settles` once they are encoded.
+    /// `anchors` get their rows first, so none is refused during encoding.
+    #[cfg(feature = "speculative")]
+    pub(crate) fn begin_drafts(&mut self, model: &NativeModel, anchors: impl Iterator<Item = u32>) -> Option<usize> {
+        let rows = &model.bindings.embedding;
+        for id in anchors { rows.hold(&[id]); }
+        self.settles = matches!(self.variants[..], [DraftVocab::Context(_)]) && rows.has_room();
+        if self.settles { rows.held_rows() } else { None }
+    }
+
+    /// Read the `k` drafts of the selected sequence, the first one at
+    /// `position`, after their command. `settles` is what
+    /// [`Self::begin_drafts`] returned. A draft that followed a token without
+    /// a resident row read another token's: hold the row, then repeat the
+    /// chain from there. The mapped table stays out of the GPU's memory.
+    /// Another sequence may have held the row since, so the count tells which
+    /// tokens lacked one in that command. The repeat runs this sequence alone:
+    /// where joint products round, its drafts may differ from joint ones.
+    #[cfg(feature = "speculative")]
+    pub(crate) fn settle_drafts(&mut self, model: &mut NativeModel, position: usize, k: usize, settles: Option<usize>)
+        -> io::Result<Vec<u32>>
+    {
+        let mut ids = self.read_drafts(k)?.swap_remove(0);
+        let Some(mut held) = settles.filter(|_| !self.drafts_listed(&model.bindings)) else { return Ok(ids) };
+        let mut from = 0;
+        while let Some(at) = (from..k.saturating_sub(1)).find(|&i| model.bindings.embedding.lacked(ids[i], held)) {
+            let began = std::time::Instant::now();
+            // Without room, the rest of the chain reads the whole table.
+            let settles = self.begin_drafts(model, std::iter::once(ids[at]));
+            let handles = self.handles(model);
+            let base = model.handles.len();
+            let command = Pending::begin(&model.queue)?;
+            let encoded = unsafe { MetalEncoder::new(command.encoder.0, &model.pipelines, &handles) }.and_then(|mut e|
+                self.encode_draft_from(&mut e, &model.bindings, base, Token::Host(ids[at]), self.draft_row(base, at),
+                    position, at + 1, k, 0, false));
+            self.settles = false;
+            encoded?;
+            self.submit_tail(model, command, began)?;
+            self.clock.repeats += 1;
+            ids = self.read_drafts(k)?.swap_remove(0);
+            let Some(now) = settles else { break };
+            (held, from) = (now, at + 1);
+        }
+        Ok(ids)
     }
 
     fn handles(&self, model: &NativeModel) -> Vec<*const c_void> {
@@ -857,10 +950,11 @@ impl MtpHead {
                   hidden: Hidden, anchor: u32, k: usize) -> io::Result<Vec<u32>> {
         if replay.is_none() && kept.is_empty() && k == 0 && hidden == Hidden::Pass { return Ok(Vec::new()); }
         let began = std::time::Instant::now();
+        let settles = self.begin_drafts(model, (k > 0).then_some(anchor).into_iter());
         let handles = self.handles(model);
         let base = model.handles.len();
         let command = Pending::begin(&model.queue)?;
-        {
+        let encoded = (|| -> io::Result<()> {
             let mut e = unsafe { MetalEncoder::new(command.encoder.0, &model.pipelines, &handles)? };
             let b = &model.bindings;
             let spec = &model.speculation.as_ref().ok_or_else(|| io::Error::other("Speculation is not enabled"))?.scratch;
@@ -885,9 +979,12 @@ impl MtpHead {
             if k > 0 {
                 self.encode_draft(&mut e, b, base, Token::Host(anchor), pending, start + kept.len(), k, 0)?;
             }
-        }
+            Ok(())
+        })();
+        self.settles = false;
+        encoded?;
         self.submit_tail(model, command, began)?;
-        Ok(self.read_drafts(k)?.swap_remove(0))
+        self.settle_drafts(model, start + kept.len(), k, settles)
     }
 
     /// After a plain step of the selected sequence that consumed `kept` at
@@ -1089,10 +1186,11 @@ impl MtpHead {
         if replay.is_none() && k == 0 && !self.seed { return Ok(Vec::new()); }
         let began = std::time::Instant::now();
         let position = model.position;
+        let settles = self.begin_drafts(model, (k > 0).then_some(anchor).into_iter());
         let handles = self.handles(model);
         let base = model.handles.len();
         let command = Pending::begin(&model.queue)?;
-        {
+        let encoded = (|| -> io::Result<()> {
             let mut e = unsafe { MetalEncoder::new(command.encoder.0, &model.pipelines, &handles)? };
             let b = &model.bindings;
             let spec = &model.speculation.as_ref().ok_or_else(|| io::Error::other("Speculation is not enabled"))?.scratch;
@@ -1102,12 +1200,15 @@ impl MtpHead {
                 self.encode_backlog(&mut e, b, base, position)?;
                 self.encode_draft(&mut e, b, base, Token::Host(anchor), self.backlog_row(base, position - 1), position, k, 0)?;
             }
-        }
+            Ok(())
+        })();
+        self.settles = false;
+        encoded?;
         self.submit_tail(model, command, began)?;
         self.seed = false;
         if k == 0 { return Ok(Vec::new()); }
         self.drop_backlog(position);
-        Ok(self.read_drafts(k)?.swap_remove(0))
+        self.settle_drafts(model, position, k, settles)
     }
 }
 
@@ -1978,7 +2079,7 @@ mod prefill_feed_check {
                 let scratch = model.blocked_prefill.as_ref().unwrap();
                 assert!(scratch.plan.has_wide_hybrid(width));
                 let bytes = scratch.plan.bytes();
-                let ptr = unsafe { super::super::lwie_metal_buffer_range(scratch._buffer.0, 0, bytes) };
+                let ptr = unsafe { super::super::lwie_metal_buffer_range(scratch._buffer.as_ref().unwrap().0, 0, bytes) };
                 assert!(!ptr.is_null());
                 unsafe { std::slice::from_raw_parts_mut(ptr, bytes).fill(0xff); }
                 crate::prefill::FED.with(|f| f.borrow_mut().clear());
@@ -2495,7 +2596,7 @@ impl MtpHead {
                 let (token, hidden) = if index == 0 {
                     (Token::Host(lane.anchor), self.pending(base))
                 } else {
-                    (Token::Device(self.token_slot(base, 0, index - 1)),
+                    (Token::Drafted(self.token_slot(base, 0, index - 1)),
                      self.slice(self.plan.work().hidden_out, base))
                 };
                 self.encode_concat(e, b, base, token, hidden, work.query.at(column))?;
@@ -2511,13 +2612,14 @@ impl MtpHead {
                 residual_rms::encode(e, work.residual.at(column), Some(work.projected.at(column)),
                     self.slice(weights.shared_head_norm, base), hidden, EPSILON)?;
                 e.buffer_barrier()?;
+                self.encode_draft_row(e, b, base, index, lane.length)?;
                 self.encode_vocab(e, b, base, 0, self.token_slot(base, 0, index), false)?;
             }
         }
         for lane in lanes {
             if lane.length == shared { continue; }
             self.select(lane.sequence)?;
-            let previous = Token::Device(self.token_slot(base, 0, shared - 1));
+            let previous = Token::Drafted(self.token_slot(base, 0, shared - 1));
             let hidden = self.slice(self.plan.work().hidden_out, base);
             self.encode_draft_from(e, b, base, previous, hidden, lane.position, shared, lane.length, 0, prepared)?;
         }
@@ -2802,7 +2904,7 @@ impl MtpHead {
                 let (token, hidden) = if index == 0 {
                     (Token::Host(lane.anchor), self.pending(base))
                 } else {
-                    (Token::Device(self.token_slot(base, 0, index - 1)), self.slice(self.plan.work().hidden_out, base))
+                    (Token::Drafted(self.token_slot(base, 0, index - 1)), self.slice(self.plan.work().hidden_out, base))
                 };
                 self.encode_concat(e, b, base, token, hidden, work.query.at(column))?;
             }
@@ -2815,6 +2917,7 @@ impl MtpHead {
             e.buffer_barrier()?;
             for lane in live {
                 self.select(lane.sequence)?;
+                self.encode_draft_row(e, b, base, index, lane.length)?;
                 self.encode_vocab(e, b, base, 0, self.token_slot(base, 0, index), prepared)?;
             }
         }
@@ -2880,6 +2983,10 @@ impl MtpHead {
             return Err(bad("Invalid prepared MTP pair"));
         };
         e.buffer_barrier()?;
+        for lane in lanes {
+            self.select(lane.sequence)?;
+            self.encode_draft_row(e, b, base, index, lane.length)?;
+        }
         for c in [a,b_column] {
             e.dispatch(Kernel::VocabNorm, 1, 128, &[c.normalized, c.length], None)?;
         }
