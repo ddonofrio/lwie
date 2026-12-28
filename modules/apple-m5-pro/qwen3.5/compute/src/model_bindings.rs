@@ -4,6 +4,7 @@ use std::io;
 use crate::{
     attention_dispatch as attention, recurrent_dispatch as recurrent,
     decode_workspace::{DecodeWorkspace, Range},
+    embedding_table::{EmbeddingTable, HELD_ROWS, ROW_BYTES, SLOT_BYTES},
     gguf::{Directory, Tensor},
     metal::Slice,
     qwen35::{self, Mixer},
@@ -35,7 +36,7 @@ pub struct BoundLayer {
 
 pub struct Bindings {
     pub workspace: DecodeWorkspace,
-    pub embedding: Slice,
+    pub embedding: EmbeddingTable,
     pub output_norm: Slice,
     pub output: Slice,
     #[cfg(feature = "vocab-prune")]
@@ -58,13 +59,28 @@ impl Bindings {
     pub fn with_sequences(directory: &Directory, capacity: usize, device_limit: usize, sequences: usize)
         -> io::Result<Self>
     {
+        Self::build(directory, capacity, device_limit, sequences, None)
+    }
+
+    /// The same table with the token table left in the file: its binding
+    /// starts `offset` bytes into the buffer after the ones that
+    /// `buffer_lengths` lists, and two of those hold its resident rows.
+    pub fn with_mapped_table(directory: &Directory, capacity: usize, device_limit: usize, sequences: usize,
+        offset: usize) -> io::Result<Self>
+    {
+        Self::build(directory, capacity, device_limit, sequences, Some(offset))
+    }
+
+    fn build(directory: &Directory, capacity: usize, device_limit: usize, sequences: usize,
+        mapped: Option<usize>) -> io::Result<Self>
+    {
         let layout = qwen35::bind(directory)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         let workspace = DecodeWorkspace::with_sequences(capacity, device_limit, sequences)?;
         // Order recurrent and attention weights by their first use. Buffer
         // placement never inserts padding inside a tensor.
         let mut ordered = Vec::with_capacity(directory.tensors.len());
-        ordered.push(layout.embedding);
+        if mapped.is_none() { ordered.push(layout.embedding); }
         for layer in &layout.layers {
             ordered.push(layer.common.norm);
             match layer.mixer {
@@ -93,6 +109,14 @@ impl Bindings {
             lengths.push(len);
             Some(Slice { buffer, byte_offset: 0 })
         } else { None };
+        let mut place = |len: usize| {
+            lengths.push(len);
+            Slice { buffer: lengths.len() - 1, byte_offset: 0 }
+        };
+        let mapped = mapped.map(|offset| {
+            let (rows, slots) = (place(HELD_ROWS * ROW_BYTES), place(SLOT_BYTES));
+            EmbeddingTable::mapped(Slice { buffer: slots.buffer + 1, byte_offset: offset }, rows, slots)
+        });
         let upload = |tensor: &Tensor| -> io::Result<Upload> {
             let item = plan.placement(&tensor.name).ok_or_else(invalid_binding)?;
             let buffer = base.checked_add(item.buffer).ok_or_else(invalid_binding)?;
@@ -136,7 +160,11 @@ impl Bindings {
             });
         }
         Ok(Self {
-            embedding: resolve(layout.embedding)?, output_norm: resolve(layout.output_norm)?,
+            embedding: match mapped {
+                Some(table) => table,
+                None => EmbeddingTable::resident(resolve(layout.embedding)?),
+            },
+            output_norm: resolve(layout.output_norm)?,
             output: resolve(layout.output)?, layers, workspace, lengths, uploads,
             #[cfg(feature = "vocab-prune")]
             vocab_prune,
