@@ -2,7 +2,7 @@
 
 use super::{Cycle, Doing, Engine, Guesses, Lattice, Recorder, Share, CANDIDATES, LEVELS};
 use crate::dense_product::MOST_ROWS;
-use crate::draft::{self, Draft, Request, Vocabulary};
+use crate::draft::{Draft, Request, Vocabulary, MOST_ROWS as MOST_JOINED};
 use crate::engine::{self, Copy, Session};
 use crate::metal::{now, Command, Device, Running, Times, View};
 use crate::output::sampler::Settings;
@@ -10,6 +10,7 @@ use crate::output::Candidate;
 use crate::prompt::Options;
 use std::io;
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 /// What gives the guesses of a cycle.
 pub trait Guesser {
@@ -23,6 +24,17 @@ pub trait Guesser {
     fn encode(&mut self, command: &mut Command, text: &[u32], captures: &View, rows: &[usize]) -> io::Result<()>;
     /// Adds the rows of the last of `known` tokens, and guesses nothing.
     fn read(&mut self, command: &mut Command, known: usize, captures: &View, rows: &[usize]) -> io::Result<()>;
+    /// As `read` for any number of rows, in commands of its own that have ended when it
+    /// returns.
+    fn read_window(&mut self, device: &Device, known: usize, captures: &View, rows: &[usize]) -> io::Result<()> {
+        let mut read = known - rows.len();
+        rows.chunks(MOST_JOINED).try_for_each(|part| {
+            read += part.len();
+            let mut command = device.command()?;
+            self.read(&mut command, read, captures, part)?;
+            command.commit().wait().map(drop)
+        })
+    }
     /// The guesses of the last run, whose command has ended.
     fn guesses(&mut self) -> io::Result<Guesses>;
     /// The positions whose rows it still has.
@@ -118,6 +130,12 @@ impl Guesser for DFlash<'_> {
         Ok(())
     }
 
+    fn read_window(&mut self, device: &Device, known: usize, captures: &View, rows: &[usize]) -> io::Result<()> {
+        let rows: Vec<_> = rows.iter().map(|&row| row as u32).collect();
+        // SAFETY: `Joined` waits for each run, and this call for its own commands.
+        unsafe { self.draft.read_window(device, captures, known, &rows) }
+    }
+
     fn guesses(&mut self) -> io::Result<Guesses> {
         // SAFETY: the caller has waited for the run.
         let found = unsafe { self.draft.guesses()? };
@@ -138,6 +156,8 @@ impl Guesser for DFlash<'_> {
 pub struct Spent {
     /// Commands that commit the kept rows and run the draft, on the device.
     pub draft: f64,
+    /// Reads of the prompt's last rows by the draft, after the first token.
+    pub window: f64,
     /// Passes, from the call to the result.
     pub passes: f64,
     /// The host's part before the last command of a pass was committed.
@@ -165,10 +185,12 @@ pub struct Joined<'a, G> {
     best: Vec<Vec<Candidate>>,
     spent: Spent,
     record: Option<Recorder>,
+    unread: Option<Unread>,
 }
 
 impl<'a, G: Guesser> Joined<'a, G> {
-    /// The guesser has read the rows of every token of the session that it needs.
+    /// The guesser has read the rows of every token of the session that it needs, or
+    /// `after` names them.
     pub fn new(
         device: &Device, engine: &'a mut engine::Engine, session: &'a mut Session, guesser: G, sampler: Settings,
     ) -> io::Result<Self> {
@@ -176,7 +198,14 @@ impl<'a, G: Guesser> Joined<'a, G> {
         Ok(Self {
             device: device.clone(), engine, session, guesser, sampler, running: None, open: false,
             rows: Default::default(), best: Vec::new(), spent: Spent::default(), record: None,
+            unread: None,
         })
+    }
+
+    /// The guesser still has to read these rows. `Engine::begin` does it.
+    pub fn after(mut self, unread: Unread) -> Self {
+        self.unread = Some(unread);
+        self
     }
 
     pub fn spent(&self) -> Spent {
@@ -216,6 +245,43 @@ impl<'a, G: Guesser> Joined<'a, G> {
     }
 }
 
+/// What reading a prompt gave.
+#[derive(Debug)]
+pub struct Begun {
+    /// The best tokens to follow.
+    pub best: Vec<Candidate>,
+    /// What the draft still has to read.
+    pub unread: Unread,
+    /// The prompt pass, and the steps after it.
+    pub pass: Duration,
+    pub steps: Duration,
+}
+
+/// The captured rows of a prompt that the draft has not read yet. The first token
+/// does not need them, so it can go out before. The next pass writes over the last of
+/// them, so `Joined::after` takes them, or `read` has to come before that pass.
+#[derive(Debug, Default)]
+pub struct Unread {
+    /// The rows of the pass, the places that it has, and the positions to read.
+    window: Option<(View, usize, Range<usize>)>,
+    /// The places of the steps' rows in `Session::captures`, and the tokens up to them.
+    last: Option<(Vec<usize>, usize)>,
+}
+
+impl Unread {
+    /// Gives the rows to the guesser in the order of the text, and the memory back.
+    pub fn read(self, device: &Device, engine: &mut engine::Engine, session: &Session, guesser: &mut impl Guesser) -> io::Result<()> {
+        let Self { window, last } = self;
+        if let Some((window, held, positions)) = window {
+            let (known, rows) = (positions.end, positions.map(|position| position % held).collect::<Vec<_>>());
+            guesser.read_window(device, known, &window, &rows)?;
+            drop(window);
+            engine.lend(0);
+        }
+        last.map_or(Ok(()), |(rows, known)| guesser.read_window(device, known, session.captures(), &rows))
+    }
+}
+
 /// Reads a prompt, for the draft too, and gives the best tokens to follow it. With
 /// `options` all but the last token go through the prompt pass, which needs the
 /// matrix units, and it fills `copies`, as `Engine::prompt_with_copies` does.
@@ -225,41 +291,60 @@ pub fn read_prompt(
     device: &Device, engine: &mut engine::Engine, session: &mut Session, guesser: &mut impl Guesser, prompt: &[u32],
     options: Option<&Options>, copies: &[Copy],
 ) -> io::Result<Vec<Candidate>> {
+    let Begun { best, unread, .. } = start_prompt(device, engine, session, guesser, prompt, options, copies)?;
+    unread.read(device, engine, session, guesser)?;
+    Ok(best)
+}
+
+/// As `read_prompt`, but the draft does not read the last rows yet, which
+/// `Begun::unread` holds.
+pub fn start_prompt(
+    device: &Device, engine: &mut engine::Engine, session: &mut Session, guesser: &mut impl Guesser, prompt: &[u32],
+    options: Option<&Options>, copies: &[Copy],
+) -> io::Result<Begun> {
     guesser.keep(session.tokens() as usize);
-    let mut read = |rows: &[usize], known: usize, captures: &View| {
-        let mut command = device.command()?;
-        guesser.read(&mut command, known, captures, rows)?;
-        command.commit().wait().map(drop)
-    };
-    let mut steps = prompt;
+    // A request that failed can have left its rows unread.
+    engine.lend(0);
+    let begun = Instant::now();
+    let (mut steps, mut unread) = (prompt, Unread::default());
     if let (Some(options), Some((last, before @ [_, ..]))) = (options, prompt.split_last()) {
         let first = session.tokens() as usize;
         let window = engine.prompt_with_copies(session, before, options, copies)?.window;
         let end = session.tokens() as usize;
         let held = options.window.min(end);
         if let Some(window) = window {
-            let positions: Vec<_> = (first.max(end - held)..end).collect();
-            for part in positions.chunks(draft::MOST_ROWS) {
-                let rows: Vec<_> = part.iter().map(|position| position % held).collect();
-                read(&rows, part[part.len() - 1] + 1, &window)?;
-            }
+            engine.lend(window.length());
+            unread.window = Some((window, held, first.max(end - held)..end));
         }
         steps = std::slice::from_ref(last);
     }
+    let pass = begun.elapsed();
     let mut best = Vec::new();
     // Fewer tokens than the places for captured rows.
     for part in steps.chunks(MOST_ROWS / 2) {
+        if unread.last.is_some() {
+            // These steps write over the rows of those before.
+            std::mem::take(&mut unread).read(device, engine, session, guesser)?;
+        }
         let mut rows = Vec::with_capacity(part.len());
         for &token in part {
             rows.push(Session::place(session.tokens()));
             best = engine.step(session, token)?.best;
         }
-        read(&rows, session.tokens() as usize, session.captures())?;
+        unread.last = Some((rows, session.tokens() as usize));
     }
-    Ok(best)
+    Ok(Begun { best, unread, pass, steps: begun.elapsed() - pass })
 }
 
 impl<G: Guesser> Engine for Joined<'_, G> {
+    fn begin(&mut self) -> io::Result<()> {
+        let Some(unread) = self.unread.take() else { return Ok(()) };
+        let start = Instant::now();
+        unread.read(&self.device, self.engine, self.session, &mut self.guesser)?;
+        self.spent.window = start.elapsed().as_secs_f64();
+        Ok(())
+    }
+
     fn draft(&mut self, text: &[u32], kept: &[usize]) -> io::Result<()> {
         if let Some(record) = &mut self.record {
             let at = now();

@@ -19,8 +19,8 @@ use lwie_qwen4_metal::prompt::Options;
 use lwie_qwen4_metal::qwen4::WIDTH;
 use lwie_qwen4_metal::reference::KeyValues;
 use lwie_qwen4_metal::speculation::{
-    read_prompt, Costs, Counts, Cycle, Engine as _, Generation, Guesser, Guesses, Joined, Lattice, Nothing, Reply, Seeded, Shape, CANDIDATES,
-    LEVELS, SIZES,
+    read_prompt, start_prompt, Costs, Counts, Cycle, Engine as _, Generation, Guesser, Guesses, Joined, Lattice, Nothing, Reply, Seeded, Shape,
+    CANDIDATES, LEVELS, SIZES,
 };
 use small::{Small, BLOCKS, CAPTURES};
 use std::io;
@@ -418,13 +418,15 @@ fn a_reply_goes_on_from_the_prompt_pass() {
         let counts = (0..2).find_map(|_| {
             let mut session = engine.session().unwrap();
             let mut guesser = Told { read: (PROMPT.len() - 1).saturating_sub(window), ..Told::new(&known) };
-            let best = read_prompt(&device, &mut engine, &mut session, &mut guesser, &PROMPT, Some(&options(window)), &[]).unwrap();
-            assert_eq!((guesser.read, session.tokens() as usize), (PROMPT.len(), PROMPT.len()));
+            let unread = guesser.read;
+            let start = start_prompt(&device, &mut engine, &mut session, &mut guesser, &PROMPT, Some(&options(window)), &[]).unwrap();
+            assert_eq!((guesser.read, session.tokens() as usize), (unread, PROMPT.len()), "the first token waits for no draft");
+            let best = start.best;
             let reply = Reply {
                 shape: Shape::new(0.0), costs: Costs::line(1e-6, 0.1), repeatable: true,
                 tokens: TOKENS - 1, stops: Vec::new(),
             };
-            let mut joined = Joined::new(&device, &mut engine, &mut session, guesser, GREEDY).unwrap();
+            let mut joined = Joined::new(&device, &mut engine, &mut session, guesser, GREEDY).unwrap().after(start.unread);
             joined.record();
             let mut generation = Generation::start(joined, [&PROMPT[..], &[best[0].id]].concat(), reply, Seeded::new(0)).unwrap();
             while generation.next_tokens().unwrap().is_some() {}

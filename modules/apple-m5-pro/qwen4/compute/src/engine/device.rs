@@ -9,7 +9,7 @@ use crate::embedding::{Embedding, Table, ROW_BYTES};
 use crate::expert_step::{Chain, Conversion, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Output, Pass};
 use crate::expert_store::{model_mark, Counters, ExpertFiles, KeepAwake, Reading, Recent, Slots, UsesAtStart, UsesFile, CHUNK};
 use crate::gguf::Tensor;
-use crate::memory;
+use crate::memory::{self, EXPERT_BYTES, FEWEST_SLOTS};
 use crate::metal::{now, Command, Device, Kernel, Pipeline, Played, Times, View, HARDWARE};
 use crate::ngram::kernels::{Kernels as NgramKernels, State as NgramState, Tensors as NgramTensors};
 use crate::model::Model;
@@ -348,6 +348,8 @@ pub struct Engine {
     store: Slots,
     /// Without a plan the store keeps its size.
     room: Option<Room>,
+    /// Slots that `make_room` leaves out, because their memory is lent.
+    lent: usize,
     rows: RowStore,
     /// The uses of earlier replies, if the settings name a file for them.
     saved: Option<UsesFile>,
@@ -470,6 +472,7 @@ impl Engine {
             experts: ExpertStep::new(device, &experts)?,
             form: Form::default(),
             room: None,
+            lent: 0,
             awake: Self::keeper(&store, settings.awake)?,
             settings, store, rows,
             saved: None,
@@ -576,6 +579,7 @@ impl Engine {
     pub fn make_room(&mut self, session: &mut Session, tokens: u64) -> io::Result<()> {
         let (Some(room), Some(share)) = (&self.room, &mut session.share) else { return Ok(()) };
         let slots = room.slots(share, tokens, self.store.slots())?;
+        let slots = slots.saturating_sub(self.lent).max(slots.min(FEWEST_SLOTS as usize));
         // SAFETY: a pass waits for its commands, and no other command uses the store.
         unsafe {
             while self.store.slots() > slots {
@@ -587,6 +591,12 @@ impl Engine {
         }
         share.take(tokens);
         Ok(())
+    }
+
+    /// Until the call with 0, or the next prompt, the store leaves room for `bytes` that
+    /// the caller holds beside it, as `Prompt::window`.
+    pub fn lend(&mut self, bytes: usize) {
+        self.lent = bytes.div_ceil(CHUNK * EXPERT_BYTES as usize) * CHUNK;
     }
 
     /// The rows of the next pass, if the session can read them.

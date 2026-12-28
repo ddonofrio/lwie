@@ -140,6 +140,10 @@ impl<E: Cycle> Recorded<E> {
 }
 
 impl<E: Cycle> Cycle for Recorded<E> {
+    fn begin(&mut self) -> io::Result<()> {
+        self.engine.begin()
+    }
+
     fn draft(&mut self, text: &[u32], kept: &[usize]) -> io::Result<()> {
         self.note(kept);
         self.engine.draft(text, kept)

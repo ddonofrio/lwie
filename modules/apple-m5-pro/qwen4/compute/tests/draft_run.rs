@@ -297,6 +297,42 @@ fn the_groups_of_the_rows_change_no_bit() {
     }
 }
 
+/// A prompt gives its rows in commands that the device has before the last one ends.
+#[test]
+fn a_window_read_at_once_has_the_bits_of_one_read_in_parts() {
+    let Some(setup) = setup() else { return };
+    // With a start between two shares, and more rows than the window has.
+    for (first, known) in [(0, ROWS), (40, LONG - 1)] {
+        let rows: Vec<_> = (first as u32..known as u32).collect();
+        let run = |at_once: bool| {
+            let mut draft = setup.load(Tuning::default());
+            if at_once {
+                // SAFETY: no other command of the draft runs.
+                unsafe { draft.read_window(&setup.device, &setup.captures, known, &rows).unwrap() };
+            } else {
+                for share in rows.chunks(MOST_ROWS) {
+                    let share_known = share[share.len() - 1] as usize + 1;
+                    // SAFETY: each command has ended before the next request.
+                    unsafe { draft.prepare(&Request { token: 0, known: share_known, rows: share, temperature: 0.0, cut: 1.0 }).unwrap() };
+                    let mut command = setup.device.command().unwrap();
+                    draft.encode_window(&mut command, &setup.captures, share.len());
+                    command.commit().wait().unwrap();
+                }
+            }
+            let held = draft.held();
+            // SAFETY: as above.
+            unsafe { draft.prepare(&Request { token: 77, known: known + 1, rows: &[known as u32], temperature: 0.8, cut: 0.9 }).unwrap() };
+            let mut command = setup.device.command().unwrap();
+            draft.encode(&mut command, &setup.captures, 1, Vocabulary::Narrow);
+            command.commit().wait().unwrap();
+            // SAFETY: the last command has ended.
+            let found = unsafe { draft.guesses().unwrap() };
+            (held, found.ids, found.scores, found.table)
+        };
+        assert!(run(true) == run(false), "{first} to {known}");
+    }
+}
+
 /// A text that goes back and takes another way guesses from the rows that are left:
 /// as a window that never had the others.
 #[test]

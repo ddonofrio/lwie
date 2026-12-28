@@ -1,7 +1,7 @@
 //! The session that stays between two requests, with the copies that let the next
 //! prompt start inside the text. `../prefix.rs` plans what a prompt reuses.
 
-use super::device::{read_prompt, Guesser};
+use super::device::{start_prompt, Begun, Guesser, Unread};
 use crate::draft::WINDOW;
 use crate::engine::{Copy, Engine, Session};
 use crate::metal::Device;
@@ -33,6 +33,11 @@ pub struct Read {
     /// The time until the first token was read: to make or take back a session, and to
     /// make room for the copies.
     pub before: Duration,
+    /// The prompt pass, and the step of the last token after it.
+    pub pass: Duration,
+    pub steps: Duration,
+    /// For `Joined::after`, before the first pass of the reply.
+    pub unread: Unread,
 }
 
 /// The text of one engine and one draft.
@@ -108,10 +113,11 @@ impl Conversation {
         let last = tokens.len() - 1;
         let options = if exact { options.as_whole(last, last - plan.reused) } else { *options };
         let before = start.elapsed();
-        let best = read_prompt(device, engine, &mut session, guesser, &tokens[plan.reused..], Some(&options), &free)?;
+        let begun = start_prompt(device, engine, &mut session, guesser, &tokens[plan.reused..], Some(&options), &free)?;
         kept.append(&mut free);
         (self.copies, self.whole, self.few, self.session, self.spare) = (kept, plan.whole, plan.few, Some(session), spare);
-        Ok(Read { best, reused: plan.reused, before })
+        let Begun { best, unread, pass, steps } = begun;
+        Ok(Read { best, reused: plan.reused, before, pass, steps, unread })
     }
 
     /// The session of the last prompt, for its reply.

@@ -185,3 +185,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Leave the rising clock after a pause out of the steady verdict](2026-12-27-steady-rising-clock.md)
 - [Bring Qwen4's memory within 1 GB of Splash's](2026-12-27-qwen4-memory-allowance.md)
 - [Reuse the start of a Qwen4 prompt by default, with one copy](2026-12-27-qwen4-one-copy.md)
+- [Send the first token of Qwen4 before the draft reads the prompt](2026-12-27-qwen4-first-token-before-draft.md)

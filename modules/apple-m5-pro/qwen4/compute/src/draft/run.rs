@@ -10,7 +10,7 @@ use super::{
 };
 use crate::decode::Format;
 use crate::embedding::Table;
-use crate::metal::{Buffer, Command, Device, Pipeline, View};
+use crate::metal::{Buffer, Command, Device, Pipeline, Running, View};
 use crate::qwen4::VOCABULARY;
 use std::borrow::Cow;
 use std::io;
@@ -127,7 +127,7 @@ pub struct Dispatch<'a> {
     /// Whether it only adds rows to the window.
     pub window: bool,
     pipeline: &'a Pipeline,
-    views: &'a [View],
+    views: Cow<'a, [View]>,
     captures: Option<&'a View>,
     constants: Cow<'a, [u32]>,
     groups: usize,
@@ -135,7 +135,7 @@ pub struct Dispatch<'a> {
 
 impl Dispatch<'_> {
     pub fn encode(&self, command: &mut Command) {
-        let views: Vec<_> = self.captures.into_iter().chain(self.views).collect();
+        let views: Vec<_> = self.captures.into_iter().chain(self.views.iter()).collect();
         command.dispatch(self.pipeline, &views, &self.constants, self.groups);
     }
 }
@@ -378,7 +378,7 @@ impl Draft {
                     name: own.name,
                     window: matches!(own.groups, Groups::Row | Groups::Block(_)),
                     pipeline: &self.pipelines[own.kernel as usize],
-                    views: &own.views,
+                    views: own.views.as_slice().into(),
                     captures: matches!(own.kernel, Kernel::Gather).then_some(captures),
                     constants: match own.kernel {
                         Kernel::Head | Kernel::Select => vec![tiles as u32, leading, listed as u32, Vocabulary::SPECIAL].into(),
@@ -401,10 +401,65 @@ impl Draft {
     /// As `encode`, but only adds the rows to the window and guesses nothing. A
     /// prompt gives its last rows this way, in the order of the text.
     pub fn encode_window(&self, command: &mut Command, captures: &View, most_rows: usize) {
+        encode(command, &self.window_dispatches(captures, most_rows));
+    }
+
+    fn window_dispatches<'a>(&'a self, captures: &'a View, most_rows: usize) -> Vec<Vec<Dispatch<'a>>> {
         let mut plan = self.dispatches(captures, most_rows, Vocabulary::Narrow);
         plan.iter_mut().for_each(|level| level.retain(|dispatch| dispatch.window));
         plan.retain(|level| !level.is_empty());
-        encode(command, &plan);
+        plan
+    }
+
+    /// Adds any number of rows to the window and waits for them. `rows` are their places in
+    /// `captures`, in the order of the text, and the last one is that of token `known`.
+    /// Every `MOST_ROWS` of them take a command, and the device has the next one before it
+    /// ends one: each has a step and angles of its own, about 1 MB for a whole window.
+    ///
+    /// # Safety
+    /// No committed command of this draft is still running.
+    pub unsafe fn read_window(&mut self, device: &Device, captures: &View, known: usize, rows: &[u32]) -> io::Result<()> {
+        assert!(rows.len() <= known);
+        let table = ROPE_ROWS * HEAD * F32;
+        // Two commands have the rows of one table.
+        let tables = rows.len().div_ceil(ROPE_ROWS).max(1);
+        let step_bytes = (STEP_WORDS * F32).next_multiple_of(ALIGNMENT);
+        let memory = device.buffer(tables * (table + 2 * step_bytes))?;
+        let mut running = Vec::new();
+        let sent = rows.chunks(MOST_ROWS).enumerate().try_for_each(|(index, part)| {
+            let first = known - rows.len() + index * MOST_ROWS;
+            let step = memory.view(tables * table + index * step_bytes, STEP_WORDS * F32)?;
+            let rope = memory.view(index / 2 * table, table)?;
+            let words = self.join(first + part.len(), part);
+            // SAFETY: no command has these bytes yet. The one before has the other rows of
+            // the table, because the two have fewer positions than it has rows.
+            unsafe {
+                step.write(0, &words);
+                for position in first..first + part.len() {
+                    rope.write(position % ROPE_ROWS * HEAD, &self.waves(position));
+                }
+            }
+            running.push(self.send_window(device, captures, part.len(), &step, &rope)?);
+            Ok(())
+        });
+        // Also after an error, so none of them runs on.
+        let ended: Vec<_> = running.into_iter().map(Running::wait).collect();
+        sent.and_then(|()| ended.into_iter().try_for_each(|times| times.map(drop)))
+    }
+
+    /// Commits `encode_window` with another step and other angles.
+    fn send_window(&self, device: &Device, captures: &View, rows: usize, step: &View, rope: &View) -> io::Result<Running> {
+        let mut plan = self.window_dispatches(captures, rows);
+        for view in plan.iter_mut().flatten().flat_map(|dispatch| dispatch.views.to_mut()) {
+            for (shared, own) in [(Work::Step, step), (Work::Rope, rope)] {
+                if view.is(&self.work[shared as usize]) {
+                    *view = own.clone();
+                }
+            }
+        }
+        let mut command = device.command()?;
+        encode(&mut command, &plan);
+        Ok(command.commit())
     }
 
     /// The positions whose rows the window has.
@@ -455,31 +510,46 @@ impl Draft {
     /// # Safety
     /// No committed command of this draft is still running.
     pub unsafe fn prepare(&mut self, request: &Request<'_>) -> io::Result<()> {
-        let rows = request.rows.len();
-        assert!(rows <= MOST_ROWS && rows <= request.known);
         assert!(u64::from(request.token) < VOCABULARY);
-        let first = request.known - rows;
-        if first > self.held.end {
-            self.held = first..first;
-        }
-        self.keep(first);
-        self.held = self.held.start.max((request.known + self.taken).saturating_sub(WINDOW))..request.known;
-        let mut step = [0_u32; STEP_WORDS];
+        let mut step = self.join(request.known, request.rows);
         let cut = if request.temperature > 0.0 { request.cut } else { 1.0 };
-        step[..7].copy_from_slice(&[
-            request.known as u32, rows as u32, request.token, self.epsilon.to_bits(), request.temperature.to_bits(), cut.to_bits(),
-            self.held.len() as u32,
-        ]);
-        step[8..][..rows].copy_from_slice(request.rows);
+        (step[2], step[4], step[5]) = (request.token, request.temperature.to_bits(), cut.to_bits());
         // SAFETY: the caller has the buffers alone.
         unsafe {
             self.work[Work::Step as usize].write(0, &step);
             self.open_row(0, request.token)?;
-            for position in first..request.known + BLOCK {
+            for position in request.known - request.rows.len()..request.known + BLOCK {
                 self.turn(position);
             }
         }
         Ok(())
+    }
+
+    /// Notes the rows of the last of `known` tokens as a part of the window, and gives the
+    /// step that adds them. A run that also guesses has its token and temperature to add.
+    fn join(&mut self, known: usize, rows: &[u32]) -> [u32; STEP_WORDS] {
+        assert!(rows.len() <= MOST_ROWS && rows.len() <= known);
+        let first = known - rows.len();
+        if first > self.held.end {
+            self.held = first..first;
+        }
+        self.keep(first);
+        self.held = self.held.start.max((known + self.taken).saturating_sub(WINDOW))..known;
+        let mut step = [0; STEP_WORDS];
+        (step[0], step[1], step[3], step[6]) = (known as u32, rows.len() as u32, self.epsilon.to_bits(), self.held.len() as u32);
+        step[8..][..rows.len()].copy_from_slice(rows);
+        step
+    }
+
+    /// The cosines of a position's angles, and then the sines.
+    fn waves(&self, position: usize) -> [f32; HEAD] {
+        let mut waves = [0.0_f32; HEAD];
+        let (cosines, sines) = waves.split_at_mut(HEAD / 2);
+        for ((cosine, sine), frequency) in cosines.iter_mut().zip(sines).zip(self.frequencies) {
+            let (found, other) = f64::from(position as f32 * frequency).sin_cos();
+            (*sine, *cosine) = (found as f32, other as f32);
+        }
+        waves
     }
 
     /// The angles of a position, unless they are in the table.
@@ -488,12 +558,7 @@ impl Draft {
         if self.turned[row] == Some(position) {
             return;
         }
-        let mut waves = [0.0_f32; HEAD];
-        let (cosines, sines) = waves.split_at_mut(HEAD / 2);
-        for ((cosine, sine), frequency) in cosines.iter_mut().zip(sines).zip(self.frequencies) {
-            let (found, other) = f64::from(position as f32 * frequency).sin_cos();
-            (*sine, *cosine) = (found as f32, other as f32);
-        }
+        let waves = self.waves(position);
         // SAFETY: the caller has the table alone.
         unsafe { self.work[Work::Rope as usize].write(row * HEAD, &waves) };
         self.turned[row] = Some(position);
