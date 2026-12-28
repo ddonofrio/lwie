@@ -25,6 +25,8 @@ use std::{env, fs, time::Instant};
 /// Tokens of the first reply, and of a reply whose rate counts.
 const REPLY: usize = 200;
 const LONG: usize = 1024;
+/// Seeds that `cut` tries until a reply has the white space that it needs.
+const SEEDS: usize = 8;
 /// It shares nothing past its first words with the cells, so the next prompt is whole.
 const OTHER: &str = "Name three rivers.";
 const NEXT: &str = "Now say the same in one sentence.";
@@ -153,10 +155,15 @@ fn cuts(engine: &mut Engine, cells: &[(String, String)], rounds: usize) -> Resul
     for round in 0..rounds {
         for (name, text) in cells {
             let prompt = [user(text)];
-            let whole = ask(engine, &prompt, LONG, Some(round))?;
-            let limit = cut(&whole).ok_or("The reply has no such white space")?;
+            // A reply in prose can have no such place.
+            let found = (0..SEEDS).find_map(|visit| {
+                let seed = round + visit * rounds;
+                let whole = ask(engine, &prompt, LONG, Some(seed)).map(|reply| cut(&reply));
+                whole.map(|limit| Some((seed, limit?))).transpose()
+            });
+            let (seed, limit) = found.ok_or("No reply has such white space")??;
             ask(engine, &[user(OTHER)], 8, None)?;
-            let first = ask(engine, &prompt, limit, Some(round))?;
+            let first = ask(engine, &prompt, limit, Some(seed))?;
             print(first.line, name, round, json!("first turn"));
             let messages = [user(text), sent(&first.text), user(NEXT)];
             let next = ask(engine, &messages, 8, None)?;
