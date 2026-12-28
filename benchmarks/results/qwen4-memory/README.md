@@ -44,13 +44,32 @@ Change against the form before in the same run, in percent. Each visit is paired
 
 Two runs also had three [copies of the conversation](../qwen4-prefix-reuse/README.md), before the tables went into the file cache. A cycle then took 0.71% and 0.92% longer at 4,037 tokens than in the old form without copies. One copy, timed after that change, [shows no loss](../qwen4-prefix-reuse/README.md#one-copy). It is on by default and takes 50 of these 434 MB, so 384 MB stay unused now and the peaks above grow by 0.05 GB.
 
+## When the file cache loses the tables
+
+**A cycle then took 0.8% to 1.6% longer, for as long as the process ran.** Another program that reads large files is enough. [Issue #243](https://github.com/ddonofrio/lwie/issues/243) checked it on 28 December 2026 with five texts, each read once by twelve processes in mirrored order, all accepted. In two of the arms another program read 14 GB before every reply, which left under 2% of the tables in the cache.
+
+**LWIE now reads a lost table again.** After 16 slow reads of a table, a thread reads all of it from the SSD beside the reply, at most once in 5 seconds. The process grows by a buffer of 1 MB while it reads. The change of the time of a cycle, in percent, against processes without the other program:
+
+| Text | Table read again, mean of four processes | Without that | Without that, visits with a slow SSD left out |
+| --- | ---: | ---: | ---: |
+| `prose` | +0.38 | +0.78 | +0.78 |
+| `code-new` | +0.56 | +3.74 | +1.50 |
+| `prose-new` | +0.56 | +1.63 | +1.63 |
+| `code`, 4,037 tokens | +0.46 | +1.61 | +1.59 |
+| `code`, 82 tokens | +0.45 | +3.06 | +1.18 |
+
+- **Here every reply starts with the tables lost,** so these are the highest costs. When the cache loses them once, only the reply that meets it pays the first column.
+- **Five visits had a slow SSD.** The other program needed 2.4 to 3.0 s for its 14 GB there and 2.0 s in the 35 others. Four of the five fell on the processes that did not read the tables again. The choice to leave them out came after the run. Without them, the first column is 0.00 for `prose` and the same for the rest.
+- **The cache also loses rows without another program.** In a run before, the share of the embedding in the cache fell to 66% and 5% within five replies. With the change it stayed over 83%, and each table was read again once or twice in a process.
+- **Equal processes** differ by up to 0.22%. The first token shows no difference beyond the spread of equal processes when the five visits are left out. All replies are equal.
+
 ## Swap
 
 In the 24 processes with one or all of the tables in their files, swap in use grew by 0.7 MB at most. In the 12 processes of the old form it grew by 1.4 MB at most. It started at 719 MB and ended at 707. These runs do not explain the growth of up to 4.4 MB that [issue #236](https://github.com/ddonofrio/lwie/issues/236) saw.
 
 ## Limits
 
-One Mac, one short text and one code text at two lengths, two seeds each. The runs are of three commits: `cfe78480a` (374 MB unused), `080c521f1` (434 MB) and `78b1162d1` (434 MB, tables read after the load, and counters that the change does not keep).
+One Mac, one short text and one code text at two lengths, two seeds each. The runs are of three commits: `cfe78480a` (374 MB unused), `080c521f1` (434 MB) and `78b1162d1` (434 MB, tables read after the load, and counters that the change does not keep). The form with the tables read after the load was not timed at 32,033 tokens, nor with a cold prompt of 512 or 100,000 tokens.
 
 ## Repeat it
 

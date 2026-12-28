@@ -27,11 +27,13 @@
 - **Prediction 1 holds:** 18.78 GB against 19.22 with 434 MB left unused. Splash has 17.87.
 - **Prediction 2 holds:** 9,414 slots against 9,332, and at 32,033 tokens 9,361 against 9,088.
 - **Prediction 3 failed first and held after a repair.** Cycles took 0.2% to 0.3% longer on short contexts. Threads that start only after a slow read did not change that. With the tables read once after the load, four processes are level in the mean, and the slower one had the most reads from the SSD.
-- **Missing.** Contexts past 32,033 tokens, a Mac under memory pressure, and the three copies of a conversation with the tables in the file cache.
+- **When the file cache loses the tables,** cycles take 0.8% to 1.6% longer. [Issue #243](https://github.com/ddonofrio/lwie/issues/243) made another program read 14 GB before every reply. With a lost table read again beside the reply, 0.4% to 0.6% is left in the reply that meets the loss.
+- **Missing.** Contexts past 32,033 tokens, and the three copies of a conversation with the tables in the file cache.
 
 ## History
 
 - 2026-12-27 · Opened, measured in three runs of 12 processes and turned on by default.
+- 2026-12-28 · The cost of a lost file cache measured in 18 processes, and lost tables read again.
 
 ## Next step
 

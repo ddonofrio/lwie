@@ -190,3 +190,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Send the first token of Qwen4 before the draft reads the prompt](2026-12-27-qwen4-first-token-before-draft.md)
 - [Go on from a Qwen4 reply that comes back as other tokens](2026-12-28-qwen4-same-text.md)
 - [Keep the price of a Qwen4 row equal at every length](2026-12-28-qwen4-row-by-length.md)
+- [Read Qwen4's tables again when the file cache has lost them](2026-12-28-qwen4-lost-tables.md)
