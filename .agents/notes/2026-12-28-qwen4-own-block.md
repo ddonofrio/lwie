@@ -4,7 +4,7 @@ Issue [#144](https://github.com/ddonofrio/lwie/issues/144). The model has a pred
 
 ## Decision
 
-**It is not built.** On the Mac mini a stand-in of the block adds 0.39 ms to a cycle when sampling and 0.44 at temperature 0. With the estimated cost of the 348 expert slots that it takes, between -0.09 and +0.04 ms a cycle are left. [The report](../../benchmarks/results/qwen4-own-block/README.md#its-time-beside-the-draft) has every place that was tried.
+**It is not built.** On the Mac mini a stand-in of the block adds 0.39 ms to a cycle when sampling and 0.44 at temperature 0. With the estimated cost of the 348 expert slots that it takes, between -0.09 and +0.04 ms a cycle are left. With the interval of the block's worth it is -0.21 to +0.17 ms when sampling and -0.37 to +0.32 at temperature 0. So at temperature 0 the block is not shown to pay, and a gain of up to 1.8% is not excluded. [The report](../../benchmarks/results/qwen4-own-block/README.md#its-time-beside-the-draft) has every place that was tried.
 
 ## What was tried
 

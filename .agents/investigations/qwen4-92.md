@@ -48,4 +48,4 @@ The run times the block's stand-in beside the draft in one command. It times com
 
 ## Next step
 
-None for the block as a second opinion. Open it again if the draft's run gets heavy steps that wait for each other, where the block could hide, or if a form keeps the block's 5 points at half its time.
+None planned. At temperature 0 the replay's gain is the wide part, 1.8% to 5.0% from four texts, and not the time. More replies at temperature 0 in the replay, without the GPU, would narrow it. Open it again if the draft's run gets heavy steps that wait for each other, where the block could hide, or if a form keeps the block's 5 points at half its time.

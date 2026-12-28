@@ -80,7 +80,10 @@ What is left, in ms a cycle:
 | Worth of the block before its cost, modeled | 0.57 (0.43 to 0.70) | 0.61 (0.33 to 0.91) |
 | Its run | 0.39 | 0.44 |
 | 348 expert slots, estimated | 0.14 to 0.26 | 0.14 to 0.26 |
-| **Left** | **-0.08 to +0.04** | **-0.09 to +0.03** |
+| **Left**, by the range of the memory | **-0.08 to +0.04** | **-0.09 to +0.03** |
+| Left, with the interval of the worth too | -0.21 to +0.17 | -0.37 to +0.32 |
+
+**At temperature 0 the block is not shown to pay, which is not the same as shown to lose.** Four texts leave the worth so wide that up to 1.8% of speed is possible there. When sampling, only the best corner reaches 1%. The stand-in errs in the block's favor: its experts take 1.70 MB each, and the block's 2.16.
 
 - **The gain at temperature 0 is smaller than in the table above**, 3.4% and not 4.3%. The loop of version 0.58.7-alpha does better without the block than the one that the first table replayed.
 - **The cycles are modeled.** They are those of the paired run less two gains measured since, the head in two parts and the draft's list. The passes of this run agree with them: a pass and the draft take about 12.6 ms at one row and 15.2 at three, against modeled cycles of 12.8 and 15.4 with their misses.
