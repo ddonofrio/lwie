@@ -33,7 +33,13 @@
 
 - 2026-12-24 · Opened before the first run.
 - 2026-12-25 · 34 forms scored on the Mac mini. Stop rule 1 is met when sampling.
+- 2026-12-28 · The rule for step 2 written, before its run on the Mac. The replay of `main`'s loop gives +3.3% when sampling and +3.4% at temperature 0, before cost.
 
 ## Next step
 
-Decide whether step 2 is worth 10 minutes of the Mac: the whole block beside the draft has to add under about 0.2 ms to a cycle. Without it, close as not worth its cost.
+Time the block's stand-in beside the draft in one command, 10 minutes on the Mac. It times commands and not replies, at 2.70 rows when sampling and 3.10 at temperature 0. The limits are modeled: they leave 1% of speed after the estimated cost of 348 expert slots.
+
+- **At most 0.20 ms more a cycle when sampling:** build the block. The measured speed of the built form then decides whether it goes in.
+- **More than that, and at most 0.23 ms at temperature 0:** build it for temperature 0 only, and judge it there on the same text in both arms, cycle by cycle.
+- **More in both:** close the issue with the figures.
+- **No answer** if the draft differs from itself by more than 0.05 ms, or if a text is refused twice.
