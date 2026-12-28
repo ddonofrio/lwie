@@ -61,7 +61,16 @@ The ranges are those of the processes' medians. One visit of the pass at 64 toke
 - Both arms give the same first two tokens. Their margins differ by 0.005 to 0.54, because the row now rounds as in the pass.
 - `an_answer_has_the_bits_of_the_last_row`, `an_answer_that_chooses_blocks_has_the_bits_of_the_last_row` and the tests of replies and conversations pass on the Mac. The gate was not run again: the row has the bits of `score_prompt`, whose rows passed it.
 
-The raw times are in `~/lwie-rows-results-6` on the Mac mini.
+**Beside Splash.** The same tree with its default settings, by the method of [the series](../../benchmarks/results/qwen4-beside-splash/README.md): processes Splash, LWIE, LWIE, Splash, new texts, replies of 64 tokens, 6,614 slots in Splash, every visit accepted. Seconds to the first token, median and range:
+
+| Tokens | Visits of each | LWIE | Splash | Less |
+| ---: | ---: | ---: | ---: | ---: |
+| 4,000 | 4 | 1.360 (1.349 to 1.424) | 1.490 (1.434 to 1.582) | 8.7% |
+| 100,000 | 2 | 34.95 (34.91 to 34.99) | 37.23 (37.16 to 37.30) | 6.1% |
+
+Both points were level in the series. At 4,000 tokens only 9 ms separate the ranges. The gain is of everything since the series, not of this change alone. The peak footprint was 19.24 GB in LWIE and 19.17 in Splash.
+
+The raw times are in `~/lwie-rows-results-6` and `~/lwie-beside-1/run` on the Mac mini.
 
 ## History
 
