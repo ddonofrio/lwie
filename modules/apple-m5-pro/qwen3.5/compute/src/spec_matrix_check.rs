@@ -385,7 +385,7 @@ fn matrix_products_keep_the_first_choices_of_plain_steps() {
 /// sequences with that many tokens each, whose rate is that of drafts that are all
 /// right and cost nothing. The forms are `exact`, `registers` (rounded in registers),
 /// `stored` (rounded once in memory) and `joint`, the engine's: `stored` in a concurrent
-/// encoder. `screened` adds the choice of a verdict. `LWIE_MATRIX_ROUNDS` (default 4)
+/// encoder. `LWIE_MATRIX_ROUNDS` (default 4)
 /// rounds have two visits of `LWIE_MATRIX_STEPS` (default 12) steps for each arm.
 #[test]
 #[ignore = "loads OmniCoder and generates on the GPU; requires exclusive machine access"]
@@ -393,7 +393,7 @@ fn matrix_products_measured_in_whole_steps() {
     let context = number("LWIE_MATRIX_CONTEXT", 1000);
     let (rounds, steps) = (number("LWIE_MATRIX_ROUNDS", 4), number("LWIE_MATRIX_STEPS", 12));
     let names = env::var("LWIE_MATRIX_ARMS").unwrap_or_else(|_|
-        "8x1:exact,8x1:registers,8x1:stored,8x1:joint,8x1:screened".into());
+        "8x1:exact,8x1:registers,8x1:stored,8x1:joint".into());
     let arms: Vec<(&str, usize, usize, &str)> = names.split(',').map(|name| {
         let (shape, form) = name.split_once(':').expect("REQUESTSxROWS:FORM");
         let (lanes, rows) = shape.split_once('x').expect("REQUESTSxROWS");
@@ -409,11 +409,10 @@ fn matrix_products_measured_in_whole_steps() {
             let (name, lanes, rows, form) = arms[arm];
             model.set_matrix_products(form != "exact").unwrap();
             let scratch = &mut model.speculation.as_mut().unwrap().scratch;
-            (scratch.stores_positions, scratch.one_by_one, scratch.screens_tokens) = match form {
-                "exact" | "registers" => (false, true, false),
-                "stored" => (true, true, false),
-                "joint" => (true, false, false),
-                "screened" => (true, false, true),
+            (scratch.stores_positions, scratch.one_by_one) = match form {
+                "exact" | "registers" => (false, true),
+                "stored" => (true, true),
+                "joint" => (true, false),
                 _ => panic!("unknown form in {name}"),
             };
             let started = Instant::now();

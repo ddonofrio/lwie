@@ -548,7 +548,10 @@ pub fn speculate_from(model: &mut NativeModel, prompts: &[&[u32]], firsts: &[u32
 {
     let defer = std::env::var("LWIE_SPEC_RECURRENCE").as_deref() == Ok("deferred");
     let mut journal = None;
+    let columns = model.joint_width();
     let result = speculate_from_inner(model, prompts, firsts, at, max, eos, head, defer, &mut journal);
+    // A run of two requests narrows it for the passes that stay exact.
+    if columns > MAX_WIDTH { model.set_joint_columns(columns); }
     if !model.poisoned { model.drain_journal(&mut journal)?; }
     result
 }
@@ -565,7 +568,7 @@ fn speculate_from_inner(model: &mut NativeModel, prompts: &[&[u32]], firsts: &[u
 ) -> io::Result<SpeculativeJoint> {
     use crate::{
         propose::{Proposer, SuffixConfig, SuffixLookup},
-        speculate::{carry, draft_length, pass_rate, plan_lanes, plan_wide, Acceptance, LaneDraft},
+        speculate::{carry, draft_length, pass_rate, plan_lanes, plan_wide, Acceptance, LaneDraft, PAIR_WIDE_FROM},
     };
     let count = prompts.len();
     if count == 0 || count > model.sequences() || max.len() != count || firsts.len() != count || at.len() != count
@@ -623,12 +626,18 @@ fn speculate_from_inner(model: &mut NativeModel, prompts: &[&[u32]], firsts: &[u
     let mut head_anchors = [None::<HeadAnchor>; MAX_WIDTH];
     #[cfg(feature = "mtp")]
     let mut was_plain = false;
+    let columns = model.joint_width();
     loop {
         let live: Vec<usize> = (0..count).filter(|&s| last[s].is_none()).collect();
         if live.is_empty() { break; }
         // The matrix units take a wide pass for little more than a narrow one,
         // so there each lane's offer is all it can draft and the plan weighs
         // what the drafts cost.
+        if columns > MAX_WIDTH {
+            let sure = |s: usize| from_head[s].0.max(from_lookup[s].0) >= PAIR_WIDE_FROM;
+            let exact = live.len() == 2 && !live.iter().any(|&s| sure(s));
+            model.set_joint_columns(if exact { MAX_WIDTH } else { columns });
+        }
         let matrix = live.len() > 1 && model.joint_width() > MAX_WIDTH;
         #[cfg(feature = "mtp")]
         let (round, per_grouped) = head.as_deref().map_or((0.0, 0.0), Head::group_draft_costs);
@@ -733,7 +742,9 @@ fn speculate_from_inner(model: &mut NativeModel, prompts: &[&[u32]], firsts: &[u
             if judged > 0 {
                 let (estimate, source) = if use_lookup[s] { (&mut from_lookup[s], &mut result.lookup[s]) }
                     else { (&mut from_head[s], &mut result.head[s]) };
-                estimate.judge(judged, keep - 1);
+                // The head's acceptance changes slowly, and chance hits would ask for drafts that don't repay.
+                if columns > MAX_WIDTH && !use_lookup[s] { estimate.judge_steady(judged, keep - 1); }
+                else { estimate.judge(judged, keep - 1); }
                 source.0 += 1;
                 source.1 += carried;
                 source.2 += keep - 1;

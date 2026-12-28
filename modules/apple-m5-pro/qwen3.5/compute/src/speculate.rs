@@ -74,12 +74,16 @@ const fn session_columns(sequences: usize) -> usize {
 }
 
 /// Cost of a joint pass of each width in plain steps, beside `MATRIX_LANE_COST`
-/// for each lane and `lane_cost` for its context. From whole steps of 1 to 8
-/// requests at 10,000 tokens (SPEC-03, SPEC-04). Thirty-two columns are
-/// predicted (SPEC-05).
+/// for each lane and `lane_cost` for its context: whole steps of 2 to 8
+/// requests at 10,000 tokens (SPEC-05).
 #[cfg(feature = "sequences")]
 pub(crate) const MATRIX_PASS_COST: [(usize, f64); 6] =
-    [(1, 1.0), (2, 0.96), (4, 1.06), (8, 1.15), (16, 1.27), (JOINT_WIDTH, 1.48)];
+    [(1, 1.0), (2, 0.97), (4, 1.07), (8, 1.10), (16, 1.13), (JOINT_WIDTH, 1.55)];
+/// Two live requests run wide passes only while the drafts of one of them are
+/// accepted at least this often. Prose accepts about half, and there the exact
+/// passes were 4% faster. Code accepts nearly all (SPEC-05).
+#[cfg(feature = "sequences")]
+pub(crate) const PAIR_WIDE_FROM: f64 = 0.7;
 /// What the recurrent layers of one more request add to a joint pass.
 #[cfg(feature = "sequences")]
 const MATRIX_LANE_COST: f64 = 0.016;
@@ -544,9 +548,6 @@ pub(crate) struct Scratch {
     /// Run the dispatches of joint passes one by one.
     #[cfg(all(test, feature = "sequences"))]
     pub(crate) one_by_one: bool,
-    /// Choose the tokens of plain joint steps as a verdict does, from half of the vocabulary's bits first.
-    #[cfg(all(test, feature = "sequences"))]
-    pub(crate) screens_tokens: bool,
     /// With `record_peaks`, joint passes keep here the largest input of each layout.
     #[cfg(all(test, feature = "sequences"))]
     peaks: Slice,
@@ -624,8 +625,6 @@ impl Scratch {
             stores_positions: true,
             #[cfg(all(test, feature = "sequences"))]
             one_by_one: false,
-            #[cfg(all(test, feature = "sequences"))]
-            screens_tokens: false,
             #[cfg(all(test, feature = "sequences"))]
             peaks,
             #[cfg(all(test, feature = "sequences"))]
@@ -1171,11 +1170,7 @@ impl Scratch {
         #[cfg(not(feature = "sampling"))]
         let greedy = true;
         #[cfg(feature = "sequences")]
-        let screened = purpose == Pass::Verdict;
-        #[cfg(all(test, feature = "sequences"))]
-        let screened = screened || (self.screens_tokens && purpose == Pass::Tokens && lanes.len() > 2);
-        #[cfg(feature = "sequences")]
-        if greedy && screened && n >= 3
+        if greedy && purpose == Pass::Verdict && n >= 3
             && [false, true].iter().any(|&m| width_within(n, MAX_WIDTH, m) == Some(width)) {
             if let Some(norms) = b.vocab_prune {
                 debug_assert_eq!((self.norm.stride, self.logits.stride), (HIDDEN, VOCAB));
