@@ -375,6 +375,8 @@ pub struct Engine {
     rows: Arc<Mutex<RowStore>>,
     /// The uses of earlier replies, if the settings name a file for them.
     saved: Option<UsesFile>,
+    /// The experts of each block, the likeliest by the earlier replies first.
+    likely: Vec<u32>,
     /// Chooses the one token that stands for all that were not selected.
     others: Uniforms,
     /// Every pass holds it.
@@ -501,6 +503,7 @@ impl Engine {
             awake: Self::keeper(&store, settings.awake)?,
             settings, store,
             saved: None,
+            likely: Vec::new(),
             others: Uniforms::new(0),
             reader: None,
             device: device.clone(),
@@ -536,11 +539,19 @@ impl Engine {
             let model = model_mark(&directory, &trunk)?;
             UsesFile::open(path.clone(), model)
         }).transpose()?;
-        store.fill(&saved.as_ref().map(|saved| saved.uses().best()).unwrap_or_default())?;
+        let best = saved.as_ref().map(|saved| saved.uses().best()).unwrap_or_default();
+        store.fill(&best)?;
         let rows = RowStore::open(&directory, &trunk.ngram, plan.parts.ngram_cache, Reads::default())?;
         // SAFETY: the model was loaded for this engine and has run nothing.
         let engine = unsafe { Self::new(&device, &dense, embedding, &trunk, store, rows, settings)?.with_plan(plan) };
-        Ok(Self { saved, ..engine })
+        Ok(Self { saved, ..engine }.with_likely(&best))
+    }
+
+    /// From now on a prompt of few tokens may read absent experts before it knows that it
+    /// needs them, in the order of `best` (`Options::guess`). Those that it lacks come last.
+    /// Without any the pass does not guess.
+    pub fn with_likely(self, best: &[u32]) -> Self {
+        Self { likely: crate::prompt::likely(best), ..self }
     }
 
     /// A session without tokens.

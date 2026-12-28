@@ -20,6 +20,9 @@ pub mod state;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub mod attention;
 
+use crate::qwen4::EXPERTS;
+use crate::routing::KEYS;
+
 pub use form::{Cut, ExpertForm};
 pub use forms::Forms;
 pub use plan::{chunks, places, Part, ATTENTION_BATCH, NOT_NOW, ROOM};
@@ -65,6 +68,8 @@ pub struct Options {
     pub ahead_from: usize,
     /// Whether smaller ones may read ahead too, by the experts that their first blocks lacked.
     pub probe: Probe,
+    /// Whether a group that waits for its routes reads likely experts before them.
+    pub guess: Guess,
     /// Blocks after the first that the first half of a prompt's first group runs alone,
     /// while the n-gram rows of the other half come from the SSD. A prompt of one chunk
     /// stays whole. 0 makes the whole group wait for all of them. It changes no bit.
@@ -157,9 +162,45 @@ impl Probe {
     }
 }
 
+/// How a group that waits for its routes uses the time in which the SSD would rest. While
+/// the mixers of a block run, it reads the absent experts that the block likely needs, one
+/// after another. It pays if the store holds another kind of text than the prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Guess {
+    /// The most experts for a block. 0 reads none.
+    pub most: usize,
+    /// The absent experts that the blocks before must have used, for each ten of them.
+    pub lacked: usize,
+}
+
+impl Guess {
+    pub const BEST: Self = Self { most: 12, lacked: 25 };
+    pub const NONE: Self = Self { most: 0, ..Self::BEST };
+
+    /// Whether to guess for the next block after `blocks` that used `lacked` absent experts.
+    pub fn pays(&self, blocks: usize, lacked: usize) -> bool {
+        self.most > 0 && lacked * 10 >= self.lacked * blocks
+    }
+}
+
+/// The experts of each block by their place in `best`, and then the others by number.
+/// Empty if `best` is.
+pub fn likely(best: &[u32]) -> Vec<u32> {
+    if best.is_empty() {
+        return Vec::new();
+    }
+    let mut places = vec![u32::MAX; KEYS];
+    for (place, &key) in best.iter().enumerate() {
+        places[key as usize] = place as u32;
+    }
+    let mut keys: Vec<_> = (0..KEYS as u32).collect();
+    keys.sort_by_key(|&key| (key / EXPERTS as u32, places[key as usize], key));
+    keys
+}
+
 impl Default for Options {
     fn default() -> Self {
-        Self { width: 2048, group: 4, products: product::Selection::ByMatrix, experts: ExpertForm::COPIED, rooms: 3, room: ROOM, ahead_from: 512, probe: Probe::BEST, lead: 6, rows_first: true, rows_early: true, row_readers: 96, borrow: true, inside: true, grow_later: true, window: 2048, prime: 0, hand_over: true, answer: true, apart: false, forms: Forms::BEST, checks: false, mixes: product::Staged::BEST, few: Few::BEST }
+        Self { width: 2048, group: 4, products: product::Selection::ByMatrix, experts: ExpertForm::COPIED, rooms: 3, room: ROOM, ahead_from: 512, probe: Probe::BEST, guess: Guess::BEST, lead: 6, rows_first: true, rows_early: true, row_readers: 96, borrow: true, inside: true, grow_later: true, window: 2048, prime: 0, hand_over: true, answer: true, apart: false, forms: Forms::BEST, checks: false, mixes: product::Staged::BEST, few: Few::BEST }
     }
 }
 
@@ -167,7 +208,7 @@ impl Options {
     /// What a prompt of so many tokens takes.
     pub fn at(self, tokens: usize) -> Self {
         let Few { tokens: most, room, parts } = self.few;
-        if tokens > most { self } else { Self { room, mixes: product::Staged { parts, ..self.mixes }, ..self } }
+        if tokens > most { Self { guess: Guess::NONE, ..self } } else { Self { room, mixes: product::Staged { parts, ..self.mixes }, ..self } }
     }
 
     /// The most tokens of a prompt whose rows have the bits of `few`, and not those of a
