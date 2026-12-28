@@ -134,6 +134,12 @@ impl Conversation {
         self.text = text;
     }
 
+    /// The tokens that a prompt without a seed can go on from. None after an error, or
+    /// when nothing is reused.
+    pub fn text(&self) -> &[u32] {
+        if self.ended && self.limit > 0 { &self.text } else { &[] }
+    }
+
     /// The copies whose memory the conversation holds, with one that no text needs.
     pub fn held(&self) -> usize {
         self.copies.len() + usize::from(self.spare.is_some())

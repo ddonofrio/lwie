@@ -55,6 +55,21 @@ Later that day, with the smaller memory of [issue #241](../qwen4-memory/README.m
 - **Memory** grows by 0.05 GB. At 32,033 tokens the median is 0.99 GB above Splash's 18.12, and the highest request 1.04. Swap stayed at 709 MB.
 - **Not measured:** longer contexts. By calculation a copy takes 39 slots at 100,000 tokens. The times of a second turn above are with three copies. By the plan, one copy stands where those turns started, so they should hold.
 
+## A reply that comes back as other tokens
+
+A client sends the last reply back as text, which can split into other tokens than the model wrote. Before 0.58.2-alpha such a second turn read the reply again. It now takes the tokens that the engine read ([the rule](../../../modules/apple-m5-pro/qwen4/prefix-reuse.md#where-a-prompt-starts)). One process before the change (`b2469a754`) and one with it (`7fdbea4a8`), one visit each, both accepted on 2026-12-28. Replies of 1,024 tokens, then a short new message:
+
+| Tokens of the first prompt | Second turn | Read before | First token before, s | Read now | First token now, s |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 4,020 | text | 1,087 | 0.487 | 21 | 0.105 |
+| 4,020 | text and a seed | 1,088 | 0.478 | 1,088 | 0.482 |
+| 32,052 | text | 1,088 | 0.495 | 21 | 0.090 |
+| 32,052 | text and a seed | 1,088 | 0.483 | 1,088 | 0.489 |
+
+- **The case is forced.** The first prompt went in as token IDs with its last word as single bytes, behind the copy. In natural replies of 1,024 tokens it came up in 86 of 971. One visit shows no spread, so only the large differences count.
+- **A request with a seed** keeps the tokens of its text and starts at the copy, as before.
+- **Memory** did not grow: a peak of 19.23 GB in both processes, equal slots, and swap flat at 629 MB. All 13 device tests of `prefix` pass.
+
 ## The same bits
 
 - **Resumed prompts.** `plain_step … resume` compared the keys and values, the recurrent state and the scores of the real model with those of a whole prompt. No bit differs, for prompts of 9,000 tokens resumed at nine places and of 32,000 tokens at five. The commit is `f5f984eee`, which only repairs this check.
