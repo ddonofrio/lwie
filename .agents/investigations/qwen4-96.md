@@ -32,7 +32,7 @@ Several forms were written beside the first version and never timed under [the s
 
 - Code: [the choice of blocks](../../modules/apple-m5-pro/qwen4/compute/src/attention/choice_sift.metal), [the recurrent step](../../modules/apple-m5-pro/qwen4/compute/src/recurrent.metal), [the expert pass](../../modules/apple-m5-pro/qwen4/compute/src/expert_pass.metal). Programs: `long_context --scorings`, `plain_step prime --cold`, `verify_pass undecided`
 - **Left out.** Kernels for 3, 5, 6 and 12 rows (#139): with the present products a third row costs 1.1 ms, no more than its neighbors, and those kernels act on at most 0.05 ms. Reading experts ahead (#107): at most 8 ms in a whole reply with the saved uses, and 13 to 22 wrong reads for each right one in long contexts. A mix that norms first (#130): it lost in whole passes. A kernel inside the product that feeds it (#162): no form of it is written
-- **Beside this entry.** The image model's empty room lent to the experts needs only the settings `image_reserve` and `short_saving`. It costs memory, so it is timed with the smaller store of #190
+- **Beside this entry.** The image model's empty room lent to the experts needs only the settings `image_reserve` and `short_saving`. It was timed with the smaller store of #190, in two processes: 1.5% more tokens a second at 100,030 tokens of code and 1.2% at 110,167 of prose, level up to 32,033. The peak rose from 19.25 to 19.86 and 19.99 GB, and one process reached 20.042, over the ceiling of 20.03. So it stays off. The table is in the report of [the memory study](https://github.com/ddonofrio/lwie/blob/claude/project-thread-70h42t/benchmarks/results/qwen4-memory/README.md#below-splashs-at-every-length)
 - **Missing.** Every time
 
 ## History
