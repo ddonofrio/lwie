@@ -60,7 +60,7 @@ Mac mini, 2026-12-28, at `bcbafbfa` under the testbed. Every interval was accept
 | 129,000 | 4 | 18.642 | 18.170 | 17.672 | **17.646** | Near | 0.543 | 0.524 to 0.564 |
 | 129,000 | 8 | 24.950 | 23.627 | **23.024** | 23.002 | Near | 0.592 | 0.567 to 0.615 |
 
-- The bold way runs now. So a pass takes 2.0% to 3.0% less from 97,000 tokens on with 2 to 8 rows, and 1.3% and 0.7% less at 32,000 with 4 and 8. Products of 4 rows took less in every cell of up to 4 rows where the sifted scores win. At 8 rows the two are within 0.03 ms, and 8 stay.
+- The bold way runs now. So a pass takes 2.0% to 3.0% less from 97,000 tokens on with 2 to 8 rows, and 1.3% and 0.7% less at 32,000 with 4 and 8. Products of 4 rows against 8: at 2 rows they took 0.02 to 0.04 ms less by either figure. At 4 rows the differences from the way before favor them by 0.02 to 0.04 ms, but the medians of the passes do not agree (0.066 ms more at 97,000 tokens), so the two are level there. At 8 rows they are within 0.03 ms. Passes of up to 4 rows take the products of 4.
 - Alone, in ms for the ten blocks at 129,000 tokens and 8 rows: exact scores 2.51 and choice 0.32, sifted 0.53 and 0.31, attention 1.81 to 1.84. At 4 rows: 1.48 and 0.32, 0.49 and 0.31, 1.16 to 1.18.
 - A row has 41% to 50% of its 512 blocks in common with the row before at 97,000 and 129,000 tokens, in the last attention block. That is no more than half, so one joined list for a pass gets no ticket.
 
@@ -76,4 +76,4 @@ Mac mini, 2026-12-28, at `bcbafbfa` under the testbed. Every interval was accept
 
 ## Next step
 
-None. A joined list for the rows of a pass, or the recurrent step in less code at 2, 3 and 5 to 8 rows, needs a new reason.
+The recurrent step in less code at 2, 3 and 5 to 8 rows ([issue 267](https://github.com/ddonofrio/lwie/issues/267)), in a turn that something else needs. A joined list for the rows of a pass needs a new reason.
