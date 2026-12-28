@@ -70,6 +70,8 @@ A stand-in has the shapes of the block: an attention block of the trunk with one
 
 These are means over the four texts with a standard error. Two texts chose the place, and the other two gave the answer: 0.386 ms (95% interval 0.383 to 0.389) and 0.442 (0.426 to 0.458). Both have 0.04 ms in them that is assumed for the host to score the draft's 16 candidates. Without it both are still above their limits.
 
+**It hardly hides.** Alone the block takes 0.38 ms at 2.70 rows and 0.39 at 3.10. Sharing the draft's steps saves about a tenth of that when sampling and nothing at temperature 0, where the draft reads more of the head.
+
 What is left, in ms a cycle:
 
 | | Sampled | At 0 |

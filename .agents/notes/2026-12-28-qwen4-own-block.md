@@ -9,6 +9,6 @@ Issue [#144](https://github.com/ddonofrio/lwie/issues/144). The model has a pred
 ## What was tried
 
 - **34 cheaper forms**, with fewer experts, fewer rows or a short window. Each loses more guesses than it saves time.
-- **Six places in the draft's command.** Sharing the draft's steps hides about a tenth of the block's time. [Commit c0808b2e](https://github.com/ddonofrio/lwie/commit/c0808b2ec24790035af47ef61242fad1fc01c255) holds the program, and the rule that was written before its run.
+- **Six places in the draft's command.** Sharing the draft's steps hides about a tenth of the block's time when sampling, and nothing at temperature 0. [Commit c0808b2e](https://github.com/ddonofrio/lwie/commit/c0808b2ec24790035af47ef61242fad1fc01c255) holds the program, and the rule that was written before its run.
 
 [QWEN4-92](../investigations/qwen4-92.md) says when to open it again.
