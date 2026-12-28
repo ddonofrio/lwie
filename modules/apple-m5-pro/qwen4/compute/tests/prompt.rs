@@ -719,6 +719,7 @@ fn an_answer_has_the_bits_of_the_last_row() {
     answers(&[
         (0, 2, OPTIONS), (0, 64, OPTIONS), (0, 65, OPTIONS), (0, 150, OPTIONS),
         (0, 150, Options { group: 1, forms: Forms::BEST - Forms::GROUPED, ..OPTIONS }),
+        (0, 150, Options { prime: 4, ..OPTIONS }), (70, 24, Options { prime: 4, ..OPTIONS }),
         // After a held text a single token takes the pass too.
         (70, 1, OPTIONS), (70, 24, OPTIONS),
     ]);

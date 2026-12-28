@@ -252,7 +252,8 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
 
 /// Reads the start of each text by the pass and goes on by steps over the text
 /// itself, so that every arm runs the same tokens. Another text comes before each
-/// one, as in a new conversation.
+/// one, as in a new conversation. `--turn 24` times the last 24 tokens before the steps,
+/// after a prompt of the others.
 pub fn prime(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
     let (from, steps, visits) = (number(arguments, "--from", 800)?, number(arguments, "--steps", 256)?, number(arguments, "--visits", 2)?);
     // The store of a new process, for one arm alone. Every other visit finds the experts of the one before.
@@ -261,15 +262,23 @@ pub fn prime(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> R
     if !cold && texts.len() < 2 || from < 2 || steps < 2 || texts.iter().any(|text| text.len() < from + steps) {
         return Err(format!("Pass two texts, or one with --cold, of at least {} tokens", from + steps).into());
     }
+    let turn = number(arguments, "--turn", 0)?;
+    if turn == 1 || turn >= from {
+        return Err("A turn has at least 2 tokens, and the prompt more than its turn".into());
+    }
     // `64-apart` reads the experts of 64 tokens after the prompt, and `64` takes them from the pass.
+    // `last-step` keeps none and reads the last token by a step.
     let arms = list(arguments, "--prime", "0,16,64,64-apart,256")?.iter().map(|arm| {
+        if arm == "last-step" {
+            return Ok(Options { prime: 0, answer: false, ..Options::default() });
+        }
         let count = arm.strip_suffix("-apart");
         Ok(Options { prime: count.unwrap_or(arm).parse()?, hand_over: count.is_none(), ..Options::default() })
     }).collect::<Result<Vec<_>, std::num::ParseIntError>>()?;
     if cold && arms.len() != 1 {
         return Err("Only the first arm of a process has a cold store".into());
     }
-    println!("text\tvisit\tprimed tokens\thanded over\tfirst token ms\tpriming ms\texperts primed\tread apart\tms a step\treads a step\tfirst 64: ms a step\treads a step");
+    println!("text\tvisit\tanswer\tprimed tokens\thanded over\tfirst token ms\tnext token ms\tits reads\tpriming ms\texperts primed\tread apart\tms a step\treads a step\tfirst 64: ms a step\treads a step");
     for visit in 0..=if cold { 0 } else { visits } {
         let mut order = arms.clone();
         if visit % 2 == 1 {
@@ -278,9 +287,19 @@ pub fn prime(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> R
         for options in order {
             for (index, text) in texts.iter().enumerate() {
                 let mut session = engine.session()?;
+                let held = if turn > 0 { from - turn } else { 0 };
+                if held > 0 {
+                    engine.prompt(&mut session, &text[..held], &options)?;
+                }
                 let start = Instant::now();
-                let read = engine.prompt(&mut session, &text[..from - 1], &options)?;
-                engine.step(&mut session, text[from - 1])?;
+                let answers = engine.answers(&options);
+                let read = if answers {
+                    engine.prompt_with_answer(&mut session, &text[held..from], &options, &[])?
+                } else {
+                    let read = engine.prompt(&mut session, &text[held..from - 1], &options)?;
+                    engine.step(&mut session, text[from - 1])?;
+                    read
+                };
                 let first = start.elapsed().as_secs_f64() * 1e3;
                 if cold {
                     println!("begin\tsteps");
@@ -301,8 +320,8 @@ pub fn prime(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> R
                 };
                 let (all, early) = (mean(&stepped), mean(&stepped[..steps.min(EARLY)]));
                 println!(
-                    "{index}\t{visit}\t{}\t{}\t{first:.1}\t{:.1}\t{}\t{}\t{:.3}\t{:.2}\t{:.3}\t{:.2}",
-                    options.prime, options.hand_over, read.priming.as_secs_f64() * 1e3, read.primed, read.primed_apart, all.0, all.1, early.0, early.1,
+                    "{index}\t{visit}\t{answers}\t{}\t{}\t{first:.1}\t{:.2}\t{}\t{:.1}\t{}\t{}\t{:.3}\t{:.2}\t{:.3}\t{:.2}",
+                    options.prime, options.hand_over, stepped[0].0, stepped[0].1, read.priming.as_secs_f64() * 1e3, read.primed, read.primed_apart, all.0, all.1, early.0, early.1,
                 );
             }
         }
