@@ -123,4 +123,6 @@
 
 ## Next step
 
+[QWEN4-95](qwen4-95.md) has a faster form of the near choice for prompts, now the default there.
+
 Store in fours only the extents after the first 4,096 tokens. The rows that read whole pages never pass those, so no second copy is needed, no slots are lost, and short texts do not change. Time it at 32,000 and 99,000 tokens.

@@ -204,9 +204,9 @@ fn the_chosen_blocks_equal_the_scalar_choice_in_a_full_context() {
     }
 }
 
-/// A thread that reads what another one already writes for its next step gives a wrong
-/// list once in thousands of rows, so many rows choose here, below and above the length
-/// from which the sifted choice counts its peaks first.
+/// Below and above the length from which the sifted choice counts its peaks first. A
+/// missing wait between SIMD groups can pass here on the device: the emulator shows it
+/// with `EMU_APART` (journal QWEN4-95).
 #[test]
 fn every_way_chooses_the_same_blocks_each_time() {
     const COUNT: usize = 64;
