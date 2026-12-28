@@ -1009,7 +1009,7 @@ def write(found, title, warning=None, about=None):
         text += [f"**{warning}**", ""]
     if about:
         text += [about, ""]
-    text += [short_series(found["processes"])] if usual else ["**The acceptance is not decided.**" if found["result"] is None else f"**The version {MARK[found['result']]} the acceptance.**", ""]
+    text += [short_series(found["processes"]), ""] if usual else ["**The acceptance is not decided.**" if found["result"] is None else f"**The version {MARK[found['result']]} the acceptance.**", ""]
     text += table(["Goal", "Result", "What decided it"], [[goal, f"**{MARK[mark]}**", "<br>".join(notes)] for goal, (mark, notes) in found["goals"].items()])
     text += unseen(found["plan"])
     text += two_figures(found)
