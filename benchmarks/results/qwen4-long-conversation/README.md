@@ -14,7 +14,7 @@ Tokens a second, the median of the replies, and in parentheses the lowest and th
 - **The rule.** An engine is faster only if the lowest median of its processes is above the highest of the other's. This and "all after the first one" were fixed before the run.
 - **New text.** At temperature 0 some replies repeat earlier ones of their conversation, and a draft guesses such text almost whole. So half or more of a reply's runs of 12 words must not occur before. This limit was fixed after the first process of each engine, before the other six. It leaves out six replies of Splash at 129,000 tokens and the two fastest of LWIE at 100,000, 381.7 and 407.4 tokens/s.
 - **First token at 100,004 tokens**, read whole: 35.21 to 35.27 s in LWIE and 37.48 to 37.57 in Splash, four each. The series before had them level.
-- **One fault in LWIE.** At the fifth turn, where a message adds 22,000 tokens, `lwie-1` read its whole prompt again: 44.67 s to the first token, against 8.26 to 8.29 in the other three and 8.87 to 8.94 in Splash. [QWEN4-46](../../../.agents/investigations/qwen4-46.md) has the cause that the code shows and the repair.
+- **One fault in LWIE.** At the fifth turn, where a message adds 22,000 tokens, `lwie-1` read its whole prompt again: 44.67 s to the first token, against 8.26 to 8.29 in the other three and 8.87 to 8.94 in Splash. [QWEN4-46](../../../.agents/investigations/qwen4-46.md) has the cause that the code shows, the repair, and its times on a shorter conversation.
 
 ## How it ran
 
