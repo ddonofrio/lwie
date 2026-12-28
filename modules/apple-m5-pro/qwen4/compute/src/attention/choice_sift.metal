@@ -239,6 +239,8 @@ kernel void lwie_sift_settle(device const float *exact [[buffer(0)]],
     top = as_type<float>(highest(before[0], lane));
     // Covers the rounding of the borders below.
     const float guard = top * (1.0f / (1 << 20)), margin = 2.0f * bounds[row] * longest[0] + guard;
+    // A short history goes on to write `before` with no other wait.
+    threadgroup_barrier(mem_flags::mem_threadgroup);
 
     // The 512th highest of the peaks is no higher than the 512th score.
     float least = 0;

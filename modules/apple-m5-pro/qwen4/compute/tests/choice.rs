@@ -204,6 +204,49 @@ fn the_chosen_blocks_equal_the_scalar_choice_in_a_full_context() {
     }
 }
 
+/// A thread that reads what another one already writes for its next step gives a wrong
+/// list once in thousands of rows, so many rows choose here, below and above the length
+/// from which the sifted choice counts its peaks first.
+#[test]
+fn every_way_chooses_the_same_blocks_each_time() {
+    const COUNT: usize = 64;
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        return;
+    }
+    let norm = device.buffer_of(&[1.0_f32; INDEX_WIDTH]).unwrap().whole();
+    for tokens in [2_600, 9_000, 15_000, 24_000] {
+        let mut noise = Noise(tokens as u64);
+        let mut cache = Cache::new(&device).unwrap();
+        cache.prepare(&device, &Rows::chain(tokens as u32 - 1, 1)).unwrap();
+        // SAFETY: no command uses the cache yet.
+        unsafe { cache.write_block_keys(BLOCK, 0, &history(&mut noise, tokens / 4)).unwrap() };
+        let first = tokens - COUNT;
+        let turns: Vec<_> = (0..COUNT).flat_map(|row| rotation(first + row)).collect();
+        let turns = device.buffer_of(&turns).unwrap().whole();
+        let seen = Seen::Prompt { first: first as u32, rows: COUNT, rotations: &turns };
+        let [mut exact, mut near, mut sifted] =
+            [Scoring::Exact, Scoring::Near, Scoring::Sifted].map(|scoring| Choice::new(&device).unwrap().always(scoring));
+        for round in 0..40 {
+            let queries = device.buffer_of(&noise.take(COUNT * INDEX_QUERY_WIDTH)).unwrap().whole();
+            let [expected, near, sifted] = [&mut exact, &mut near, &mut sifted].map(|choice| {
+                choice.prepare(&device, seen).unwrap();
+                let mut command = device.command().unwrap();
+                choice.score(&mut command, &cache, BLOCK, seen, &queries, [&norm; 2]).unwrap();
+                command.barrier();
+                choice.select(&mut command, &cache, BLOCK, seen);
+                command.commit().wait().unwrap();
+                // SAFETY: the command has ended.
+                (0..COUNT).map(|row| unsafe { choice.list(seen, row) }).collect::<Vec<_>>()
+            });
+            for (name, found) in [("near", near), ("sifted", sifted)] {
+                let wrong: Vec<_> = (0..COUNT).filter(|&row| found[row] != expected[row]).collect();
+                assert!(wrong.is_empty(), "{name}, {tokens} tokens, round {round}: rows {wrong:?} choose other blocks");
+            }
+        }
+    }
+}
+
 /// FP16, with ties to the even value, for values in its range.
 fn fp16(value: f32) -> f32 {
     let step = 2.0_f32.powi((value.abs().max(f32::MIN_POSITIVE).log2().floor() as i32).max(-14) - 10);
