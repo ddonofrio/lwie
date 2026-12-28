@@ -89,7 +89,8 @@ def points(rows, measure, group, shown=(SPLASH, LWIE)):
                     computed += field == "request_s" and bool(row.get("computed"))
             middle = [statistics.median(values) for values in own.values()]
             sides[arm] = {"median": statistics.median(one for values in own.values() for one in values) if own else None,
-                          "low": min(middle, default=None), "high": max(middle, default=None), "processes": len(own), "visits": sum(map(len, own.values())), "computed": computed}
+                          "low": min(middle, default=None), "high": max(middle, default=None), "processes": len(own), "visits": sum(map(len, own.values())), "computed": computed,
+                          "replies": [one for values in own.values() for one in values]}
             if len(own) < ROUNDS:
                 gaps.append(f"{prompt}: {len(own)} rounds of {NAMES[arm]}")
         if len({(one["processes"], one["visits"]) for one in sides.values()}) > 1:
@@ -115,27 +116,48 @@ def number_of(counts):
     return f"{min(counts)}" if min(counts) == max(counts) else f"{min(counts)} to {max(counts)}"
 
 
+def slow_replies(chart, prompts, digits):
+    """Names each reply that took more than twice the median of its bar."""
+    text = []
+    for prompt, sides in chart.items():
+        for arm, side in sides.items():
+            slow = sorted(one for one in side["replies"] if one > 2 * side["median"])
+            if slow:
+                rest = [one for one in side["replies"] if one not in slow]
+                text.append(f"{NAMES[arm]} at {prompts[prompt]:,} tokens: {len(slow)} of {side['visits']} replies took {' and '.join(f'{one:.{digits}f}' for one in slow)} s, the others {min(rest):.{digits}f} to {max(rest):.{digits}f} s.")
+    return " ".join(text)
+
+
 def draw(file, chart, measure, group):
     _, title, axis, digits, _ = MEASURES[measure]
     _, _, prompts, subject, sampling = GROUPS[group]
     order, shown = list(prompts), list(next(iter(chart.values())))
     fig, ax = plt.subplots(figsize=(10, 5.6))
-    fig.subplots_adjust(left=0.1, right=0.965, top=0.77, bottom=0.2)
+    each = GROUPS[group][1] == "T"  # A slow second turn is one reply among fast ones, and the median of its process hides that
+    slow = slow_replies(chart, prompts, digits) if each else ""
+    fig.subplots_adjust(left=0.1, right=0.965, top=0.725 if slow else 0.77, bottom=0.2)
     fig.text(0.055, 0.923, f"{TITLES.get(measure, title)} · {subject}", weight="bold", fontsize=17, color=INK)
     sides = [side for one in chart.values() for side in one.values()]
     fig.text(0.055, 0.86, f"Qwen4-35B-A3B · UD-IQ4_XS  /  Mac mini · M5 Pro · 24 GB  /  one request at a time  /  {sampling}", fontsize=10, color=SOFT)
-    fig.text(0.055, 0.815, f"Median of {number_of([side['visits'] for side in sides])} replies in {number_of([side['processes'] for side in sides])} processes of each engine. The thin line spans the medians of the processes.", fontsize=10, color=SOFT)
+    fig.text(0.055, 0.815, f"Median of {number_of([side['visits'] for side in sides])} replies in {number_of([side['processes'] for side in sides])} processes of each engine. {'Each point is one reply.' if each else 'The thin line spans the medians of the processes.'}", fontsize=10, color=SOFT)
+    fig.text(0.055, 0.77, slow, fontsize=10, color=SOFT)
     if any(side["computed"] for side in sides):
         fig.text(0.055, 0.115, "* Some of these replies ended before 1,024 tokens. Their time is computed for 1,024: first token, then the measured rate.", fontsize=9, color=SOFT)
-    top = max(side["high"] for side in sides)
+    top = max(max(side["replies"]) if each else side["high"] for side in sides)
     width = 0.8 / len(shown)
     for place, arm in enumerate(shown):
         at = [index + (place - (len(shown) - 1) / 2) * width for index in range(len(order))]
         own = [chart[prompt][arm] for prompt in order]
         ax.bar(at, [one["median"] for one in own], width * 0.94, color=COLORS[arm], label=NAMES[arm])
-        ax.vlines(at, [one["low"] for one in own], [one["high"] for one in own], colors=INK, lw=1.2)
+        # The number stands on its bar, at the height that it names. The spread is drawn to the right of it.
         for x, one in zip(at, own, strict=True):
-            ax.text(x, max(one["high"], one["median"]) + top * 0.015, f"{one['median']:.{digits}f}{'*' if one['computed'] else ''}", ha="center", va="bottom", fontsize=9, color=INK)
+            if each:
+                step = width * 0.42 / len(one["replies"])
+                ax.scatter([x + step * (index + 0.5) for index in range(len(one["replies"]))], one["replies"], s=26, color=INK, edgecolors="white", linewidths=0.8, zorder=3)
+            else:
+                ax.vlines(x + width * 0.34, one["low"], one["high"], colors=INK, lw=1.2)
+            ax.annotate(f"{one['median']:.{digits}f}{'*' if one['computed'] else ''}", (x - width * (0.24 if each else 0.08), one["median"]), (0, 3), textcoords="offset points", ha="center", va="bottom", fontsize=9, color=INK,
+                        bbox={"facecolor": "white", "edgecolor": "none", "pad": 0.6})
     ax.set_xticks(range(len(order)), [f"{prompts[prompt]:,} tokens" if isinstance(prompts[prompt], int) else prompts[prompt] for prompt in order])
     ax.tick_params(axis="x", length=0)
     ax.set_xlim(-0.55, len(order) - 0.45)
