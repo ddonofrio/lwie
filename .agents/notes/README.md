@@ -197,4 +197,5 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Read Qwen4's tables again when the file cache has lost them](2026-12-28-qwen4-lost-tables.md)
 - [Fill passes of up to thirty-two rows with the drafts of two to eight requests of Qwen3.5](2026-12-28-qwen35-wider-joint-passes.md)
 - [The routed experts of a long Qwen4 prompt are added once](2026-12-28-qwen4-advancing-experts.md)
+- [Give passes of five and six rows a width of their own](2026-12-28-exact-five-and-six-rows.md)
 - [Read a Qwen3.5 prompt at the unused end of the K/V caches, with less memory than llama.cpp](2026-12-28-prompt-space.md)

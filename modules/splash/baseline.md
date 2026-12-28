@@ -38,7 +38,7 @@ Each attention layer stores a key and a value of 1,024 FP16 elements per positio
 
 **Cache.** From 10K to 110K each token costs 13.4 ms more and reads 3.3 GB more. The cache reader moves about 245 GB/s.
 
-**Consequence.** Plain decode is a memory-bandwidth problem. A technique speeds it up only if a token reads fewer bytes, or if one pass over the bytes serves several tokens. The [pass costs](../apple-m5-pro/qwen3.5/compute/src/speculate.rs) agree: a pass that verifies four positions costs 1.13 plain steps, and eight cost 1.60. The measured MTP ratio of 2.8× at 10K follows from that.
+**Consequence.** Plain decode is a memory-bandwidth problem. A technique speeds it up only if a token reads fewer bytes, or if one pass over the bytes serves several tokens. The [pass costs](../apple-m5-pro/qwen3.5/compute/src/speculate.rs) agree: a pass that verifies four positions costs 1.13 plain steps, five cost 1.18 and eight 1.60. The measured MTP ratio of 2.8× at 10K follows from that.
 
 ## Prompt processing
 
