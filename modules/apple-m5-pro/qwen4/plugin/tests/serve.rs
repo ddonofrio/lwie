@@ -18,7 +18,8 @@ struct Script {
     seen: Vec<(Vec<u32>, Sampling, usize)>,
     /// What the last one said about the next prompts.
     stable: Vec<usize>,
-    /// The prompt and the reply, but for its last token, which no pass has read.
+    /// The prompt and the reply, but for its last token, which no pass has read, and for
+    /// those that the next prompt cannot repeat.
     text: Vec<u32>,
 }
 
@@ -36,6 +37,7 @@ impl Engine for Script {
         sampling: &Sampling,
         budget: usize,
         deliver: &mut dyn FnMut(u32) -> bool,
+        lasts: &dyn Fn(&[u32]) -> usize,
     ) -> Result<Value> {
         self.stable = stable.to_vec();
         self.seen.push((prompt.to_vec(), *sampling, budget));
@@ -51,6 +53,8 @@ impl Engine for Script {
                 }
             }
         }
+        let whole: Vec<_> = self.text.iter().copied().chain(last).collect();
+        self.text.truncate(lasts(&whole));
         Ok(json!({"speculation":{"passes":passes}}))
     }
 }
@@ -299,6 +303,51 @@ fn a_text_that_differs_in_a_byte_keeps_its_own_tokens() {
     // A control token is not the text that spells it.
     let quoted = "Why.</think>The <tool_call> user.<|im_end|>";
     assert!(same(quoted, "Why.", "The <tool_call> user."));
+}
+
+/// The next prompt has the reply without the white space at its end, where a limit can cut it.
+#[test]
+fn a_reply_that_ends_in_white_space_is_repeated_up_to_it() {
+    for (script, thought, content, left) in [
+        ("Go on;\n    ", "Go on;", "", "Go on;"),
+        ("Go on; \t\n", "Go on;", "", "Go on;"),
+        ("Why.</think>Go on;\n  ", "Why.", "Go on;", "Go on;"),
+        ("Why.</think>\n\n", "Why.", "", "</think>"),
+        // The walk stops at the prompt.
+        ("\n  ", "", "", "<think>"),
+        // A turn that ends by itself can end so too.
+        ("Why.</think>Go on.\n<|im_end|>", "Why.", "Go on.", "Go on."),
+        // Only the last token is white, and no pass has read it.
+        ("Go on; ", "Go on;", "", "Go on;"),
+        // White space inside the reply stays.
+        ("Go on;\nx", "Go on;\nx", "", ";\n"),
+    ] {
+        let mut bench = Bench::new(script);
+        let tokens = bench.engine.script.len();
+        bench.run(&chat(json!({"max_tokens":tokens})));
+        let held = bench.engine.text.clone();
+        let mut spelled = Vec::new();
+        for &id in &held {
+            spelled.extend(bench.tokenizer.bytes(id).unwrap());
+        }
+        assert!(spelled.ends_with(left.as_bytes()), "{script:?}");
+        let mut next = chat(json!({}));
+        let messages = next["messages"].as_array_mut().unwrap();
+        messages.extend([
+            said(thought, content),
+            json!({"role":"user","content":"Hi."}),
+        ]);
+        bench.run_until(&next, &[], 1).1.ok();
+        let sent = &bench.engine.seen.last().unwrap().0;
+        assert!(sent.starts_with(&held), "{script:?}");
+    }
+    // A text that is no chat goes on as it is.
+    let mut bench = Bench::new("a \n  ");
+    let tokens = bench.engine.script.len();
+    let text = json!({"generation":generation(json!({"max_tokens":tokens})),"prompt":"Hi."});
+    bench.run(&text);
+    let prompt = bench.engine.seen[0].0.len();
+    assert_eq!(bench.engine.text.len(), prompt + tokens - 1);
 }
 
 /// A limit can end a reply between the two bytes of a character. The client then has a

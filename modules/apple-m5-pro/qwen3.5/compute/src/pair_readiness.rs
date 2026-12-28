@@ -174,7 +174,8 @@ impl NativeModel {
         self.blocked_prefill = Some(BlockedPrefill {
             #[cfg(feature = "prefill-hybrid")]
             working_set_bytes,
-            _buffer: buffer, plan, slot,
+            bytes: allocation_bytes,
+            _buffer: Some(buffer), plan, slot,
             first_projection: self.pair_options.first_projection_cache.then(Default::default),
         });
         #[cfg(feature = "prefill-fp16")]
@@ -288,7 +289,7 @@ mod checks {
 
         assert!(model.prepare_plain_pair().unwrap());
         let plan = model.blocked_prefill.as_ref().unwrap();
-        let id = plan._buffer.0;
+        let id = plan._buffer.as_ref().unwrap().0;
         let bytes = plan.working_set_bytes;
         assert_eq!(bytes, 339 * 1024 * 1024);
         let capacity = 307 * 1024 * 1024;
@@ -302,7 +303,7 @@ mod checks {
             model.allocate_blocked_prefill(Some(width)).unwrap();
             let plan = model.blocked_prefill.as_ref().unwrap();
             assert!(plan.plan.has_wide_hybrid(width));
-            assert_eq!(plan._buffer.0, id);
+            assert_eq!(plan._buffer.as_ref().unwrap().0, id);
             assert_eq!(plan.working_set_bytes, bytes);
             let stage = &model.prepared_pair.as_ref().unwrap().staging.as_ref().unwrap();
             assert_eq!(stage._buffers.iter().map(|b| b.0).collect::<Vec<_>>(), stage_handles);

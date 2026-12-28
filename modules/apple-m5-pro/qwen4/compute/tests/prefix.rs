@@ -263,6 +263,11 @@ impl Bench {
     /// Reads a prompt and gives a reply of some tokens. Returns the tokens that were
     /// reused, what the prompt left, and the text.
     fn turn(&mut self, conversation: &mut Conversation, prompt: Prompt<'_>, reply: usize) -> (usize, Left, Vec<u32>) {
+        self.turn_without(conversation, prompt, reply, 0)
+    }
+
+    /// As `turn`, but the next prompt repeats all but the last `less` tokens of the text.
+    fn turn_without(&mut self, conversation: &mut Conversation, prompt: Prompt<'_>, reply: usize, less: usize) -> (usize, Left, Vec<u32>) {
         let read = conversation.read(&self.device, &mut self.engine, &mut Nothing, prompt, &self.options).unwrap();
         let left = left(&mut self.engine, conversation.session().unwrap());
         let text = [prompt.tokens, &[read.best[0].id]].concat();
@@ -275,7 +280,7 @@ impl Bench {
         };
         let mut generation = Generation::start(joined, text, asked, Seeded::new(0)).unwrap();
         while generation.next_tokens().unwrap().is_some() {}
-        let (joined, text, _) = generation.end().unwrap();
+        let (joined, text, _) = generation.end_at(|text| text.len() - less).unwrap();
         drop(joined);
         conversation.end(text.clone());
         (read.reused, left, text)
@@ -292,6 +297,24 @@ fn bench() -> Option<(Bench, Vec<u32>)> {
 
 fn ask(tokens: &[u32], exact: bool) -> Prompt<'_> {
     Prompt { tokens, stable: &[300], exact, penalties: Penalties::NONE }
+}
+
+/// A reply whose end the next prompt lacks leaves what a shorter reply leaves.
+#[test]
+fn a_reply_can_leave_out_the_last_token_that_it_read() {
+    let Some((mut bench, text)) = bench() else { return };
+    let mut run = |reply, less| {
+        let mut own = Conversation::new(1);
+        let (_, _, replied) = bench.turn_without(&mut own, ask(&text[..310], false), reply, less);
+        assert_eq!((replied.len(), own.text().len()), (310 + reply, 314));
+        // It goes on with other tokens than the reply had.
+        let next = [&replied[..314], &text[330..400]].concat();
+        let (reused, left, again) = bench.turn(&mut own, ask(&next, false), 3);
+        assert_eq!(reused, 314);
+        (left, again)
+    };
+    let (short, less) = (run(5, 0), run(6, 2));
+    assert!(short == less);
 }
 
 #[test]

@@ -115,6 +115,7 @@ fn run(last: u32, budget: usize, take: usize) -> (Vec<u32>, Vec<u32>, u64) {
         asked(&sampling, 0, budget),
         draws,
         &mut deliver,
+        &|text| text.len(),
     )
     .unwrap();
     assert_eq!(engine.read, text[..text.len() - 1]);

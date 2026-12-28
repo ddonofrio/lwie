@@ -70,6 +70,19 @@ A client sends the last reply back as text, which can split into other tokens th
 - **A request with a seed** keeps the tokens of its text and starts at the copy, as before.
 - **Memory** did not grow: a peak of 19.23 GB in both processes, equal slots, and swap flat at 629 MB. All 13 device tests of `prefix` pass.
 
+## A reply that was cut inside white space
+
+A token limit can cut a reply inside white space, which the chat template trims from the next prompt. Before 0.58.13-alpha such a second turn started at the copy. One process before the change (`aadce34e2`) and one with it (`319533f8e`), one visit each, both accepted on 2026-12-28. The mode `cut` of `turns` finds a place inside white space in a seeded reply and cuts the same reply there. The second turn has no seed.
+
+| Tokens of the first prompt | Tokens of the reply | Read before | First token before, s | Read now | First token now, s |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 4,213 | 918 | 989 | 0.409 | 20 | **0.080** |
+| 32,000 | 326 | 408 | 0.280 | 20 | **0.097** |
+
+- **The case is forced.** Of 1,130 recorded replies cut at 1,024 tokens, 15 ended so. One visit shows no spread, so only the large differences count.
+- **The first turn does not change:** equal replies, and first tokens of 1.493 against 1.491 s and of 10.952 against 10.966 s.
+- **Memory** did not grow: a peak of 19.26 GB before and 19.25 GB with it, and swap fell from 992 to 968 MB over the run. All 14 device tests of `prefix` pass.
+
 ## The same bits
 
 - **Resumed prompts.** `plain_step … resume` compared the keys and values, the recurrent state and the scores of the real model with those of a whole prompt. No bit differs, for prompts of 9,000 tokens resumed at nine places and of 32,000 tokens at five. The commit is `f5f984eee`, which only repairs this check.
