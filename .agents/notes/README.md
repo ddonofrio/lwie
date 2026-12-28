@@ -163,6 +163,8 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Take the early router of the Qwen4 experts out](2026-12-25-qwen4-early-router.md)
 - [Shorten the choice of blocks in long Qwen4 texts](2026-12-25-qwen4-shorter-choice.md)
 - [Read the recurrent state of a Qwen4 prompt in BF16](2026-12-25-qwen4-prompt-state.md)
+- [Hide a part of the wait for the n-gram rows of a new Qwen4 prompt](2026-12-25-qwen4-prompt-rows.md)
+- [Start a new Qwen4 prompt before all of its n-gram rows are there](2026-12-28-qwen4-prompt-rows-in-main.md)
 - [Time Qwen4 prompts beside Splash](2026-12-25-qwen4-prompt-beside-splash.md)
 - [Join the kernels of a Qwen4 prompt's recurrent state](2026-12-25-qwen4-joined-state.md)
 - [Share the weights of a prompt's router among four SIMD groups](2026-12-25-qwen4-prompt-router-shared.md)
