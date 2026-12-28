@@ -6,9 +6,10 @@ use lwie_qwen4_metal::engine::{Engine, Prompt, Session};
 use lwie_qwen4_metal::memory::EXPERT_BYTES;
 use lwie_qwen4_metal::metal::footprint;
 use lwie_qwen4_metal::ngram::store::ROW_BYTES;
+use lwie_qwen4_metal::output::Scored;
 use lwie_qwen4_metal::prompt::product::{Form, Held, Selection, Staged};
 use lwie_qwen4_metal::prompt::state::distance;
-use lwie_qwen4_metal::prompt::{Few, Forms, Options};
+use lwie_qwen4_metal::prompt::{Few, Forms, Options, Probe};
 use lwie_qwen4_metal::qwen4::{LAYERS, WIDTH};
 use lwie_qwen4_metal::reference::DRAFT_BLOCKS;
 use std::error::Error;
@@ -22,12 +23,15 @@ const ROW_READ: usize = 4096;
 const STEPS: &str = "steps";
 /// Steps after a prompt whose mean `prime` prints apart.
 const EARLY: usize = 64;
+/// Last tokens of another text whose experts enter the store, with `--after`.
+const OTHER: usize = 256;
 
 /// The forms of the pass. Each differs from `best` in one thing.
 fn arms() -> Vec<(String, Options)> {
     let best = Options::default();
     let parts = |parts| Few { tokens: usize::MAX, parts, ..Few::NONE };
     let room = |room| Few { tokens: usize::MAX, room, ..Few::NONE };
+    let probe = |blocks| Probe { blocks, ..Probe::NONE };
     let named = [
         ("best", best),
         ("again", best),
@@ -37,7 +41,9 @@ fn arms() -> Vec<(String, Options)> {
         ("group-2", Options { group: 2, ..best }),
         // Before the forms of issues 169 to 175 were the default.
         ("first", Options { products: Form::Sets(4).into(), forms: Forms::NONE, ..best }),
+        ("outputs-1", Options { products: Selection::WithOutputs(Form::BEST), ..best }),
         ("one-form", Options { products: Selection::One(Form::BEST), ..best }),
+        // Four SIMD groups in a threadgroup for the output matrices of the mixers.
         ("sets-4", Options { products: Form::Sets(4).into(), ..best }),
         ("sets-2", Options { products: Form::Sets(2).into(), ..best }),
         ("sets-8", Options { products: Form::Sets(8).into(), ..best }),
@@ -55,10 +61,15 @@ fn arms() -> Vec<(String, Options)> {
         // What prompts of few tokens take, for none and for all.
         ("few-0", Options { few: Few::NONE, ..best }),
         ("few-all", Options { few: Few { tokens: usize::MAX, ..Few::BEST }, ..best }),
-        ("few-all-routes", Options { few: Few { tokens: usize::MAX, ..Few::BEST }, ahead_from: usize::MAX, ..best }),
+        ("few-all-routes", Options { few: Few { tokens: usize::MAX, ..Few::BEST }, ahead_from: usize::MAX, probe: Probe::NONE, ..best }),
         // The experts of the last tokens stay in the store.
         ("prime-64", Options { prime: 64, ..best }),
-        ("by-routes", Options { ahead_from: usize::MAX, ..best }),
+        // A pass that waits for the routes of its first blocks, and then decides.
+        ("probe-0", Options { probe: probe(0), ..best }),
+        ("probe-0-few-0", Options { probe: probe(0), few: Few::NONE, ..best }),
+        ("probe-1", Options { probe: probe(1), ..best }),
+        ("probe-4", Options { probe: probe(4), ..best }),
+        ("by-routes", Options { ahead_from: usize::MAX, probe: Probe::NONE, ..best }),
         ("ahead", Options { ahead_from: 0, ..best }),
         // Its memory comes on top of the plan. Only for prompts of one short chunk.
         ("no-borrow", Options { borrow: false, ..best }),
@@ -131,7 +142,8 @@ fn list(arguments: &[String], name: &str, default: &str) -> Result<Vec<String>, 
 }
 
 /// Times prompts cut from the longest text, and the first token after each. The
-/// arms take turns, in an order that turns around each visit.
+/// arms take turns, in an order that turns around each visit. With `--after 1024` each
+/// of them follows that many tokens of another text, whose last ones choose what the store holds.
 pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
     let text = texts.iter().max_by_key(|text| text.len()).ok_or("Pass a text")?;
     let lengths = list(arguments, "--tokens", "1000")?.iter().map(|length| length.parse()).collect::<Result<Vec<usize>, _>>()?;
@@ -141,6 +153,13 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
     let names = list(arguments, "--arms", "best,again")?;
     let arms = names.iter().map(|name| Ok((name.as_str(), arm(name)?))).collect::<Result<Vec<_>, String>>()?;
     let visits = number(arguments, "--visits", 2)?;
+    let other = match number(arguments, "--after", 0)? {
+        0 => None,
+        tokens => {
+            let other = texts.iter().filter(|other| *other != text).find_map(|other| other.get(..tokens));
+            Some(other.ok_or_else(|| format!("Pass another text of at least {tokens} tokens"))?)
+        }
+    };
     println!(
         "tokens\tvisit\tarm\tfirst token ms\tprompt ms\ttokens/s\tspan ms\tbusy ms\twaiting ms\texperts read\treading ms\tn-gram groups\t\
          fetching ms\tGB read\twork MB\tfootprint GB\tblocks a list\ttoken\tnext\tmargin"
@@ -152,6 +171,11 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
                 order.reverse();
             }
             for &(name, options) in &order {
+                if let Some(other) = other {
+                    let primed = Options { prime: OTHER, ..Options::default() };
+                    let mut session = engine.session()?;
+                    engine.prompt(&mut session, other, &primed)?;
+                }
                 engine.prepare_prompt(&options)?;
                 let before = engine.counters().bytes;
                 let mut session = engine.session()?;
@@ -183,7 +207,7 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
                 if options.checks {
                     println!("# {} of {} rows have other experts than sums in f64", read.strays, read.checked);
                 }
-                println!("# before {:.1} ms, memory {:.1} ms, after {:.1} ms", ms(read.before), ms(read.made), ms(read.after));
+                println!("# before {:.1} ms, memory {:.1} ms, after {:.1} ms, {} blocks read ahead", ms(read.before), ms(read.made), ms(read.after), read.ahead);
                 for (stage, time, commands) in &read.stages {
                     println!("# {stage}\t{:.1} ms\t{commands} commands", ms(*time));
                 }
@@ -279,6 +303,65 @@ pub fn repeat(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> 
     Ok(())
 }
 
+/// Goes back to copies of the state inside a prompt, reads the rest of it anew and
+/// compares what is left with what a pass without copies leaves. The passes after a
+/// copy end their chunks in other places, which may change no bit. The program fails if
+/// one does. The last token takes a plain step, as in a conversation.
+pub fn resume(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
+    let tokens = number(arguments, "--tokens", 9000)?;
+    let text = texts.iter().max_by_key(|text| text.len()).and_then(|text| text.get(..=tokens)).ok_or("Pass a longer text")?;
+    let (last, before) = text.split_last().expect("a text with a token more");
+    let cuts = list(arguments, "--cuts", "1024,2048,2112,2176,2560,4160,6208,8000,8960")?;
+    let cuts = cuts.iter().map(|cut| cut.parse()).collect::<Result<Vec<usize>, _>>()?;
+    // The comparison takes every score, where a reply leaves most of them as estimates.
+    engine.form.scored = Scored::All;
+    let options = Options::default();
+    let left = |engine: &mut Engine, session: &mut Session| -> Result<[Vec<f32>; 3], Box<dyn Error>> {
+        engine.step(session, *last)?;
+        let scores = engine.scores();
+        engine.settle(session)?;
+        let state = (0..LAYERS - attention::BLOCKS).flat_map(|index| session.state(index)).collect();
+        let mut stored = Vec::new();
+        for index in 0..attention::BLOCKS {
+            let block = session.stored(index)?;
+            [block.keys, block.values, block.block_keys].into_iter().for_each(|values| stored.extend(values));
+        }
+        Ok([stored, state, scores])
+    };
+    let mut session = engine.session()?;
+    engine.prompt(&mut session, before, &options)?;
+    let expected = left(engine, &mut session)?;
+    let mut copies = engine.copies(&mut session, cuts.len(), text.len() as u64)?;
+    if copies.len() < cuts.len() {
+        return Err(format!("There is memory for {} copies only", copies.len()).into());
+    }
+    copies.iter_mut().zip(&cuts).for_each(|(copy, &cut)| copy.position = cut);
+    engine.restart(&mut session, text.len() as u64);
+    engine.prompt_with_copies(&mut session, before, &options, &copies)?;
+    println!("from\tkeys and values with other bits\tstate\tscores");
+    let mut changed = 0;
+    let mut compare = |name: &str, found: [Vec<f32>; 3]| {
+        let counts = [0, 1, 2].map(|part| {
+            assert_eq!(expected[part].len(), found[part].len());
+            expected[part].iter().zip(&found[part]).filter(|(a, b)| a.to_bits() != b.to_bits()).count()
+        });
+        println!("{name}\t{}\t{}\t{}", counts[0], counts[1], counts[2]);
+        changed += usize::from(counts != [0; 3]);
+    };
+    compare("whole with copies", left(engine, &mut session)?);
+    // A copy goes back over what the one after it read.
+    for copy in copies.iter().rev() {
+        let rest = &before[copy.position..];
+        engine.resume(&mut session, copy, &text[..copy.position], text.len() as u64)?;
+        engine.prompt(&mut session, rest, &options.as_whole(before.len(), rest.len()))?;
+        compare(&copy.position.to_string(), left(engine, &mut session)?);
+    }
+    if changed > 0 {
+        return Err(format!("{changed} passes left other bits").into());
+    }
+    Ok(())
+}
+
 /// Reads the start of a text by the pass in each arm, and compares the recurrent state
 /// and the last rows with those of the first arm. A plain step then reads the next
 /// token, so that the line of an arm ends in the best tokens after it. With `--blocks`
@@ -291,7 +374,7 @@ pub fn compare(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) ->
     let width = DRAFT_BLOCKS.len() * WIDTH as usize;
     let mut first: Option<(Vec<Vec<f32>>, Vec<f32>)> = None;
     println!("arm\tstate values with other bits\tmean distance of a block's state, 2^-24\tlargest\tlast row with other bits\tits distance, 2^-24\tbest tokens after the next one");
-    for name in list(arguments, "--arms", "best-state_sums,best,+state_pairs,+state_blocks,+state_rounded,steps")? {
+    for name in list(arguments, "--arms", "best-state_joined,best,+state_pairs,+state_blocks,+state_rounded,steps")? {
         let mut session = engine.session()?;
         let row: Vec<f32> = if name == STEPS {
             for &token in text {

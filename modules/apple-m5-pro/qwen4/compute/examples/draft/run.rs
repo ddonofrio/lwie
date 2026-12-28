@@ -1,12 +1,12 @@
-use lwie_qwen4_metal::decode::Format;
-use lwie_qwen4_metal::dense_product::arrange::arrange;
 use lwie_qwen4_metal::draft::list::{Span, LISTED};
 use lwie_qwen4_metal::draft::{
     Dispatch, Draft, Folder, Guesses, Request, Sizes, Tuning, Vocabulary, Window, BLOCK, CANDIDATES, LEVELS, MOST_ROWS, TILE, WINDOW,
 };
+use lwie_qwen4_metal::embedding::Table;
 use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::gguf::{self, Directory};
 use lwie_qwen4_metal::metal::{footprint, Device, Times, View, HARDWARE};
+use lwie_qwen4_metal::output::parts::split;
 use lwie_qwen4_metal::qwen4::WIDTH;
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -50,7 +50,7 @@ struct Text {
 
 struct Target {
     device: Device,
-    embedding: View,
+    embedding: Table,
     head: View,
 }
 
@@ -72,12 +72,12 @@ pub fn main() -> Outcome<()> {
     }
     let directory = gguf::open(Path::new(model))?;
     let target = Target {
-        embedding: tensor(&device, &directory, "token_embd.weight")?,
+        embedding: Table::Resident(tensor(&device, &directory, "token_embd.weight")?),
         head: tensor(&device, &directory, "output.weight")?,
         device,
     };
     // SAFETY: no command uses the head yet.
-    arrange(Format::Q6_K, WIDTH as usize, unsafe { target.head.bytes_mut() }, 8)?;
+    split(unsafe { target.head.bytes_mut() }, WIDTH as usize, 8)?;
     let folder = Folder::open(Path::new(folder))?;
     let texts = read_texts(&target.device, &folder, Path::new(texts), Path::new(captures), if output.is_some() { usize::MAX } else { 1 })?;
     match output {
@@ -138,7 +138,7 @@ fn guess(target: &Target, draft: &mut Draft, text: &Text, start: usize, joined: 
     draft.encode(&mut command, &text.captures, joined, Vocabulary::of(&text.tokens[..start]));
     let times = command.commit().wait()?;
     // SAFETY: the command has ended.
-    Ok((unsafe { draft.guesses() }, times))
+    Ok((unsafe { draft.guesses()? }, times))
 }
 
 fn record(target: &Target, folder: &Folder, texts: &[Text], output: &Path, tuning: Tuning) -> Outcome<()> {
@@ -158,7 +158,7 @@ fn record(target: &Target, folder: &Folder, texts: &[Text], output: &Path, tunin
             for level in 0..LEVELS {
                 let token = tokens[start - 1 + level];
                 // SAFETY: no command runs.
-                let scores = unsafe { draft.scores_after(&guesses, level, token) };
+                let scores = unsafe { draft.scores_after(&guesses, level, token)? };
                 let place = if level == 0 { Some(0) } else { guesses.ids[level - 1].iter().position(|&id| id == token) };
                 if let Some(place) = place {
                     let at = (level * CANDIDATES + place) * CANDIDATES;
@@ -215,6 +215,7 @@ fn choices() -> Vec<(&'static str, Tuning)> {
         ("pieces-4", Tuning { pieces: 4, ..plain }),
         ("two-tiles", Tuning { row_tiles: 2, ..plain }),
         ("one-number", Tuning { remainder: false, ..plain }),
+        ("head-high-bits", Tuning { low_bits: false, ..plain }),
         ("head-8", Tuning { head_pieces: 8, ..plain }),
         ("step-64", Tuning { step_columns: 64, ..plain }),
         ("gate-pieces-2", Tuning { gate_pieces: 2, ..plain }),

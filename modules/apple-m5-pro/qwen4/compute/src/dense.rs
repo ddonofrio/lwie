@@ -3,6 +3,7 @@
 
 use crate::gguf::Tensor;
 use crate::qwen4::{Experts, Mix, Mixer, Trunk};
+use crate::token_rows;
 
 /// Tensors that share one device buffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,12 +46,21 @@ pub struct Layout<'a> {
     pub placements: Vec<Placement<'a>>,
     /// The size of each buffer, in the order of `Part::ALL`.
     pub bytes: [u64; Part::ALL.len()],
+    /// The embedding, if its rows come from the file. Then no buffer holds it.
+    pub streamed: Option<&'a Tensor>,
 }
 
 impl<'a> Layout<'a> {
     pub fn new(trunk: &Trunk<'a>) -> Self {
-        let mut layout = Self { placements: Vec::new(), bytes: [0; Part::ALL.len()] };
-        layout.add(Part::Embedding, &[trunk.embedding]);
+        Self::with(trunk, false)
+    }
+
+    /// With `streams` the embedding stays in the file.
+    pub fn with(trunk: &Trunk<'a>, streams: bool) -> Self {
+        let mut layout = Self { placements: Vec::new(), bytes: [0; Part::ALL.len()], streamed: streams.then_some(trunk.embedding) };
+        if !streams {
+            layout.add(Part::Embedding, &[trunk.embedding]);
+        }
         for layer in &trunk.layers {
             layout.mix(Part::Blocks, &layer.mixer_mix);
             match &layer.mixer {
@@ -89,8 +99,9 @@ impl<'a> Layout<'a> {
         }
     }
 
+    /// With the rows of a streamed embedding that stay in memory.
     pub fn total(&self) -> u64 {
-        self.bytes.iter().sum()
+        self.bytes.iter().sum::<u64>() + self.streamed.map_or(0, |_| token_rows::BYTES)
     }
 }
 
@@ -114,15 +125,17 @@ mod resident {
     /// commands that use it.
     #[derive(Debug)]
     pub struct Weights {
-        buffers: Vec<Buffer>,
+        /// None for a part without tensors.
+        buffers: Vec<Option<Buffer>>,
         views: HashMap<String, View>,
     }
 
     impl Weights {
         pub fn load(device: &Device, files: &ModelFiles, layout: &Layout<'_>) -> io::Result<Self> {
-            let buffers = layout.bytes.iter().map(|&bytes| device.buffer(bytes as usize)).collect::<io::Result<Vec<_>>>()?;
+            let buffers = layout.bytes.iter().map(|&bytes| (bytes > 0).then(|| device.buffer(bytes as usize)).transpose()).collect::<io::Result<Vec<_>>>()?;
             let views = layout.placements.iter().map(|place| {
-                let view = buffers[place.part as usize].view(place.offset as usize, place.tensor.bytes as usize)?.in_file_order();
+                let buffer = buffers[place.part as usize].as_ref().expect("a part with a tensor has a buffer");
+                let view = buffer.view(place.offset as usize, place.tensor.bytes as usize)?.in_file_order();
                 Ok((place.tensor.name.clone(), view))
             }).collect::<io::Result<HashMap<_, _>>>()?;
 
@@ -155,7 +168,7 @@ mod resident {
         }
 
         pub fn buffer(&self, part: Part) -> &Buffer {
-            &self.buffers[part as usize]
+            self.buffers[part as usize].as_ref().expect("the part has tensors")
         }
     }
 }

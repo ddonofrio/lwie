@@ -25,7 +25,7 @@ fn the_module_describes_itself() {
     assert_eq!(found["hardware"], "Apple M5 Pro");
     assert_eq!(found["architecture"], "qwen4exp");
     assert_eq!(found["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(found["options"].as_object().unwrap().len(), 5);
+    assert_eq!(found["options"].as_object().unwrap().len(), 10);
     let context = &found["options"]["context"];
     assert_eq!(context["default"], 131072);
     assert_eq!(context["minimum"], 2);
@@ -33,9 +33,14 @@ fn the_module_describes_itself() {
     assert_eq!(context["scope"], "load");
     let defaults = [
         ("memory_ceiling", json!(20_030_000_000_u64)),
+        ("short_saving", json!(384_000_000)),
+        ("stream_embedding", json!(true)),
+        ("stream_draft", json!(true)),
         ("image_reserve", json!(901_939_200)),
         ("draft", json!("auto")),
+        ("prefix_snapshots", json!(1)),
         ("expert_uses", json!("auto")),
+        ("lookup", json!(3)),
     ];
     for (name, value) in defaults {
         assert_eq!(found["options"][name]["default"], value);
@@ -85,7 +90,7 @@ fn a_report_holds_the_parts_and_the_slots() {
     assert_eq!(found["key_value_extent_bytes"], 45_219_840);
     assert_eq!(
         found["expert_slots"],
-        json!({"empty_context":9378,"full_context":8529})
+        json!({"empty_context":9376,"full_context":8526})
     );
 }
 
@@ -99,6 +104,7 @@ fn a_model_that_does_not_fit_is_refused_before_its_weights() {
             "1048576 tokens",
         ),
         (json!({"memory_ceiling":1}), "does not hold the fixed parts"),
+        (json!({"prefix_snapshots":9}), "0 to 8"),
     ] {
         let request = json!({"op":"load","path":files.first(),"settings":settings});
         let error = call(request).unwrap_err();
@@ -163,6 +169,8 @@ fn settings_are_checked_first() {
         (json!({"image_reserve":-1}), "integer `-1`"),
         (json!({"draft":""}), "auto, off or a folder"),
         (json!({"expert_uses":""}), "auto, off or a file"),
+        (json!({"lookup":2}), "0 or 3 to 64 for lookup"),
+        (json!({"lookup":65}), "0 or 3 to 64 for lookup"),
         (json!({"typo":1}), "typo"),
         (json!(null), "Expected module settings"),
     ] {
@@ -174,6 +182,6 @@ fn settings_are_checked_first() {
             assert!(error.contains(needle), "{error}");
         }
     }
-    let accepted = json!({"context":4096,"memory_ceiling":20_000_000_000_u64,"image_reserve":0,"draft":"off","expert_uses":"uses.bin"});
+    let accepted = json!({"context":4096,"memory_ceiling":20_000_000_000_u64,"short_saving":374_000_000,"stream_embedding":true,"stream_draft":true,"image_reserve":0,"draft":"off","expert_uses":"uses.bin","lookup":3});
     call(json!({"op":"validate","settings":accepted,"template":"qwen4"})).unwrap();
 }

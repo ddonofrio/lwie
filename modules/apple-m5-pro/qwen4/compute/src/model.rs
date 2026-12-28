@@ -2,17 +2,21 @@
 
 use crate::dense::{Layout, Weights};
 use crate::draft::{Draft, Folder, Tuning};
+use crate::embedding::Table;
 use crate::files::ModelFiles;
 use crate::gguf::Directory;
 use crate::memory::Plan;
 use crate::metal::{Device, HARDWARE};
 use crate::qwen4;
+use crate::token_rows::Embeddings;
 use std::io;
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug)]
 pub struct Model {
     pub plan: Plan,
     pub dense: Weights,
+    pub embedding: Table,
     pub draft: Option<Draft>,
     pub files: ModelFiles,
     pub directory: Directory,
@@ -30,17 +34,23 @@ impl Model {
         }
         let files = ModelFiles::open(&directory)?;
         let model = qwen4::bind(&directory).map_err(io::Error::other)?;
-        let dense = Weights::load(&device, &files, &Layout::new(&model.trunk))?;
-        Ok(Self { plan, dense, draft: None, files, directory, device })
+        let layout = Layout::with(&model.trunk, plan.limits.stream_embedding);
+        let dense = Weights::load(&device, &files, &layout)?;
+        let embedding = match layout.streamed {
+            Some(matrix) => Table::Streamed(Arc::new(Mutex::new(Embeddings::open(&directory, matrix)?))),
+            None => Table::Resident(dense.view(model.trunk.embedding)?.clone()),
+        };
+        Ok(Self { plan, dense, embedding, draft: None, files, directory, device })
     }
 
-    /// Reads a draft into device memory. The plan holds `draft::Sizes::total`
-    /// for it. A run needs the head in the order of the dense products, and
-    /// `dense_product::prepare` may give it that order after this call.
+    /// Reads a draft into device memory. The plan holds `draft::Sizes::of_plan`
+    /// for it. A run needs the head in its two parts, and
+    /// `output::parts::prepare` may split it after this call.
     pub fn add_draft(&mut self, folder: &Folder) -> io::Result<()> {
         let model = qwen4::bind(&self.directory).map_err(io::Error::other)?;
-        let (embedding, head) = (self.dense.view(model.trunk.embedding)?, self.dense.view(model.trunk.output)?);
-        self.draft = Some(Draft::load(&self.device, folder, embedding, head, Tuning::default())?);
+        let head = self.dense.view(model.trunk.output)?;
+        let tuning = Tuning { stream_books: self.plan.limits.stream_draft, ..Tuning::default() };
+        self.draft = Some(Draft::load(&self.device, folder, &self.embedding, head, tuning)?);
         Ok(())
     }
 }

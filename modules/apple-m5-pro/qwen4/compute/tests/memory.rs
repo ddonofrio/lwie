@@ -1,4 +1,4 @@
-use lwie_qwen4_metal::memory::{extent_bytes, key_value_bytes, Limits, Parts, Plan, ALL_EXPERTS, EXPERT_BYTES, FEWEST_SLOTS};
+use lwie_qwen4_metal::memory::{extent_bytes, key_value_bytes, Limits, Parts, Plan, ALL_EXPERTS, EXPERT_BYTES, FEWEST_SLOTS, SHORT_SAVING, SHORT_TOKENS};
 
 /// The sizes behind the slot counts of issue #54.
 const DESIGN: Parts = Parts {
@@ -67,6 +67,26 @@ fn a_plan_without_room_names_what_does_not_fit() {
     let limits = Limits { ceiling: exact, image_reserve: 0, context: 0, ..Limits::default() };
     assert_eq!(Plan::new(limits, DESIGN).unwrap().slots(0), FEWEST_SLOTS);
     assert!(Plan::new(Limits { ceiling: exact - 1, ..limits }, DESIGN).is_err());
+}
+
+#[test]
+fn a_short_context_can_take_less() {
+    const LESS: u64 = SHORT_SAVING;
+    let all = Plan::new(Limits::default(), DESIGN).unwrap();
+    let plan = Plan::new(Limits { short_saving: LESS, ..Limits::default() }, DESIGN).unwrap();
+    let used = |plan: &Plan, tokens| key_value_bytes(tokens).unwrap() + plan.slots(tokens) * EXPERT_BYTES;
+    for tokens in [0, 1, 4096, SHORT_TOKENS] {
+        let less = used(&all, tokens) - used(&plan, tokens);
+        assert!(less.abs_diff(LESS) < EXPERT_BYTES, "{less} bytes less at {tokens} tokens");
+    }
+    // The store keeps its slots until the process reaches the ceiling.
+    for tokens in [20_000, 32_000, 44_000] {
+        assert_eq!(plan.slots(tokens), plan.slots(SHORT_TOKENS));
+    }
+    for tokens in [52_000, 100_000, 131_072] {
+        assert_eq!(plan.slots(tokens), all.slots(tokens));
+    }
+    assert!(Plan::new(Limits { short_saving: 15_000_000_000, ..Limits::default() }, DESIGN).is_err());
 }
 
 #[test]

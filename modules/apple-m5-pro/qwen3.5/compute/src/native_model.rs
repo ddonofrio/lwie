@@ -393,6 +393,20 @@ impl NativeModel {
         self.handles.push(buffer.0);
         self.resident_bytes += scratch.len as u64;
         self.speculation = Some(Speculation { _buffer: buffer, slot, scratch });
+        #[cfg(feature = "sequences")]
+        if self.sequences() > 1 {
+            match std::env::var("LWIE_SPEC_MATRIX").as_deref() {
+                Ok("1") => self.set_matrix_products(true)?,
+                Ok("0") => {}
+                // Measured on the M5 Pro (SPEC-03). Only a pass of five sequences or
+                // more takes them. If they don't compile, the exact kernels serve and
+                // `matrix_products` says so.
+                Err(std::env::VarError::NotPresent) => if self.sequences() > 4 && unsafe { lwie_metal_is_m5_pro(self.device.0) } {
+                    let _ = self.set_matrix_products(true);
+                },
+                _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "Set LWIE_SPEC_MATRIX to 0 or 1")),
+            }
+        }
         #[cfg(all(feature = "sequences", feature = "sampling"))]
         if self.sequences() == 2 { self.prepare_paired_sampling(); }
         Ok(())
@@ -1069,6 +1083,10 @@ mod prefill_shared_check;
 #[cfg(all(test, feature = "speculative"))]
 #[path = "spec_q8_check.rs"]
 mod spec_q8_check;
+
+#[cfg(all(test, feature = "sequences"))]
+#[path = "spec_matrix_check.rs"]
+mod spec_matrix_check;
 
 #[cfg(all(test, feature = "speculative"))]
 #[path = "speculate_check.rs"]
@@ -1947,20 +1965,20 @@ mod fp16_prefill_checks {
         let mut model=NativeModel::load(reader,size,cases.iter().max().unwrap()+4).unwrap();
         model.set_fp16_prefill(true).unwrap();
         for n in cases {
-            let mut arm=|width:&str|{
-                env::set_var("LWIE_PREFILL_WIDTH",width);
+            let mut arm=|width|{
+                model.set_prefill_width(width).unwrap();
                 model.reset().unwrap();
                 let first=model.greedy(&ids[..n]).unwrap();
                 (first,final_state(&mut model,n))
             };
-            let (narrow_id,narrow)=arm("1024");
-            let (wide_id,wide)=arm("2048");
-            env::remove_var("LWIE_PREFILL_WIDTH");
+            let (narrow_id,narrow)=arm(1024);
+            let (wide_id,wide)=arm(2048);
             assert_eq!(narrow_id,wide_id,"first ID at {n}");
             for (name,i) in [("recurrent",0),("cache",1),("logits",2)] {
                 let same=narrow[i].iter().zip(&wide[i]).all(|(a,b)|a.to_bits()==b.to_bits());
                 let (max,rms)=apart(&narrow[i],&wide[i]);
                 println!("BLOCK_WIDTH n={n} {name}: bit-identical={same} max={max:.6} rms={rms:.6}");
+                assert!(same,"{name} at {n} differs between the block widths");
             }
             println!("BLOCK_WIDTH n={n} first={wide_id}");
         }
@@ -1977,7 +1995,7 @@ mod fp16_prefill_checks {
         let cases = [(2048, 0), (2081, 31), (4151, 62)];
         let mut model = NativeModel::load(reader, size, cases.last().unwrap().0 + 4).unwrap();
         model.set_fp16_prefill(true).unwrap();
-        env::set_var("LWIE_PREFILL_WIDTH", "2048");
+        model.set_prefill_width(2048).unwrap();
         let cooperative = model.pipelines.cooperative_up().expect("FP16 prefill pipelines");
         if env::var_os("LWIE_TEST_UP_LAYOUT_MISMATCH").is_some() { assert!(!cooperative); }
         println!("UP_LAYOUT model_cooperative={cooperative}");
@@ -2009,7 +2027,6 @@ mod fp16_prefill_checks {
             }
         }
         env::remove_var("LWIE_TEST_UNFUSED_HALF_ACTIVATE");
-        env::remove_var("LWIE_PREFILL_WIDTH");
     }
 
     /// The block products against today's per-query attention, both in the
@@ -2417,7 +2434,7 @@ mod compact_prefill_checks {
         println!("FFN_X_PIPELINE cooperative={cooperative} half_rms={}", !half_rms.is_null());
         for (width, n, fused, expected) in [(2048, 2081, true, 31), (2048, 2048, true, 0),
             (1024, 2113, true, 0), (4096, 6145, true, 0), (2048, 2081, false, 0)] {
-            env::set_var("LWIE_PREFILL_WIDTH", width.to_string());
+            model.set_prefill_width(width).unwrap();
             if fused { env::remove_var("LWIE_TEST_UNFUSED_HALF_ACTIVATE"); }
             else { env::set_var("LWIE_TEST_UNFUSED_HALF_ACTIVATE", "1"); }
             let beyond = model.bindings.workspace.persistent().iter().filter_map(|entry|
@@ -2460,7 +2477,6 @@ mod compact_prefill_checks {
             assert!(reference == candidate, "FFN staging changed ID, stage routing, Metal allocation or a live range");
             if missing { break; }
         }
-        env::remove_var("LWIE_PREFILL_WIDTH");
         env::remove_var("LWIE_TEST_UNFUSED_HALF_ACTIVATE");
         hybrid::FFN_INPUT_STAGING.set((true, 0));
         hybrid::FFN_HALF_RMS.set((true, 0));
@@ -2475,8 +2491,8 @@ mod compact_prefill_checks {
         else { env::remove_var("LWIE_TEST_LEGACY_PREFILL_TAIL"); }
         if layout { env::remove_var("LWIE_TEST_DISJOINT_PREFILL"); }
         else { env::set_var("LWIE_TEST_DISJOINT_PREFILL", "1"); }
-        env::set_var("LWIE_PREFILL_WIDTH", width.to_string());
         let wanted = (!matches!(mode, Mode::Blocked)).then_some(width);
+        model.set_prefill_width(wanted.unwrap_or(0)).unwrap();
         model.allocate_blocked_prefill(wanted).unwrap();
         let plan = model.blocked_prefill.as_ref().unwrap();
         if let Some(width) = wanted { assert!(plan.plan.has_wide_hybrid(width)); }
@@ -2613,8 +2629,8 @@ mod compact_prefill_checks {
             cases = vec![("profile", 0, ids, 1)];
         }
 
-        env::set_var("LWIE_PREFILL_WIDTH", "2048");
         let mut model = NativeModel::load(reader, size, 4200).unwrap();
+        model.set_prefill_width(2048).unwrap();
         set(&mut model, Mode::Half);
         model.set_prefill_attention(crate::attention_dispatch::PrefillAttention::Block);
         let mut first_seed = None;
@@ -2654,7 +2670,6 @@ mod compact_prefill_checks {
             }
         }
         hybrid::FIRST_RECURRENT_DICTIONARY.set((true, 0));
-        env::remove_var("LWIE_PREFILL_WIDTH");
     }
 
     #[test]
@@ -2675,7 +2690,7 @@ mod compact_prefill_checks {
             assert!(candidate == base, "aliased prefill changed live state at {mode:?}, {width}, {n}");
         }
 
-        for var in ["LWIE_TEST_DISJOINT_PREFILL", "LWIE_TEST_LEGACY_PREFILL_TAIL", "LWIE_PREFILL_WIDTH"] {
+        for var in ["LWIE_TEST_DISJOINT_PREFILL", "LWIE_TEST_LEGACY_PREFILL_TAIL"] {
             env::remove_var(var);
         }
     }

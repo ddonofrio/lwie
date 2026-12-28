@@ -1,0 +1,6 @@
+{
+  "about": "Every pass takes the same time, so the speed is the tokens per pass. For the comparison with drafts.py.",
+  "pass": {"1": 1, "16": 1},
+  "draft": 0,
+  "rest": 0
+}

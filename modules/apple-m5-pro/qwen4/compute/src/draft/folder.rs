@@ -170,6 +170,12 @@ impl Folder {
         self.files[stored.file].read_exact_at(output, stored.offset)
     }
 
+    /// The file of a tensor and where it starts there.
+    pub(super) fn place(&self, name: &str) -> io::Result<(File, u64)> {
+        let stored = self.tensor(name)?;
+        Ok((self.files[stored.file].try_clone()?, stored.offset))
+    }
+
     fn tensor(&self, name: &str) -> io::Result<&Stored> {
         self.tensors.get(name).ok_or_else(|| invalid(format!("tensor {name} is missing")))
     }

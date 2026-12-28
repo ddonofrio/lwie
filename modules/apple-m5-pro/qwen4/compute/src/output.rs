@@ -1,12 +1,20 @@
 //! From the final rows to tokens: the scores of the vocabulary, the best of each
 //! row and the sampler. `../../head.md` explains the parts.
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod head;
+pub mod parts;
+pub mod penalties;
 pub mod sampler;
 
 use std::cmp::Ordering;
 
 /// The most tokens that the device selects for a row.
 pub const MOST_KEPT: usize = 128;
+
+/// The limit of the relative error of `Selection::encode_whole`. A thread adds
+/// fewer than 1,000 single numbers, each with half a unit of rounding at most.
+pub const WHOLE_ERROR: f64 = 1e-4;
 
 /// The ID of an empty place in a selection, whose score is minus infinity.
 pub const NO_TOKEN: u32 = u32::MAX;
@@ -26,8 +34,8 @@ pub struct Candidate {
 /// the higher score first, and the lower ID first among equals. A NaN is no score.
 /// `admitted` has a bit for each token, the lowest of the first word for token 0.
 ///
-/// This is the scalar form of the selection, and serves a request that keeps
-/// more tokens than the device selects.
+/// This is the scalar form of the selection, and serves a row that the tokens
+/// selected on the device do not decide.
 pub fn best_of(scores: &[f32], admitted: Option<&[u32]>, keep: usize) -> Vec<Candidate> {
     let order = |a: &Candidate, b: &Candidate| {
         b.score.partial_cmp(&a.score).unwrap_or(Ordering::Equal).then(a.id.cmp(&b.id))
@@ -48,12 +56,12 @@ pub fn best_of(scores: &[f32], admitted: Option<&[u32]>, keep: usize) -> Vec<Can
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub use device::{Head, Selection};
+pub use {device::Selection, head::{Head, Scored, MOST_SKIPPING, MOST_SOUGHT}};
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
     use super::{Candidate, BLOCK, MOST_KEPT, NO_TOKEN, SOURCE};
-    use crate::dense_product::{DenseProducts, Rows, Shape};
+    use crate::dense_product::Rows;
     use crate::metal::{Command, Device, Pipeline, View};
     use std::io;
 
@@ -68,6 +76,8 @@ mod device {
         blocks: Pipeline,
         /// For up to 32 tokens, up to 64 and up to 128.
         tokens: [Pipeline; 3],
+        /// Adds the weights of the whole vocabulary.
+        whole: Pipeline,
         /// The best key of each block, for each row.
         keys: View,
         vocabulary: usize,
@@ -98,6 +108,7 @@ mod device {
                     compile(64, "lwie_best_tokens", SELECT_THREADS)?,
                     compile(MOST_KEPT, "lwie_best_tokens", SELECT_THREADS)?,
                 ],
+                whole: compile(32, "lwie_whole_weight", SELECT_THREADS)?,
                 keys: device.buffer(rows * vocabulary.div_ceil(BLOCK) * WORD)?.whole(),
                 vocabulary,
                 rows,
@@ -143,6 +154,24 @@ mod device {
             command.dispatch(&self.tokens[usize::from(keep > 32) + usize::from(keep > 64)], &[scores.view, mask, &self.keys, best], &constants, rows);
         }
 
+        /// Adds the weights of every token of each row, relative to its best one, as
+        /// `sampler::Settings::odds_within` takes them. A row has one single number
+        /// in `weights`. Needs the keys of `encode_blocks` behind a barrier, so it can
+        /// run beside `encode_tokens`.
+        pub fn encode_whole(
+            &self, command: &mut Command, scores: Rows<'_>, admitted: Option<&View>, temperature: f32, weights: &View, rows: usize,
+        ) {
+            assert!(rows * WORD <= weights.length(), "No room for {rows} weights");
+            let [vocabulary, blocks, count, stride, keep, masked] = self.constants(scores, admitted, 1, rows);
+            let constants = [vocabulary, blocks, count, stride, keep, masked, temperature.to_bits()];
+            command.dispatch(&self.whole, &[scores.view, admitted.unwrap_or(scores.view), &self.keys, weights], &constants, rows);
+        }
+
+        /// The best key of each block, which `encode_blocks` writes and `encode_tokens` reads.
+        pub(super) fn keys(&self) -> &View {
+            &self.keys
+        }
+
         /// Panics when an operand is too small.
         fn constants(&self, scores: Rows<'_>, admitted: Option<&View>, keep: usize, rows: usize) -> [u32; 6] {
             let blocks = self.vocabulary.div_ceil(BLOCK);
@@ -164,54 +193,6 @@ mod device {
                 .take_while(|[id, _]| *id != NO_TOKEN)
                 .map(|&[id, score]| Candidate { id, score: f32::from_bits(score) })
                 .collect()
-        }
-    }
-
-    /// The scores of the vocabulary and the best tokens of each row. A caller sees
-    /// no more than the selection, so another way to find it can take its place.
-    #[derive(Debug)]
-    pub struct Head {
-        shape: Shape,
-        selection: Selection,
-        scores: View,
-    }
-
-    impl Head {
-        /// `shape` is that of `output.weight`.
-        pub fn new(device: &Device, shape: Shape, rows: usize) -> io::Result<Self> {
-            let selection = Selection::new(device, shape.outputs, rows)?;
-            Ok(Self { shape, selection, scores: device.buffer(rows * shape.outputs * WORD)?.whole() })
-        }
-
-        /// Scores `rows` rows of the final mix and writes the best `keep` tokens of
-        /// each into `best`. `products` has a kernel for the shape of the head, and
-        /// `matrix` is prepared. The rest is as in `Selection::encode`.
-        #[allow(clippy::too_many_arguments)] // The operands of one step.
-        pub fn encode(
-            &self, command: &mut Command, products: &DenseProducts, matrix: &View, hidden: Rows<'_>,
-            admitted: Option<&View>, keep: usize, best: &View, rows: usize,
-        ) {
-            self.encode_scores(command, products, matrix, hidden, rows);
-            command.barrier();
-            self.selection.encode(command, self.stored(), admitted, keep, best, rows);
-        }
-
-        /// Only the scores, for a request that the device does not select for.
-        pub fn encode_scores(&self, command: &mut Command, products: &DenseProducts, matrix: &View, hidden: Rows<'_>, rows: usize) {
-            products.encode(command, self.shape, matrix, hidden, self.stored(), rows);
-        }
-
-        fn stored(&self) -> Rows<'_> {
-            Rows { view: &self.scores, stride: self.shape.outputs }
-        }
-
-        /// The scores of one row of the last pass.
-        ///
-        /// # Safety
-        /// No command uses the head during the call.
-        pub unsafe fn scores(&self, row: usize) -> Vec<f32> {
-            // SAFETY: the caller leaves the scores alone.
-            unsafe { self.scores.read(row * self.shape.outputs, self.shape.outputs) }
         }
     }
 }

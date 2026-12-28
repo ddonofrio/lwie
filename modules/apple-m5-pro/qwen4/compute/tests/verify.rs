@@ -9,6 +9,7 @@ mod small;
 use lwie_qwen4_metal::engine::Tree;
 use lwie_qwen4_metal::memory::CONTEXT;
 use lwie_qwen4_metal::ngram::store::{Window, END_TOKEN};
+use lwie_qwen4_metal::output::penalties::{History, Penalties};
 
 /// Two branches from the first row, one of them with a branch of its own, and a
 /// second row after the text.
@@ -26,6 +27,24 @@ fn a_tree_has_the_positions_and_windows_of_its_paths() {
         assert_eq!(tree.windows[row], path.iter().fold(last, |window, &row| window.then(TOKENS[row])), "row {row}");
     }
     assert_eq!(tree.attended.path(8), [0, 2, 4, 8]);
+}
+
+#[test]
+fn a_row_counts_its_own_token_and_those_before_it() {
+    let presence = Penalties { presence: 0.5, ..Penalties::NONE };
+    let mut history = History::new(presence, &[7]);
+    history.add(0, 7);
+    history.add(1, 90);
+    // The second row repeats a token of the reply, and the fourth one of its path.
+    let chain = Tree::new(2, Window::START, &[5, 90, 11, 5], &[None, Some(0), Some(1), Some(2)]).unwrap();
+    assert_eq!(chain.along(&history), [
+        vec![[5, 1]],
+        vec![[5, 1], [90, 2]],
+        vec![[5, 1], [90, 2], [11, 1]],
+        vec![[5, 2], [90, 2], [11, 1]],
+    ]);
+    let siblings = Tree::new(2, Window::START, &[5, 90, 11], &[None, Some(0), Some(0)]).unwrap();
+    assert_eq!(siblings.along(&history)[1..], [vec![[5, 1], [90, 2]], vec![[5, 1], [11, 1]]]);
 }
 
 #[test]
@@ -57,7 +76,7 @@ fn a_pass_without_a_place_for_its_rows_is_refused() {
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
     use super::expected::{Expected, Found};
-    use super::small::{engine, Small, BLOCKS, CAPTURES, VOCABULARY};
+    use super::small::{engine, form, Small, BLOCKS, CAPTURES, VOCABULARY};
     use super::{PARENTS, TOKENS};
     use lwie_qwen4_metal::check::difference;
     use lwie_qwen4_metal::engine::{Engine, Form, Rounded, Session, Settings};
@@ -65,7 +84,9 @@ mod device {
     use lwie_qwen4_metal::qwen4::Mixer;
     use lwie_qwen4_metal::recurrent::ROWS;
     use lwie_qwen4_metal::metal::Device;
-    use lwie_qwen4_metal::output::best_of;
+    use lwie_qwen4_metal::output::penalties::{History, Penalties};
+    use lwie_qwen4_metal::output::sampler::Settings as Sampler;
+    use lwie_qwen4_metal::output::{best_of, Scored};
 
     const TEXT: [u32; 6] = [11, 4095, 11, 4095, 7, 90];
     const WIDTH: usize = 2048;
@@ -234,9 +255,9 @@ mod device {
             TEXT.into_iter().chain(path(row).into_iter().map(|row| TOKENS[row])).chain(TEXT).collect()
         }).collect();
         let expected: Vec<_> = texts.iter().map(|text| expected(text)).collect();
-        for form in [Form::default(), Form { early: false, ..Form::default() },
-                     Form { early: true, blocks: 1, ..Form::default() }, Form { patience: 0, ..Form::default() },
-                     Form { host_step: true, ..Form::default() }, Form { apart: true, ..Form::default() }] {
+        for form in [form(), Form { early: false, ..form() },
+                     Form { early: true, blocks: 1, ..form() }, Form { patience: 0, ..form() },
+                     Form { host_step: true, ..form() }, Form { apart: true, ..form() }] {
             bench.engine.form = form;
             for (row, expected) in expected.iter().enumerate() {
                 println!("{form:?}, the path of row {row}");
@@ -245,9 +266,11 @@ mod device {
             // Another path does not pass for this one.
             assert!(!read_with_a_tree(&mut bench, 1, 2).agree(&expected[1]));
         }
-        bench.engine.form = Form::default();
+        bench.engine.form = form();
         a_pass_of_one_row_is_a_plain_step(&mut bench);
         a_pass_that_keeps_nothing_leaves_no_trace(&mut bench);
+        penalties_follow_the_text_of_each_row(&mut bench);
+        a_wider_sampler_reads_every_score(&mut bench);
         wrong_calls_are_refused(&mut bench);
         a_lost_pass_leaves_no_trace(&mut bench, &small);
         blocks_can_share_a_scratch(&mut bench, &small);
@@ -259,7 +282,7 @@ mod device {
             bench.engine.form.rounded = rounded;
             chains(&mut bench, &whole, &text, sizes);
         }
-        bench.engine.form = Form::default();
+        bench.engine.form = form();
 
         // Without the matrix units, the rows beside a path do not change a bit of it.
         bench.engine = engine(&bench.device, &small, Settings { registers: true, ..apart(Options::default()) });
@@ -267,6 +290,74 @@ mod device {
         bench.engine.form.patience = 0;
         longer_chains_begin_alike(&mut bench, &text);
         trees_equal_their_paths(&mut bench);
+    }
+
+    /// The scores of every row are those without penalties, changed by the reply up to
+    /// that row: the prompt, what was kept, and the path.
+    fn penalties_follow_the_text_of_each_row(bench: &mut Bench) {
+        let penalties = Penalties { presence: 0.5, frequency: 0.25, repetition: 1.5 };
+        // The prompt ends inside the plain steps, so some of them belong to the reply.
+        let prompt = 3;
+        let kept = path(8);
+        let mut run = |penalties: Penalties| {
+            let mut session = bench.engine.session().unwrap();
+            // The text of an earlier request in the same session leaves nothing.
+            let earlier = Penalties { presence: 2.0, ..Penalties::NONE };
+            bench.engine.penalize(&mut session, earlier, &[5]).unwrap();
+            bench.engine.penalize(&mut session, penalties, &TEXT[..prompt]).unwrap();
+            let mut rows = vec![bench.steps(&mut session, &TEXT).unwrap()];
+            rows.extend(bench.verify(&mut session, &TOKENS, &PARENTS));
+            bench.keep(&mut session, &kept);
+            rows.extend(bench.verify(&mut session, &TEXT[..2], &[None, None]));
+            rows
+        };
+        let (plain, found) = (run(Penalties::NONE), run(penalties));
+        let kept: Vec<_> = kept.iter().map(|&row| TOKENS[row]).collect();
+        let mut texts = vec![TEXT.to_vec()];
+        texts.extend((0..TOKENS.len()).map(|row| TEXT.into_iter().chain(path(row).into_iter().map(|row| TOKENS[row])).collect()));
+        texts.extend(TEXT[..2].iter().map(|&token| [&TEXT[..], &kept, &[token]].concat()));
+        assert_eq!(plain.len(), texts.len());
+        for (row, ((plain, found), text)) in plain.into_iter().zip(found).zip(texts).enumerate() {
+            let mut scores = plain.scores;
+            assert_ne!(scores, found.scores);
+            let mut history = History::new(penalties, &text[..prompt]);
+            (0..).zip(&text).for_each(|(position, &token)| history.add(position, token));
+            history.penalize(&mut scores, &[]);
+            let error = scores.iter().zip(&found.scores).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            assert!(error < 1e-5, "row {row}: {error:e}");
+        }
+    }
+
+    /// Requests as the service makes them, in the form that skips tokens. Their odds
+    /// are those of the same pass in the form that scores all.
+    fn a_wider_sampler_reads_every_score(bench: &mut Bench) {
+        let uncut = Sampler { temperature: 1.0, top_k: 0, top_p: 1.0, min_p: 0.0 };
+        let some = Penalties { presence: 0.5, frequency: 0.25, repetition: 1.5 };
+        for sampler in [uncut, Sampler { top_p: 0.9, ..uncut }, Sampler { top_k: 1000, ..uncut }, Sampler { top_k: 20, ..uncut }] {
+            for penalties in [Penalties::NONE, some] {
+                println!("{sampler:?}, {penalties:?}");
+                let mut run = |scored| {
+                    bench.engine.form = Form { scored, ..Form::default() };
+                    bench.engine.serve(&sampler, 7).unwrap();
+                    let mut session = bench.engine.session().unwrap();
+                    bench.engine.penalize(&mut session, penalties, &TEXT[..3]).unwrap();
+                    let mut odds = Vec::new();
+                    for &token in &TEXT {
+                        let best = bench.engine.step(&mut session, token).unwrap().best;
+                        odds.push(bench.engine.odds(&sampler, 0, session.tokens(), &best).unwrap());
+                    }
+                    let passes = bench.engine.verify(&mut session, &TOKENS, &PARENTS).unwrap().best;
+                    for (row, best) in passes.iter().enumerate() {
+                        odds.push(bench.engine.odds(&sampler, row, session.tokens() + row as u32, best).unwrap());
+                    }
+                    odds.into_iter().map(|row| row.into_iter().map(|share| (share.id, share.odds.to_bits())).collect()).collect::<Vec<Vec<_>>>()
+                };
+                assert!(run(Scored::Reachable) == run(Scored::All));
+            }
+        }
+        bench.engine.serve(&Sampler::LAUNCH, 0).unwrap();
+        bench.engine.set_keep(Settings::default().keep).unwrap();
+        bench.engine.form = form();
     }
 
     /// Each block keeps its routes, so that the test can read them.
@@ -416,7 +507,7 @@ mod device {
         }
         let ends = [&mut plain, &mut session].map(|session| (bench.steps(session, &[5]), bench.left(session)));
         assert!(ends[0] == ends[1]);
-        bench.engine.form = Form::default();
+        bench.engine.form = form();
     }
 
     /// An engine that loses a pass at `block`. While the GPU is busy with other commands,
@@ -480,7 +571,7 @@ mod device {
                 assert!(ends[0] == ends[1], "{name}, after the tree");
             }
         }
-        bench.engine.form = Form::default();
+        bench.engine.form = form();
     }
 
     fn wrong_calls_are_refused(bench: &mut Bench) {

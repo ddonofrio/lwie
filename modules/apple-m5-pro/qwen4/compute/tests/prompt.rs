@@ -8,10 +8,10 @@ mod small;
 use lwie_qwen4_metal::check::{difference, Report};
 use lwie_qwen4_metal::engine::{Engine, Form, Session, Settings};
 use lwie_qwen4_metal::metal::{Device, HARDWARE};
-use lwie_qwen4_metal::prompt::{product, Cut, ExpertForm, Few, Forms, Options};
+use lwie_qwen4_metal::prompt::{product, Cut, ExpertForm, Few, Forms, Options, Probe};
 use lwie_qwen4_metal::reference::{KeyValues, Reference, Run, Stage};
 use lwie_qwen4_metal::routing::{EXPERTS, USED};
-use small::{engine, Small, BLOCKS, CAPTURES, SLOTS, VOCABULARY};
+use small::{engine, streaming, streaming_some, Small, BLOCKS, CAPTURES, SLOTS, VOCABULARY};
 use std::fs::OpenOptions;
 
 const WIDTH: usize = 2048;
@@ -28,7 +28,7 @@ const MIXER_LIMIT: f64 = 6e-3;
 const MARGIN: f32 = 0.02;
 /// Chunks of 64 rows in groups of two, so a prompt has three and two groups.
 const OPTIONS: Options =
-    Options { width: 64, group: 2, products: product::Selection::ByMatrix, rooms: 2, room: 32, ahead_from: 100, borrow: false, window: 100, prime: 0, hand_over: true, experts: ExpertForm::COPIED, apart: false,
+    Options { width: 64, group: 2, products: product::Selection::ByMatrix, rooms: 2, room: 32, ahead_from: 100, probe: Probe::NONE, borrow: false, window: 100, prime: 0, hand_over: true, experts: ExpertForm::COPIED, apart: false,
         forms: Forms::BEST, checks: false, mixes: product::Staged::BEST, few: Few::NONE };
 
 fn text() -> Vec<u32> {
@@ -179,8 +179,9 @@ fn a_prompt_leaves_what_plain_steps_leave() {
         ("joined mixes of 32 rows", 1, Options {
             width: 192, forms: Forms::MIXES | Forms::MIX_ONCE, mixes: product::Staged { gather: true, ..product::Staged::new(32) }, ..OPTIONS
         }),
+        ("ahead after one block", 0, Options { width: 192, ahead_from: 1000, probe: Probe { blocks: 1, waited: 1_000_000_000, ahead: 0, ..Probe::BEST }, room: 4, ..OPTIONS }),
         ("weights of the streams from the norm", 1, Options { width: 192, forms: Forms::MIXES | Forms::MIX_ONCE | Forms::MIX_INJECT, ..OPTIONS }),
-        ("the same in four parts", 0, Options { mixes: product::Staged { parts: 4, ..product::Staged::BEST }, forms: Forms::BEST | Forms::MIX_INJECT, ..OPTIONS }),
+        ("the same in four parts", 0, Options { mixes: product::Staged { parts: 4, ..product::Staged::BEST }, forms: Forms::BEST, ..OPTIONS }),
         ("small rooms", 0, Options { width: 192, ahead_from: 1000, room: 4, ..OPTIONS }),
         ("mixes in four parts", 0, Options { mixes: product::Staged { parts: 4, ..product::Staged::BEST }, forms: Forms::BEST, ..OPTIONS }),
         ("the form of few tokens", 0, Options { few: Few { tokens: usize::MAX, ..Few::BEST }, forms: Forms::BEST, ..OPTIONS }),
@@ -193,6 +194,8 @@ fn a_prompt_leaves_what_plain_steps_leave() {
         let read = [first..PROMPT - 2, PROMPT - 2..PROMPT].map(|part| own.prompt(&mut session, &text[part], &options).unwrap());
         // Four tokens use some experts that no step has brought, and the store then has them.
         assert_eq!(read[0].primed > 0, options.prime > 0);
+        // The first block lacks enough experts for the two others that the prompt routes.
+        assert!(options.probe.blocks == 0 || read[0].ahead == 2, "{} blocks", read[0].ahead);
         let found = go_on(&mut own, &mut session, &text[PROMPT..]);
         compare(name, &steps, &found, &clear, &mut report);
     }
@@ -280,7 +283,10 @@ fn each_mixer_alone_agrees() {
     let mut own = engine(&device, &small, Settings::default());
     own.trace_mixers(text.len()).unwrap();
     let mut report = Report::default();
-    for (name, forms) in [("usual", Forms::BEST), ("state_blocks", Forms::BEST | Forms::STATE_BLOCKS), ("state_rounded", Forms::BEST | Forms::STATE_ROUNDED)] {
+    for (name, forms) in [
+        ("usual", Forms::BEST), ("state_blocks", Forms::BEST | Forms::STATE_BLOCKS), ("state_rounded", Forms::BEST | Forms::STATE_ROUNDED),
+        ("state_sums", Forms::BEST - Forms::STATE_JOINED),
+    ] {
         let mut session = own.session().unwrap();
         own.score_prompt(&mut session, &text, &Options { forms, ..OPTIONS }, 0, &mut |_, _, _| {}).unwrap();
         for block in 0..BLOCKS {
@@ -344,8 +350,8 @@ fn every_form_of_the_kernels_gives_the_same_rows() {
     for forms in [Forms::SORT, Forms::GROUPED, Forms::STATE_SUMS, Forms::STATE_PAIRS, Forms::GROUPED | Forms::SORT | Forms::STATE_SUMS] {
         assert!(bits(&rows(forms).0) == bits(&first.0), "{forms:?}");
     }
-    let routers = [Forms::ROUTER, Forms::ROUTER | Forms::ROUTER_TWO, Forms::ROUTER | Forms::ROUTER_STAGED];
-    for form in [Forms::EXPERTS, Forms::STATE_BLOCKS, Forms::STATE_ROUNDED, Forms::ATTENTION_TILES, Forms::BEST, Forms::BEST | Forms::MIX_INJECT].into_iter().chain(routers) {
+    let routers = [Forms::ROUTER, Forms::ROUTER | Forms::ROUTER_TWO, Forms::ROUTER | Forms::ROUTER_SHARED];
+    for form in [Forms::EXPERTS, Forms::STATE_BLOCKS, Forms::STATE_ROUNDED, Forms::STATE_JOINED, Forms::ATTENTION_TILES, Forms::BEST - Forms::MIX_INJECT, Forms::BEST].into_iter().chain(routers) {
         compare(form, &rows(form | Forms::SORT));
     }
     println!("{report}");
@@ -364,7 +370,7 @@ fn the_ends_of_the_chunks_change_no_bit() {
     let text = text();
     let small = Small::new(&text);
     let mut own = engine(&device, &small, Settings::default());
-    for form in [Forms::STATE_BLOCKS, Forms::STATE_ROUNDED] {
+    for form in [Forms::STATE_BLOCKS, Forms::STATE_ROUNDED, Forms::STATE_JOINED] {
         // Chunks of 64, 64 and 22 rows, of 128 and 22, and one of 150.
         let [short, long, whole] = [64, 128, 192].map(|width| {
             let mut session = own.session().unwrap();
@@ -397,9 +403,9 @@ fn the_ends_of_the_chunks_change_no_bit_of_a_row_that_chooses() {
     let text: Vec<u32> = (0..TOKENS as u64).map(|i| (i * i * 37 % u64::from(VOCABULARY)) as u32).collect();
     let mut own = engine(&device, &Small::new(&text), Settings::default());
     // The rows after the last block, from `FROM` or the second start on.
-    let mut read = |width: usize, second: usize| {
+    let mut read = |forms: Forms, width: usize, second: usize| {
         let mut session = own.session().unwrap();
-        let options = Options { width, ..OPTIONS };
+        let options = Options { width, forms, ..OPTIONS };
         if second > 0 {
             own.prompt(&mut session, &text[..second], &options).unwrap();
         }
@@ -409,13 +415,17 @@ fn the_ends_of_the_chunks_change_no_bit_of_a_row_that_chooses() {
         assert_eq!(rows.len(), TOKENS - second - first);
         rows
     };
-    let whole = read(512, 0);
-    // The second start is one that a copy of the state can have.
-    for (width, second) in [(64, 0), (512, 2116)] {
-        let found = read(width, second);
-        let first = TOKENS - found.len();
-        let other: Vec<_> = (first..TOKENS).filter(|&position| whole[position - FROM] != found[position - first]).collect();
-        assert!(other.is_empty(), "chunks of {width}, second start {second}: {} rows have other bits, first {}", other.len(), other[0]);
+    // The second start is one that a copy of the state can have: a multiple of 64 with the
+    // state in blocks, the default, and any place with the walk row by row.
+    let walk = Forms::BEST - Forms::STATE_JOINED;
+    for (forms, cuts) in [(Forms::BEST, &[(64, 0), (512, 2112)][..]), (walk, &[(512, 2116)])] {
+        let whole = read(forms, 512, 0);
+        for &(width, second) in cuts {
+            let found = read(forms, width, second);
+            let first = TOKENS - found.len();
+            let other: Vec<_> = (first..TOKENS).filter(|&position| whole[position - FROM] != found[position - first]).collect();
+            assert!(other.is_empty(), "{forms:?}, chunks of {width}, second start {second}: {} rows have other bits, first {}", other.len(), other[0]);
+        }
     }
 }
 
@@ -545,4 +555,68 @@ fn rows_that_choose_their_blocks_are_those_of_the_reference() {
         astray("stored values", &stored.values, &kept.values, &clear);
         astray("keys of the blocks", &stored.block_keys, &kept.block_keys, &marks);
     }
+}
+
+#[test]
+fn a_probe_reads_ahead_where_the_mac_mini_gained() {
+    // Rows, experts used that were absent over 40 blocks, absent experts, and whether reading
+    // all of them ahead took less time than waiting for the routes (QWEN4-82).
+    // The cases at 384 rows are from QWEN4-83.
+    for (rows, lacked, absent, ahead) in [
+        (64, 430, 1064, false), (128, 562, 1064, false), (384, 683, 1064, true), (384, 99, 1024, false),
+        (512, 775, 1064, true), (512, 221, 1024, false), (1024, 929, 1127, true),
+    ] {
+        for probe in [Probe::BEST, Probe { blocks: 4, ..Probe::BEST }] {
+            let left = 40 - probe.blocks;
+            let found = probe.reads_ahead(rows, left, absent * left / 40, lacked * probe.blocks / 40);
+            assert_eq!(found, ahead, "{rows} rows, {lacked} experts, {} blocks", probe.blocks);
+        }
+    }
+}
+
+/// The rows of the embedding are the same bytes from the file, so every bit stays.
+#[test]
+fn a_streamed_embedding_gives_the_same_bits() {
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        println!("{} has no matrix units, so no prompt pass", device.name());
+        return;
+    }
+    let text = text();
+    let small = Small::new(&text);
+    let run = |mut own: Engine| {
+        let mut session = own.session().unwrap();
+        let mut scored = Vec::new();
+        own.score_prompt(&mut session, &text[..PROMPT], &OPTIONS, 0, &mut |_, _, scores| scored.extend_from_slice(scores)).unwrap();
+        let after = go_on(&mut own, &mut session, &text[PROMPT..]);
+        (scored, after.hidden)
+    };
+    let (held, read) = (run(engine(&device, &small, Settings::default())), run(streaming(&device, &small, Settings::default())));
+    assert!(held.0 == read.0, "the rows of the prompt differ");
+    assert!(held.1 == read.1, "the rows of the steps differ");
+}
+
+/// The row fails while the group before it runs, and the engine can read another prompt.
+#[test]
+fn a_row_that_cannot_be_read_ends_the_prompt_with_an_error() {
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        println!("{} has no matrix units, so no prompt pass", device.name());
+        return;
+    }
+    let last = VOCABULARY - 1;
+    let text: Vec<u32> = text()[..PROMPT].iter().map(|&token| token.min(last - 1)).collect();
+    let mut broken = text.clone();
+    broken[PROMPT - 1] = last;
+    let small = Small::new(&text);
+    let read = |own: &mut Engine, text: &[u32]| {
+        let mut scored = Vec::new();
+        let mut session = own.session().unwrap();
+        own.score_prompt(&mut session, text, &OPTIONS, 0, &mut |_, _, scores| scored.extend_from_slice(scores)).map(|_| scored)
+    };
+    let mut own = streaming_some(&device, &small, Settings::default(), last as usize);
+    let error = read(&mut own, &broken).unwrap_err();
+    assert!(error.to_string().contains("not in the vocabulary"), "{error}");
+    let expected = read(&mut engine(&device, &small, Settings::default()), &text).unwrap();
+    assert!(read(&mut own, &text).unwrap() == expected, "the next prompt differs");
 }

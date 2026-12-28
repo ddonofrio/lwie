@@ -1,7 +1,9 @@
 //! The selection of the best tokens and the sampler.
 
+use lwie_qwen4_metal::output::penalties::{History, Penalties};
 use lwie_qwen4_metal::output::sampler::{draw, Settings, Share, Uniforms};
-use lwie_qwen4_metal::output::{best_of, Candidate, MOST_KEPT};
+use lwie_qwen4_metal::output::{best_of, Candidate, MOST_KEPT, WHOLE_ERROR};
+use lwie_qwen4_metal::speculation::{Draws, Seeded};
 
 /// Scores with ties, zeros of both signs, infinities and NaNs.
 fn scores(count: usize, seed: u64) -> Vec<f32> {
@@ -58,7 +60,7 @@ fn the_odds_equal_those_of_the_fidelity_tool() {
             (id.parse().unwrap(), odds.parse().unwrap())
         }).collect();
         let settings = Settings::LAUNCH;
-        let found = settings.odds(&best_of(&scores, None, settings.kept().unwrap())).unwrap();
+        let found = settings.odds(&best_of(&scores, None, settings.kept())).unwrap();
         assert_eq!(found.len(), expected.len());
         for (found, (id, odds)) in found.iter().zip(expected) {
             assert_eq!(found.id, id);
@@ -139,17 +141,171 @@ fn a_row_without_a_finite_best_score_is_an_error() {
 fn settings_choose_the_path_and_refuse_bad_values() {
     let launch = Settings::LAUNCH;
     launch.validate().unwrap();
-    assert_eq!(launch.kept(), Some(20));
-    assert_eq!(Settings { temperature: 0.0, ..launch }.kept(), Some(1));
-    assert_eq!(Settings { top_k: MOST_KEPT, ..launch }.kept(), Some(MOST_KEPT));
-    for top_k in [0, MOST_KEPT + 1] {
-        assert_eq!(Settings { top_k, ..launch }.kept(), None);
+    assert_eq!(launch.kept(), 20);
+    assert_eq!(Settings { temperature: 0.0, ..launch }.kept(), 1);
+    assert_eq!(Settings { top_k: MOST_KEPT, ..launch }.kept(), MOST_KEPT);
+    assert!(!Settings { top_k: MOST_KEPT, ..launch }.is_wider());
+    for top_k in [0, MOST_KEPT + 1, usize::MAX] {
+        assert_eq!(Settings { top_k, ..launch }.kept(), MOST_KEPT);
+        assert!(Settings { top_k, ..launch }.is_wider());
+        assert!(!Settings { top_k, temperature: 0.0, ..launch }.is_wider());
     }
     for wrong in [
         Settings { temperature: -1.0, ..launch }, Settings { temperature: f64::NAN, ..launch },
         Settings { top_p: 1.1, ..launch }, Settings { min_p: f64::NAN, ..launch },
     ] {
         assert!(wrong.validate().is_err());
+    }
+}
+
+/// The odds from the best 128 and the whole weight, as the engine takes them, equal
+/// those of a full sort, whatever error the weight has within its limit.
+#[test]
+fn a_request_past_the_selection_gets_the_odds_of_a_full_sort() {
+    let uniforms = Uniforms::new(11);
+    let (mut proven, mut asked) = (0, 0);
+    // From one clear token to a nearly flat row, where thousands stay.
+    for (case, spread) in [0.02, 0.2, 0.5, 1.0, 2.0].into_iter().enumerate() {
+        let scores: Vec<f32> = (0..20_000).map(|id| {
+            // The logarithm of a power law with noise, rounded so that some tie.
+            let place = 1.0 + uniforms.at(id, case as u32) * 20_000.0;
+            match id % 500 {
+                0 => f32::NAN,
+                1 => f32::NEG_INFINITY,
+                _ => ((-place.ln() / spread) as f32 * 64.0).round() / 64.0,
+            }
+        }).collect();
+        let full = sorted(&scores, None, scores.len()).into_iter().map(|(id, score)| Candidate { id, score }).collect::<Vec<_>>();
+        for top_k in [0, 129, 200, 5000, 1 << 40] {
+            for top_p in [0.0, 0.5, 0.95, 0.999, 1.0] {
+                for min_p in [0.0, 0.05, 1e-4] {
+                    for temperature in [0.3, 1.0, 1.7] {
+                        let settings = Settings { temperature, top_k, top_p, min_p };
+                        let expected = settings.odds(&full).unwrap();
+                        let same = |found: &[Share]| {
+                            assert_eq!(found.len(), expected.len(), "{settings:?} {spread}");
+                            assert!(found.iter().zip(&expected).all(|(a, b)| a.id == b.id && (a.odds - b.odds).abs() < 1e-12));
+                        };
+                        same(&settings.odds_of(&scores).unwrap());
+                        let whole: f64 = full.iter().map(|one| (f64::from(one.score - full[0].score) / temperature).exp()).sum();
+                        for off in [-1.0, 0.0, 1.0] {
+                            asked += 1;
+                            if let Some(found) = settings.odds_within(&full[..MOST_KEPT], whole * (1.0 + off * 0.9 * WHOLE_ERROR), WHOLE_ERROR).unwrap() {
+                                proven += 1;
+                                same(&found);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let scores = [1.0; 200].iter().zip(0..).map(|(&score, id)| Candidate { id, score }).collect::<Vec<_>>();
+    for whole in [f64::NAN, f64::INFINITY, 0.0, 127.0] {
+        let settings = Settings { top_k: 0, ..Settings::LAUNCH };
+        assert_eq!(settings.odds_within(&scores[..MOST_KEPT], whole, WHOLE_ERROR).unwrap(), None, "{whole}");
+    }
+    // The proof is of use only if most rows need nothing else.
+    assert!(proven * 2 > asked, "{proven} of {asked}");
+}
+
+/// The mean of the odds over the uniform numbers is the odds of each token.
+#[test]
+fn one_other_token_stands_for_all_that_were_not_selected() {
+    let uniforms = Uniforms::new(12);
+    for (count, keep, steps) in [(40, 4, 50_000), (3000, 128, 5_000), (128, 128, 1)] {
+        let mut scores: Vec<f32> = (0..count).map(|id| uniforms.at(id, 0) as f32 * 6.0).collect();
+        if count > keep {
+            [scores[1], scores[2], scores[3]] = [f32::NAN, f32::NEG_INFINITY, -200.0];
+        }
+        for (temperature, min_p) in [(1.0, 0.0), (0.7, 0.0), (1.5, 0.05)] {
+            let settings = Settings { temperature, top_k: 0, top_p: 1.0, min_p };
+            assert!(settings.is_uncut());
+            let expected = settings.odds(&best_of(&scores, None, scores.len())).unwrap();
+            let best = best_of(&scores, None, keep as usize);
+            let mut mean = vec![0.0; count as usize];
+            for step in 0..steps {
+                let found = settings.odds_with_one_other(&best, &scores, (f64::from(step) + 0.5) / f64::from(steps)).unwrap();
+                assert!(found.len() <= best.len() + 1);
+                found.iter().for_each(|share| mean[share.id as usize] += share.odds / f64::from(steps));
+            }
+            for share in &expected {
+                let error = (mean[share.id as usize] - share.odds).abs();
+                assert!(error < 1.0 / f64::from(steps), "{count} tokens, {settings:?}, {share:?}: {error:e}");
+            }
+            assert!((mean.iter().sum::<f64>() - 1.0).abs() < 1e-9);
+        }
+    }
+    let launch = Settings::LAUNCH;
+    for cut in [launch, Settings { top_p: 1.0, ..launch }, Settings { top_k: 0, ..launch }, Settings { temperature: 0.0, top_k: 0, top_p: 1.0, min_p: 0.0 }] {
+        assert!(!cut.is_uncut());
+    }
+}
+
+const PENALTIES: Penalties = Penalties { presence: 0.75, frequency: -0.5, repetition: 1.25 };
+
+/// Changes the scores by the text alone, without a list.
+fn changed(penalties: Penalties, scores: &[f32], prompt: &[u32], reply: &[u32]) -> Vec<f32> {
+    scores.iter().zip(0..).map(|(&score, token)| {
+        let count = reply.iter().filter(|&&other| other == token).count() as f32;
+        if count == 0.0 && !prompt.contains(&token) {
+            return score;
+        }
+        let factor = if score > 0.0 { 1.0 / penalties.repetition } else { penalties.repetition } as f32;
+        let once = if count > 0.0 { penalties.presence } else { 0.0 } as f32;
+        score * factor - (penalties.frequency as f32 * count + once)
+    }).collect()
+}
+
+/// A prompt, and a reply with a path after it, over few tokens so that many repeat.
+fn text(seed: u64) -> [Vec<u32>; 3] {
+    let uniforms = Uniforms::new(seed);
+    let part = |which, count| (0..count).map(|at| (uniforms.at(at, which) * 40.0) as u32).collect();
+    [part(0, 9), part(1, seed as u32 % 30), part(2, 1 + seed as u32 % 16)]
+}
+
+#[test]
+fn penalties_count_the_text_and_the_path() {
+    let row: Vec<f32> = (0..50).map(|id| id as f32 - 25.0).collect();
+    for seed in 0..200 {
+        let [prompt, reply, path] = text(seed);
+        for penalties in [PENALTIES, Penalties { repetition: 1.0, ..PENALTIES }, Penalties { repetition: 0.8, ..Penalties::NONE }] {
+            let mut history = History::new(penalties, &prompt);
+            // Tokens of the prompt are read too, and count as nothing more.
+            (0..).zip(prompt.iter().chain(&reply)).for_each(|(position, &token)| history.add(position, token));
+            let along = history.along(((prompt.len() + reply.len()) as u32..).zip(path.iter().copied()));
+            let mut found = row.clone();
+            history.penalize(&mut found, &along);
+            assert_eq!(found, changed(penalties, &row, &prompt, &[&reply[..], &path].concat()), "{seed}");
+        }
+    }
+    // A pass that still reads the prompt adds nothing for it.
+    let history = History::new(PENALTIES, &[5, 6]);
+    assert_eq!(history.along([(1, 6), (2, 5), (3, 7), (4, 5)]), [[5, 2], [7, 1]]);
+    PENALTIES.validate().unwrap();
+    for wrong in [Penalties { presence: 2.1, ..PENALTIES }, Penalties { frequency: f64::NAN, ..PENALTIES }, Penalties { repetition: 0.0, ..PENALTIES }] {
+        assert!(wrong.validate().is_err());
+    }
+}
+
+/// The token that stands for the others must not follow the draws of the reply, which
+/// start from the same seed.
+#[test]
+fn the_numbers_of_a_seed_and_of_its_complement_are_unrelated() {
+    const COUNT: u32 = 20_000;
+    for seed in [0, 1, 7, u64::MAX, 0x9e37_79b9_7f4a_7c15] {
+        let (own, other) = (Uniforms::new(!seed), Uniforms::new(seed));
+        let mut drawn = Seeded::new(seed);
+        let (mut near, mut nearer) = (0.0, 0.0);
+        for position in 0..COUNT {
+            let centre = own.at(position, 0) - 0.5;
+            near += centre * (other.at(position, 0) - 0.5) * 12.0;
+            // Two choices of equal weight tell on which side of a half the number is.
+            nearer += centre * (drawn.pick(&[0.5, 0.5]) as f64 - 0.5) * 48_f64.sqrt();
+        }
+        // Five standard deviations of a correlation.
+        let limit = 5.0 * f64::from(COUNT).sqrt();
+        assert!(near.abs() < limit && nearer.abs() < limit, "{seed}: {near} {nearer}");
     }
 }
 
@@ -173,11 +329,12 @@ fn draws_follow_the_odds_and_repeat_with_the_seed() {
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
-    use super::{pairs, scores, sorted};
-    use lwie_qwen4_metal::decode::Format;
-    use lwie_qwen4_metal::dense_product::{arrange::arrange, DenseProducts, Rows, Shape};
+    use super::{pairs, scores, sorted, PENALTIES};
+    use lwie_qwen4_metal::dense_product::Rows;
     use lwie_qwen4_metal::metal::Device;
-    use lwie_qwen4_metal::output::{best_of, Head, Selection, MOST_KEPT};
+    use lwie_qwen4_metal::output::penalties::{History, Penalize, Stored};
+    use lwie_qwen4_metal::output::sampler::Uniforms;
+    use lwie_qwen4_metal::output::{Selection, MOST_KEPT, WHOLE_ERROR};
 
     #[test]
     fn the_selection_equals_a_full_sort() {
@@ -218,32 +375,71 @@ mod device {
     }
 
     #[test]
-    fn the_head_selects_from_its_own_scores() {
+    fn the_whole_weight_equals_a_sum_in_doubles() {
         let device = Device::open().unwrap();
-        let shape = Shape { format: Format::Q6_K, inputs: 256, outputs: 4096 };
-        let mut matrix: Vec<u8> = (0..shape.bytes() as u32).map(|at| (at.wrapping_mul(0x9e37_79b9) >> 24) as u8).collect();
-        // Every scale is 2^-10.
-        matrix.as_chunks_mut::<210>().0.iter_mut().for_each(|block| block[208..].copy_from_slice(&0x1400_u16.to_le_bytes()));
-        let mut weights = vec![0.0; shape.inputs * shape.outputs];
-        shape.format.decode(&matrix, &mut weights).unwrap();
-        arrange(shape.format, shape.inputs, &mut matrix, 2).unwrap();
-        let (rows, keep) = (2, 20);
-        let hidden: Vec<f32> = scores(rows * shape.inputs, 9).iter().map(|value| if value.is_finite() { *value } else { 1.0 }).collect();
-        let products = DenseProducts::new(&device, &[(shape, false)]).unwrap();
-        let head = Head::new(&device, shape, rows).unwrap();
-        let [matrix, input] = [device.buffer_of(&matrix).unwrap().whole(), device.buffer_of(&hidden).unwrap().whole()];
-        let best = device.buffer(Selection::bytes(keep, rows)).unwrap().whole();
-        let mut command = device.command().unwrap();
-        head.encode(&mut command, &products, &matrix, Rows { view: &input, stride: shape.inputs }, None, keep, &best, rows);
-        command.commit().wait().unwrap();
-        for (row, hidden) in hidden.chunks_exact(shape.inputs).enumerate() {
-            // SAFETY: the only command has ended.
-            let (found, scores) = unsafe { (Selection::read(&best, keep, row), head.scores(row)) };
-            assert_eq!(found, best_of(&scores, None, keep));
-            let scalar = |id: u32| -> f64 {
-                weights[id as usize * shape.inputs..].iter().zip(hidden).map(|(a, b)| f64::from(*a) * f64::from(*b)).sum()
-            };
-            assert!(found.iter().all(|one| (scalar(one.id) - f64::from(one.score)).abs() < 1e-3));
+        for (vocabulary, rows) in [(248_320, 16), (5003, 5), (40, 2)] {
+            let selection = Selection::new(&device, vocabulary, rows).unwrap();
+            let mut values = scores(rows * vocabulary, 3);
+            // Equal scores give the largest sum, and one clear token the smallest.
+            values[..vocabulary].fill(-1.5);
+            values[vocabulary] = 200.0;
+            let words: Vec<u32> = (0..(rows * vocabulary.div_ceil(32)) as u32).map(|word| word.wrapping_mul(0x9e37_79b9) | 1).collect();
+            let (stored, mask) = (device.buffer_of(&values).unwrap().whole(), device.buffer_of(&words).unwrap().whole());
+            let weights = device.buffer(rows * 4).unwrap().whole();
+            for admitted in [None, Some(&mask)] {
+                for temperature in [0.05_f32, 1.0, 2.0] {
+                    let operand = Rows { view: &stored, stride: vocabulary };
+                    let mut command = device.command().unwrap();
+                    selection.encode_blocks(&mut command, operand, admitted, rows);
+                    command.barrier();
+                    selection.encode_whole(&mut command, operand, admitted, temperature, &weights, rows);
+                    command.commit().wait().unwrap();
+                    // SAFETY: the only command that writes them has ended.
+                    let found: Vec<f32> = unsafe { weights.read(0, rows) };
+                    for (row, found) in found.into_iter().enumerate() {
+                        let own = admitted.map(|_| &words[row * vocabulary.div_ceil(32)..][..vocabulary.div_ceil(32)]);
+                        let all = sorted(&values[row * vocabulary..][..vocabulary], own, vocabulary);
+                        let sum: f64 = all.iter().map(|one| ((f64::from(one.1) - f64::from(all[0].1)) / f64::from(temperature)).exp()).sum();
+                        let error = (f64::from(found) / sum - 1.0).abs();
+                        assert!(error < WHOLE_ERROR, "{vocabulary} tokens at {temperature}, row {row}: {found} and {sum}, {error:e}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_device_changes_the_scores_as_the_host_does() {
+        let device = Device::open().unwrap();
+        let penalize = Penalize::new(&device).unwrap();
+        let (vocabulary, rows) = (5003, 16);
+        let uniforms = Uniforms::new(5);
+        let values: Vec<f32> = (0..(rows * vocabulary) as u32).map(|at| uniforms.at(at, 0) as f32 * 40.0 - 20.0).collect();
+        // Lists that end before, at and after the end of a group.
+        for listed in [0, 1, 239, 240, 241, 3000] {
+            let prompt: Vec<u32> = (0..listed).map(|id| id * 5 % 5003).collect();
+            let mut stored = Stored::new(&device, History::new(PENALTIES, &prompt), vocabulary).unwrap();
+            let scores = device.buffer_of(&values).unwrap().whole();
+            let mut expected = values.clone();
+            // The second pass has more text, and changes the scores once more.
+            for pass in 0..2 {
+                let along: Vec<_> = (0..rows as u32).map(|row| {
+                    stored.history.along((0..row).map(|at| (listed + 100 + at, (at * at * 5 + pass) % 60)))
+                }).collect();
+                for (row, along) in along.iter().enumerate() {
+                    stored.history.penalize(&mut expected[row * vocabulary..][..vocabulary], along);
+                }
+                // SAFETY: no command runs.
+                unsafe { stored.place(along) };
+                let mut command = device.command().unwrap();
+                penalize.encode(&mut command, Rows { view: &scores, stride: vocabulary }, &stored, rows);
+                command.commit().wait().unwrap();
+                // SAFETY: the only command has ended.
+                let found: Vec<f32> = unsafe { scores.read(0, values.len()) };
+                let error = found.iter().zip(&expected).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+                assert!(error < 1e-5, "{listed} listed: {error:e}");
+                (0..30).for_each(|at| stored.history.add(listed + at, at * 7 % 90));
+            }
         }
     }
 }

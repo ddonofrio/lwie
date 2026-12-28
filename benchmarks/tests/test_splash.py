@@ -1,6 +1,9 @@
+import argparse
 import io
 import json
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from tools import splash
@@ -41,6 +44,33 @@ class Stream(unittest.TestCase):
 
     def test_server_error_is_kept(self):
         self.assertEqual(self.read([line({"error": {"message": "full"}})], [1])["error"], {"message": "full"})
+
+
+class Prompts(unittest.TestCase):
+    """The frozen prompts, against a server that counts a token for each character."""
+
+    def write(self, folder, text, **own):
+        (folder / "source").mkdir(exist_ok=True)
+        (folder / "source/a.rs").write_text(text)
+        args = argparse.Namespace(**{"out": folder / "new.json", "source": [folder / "source"], "lengths": [2000], "keep": None} | own)
+        count = lambda path, body=None: {"data": [{"id": "m"}]} if body is None else {"input_tokens": len(body["messages"][0]["content"])}  # noqa: E731
+        with mock.patch.object(splash, "call", side_effect=count):
+            splash.write_prompts(args)
+        return json.loads((folder / "new.json").read_text())
+
+    def test_added_lengths_keep_the_prompts_and_their_text(self):
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            old = self.write(folder, "x" * 9000)
+            self.assertEqual(len(old["code-2k"]), 2000)
+            kept = folder / "kept.json"
+            kept.write_text(json.dumps(old))
+            new = self.write(folder, "x" * 9000, lengths=[1000, 5000], keep=kept)
+            self.assertEqual({key: new[key] for key in old}, old)
+            self.assertEqual([len(new[key]) for key in ("code-1k", "code-5k")], [1000, 5000])
+            for text, lengths in (("y" * 9000, [5000]), ("x" * 9000, [2000])):  # Another source, and a length that exists
+                with self.assertRaises(SystemExit):
+                    self.write(folder, text, lengths=lengths, keep=kept)
 
 
 class Reduction(unittest.TestCase):

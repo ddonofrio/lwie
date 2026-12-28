@@ -5,6 +5,7 @@
 //! and the rounding of the weights. The run needs Apple silicon.
 
 mod folder;
+pub mod links;
 pub mod list;
 pub mod pack;
 mod sizes;

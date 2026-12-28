@@ -5,13 +5,13 @@
 #[path = "fixtures/draft/mod.rs"]
 mod fixture;
 
-use lwie_qwen4_metal::decode::Format;
-use lwie_qwen4_metal::dense_product::arrange::arrange;
 use lwie_qwen4_metal::draft::list::Span;
 use lwie_qwen4_metal::draft::pack::round_bf16;
 use lwie_qwen4_metal::draft::{Draft, Folder, Guesses, Request, Sizes, Tuning, Vocabulary, Window, CANDIDATES, LEVELS, MOST_ROWS, SOURCE};
+use lwie_qwen4_metal::embedding::Table;
+use lwie_qwen4_metal::output::parts::{split, HIGH_BYTES};
 use lwie_qwen4_metal::metal::{Device, View, HARDWARE};
-use std::sync::{PoisonError, RwLock};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 const WIDTH: usize = 2048;
 const VOCABULARY: usize = 248_320;
@@ -23,9 +23,8 @@ const LONG: usize = 2090;
 /// Room for another order of the sums.
 const LIMIT: f32 = 0.02;
 
-/// The device counts the memory of all the tests of this process, so the test
-/// that reads the count runs beside no other.
-static MEMORY: RwLock<()> = RwLock::new(());
+/// One test at a time. The device counts the memory of all of them, and one reads the count.
+static TURN: Mutex<()> = Mutex::new(());
 
 /// Splitmix64 over a counter. `fixtures/draft/generate.py` repeats it.
 struct Random(u64);
@@ -57,6 +56,8 @@ struct Setup {
     head: View,
     captures: View,
     _files: fixture::Folder,
+    /// The last field, so it ends after the memory of the others.
+    _turn: MutexGuard<'static, ()>,
 }
 
 fn setup() -> Option<Setup> {
@@ -65,6 +66,7 @@ fn setup() -> Option<Setup> {
         eprintln!("skipped: the draft needs the matrix units of {HARDWARE}");
         return None;
     }
+    let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let mut part = 0;
     let files = fixture::Folder::filled(&fixture::draft(1), |name, shape| {
         part += 1;
@@ -90,16 +92,16 @@ fn setup() -> Option<Setup> {
     // F16 of about 0.002 and 0.0001.
     let (embedding, head) = (blocks(101, 176, &[0, 2], 0x1019), blocks(102, 210, &[208], 0x068E));
     // SAFETY: no command uses the head yet.
-    arrange(Format::Q6_K, WIDTH, unsafe { head.bytes_mut() }, 4).unwrap();
+    split(unsafe { head.bytes_mut() }, WIDTH, 4).unwrap();
     let mut random = Random::new(103);
     let captures: Vec<f32> = (0..LONG * TARGETS * WIDTH).map(|_| random.value()).collect();
     let captures = device.buffer_of(&captures).unwrap().whole();
-    Some(Setup { folder: Folder::open(&files.0).unwrap(), device, embedding, head, captures, _files: files })
+    Some(Setup { folder: Folder::open(&files.0).unwrap(), device, embedding, head, captures, _files: files, _turn: turn })
 }
 
 impl Setup {
     fn load(&self, tuning: Tuning) -> Draft {
-        Draft::load(&self.device, &self.folder, &self.embedding, &self.head, tuning).unwrap()
+        Draft::load(&self.device, &self.folder, &Table::Resident(self.embedding.clone()), &self.head, tuning).unwrap()
     }
 
     /// The guesses after `rows` rows, which join the window `share` at a time.
@@ -124,7 +126,7 @@ impl Setup {
             command.commit().wait().unwrap();
         }
         // SAFETY: the last command has ended.
-        unsafe { draft.guesses() }
+        unsafe { draft.guesses() }.unwrap()
     }
 }
 
@@ -172,7 +174,6 @@ fn the_kernels_compile() {
 /// scores after the first candidate of the level before.
 #[test]
 fn a_run_past_the_window_guesses_as_the_scalar_form() {
-    let _shared = MEMORY.read().unwrap_or_else(PoisonError::into_inner);
     let Some(setup) = setup() else { return };
     let mut expected = Guesses { ids: Default::default(), scores: Default::default(), table: Vec::new(), odds: Vec::new() };
     let mut after = Vec::new();
@@ -199,7 +200,6 @@ fn a_run_past_the_window_guesses_as_the_scalar_form() {
 
 #[test]
 fn every_choice_of_kernels_gives_the_same_guesses() {
-    let _shared = MEMORY.read().unwrap_or_else(PoisonError::into_inner);
     let Some(setup) = setup() else { return };
     let plain = Tuning { window: Window::Fp32, ..Tuning::default() };
     let expected = setup.guesses(&mut setup.load(plain), ROWS, MOST_ROWS, Vocabulary::Narrow);
@@ -221,7 +221,6 @@ fn every_choice_of_kernels_gives_the_same_guesses() {
 /// These forms round otherwise, and leave out the oldest tokens of a full window.
 #[test]
 fn the_matrix_units_attend_to_the_window() {
-    let _shared = MEMORY.read().unwrap_or_else(PoisonError::into_inner);
     let Some(setup) = setup() else { return };
     let plain = Tuning { window: Window::Fp32, ..Tuning::default() };
     for rows in [1, ROWS, LONG] {
@@ -238,7 +237,6 @@ fn the_matrix_units_attend_to_the_window() {
 
 #[test]
 fn one_number_for_each_value_gives_near_guesses() {
-    let _shared = MEMORY.read().unwrap_or_else(PoisonError::into_inner);
     let Some(setup) = setup() else { return };
     let plain = Tuning::default();
     let expected = setup.guesses(&mut setup.load(plain), ROWS, MOST_ROWS, Vocabulary::Narrow);
@@ -263,7 +261,6 @@ fn assert_near(found: &Guesses, expected: &Guesses, name: &str) {
 
 #[test]
 fn the_window_does_not_depend_on_how_its_rows_arrive() {
-    let _shared = MEMORY.read().unwrap_or_else(PoisonError::into_inner);
     let Some(setup) = setup() else { return };
     let expected = setup.guesses(&mut setup.load(Tuning::default()), ROWS, MOST_ROWS, Vocabulary::Whole);
     // The second time, the rows of the first are in the window already.
@@ -273,9 +270,112 @@ fn the_window_does_not_depend_on_how_its_rows_arrive() {
     }
 }
 
+/// A resumed prompt gives the rows after its copy in other groups than a whole one, and
+/// a request with a seed needs the same guesses from both.
+#[test]
+fn the_groups_of_the_rows_change_no_bit() {
+    let Some(setup) = setup() else { return };
+    let run = |cuts: &[usize]| {
+        let mut draft = setup.load(Tuning::default());
+        for (&first, &known) in cuts.iter().zip(&cuts[1..]) {
+            let rows: Vec<_> = (first as u32..known as u32).collect();
+            // SAFETY: each command has ended before the next request.
+            unsafe { draft.prepare(&Request { token: 77, known, rows: &rows, temperature: 0.8, cut: 0.9 }).unwrap() };
+            let mut command = setup.device.command().unwrap();
+            draft.encode(&mut command, &setup.captures, rows.len(), Vocabulary::Narrow);
+            command.commit().wait().unwrap();
+        }
+        // SAFETY: the last command has ended.
+        let found = unsafe { draft.guesses() }.unwrap();
+        let bits = |values: &[f32]| values.iter().map(|value| value.to_bits()).collect::<Vec<_>>();
+        (found.ids, bits(found.scores.as_flattened()), bits(&found.table), bits(&found.odds))
+    };
+    let whole = run(&[0, 64, 128, ROWS]);
+    // Copies after 60 and 124 tokens, and rows one and two at a time.
+    for cuts in [&[0, 60, 124, ROWS][..], &[0, 60, 61, 63, 127, ROWS], &[0, 64, 124, 148, 149, ROWS]] {
+        assert!(run(cuts) == whole, "{cuts:?}");
+    }
+}
+
+/// A prompt gives its rows in commands that the device has before the last one ends.
+#[test]
+fn a_window_read_at_once_has_the_bits_of_one_read_in_parts() {
+    let Some(setup) = setup() else { return };
+    // With a start between two shares, and more rows than the window has.
+    for (first, known) in [(0, ROWS), (40, LONG - 1)] {
+        let rows: Vec<_> = (first as u32..known as u32).collect();
+        let run = |at_once: bool| {
+            let mut draft = setup.load(Tuning::default());
+            if at_once {
+                // SAFETY: no other command of the draft runs.
+                unsafe { draft.read_window(&setup.device, &setup.captures, known, &rows).unwrap() };
+            } else {
+                for share in rows.chunks(MOST_ROWS) {
+                    let share_known = share[share.len() - 1] as usize + 1;
+                    // SAFETY: each command has ended before the next request.
+                    unsafe { draft.prepare(&Request { token: 0, known: share_known, rows: share, temperature: 0.0, cut: 1.0 }).unwrap() };
+                    let mut command = setup.device.command().unwrap();
+                    draft.encode_window(&mut command, &setup.captures, share.len());
+                    command.commit().wait().unwrap();
+                }
+            }
+            let held = draft.held();
+            // SAFETY: as above.
+            unsafe { draft.prepare(&Request { token: 77, known: known + 1, rows: &[known as u32], temperature: 0.8, cut: 0.9 }).unwrap() };
+            let mut command = setup.device.command().unwrap();
+            draft.encode(&mut command, &setup.captures, 1, Vocabulary::Narrow);
+            command.commit().wait().unwrap();
+            // SAFETY: the last command has ended.
+            let found = unsafe { draft.guesses().unwrap() };
+            (held, found.ids, found.scores, found.table)
+        };
+        assert!(run(true) == run(false), "{first} to {known}");
+    }
+}
+
+/// A text that goes back and takes another way guesses from the rows that are left:
+/// as a window that never had the others.
+#[test]
+fn a_text_that_goes_back_leaves_no_row_behind() {
+    let Some(setup) = setup() else { return };
+    let run = |draft: &mut Draft, rows: std::ops::Range<u32>| {
+        let rows: Vec<_> = rows.collect();
+        for share in rows.chunks(MOST_ROWS) {
+            let known = share[share.len() - 1] as usize + 1;
+            // SAFETY: each command has ended before the next request.
+            unsafe { draft.prepare(&Request { token: 77, known, rows: share, temperature: 0.8, cut: 0.9 }).unwrap() };
+            let mut command = setup.device.command().unwrap();
+            draft.encode(&mut command, &setup.captures, share.len(), Vocabulary::Narrow);
+            command.commit().wait().unwrap();
+        }
+        // SAFETY: the last command has ended.
+        let found = unsafe { draft.guesses() }.unwrap();
+        (found.ids, found.scores, found.table)
+    };
+    let mut plain = setup.load(Tuning::default());
+    let expected = run(&mut plain, 0..80);
+    let mut draft = setup.load(Tuning::default());
+    run(&mut draft, 0..150);
+    assert_eq!(draft.held(), 0..150);
+    draft.keep(60);
+    assert_eq!((run(&mut draft, 60..80), draft.held()), (expected, 0..80));
+
+    // The rows from 2,048 on took the places of the first ones, and the block's own rows
+    // those of eight more.
+    const OLDEST: usize = LONG + 8 - 2048;
+    run(&mut draft, 80..LONG as u32);
+    assert_eq!(draft.held(), OLDEST..LONG);
+    draft.keep(1000);
+    let found = run(&mut draft, 1000..1010);
+    assert_eq!(draft.held(), OLDEST..1010);
+    let mut late = setup.load(Tuning::default());
+    assert_eq!(run(&mut late, OLDEST as u32..1010), found);
+    draft.keep(0);
+    assert_eq!((run(&mut draft, 0..80), draft.held()), (run(&mut plain, 0..80), 0..80));
+}
+
 #[test]
 fn the_odds_are_those_of_the_scores() {
-    let _alone = MEMORY.write().unwrap_or_else(PoisonError::into_inner);
     let Some(setup) = setup() else { return };
     // The device keeps a few MB of its own after the first load of a process.
     drop(setup.load(Tuning::default()));
@@ -298,7 +398,7 @@ fn the_odds_are_those_of_the_scores() {
         for place in 0..if level == 0 { 1 } else { CANDIDATES } {
             let token = if level == 0 { 77 } else { found.ids[level - 1][place] };
             // SAFETY: no command of the draft runs.
-            let scores = unsafe { draft.scores_after(&found, level, token) };
+            let scores = unsafe { draft.scores_after(&found, level, token) }.unwrap();
             let at = (level * CANDIDATES + place) * CANDIDATES;
             let expected = odds(scores, 0.8, 0.9);
             for candidate in 0..CANDIDATES {
@@ -331,8 +431,8 @@ fn a_list_gives_the_scores_of_the_whole_head() {
     let Some(setup) = setup() else { return };
     // Another scale for each token of a tile and each of its eight blocks.
     // SAFETY: no command uses the head yet.
-    for (block, bytes) in unsafe { setup.head.bytes_mut() }.as_chunks_mut::<{ 32 * 210 }>().0.iter_mut().enumerate() {
-        for (lane, scale) in bytes[32 * 208..].as_chunks_mut::<2>().0.iter_mut().enumerate() {
+    for (block, bytes) in unsafe { &mut setup.head.bytes_mut()[..VOCABULARY * WIDTH / 256 * HIGH_BYTES] }.as_chunks_mut::<{ 32 * HIGH_BYTES }>().0.iter_mut().enumerate() {
+        for (lane, scale) in bytes[32 * 144..].as_chunks_mut::<2>().0.iter_mut().enumerate() {
             *scale = (0x0600 + ((block * 32 + lane) * 7 % 200) as u16).to_le_bytes();
         }
     }
@@ -384,4 +484,55 @@ fn odds(scores: [f32; CANDIDATES], temperature: f32, cut: f32) -> [f32; CANDIDAT
     }
     let total: f32 = kept.iter().sum();
     kept.map(|weight| weight / total)
+}
+
+/// Without the low bits of the head, a code counts as the middle of the four that it
+/// can be. So a score is the mean of those with every low part at 1 and at 2.
+#[test]
+fn the_high_bits_alone_give_the_scores_in_the_middle() {
+    let Some(setup) = setup() else { return };
+    let low = VOCABULARY * WIDTH / 256 * HIGH_BYTES;
+    let guesses = |bits: u8, low_bits, span: &dyn Fn(&mut Draft) -> Span| {
+        // SAFETY: every command has ended.
+        unsafe { setup.head.bytes_mut()[low..].fill(bits) };
+        let mut draft = setup.load(Tuning { low_bits, ..Tuning::default() });
+        let span = span(&mut draft);
+        setup.guesses(&mut draft, ROWS, MOST_ROWS, span)
+    };
+    let whole = |_: &mut Draft| Vocabulary::Whole.into();
+    let listed = |draft: &mut Draft| {
+        draft.list().start(&(0..200).map(|n| 100_000 + 17 * n).collect::<Vec<_>>());
+        draft.list().span()
+    };
+    let spans: [&dyn Fn(&mut Draft) -> Span; 2] = [&whole, &listed];
+    for span in spans {
+        let [one, two] = [0x55, 0xAA].map(|bits| guesses(bits, true, span));
+        // The bits that the run leaves out are those of a code at the end.
+        let found = guesses(0xFF, false, span);
+        let mut shared = 0;
+        for level in 0..found.ids.len() {
+            let score = |other: &Guesses, id| other.ids[level].iter().position(|own| *own == id).map(|place| other.scores[level][place]);
+            for (&id, &score_found) in found.ids[level].iter().zip(&found.scores[level]) {
+                let (Some(one), Some(two)) = (score(&one, id), score(&two, id)) else { continue };
+                shared += 1;
+                let middle = (one + two) / 2.0;
+                assert!((score_found - middle).abs() <= middle.abs() * 5e-3, "token {id}: {score_found} for {middle}");
+            }
+        }
+        assert!(shared * 2 > found.ids.as_flattened().len(), "only {shared} candidates are in all three");
+    }
+}
+
+/// The host scores the links as the last kernel does, from rows that it reads.
+#[test]
+fn the_host_scores_the_same_links() {
+    let Some(setup) = setup() else { return };
+    let mut held = setup.load(Tuning::default());
+    let mut read = setup.load(Tuning { stream_books: true, ..Tuning::default() });
+    let [held, read] = [&mut held, &mut read].map(|draft| setup.guesses(draft, ROWS, 5, Vocabulary::Whole));
+    assert_eq!((held.ids, held.scores), (read.ids, read.scores));
+    assert!(held.table[..CANDIDATES].iter().zip(&held.scores[0]).any(|(link, score)| link != score));
+    for (at, (kernel, host)) in held.table.iter().zip(&read.table).enumerate().filter(|(at, _)| !(CANDIDATES..CANDIDATES * CANDIDATES).contains(at)) {
+        assert!((kernel - host).abs() < LIMIT, "{kernel} and {host} at {at}");
+    }
 }

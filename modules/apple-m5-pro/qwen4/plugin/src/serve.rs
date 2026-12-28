@@ -3,10 +3,12 @@
 use crate::calls::Schema;
 use crate::delivery::Delivery;
 use crate::prompt::{Effort, Prompt};
+use compute::output::penalties::Penalties;
+use compute::prefix::take_tokens;
 use compute::tokenizer::Tokenizer;
 use lwie_module_api::{output_budget, Result};
 use serde_json::{json, Value};
-use std::{fs::File, io::Read};
+use std::{fs::File, io::Read, time::Instant};
 
 /// How the tokens of a reply are chosen. The head applies the temperature, min_p, top_k
 /// and top_p in that order (`../../head.md`).
@@ -17,6 +19,8 @@ pub struct Sampling {
     pub top_k: usize,
     pub top_p: f64,
     pub min_p: f64,
+    /// Over the prompt and the whole reply. They change the scores before the rest.
+    pub penalties: Penalties,
     /// Seeds the draws of the reply. A request without a seed gets a random one.
     pub seed: u64,
     /// Someone chose the seed, so the same request has to give the same reply. Without
@@ -27,8 +31,6 @@ pub struct Sampling {
 impl Sampling {
     /// Reads the generation settings. The host has checked their ranges.
     ///
-    /// The head has no penalties, and the launch uses none. A request with one is
-    /// refused, because ignoring it would change the reply without a word.
     pub fn read(request: &Value) -> Result<Self> {
         let settings = &request["generation"];
         let number = |name: &str| {
@@ -41,22 +43,18 @@ impl Sampling {
                 .as_u64()
                 .ok_or_else(|| format!("Set {name} to a whole number"))
         };
-        for (name, neutral) in [
-            ("presence_penalty", 0.0),
-            ("frequency_penalty", 0.0),
-            ("repeat_penalty", 1.0),
-        ] {
-            if !settings[name].is_null() && number(name)? != neutral {
-                return Err(format!(
-                    "The Qwen4 module has no penalties. Set {name} to {neutral}"
-                ));
-            }
-        }
+        let penalties = Penalties {
+            presence: number("presence_penalty")?,
+            frequency: number("frequency_penalty")?,
+            repetition: number("repeat_penalty")?,
+        };
+        penalties.validate().map_err(|e| e.to_string())?;
         Ok(Self {
             temperature: number("temperature")?,
             top_k: count("top_k")? as usize,
             top_p: number("top_p")?,
             min_p: number("min_p")?,
+            penalties,
             seed: match &settings["seed"] {
                 Value::Null => fresh_seed()?,
                 _ => count("seed")?,
@@ -84,13 +82,19 @@ pub trait Engine {
     /// Tokens that the context can reach.
     fn capacity(&self) -> usize;
 
+    /// The tokens that a prompt without a seed can go on from: the last prompt and what the
+    /// engine read of its reply. None if it reuses nothing.
+    fn text(&self) -> &[u32];
+
     /// Reads `prompt` and gives the tokens of the reply to `deliver` in order, the first
     /// one as soon as it is known, until `deliver` returns false. That happens at `budget`
     /// tokens at the latest. Returns the fields that the engine adds to the result, such as
-    /// `speculation`.
+    /// `speculation` or `cached_tokens`. `stable` has the positions up to which later prompts
+    /// probably repeat this one, the most probable first.
     fn generate(
         &mut self,
         prompt: &[u32],
+        stable: &[usize],
         sampling: &Sampling,
         budget: usize,
         deliver: &mut dyn FnMut(u32) -> bool,
@@ -115,14 +119,15 @@ pub fn run(
         .filter(|&most| most > 0);
     let requested = requested.ok_or("Set max_tokens to a positive integer")?;
 
-    let mut encoded = Vec::new();
+    let start = Instant::now();
+    let (mut encoded, mut stable) = (Vec::new(), Vec::new());
     let mut schema = None;
     let mut thinking = false;
     if ids.is_empty() {
         if let Some(text) = request["prompt"].as_str() {
             tokenizer.encode(text, &mut encoded);
         } else {
-            encoded = Prompt::render(request)?.encode(tokenizer);
+            (encoded, stable) = Prompt::render(request)?.encode(tokenizer);
             schema = Schema::new(&request["tools"]);
             thinking = Effort::read(request)? != Effort::Off;
         }
@@ -132,15 +137,40 @@ pub fn run(
             tokenizer.count()
         ));
     }
+    // A client sends the last reply back as text. With the tokens that the model wrote, the
+    // prompt goes on from it. A request with a seed keeps its own, and so does one that
+    // would outgrow the context.
+    if !sampling.repeatable {
+        let (own, places) = (encoded.clone(), stable.clone());
+        let text = |id| tokenizer.text(id);
+        if take_tokens(engine.text(), &mut encoded, &mut stable, text)
+            && encoded.len() > engine.capacity()
+        {
+            (encoded, stable) = (own, places);
+        }
+    }
     let prompt = if ids.is_empty() { &encoded } else { ids };
+    let prepared = start.elapsed();
 
     let budget = output_budget(engine.capacity(), prompt.len(), requested as usize)?;
-    let mut delivery = Delivery::new(tokenizer, budget, schema, thinking, sink);
-    let report = engine.generate(prompt, &sampling, budget, &mut |id| delivery.token(id))?;
+    // The host tells the reasoning from the answer by this mark.
+    let mut mark = thinking && request["mark_reasoning"] == true;
+    let mut marked = |id: u32, bytes: &[u8]| {
+        if std::mem::take(&mut mark) {
+            sink(id, &[b"<think>", bytes].concat())
+        } else {
+            sink(id, bytes)
+        }
+    };
+    let mut delivery = Delivery::new(tokenizer, budget, schema, thinking, &mut marked);
+    let report = engine.generate(prompt, &stable, &sampling, budget, &mut |id| {
+        delivery.token(id)
+    })?;
     let mut result = delivery.finish()?;
     result["prompt_tokens"] = json!(prompt.len());
     result["cached_tokens"] = json!(0);
     result["seed"] = json!(sampling.seed);
+    result["prepare_ms"] = json!(prepared.as_secs_f64() * 1e3);
     if let Value::Object(fields) = report {
         for (name, value) in fields {
             result[name] = value;
