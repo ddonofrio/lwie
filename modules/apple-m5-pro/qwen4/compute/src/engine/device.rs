@@ -1298,20 +1298,27 @@ impl Kernels {
         let last = self.pieces(rounded.head, count);
         self.mix(encoder, &last.mixes, &self.output_mix, left, hidden, count)?;
         let in_bf16 = self.rounded.is_some() && count >= rounded.head;
-        let (command, penalties) = (encoder.command(), plan.session.penalties.as_ref());
-        if needs_every_score(plan.session, settings) {
-            let temperature = match settings.wider {
-                Some(Wider::Cut(temperature)) => Some(temperature),
-                Some(Wider::Uncut) | None => None,
-            };
-            self.head.encode_all(command, hidden, in_bf16, penalties, temperature, settings.keep, &work.best, count);
-        } else {
-            self.head.encode(command, hidden, in_bf16, None, settings.keep, &work.best, count, plan.form.scored);
-        }
+        self.encode_head(encoder.command(), hidden, in_bf16, plan.session, settings, plan.form.scored, count);
         if encoder.apart {
             encoder.parts.push(Part::Head);
         }
         Ok(())
+    }
+
+    /// The best tokens after rows of the output mix, into `Work::best`. `rounded` says that
+    /// the rows are in BF16.
+    #[allow(clippy::too_many_arguments)] // The rows, and what the request asks of them.
+    fn encode_head(&self, command: &mut Command, hidden: Rows<'_>, rounded: bool, session: &Session, settings: &Settings, scored: Scored, count: usize) {
+        let best = &self.work.best;
+        if needs_every_score(session, settings) {
+            let temperature = match settings.wider {
+                Some(Wider::Cut(temperature)) => Some(temperature),
+                Some(Wider::Uncut) | None => None,
+            };
+            self.head.encode_all(command, hidden, rounded, session.penalties.as_ref(), temperature, settings.keep, best, count);
+        } else {
+            self.head.encode(command, hidden, rounded, None, settings.keep, best, count, scored);
+        }
     }
 
     /// The expert step of a block, added into the streams, or written to `branch`.

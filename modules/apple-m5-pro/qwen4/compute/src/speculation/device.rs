@@ -283,9 +283,10 @@ impl Unread {
 }
 
 /// Reads a prompt, for the draft too, and gives the best tokens to follow it. With
-/// `options` all but the last token go through the prompt pass, which needs the
-/// matrix units, and it fills `copies`, as `Engine::prompt_with_copies` does.
-/// Without them every token is a plain step, which is slow, and gives
+/// `options` it goes through the prompt pass, or all but the last token of it if
+/// `Engine::answers` says no. A text of one token takes a step. The pass needs the
+/// matrix units, and fills `copies`, as `Engine::prompt_with_copies` does.
+/// Without `options` every token is a plain step, which is slow, and gives
 /// the bits that the checks of an engine with `Settings::registers` need.
 pub fn read_prompt(
     device: &Device, engine: &mut engine::Engine, session: &mut Session, guesser: &mut impl Guesser, prompt: &[u32],
@@ -307,19 +308,28 @@ pub fn start_prompt(
     engine.lend(0);
     let begun = Instant::now();
     let (mut steps, mut unread) = (prompt, Unread::default());
-    if let (Some(options), Some((last, before @ [_, ..]))) = (options, prompt.split_last()) {
+    let mut best = Vec::new();
+    // A prompt that goes on from a copy has the bits of the whole one, so there a single
+    // token takes the pass too.
+    let rest = options.filter(|_| prompt.len() + session.tokens() as usize > 1).zip(prompt.split_last());
+    if let Some((options, (last, before))) = rest.filter(|(options, (_, before))| !before.is_empty() || engine.answers(options)) {
         let first = session.tokens() as usize;
-        let window = engine.prompt_with_copies(session, before, options, copies)?.window;
+        let (window, left): (_, &[u32]) = if engine.answers(options) {
+            let read = engine.prompt_with_answer(session, prompt, options, copies)?;
+            best = read.best;
+            (read.window, &[])
+        } else {
+            (engine.prompt_with_copies(session, before, options, copies)?.window, std::slice::from_ref(last))
+        };
         let end = session.tokens() as usize;
         let held = options.window.min(end);
         if let Some(window) = window {
             engine.lend(window.length());
             unread.window = Some((window, held, first.max(end - held)..end));
         }
-        steps = std::slice::from_ref(last);
+        steps = left;
     }
     let pass = begun.elapsed();
-    let mut best = Vec::new();
     // Fewer tokens than the places for captured rows.
     for part in steps.chunks(MOST_ROWS / 2) {
         if unread.last.is_some() {

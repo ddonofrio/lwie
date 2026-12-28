@@ -8,7 +8,7 @@ The prompt pass reads many tokens of a prompt at once and leaves a session as if
 
 A prompt is cut into chunks of up to 2,048 rows, and up to four chunks form a group. Each block runs over all the chunks of a group before the next block starts. So the SSD brings an absent expert once for the group, and a matrix is decoded once for up to 64 rows.
 
-The caller reads all but the last token this way. The last one goes through a step, which gives the first token of the reply.
+The caller reads a whole prompt this way, and `Engine::prompt_with_answer` gives the best tokens after it. The last block stores the keys and values of every row, and then only the last row goes on through it to the head ([QWEN4-97](../../../.agents/investigations/qwen4-97.md)). Its bits are those that it has when the pass scores every row. A text of one token takes a step.
 
 ## A block
 

@@ -46,6 +46,8 @@ fn arms() -> Vec<(String, Options)> {
         ("lead-8", Options { lead: 8, ..best }),
         ("lead-10", Options { lead: 10, ..best }),
         ("readers-48", Options { row_readers: 48, ..best }),
+        // The last token takes a step after the pass.
+        ("last-step", Options { answer: false, ..best }),
         ("group-1", Options { group: 1, ..best }),
         ("group-2", Options { group: 2, ..best }),
         // Before the forms of issues 169 to 175 were the default.
@@ -153,6 +155,8 @@ fn list(arguments: &[String], name: &str, default: &str) -> Result<Vec<String>, 
 /// Times prompts cut from the longest text, and the first token after each. The
 /// arms take turns, in an order that turns around each visit. With `--after 1024` each
 /// of them follows that many tokens of another text, whose last ones choose what the store holds.
+/// With `--turn 24` the times are those of the last 24 tokens, as in the next turn of a
+/// conversation.
 pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
     let text = texts.iter().max_by_key(|text| text.len()).ok_or("Pass a text")?;
     let lengths = list(arguments, "--tokens", "1000")?.iter().map(|length| length.parse()).collect::<Result<Vec<usize>, _>>()?;
@@ -169,6 +173,10 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
             Some(other.ok_or_else(|| format!("Pass another text of at least {tokens} tokens"))?)
         }
     };
+    let turn = number(arguments, "--turn", 0)?;
+    if turn > 0 && (turn < 2 || lengths.iter().any(|&length| length <= turn)) {
+        return Err("A turn has at least 2 tokens, and a prompt more than its turn".into());
+    }
     // Each visit then reads its n-gram rows from the SSD, as the first one of a text does.
     let cold = arguments.iter().any(|argument| argument == "--cold-rows");
     println!(
@@ -193,16 +201,23 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
                 }
                 let before = engine.counters().bytes;
                 let mut session = engine.session()?;
+                let first = if turn > 0 { length - turn } else { 0 };
+                if turn > 0 {
+                    engine.prompt(&mut session, &text[..first], &options)?;
+                }
                 let start = Instant::now();
-                let read = if name == STEPS {
-                    for &token in &text[..length - 1] {
+                let answers = name != STEPS && engine.answers(&options);
+                let mut read = if name == STEPS {
+                    for &token in &text[first..length - 1] {
                         engine.step(&mut session, token)?;
                     }
                     Prompt { total: start.elapsed(), ..Prompt::default() }
+                } else if answers {
+                    engine.prompt_with_answer(&mut session, &text[first..length], &options, &[])?
                 } else {
-                    engine.prompt(&mut session, &text[..length - 1], &options)?
+                    engine.prompt(&mut session, &text[first..length - 1], &options)?
                 };
-                let best = engine.step(&mut session, text[length - 1])?.best;
+                let best = if answers { std::mem::take(&mut read.best) } else { engine.step(&mut session, text[length - 1])?.best };
                 let first = start.elapsed().as_secs_f64();
                 let next = engine.step(&mut session, best[0].id)?.total;
                 // The first round leaves the store as every later one finds it.

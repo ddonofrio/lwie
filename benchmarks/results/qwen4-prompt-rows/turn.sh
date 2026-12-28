@@ -1,7 +1,7 @@
 #!/bin/bash
 # New prompts and their experts, under benchmarks/steady.md.
 # In modules/apple-m5-pro/qwen4/compute of a clean worktree. Needs MODEL, LONG and OUT (new folder).
-# turn.sh tests | cold | lead | experts | warm | sizes | choice | deep | state-tests | state
+# turn.sh tests | cold | lead | experts | warm | sizes | choice | deep | state-tests | state | answer-tests | answer
 set -uo pipefail
 : "${MODEL:?}" "${LONG:?}" "${OUT:?}"
 mkdir -p "$OUT"
@@ -46,6 +46,14 @@ state-tests)
 state)
     run state-kernels target/release/examples/prompt_state --forms joined,joined-values,joined-lines,joined-held,blocks
     times state best,+state_held --tokens 4000,16000 ;;
+# The last token inside the pass, of QWEN4-97, against a step for it. "next" has the token after it.
+answer-tests)
+    { cargo test --release --locked --test prompt an_answer -- --nocapture
+      cargo test --release --locked --test prefix --test speculation_device -- --nocapture; } 2>&1 | tee "$OUT/answer-tests.log" | grep -E '^test |^error'
+    cargo build --release --locked --example plain_step ;;
+answer)
+    times answer last-step,best --tokens 64,256,1000,4000
+    times turn last-step,best --tokens 4024 --turn 24 ;;
 # Two processes, 40 s a prompt.
 deep)
     run deep-1 $S "$MODEL" prompt "$LONG" --visits 1 --arms stages-sifted_blocks,stages --tokens 99000
