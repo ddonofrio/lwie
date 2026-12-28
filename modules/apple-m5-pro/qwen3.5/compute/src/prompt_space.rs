@@ -116,7 +116,9 @@ pub(crate) fn stretches(layers: &[Persistent], capacity: usize, origin: usize, p
     let mut list = vec![first];
     let mut from = first.end;
     while from < prompt {
-        let next = [HALF_FULL_WIDTH / 2, HALF_FULL_WIDTH / 4].into_iter().filter_map(|width| {
+        // Blocks start on a multiple of their width.
+        let widths = [HALF_FULL_WIDTH / 2, HALF_FULL_WIDTH / 4].into_iter().filter(|width| from % width == 0);
+        let next = widths.filter_map(|width| {
             (1..=most * HALF_FULL_WIDTH / width).rev()
                 .map(|count| Stretch { end: (from + width * count).min(prompt), width, count, cut: true })
                 .find(|&stretch| fits(from, stretch))
@@ -244,6 +246,23 @@ mod tests {
                 assert!(tokens > 110_000 || list.iter().all(|&(_, bytes)| bytes <= SPILL_BYTES));
             }
         }
+        let mut off_grid = 0;
+        for capacity in [65_536, 100_000, 131_072, 262_144] {
+            let workspace = DecodeWorkspace::new(capacity, 16 << 30).unwrap();
+            for tokens in (capacity / 8..=capacity).step_by(capacity / 64 + 7).chain([capacity]) {
+                for most in 1..=8 {
+                    let list = in_stretches(&workspace, tokens, most);
+                    assert!(list.last().is_none_or(|last| last.0.end == tokens));
+                    for pair in list.windows(2) {
+                        let (from, next) = (pair[0].0.end, pair[1].0);
+                        assert!(from < next.end && from % next.width == 0, "{capacity} {tokens} {most} {list:?}");
+                        off_grid += usize::from(from % 1_024 != 0);
+                    }
+                }
+            }
+        }
+        // Some stretches do start where a block of 1,024 may not.
+        assert!(off_grid > 0);
         // Half of the prompt has no room, so it runs whole.
         let workspace = DecodeWorkspace::new(65_536, 8 << 30).unwrap();
         assert!(in_stretches(&workspace, 60_000, 4).is_empty());

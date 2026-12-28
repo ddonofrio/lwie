@@ -6,7 +6,7 @@ use crate::metal::{Encoder, Kernel};
 #[cfg(feature = "prefill-fp16")]
 use super::prefill_shared::{Op, Target};
 #[cfg(feature = "prefill-fp16")]
-use crate::prefill::{SharedLayout, Turn, WEIGHT_PART_BYTES};
+use crate::prefill::{SharedLayout, Turn, RANK_PACK_BYTES, WEIGHT_PART_BYTES};
 
 pub(super) const WORKSPACE_WORDS: usize = 4096 * 12288 * WIDE_CPU_PERCENT as usize / 100;
 const MIN_PROMPT: usize = 257;
@@ -486,10 +486,9 @@ mod tests {
         }
     }
 
-    /// A CPU product or a full bank would fail a prompt with shared blocks.
-    #[test]
+    /// Rows and columns of each layer's tensors, in the order of its products.
     #[cfg(feature = "prefill-fp16")]
-    fn no_projection_of_a_layer_leaves_the_shared_fp16_route() {
+    fn layers() -> [Vec<(u32, u32)>; 3] {
         use crate::qwen35::{FFN, KV_WIDTH, RECURRENT_QKV, RECURRENT_RANK, WIDTH};
         let [width, ffn, kv, qkv, rank] = [WIDTH, FFN, KV_WIDTH, RECURRENT_QKV, RECURRENT_RANK].map(|n| n as u32);
         let feed_forward = [(ffn, width), (ffn, width), (width, ffn)];
@@ -497,7 +496,14 @@ mod tests {
         let attention = [(2 * width, width), (kv, width), (kv, width), (width, width)];
         // The prediction head's own turn, when a prompt feeds it.
         let head = [(width, 2 * width), (kv, width), (kv, width)];
-        for layer in [[&recurrent[..], &feed_forward].concat(), [&attention[..], &feed_forward].concat(), head.to_vec()] {
+        [[&recurrent[..], &feed_forward].concat(), [&attention[..], &feed_forward].concat(), head.to_vec()]
+    }
+
+    /// A CPU product or a full bank would fail a prompt with shared blocks.
+    #[test]
+    #[cfg(feature = "prefill-fp16")]
+    fn no_projection_of_a_layer_leaves_the_shared_fp16_route() {
+        for layer in layers() {
             for n in (32..=2048).step_by(32) {
                 let staged = layer.iter().filter(|&&(m, k)| use_fp16(m, k, n)).collect::<Vec<_>>();
                 assert!(layer.iter().all(|&(m, k)| use_fp16(m, k, n) || percent(m, k, n) == 0), "{n}");
@@ -518,16 +524,19 @@ mod tests {
     #[test]
     #[cfg(feature = "prefill-fp16")]
     fn parts_cover_each_tensor_and_no_tensor_crosses_a_piece() {
-        for (m, k) in [(12_288, 4_096), (4_096, 12_288), (8_192, 4_096), (4_096, 8_192), (4_096, 4_096), (1_024, 4_096)] {
+        let staged = |layer: Vec<(u32, u32)>| layer.into_iter().filter(|&(m, k)| use_fp16(m, k, 32)).collect::<Vec<_>>();
+        for (m, k) in layers().into_iter().flat_map(staged) {
             let parts = weight_parts(true, m, k).collect::<Vec<_>>();
             assert_eq!(parts.iter().map(|p| p.rows).sum::<u32>(), m);
             assert!(parts.windows(2).all(|p| p[0].first + p[0].rows == p[1].first && p[0].at + WEIGHT_PART_BYTES == p[1].at));
             assert!(parts.iter().all(|p| p.rows % 128 == 0 && p.rows as usize * k as usize * 2 <= WEIGHT_PART_BYTES));
             assert_eq!(weight_parts(false, m, k).collect::<Vec<_>>(), [Part { first: 0, rows: m, at: 0 }]);
         }
-        for mixer in [&[(8_192, 4_096), (4_096, 4_096), (4_096, 4_096)][..], &[(8_192, 4_096), (1_024, 4_096), (1_024, 4_096), (4_096, 4_096)],
-            &[(4_096, 8_192), (1_024, 4_096), (1_024, 4_096)]]
-        {
+        let whole = |&(m, k): &(u32, u32)| m as usize * k as usize * 2 == HALF_WEIGHT_BYTES;
+        for layer in layers().map(staged) {
+            // The bank holds two feed-forward tensors before the mixer's.
+            assert!(layer.iter().filter(|t| whole(t)).all(|&(m, k)| weight_parts(true, m, k).count() == 3));
+            let mixer = layer.iter().filter(|t| !whole(t));
             let mut used = 0;
             for &(m, k) in mixer {
                 let (at, next) = cut_place(used, m, k);
@@ -774,6 +783,9 @@ impl HybridEncoder<'_> {
         } else if self.cut {
             let (at, used) = cut_place(shared.bank, m, k);
             shared.bank = used;
+            if 6 * WEIGHT_PART_BYTES + used > shared.layout.bank {
+                return Err(io::Error::other("A layer exceeds the bank of shared weights"));
+            }
             6 * WEIGHT_PART_BYTES + at
         } else {
             let at = 2 * HALF_WEIGHT_BYTES + shared.bank;
@@ -912,6 +924,13 @@ impl Encoder for HybridEncoder<'_> {
             return Err(io::Error::other("Incomplete FP16 feed-forward projection"));
         }
         if kernel==Kernel::PrefillPack {
+            #[cfg(feature = "prefill-fp16")]
+            if let Some((_, p)) = inline.filter(|_| self.cut) {
+                let [m, k, n] = [word(p, 0), word(p, 1) * 32, word(p, 2)];
+                if !use_fp16(m, k, n) && (m * k) as usize / 32 * 34 > RANK_PACK_BYTES {
+                    return Err(io::Error::other("A tensor exceeds the room for packed weights"));
+                }
+            }
             if let Some((_,params))=inline {
                 self.weight=Some((bindings[0],word(params,4)));
                 let [m,k,n,tile_rows]=[word(params,0),word(params,1)*32,word(params,2),word(params,3)];

@@ -24,8 +24,8 @@ At 110,000 tokens there are five stretches and nine expansions instead of seven.
 ## Evidence
 
 - Host tests in `prompt_space.rs`, `prefill.rs` and `native_hybrid.rs`: the plan of each length and what it spills, every position run once, the first stretch equal to the start of the whole prompt, and no tensor across two pieces.
-- [Device check](../../modules/apple-m5-pro/qwen3.5/compute/src/prompt_space_check.rs) `a_prompt_in_stretches_leaves_the_same_bits`: states, caches, scores and reply against the whole prompt with a buffer of its own, with and without the head, and after a resumed prefix.
-- **Missing.** The device check and the measurement.
+- [Device check](../../modules/apple-m5-pro/qwen3.5/compute/src/prompt_space_check.rs) `a_prompt_in_stretches_leaves_the_same_bits`: states, caches, scores and reply against the whole prompt with a buffer of its own, with and without the head, and after a resumed prefix. `a_prompt_near_the_end_of_the_context_leaves_the_same_bits` compares 124,003 tokens, which have every kind of stretch.
+- **Missing.** The device checks and the measurement.
 
 ## History
 

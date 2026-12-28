@@ -105,7 +105,7 @@ fn a_prompt_in_stretches_leaves_the_same_bits() {
     for (n, blocks, feed) in [(20_000, 8, false), (24_003, 8, false), (24_003, 1, false), (27_000, 0, false), (27_000, 8, true)] {
         model.set_shared_prompt_blocks(blocks).unwrap();
         let own = answer(&mut model, feed.then_some(&mut head), &ids[..n], true);
-        let list = model.stretches(n, n).iter().map(|s| (s.end, s.width, s.count)).collect::<Vec<_>>();
+        let list = model_stretches(&mut model, n);
         assert!(list.len() > 1, "{n}");
         let ends = answer(&mut model, feed.then_some(&mut head), &ids[..n], false);
         let differ: Vec<_> = own.0.iter().zip(&ends.0).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| i).collect();
@@ -125,4 +125,27 @@ fn a_prompt_in_stretches_leaves_the_same_bits() {
     let whole = (model.greedy(&ids[..24_003]).unwrap(), live(&mut model, 24_003));
     assert!(resumed == whole, "a resumed prompt");
     println!("SPACE stretches resumed at {skip} equal");
+}
+
+/// Every kind of stretch, near the end of the longest context: blocks of 1,024
+/// and 512, and the last ones without room for a group.
+#[test]
+#[ignore = "loads OmniCoder; requires exclusive machine access"]
+fn a_prompt_near_the_end_of_the_context_leaves_the_same_bits() {
+    let (mut model, ids) = load(131_072);
+    let ids: Vec<_> = ids.iter().copied().cycle().take(124_003).collect();
+    let list = model_stretches(&mut model, ids.len());
+    let ends = answer(&mut model, None, &ids, false);
+    let own = answer(&mut model, None, &ids, true);
+    let differ: Vec<_> = own.0.iter().zip(&ends.0).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| i).collect();
+    println!("SPACE stretches n={} {list:?} differ={differ:?} replies equal={}", ids.len(), own.1 == ends.1);
+    assert!(list.iter().any(|s| s.1 == 1_024) && list.iter().any(|s| s.1 == 512 && s.2 > 1) && list.iter().any(|s| s.2 == 1));
+    assert!(differ.is_empty() && own.1 == ends.1);
+}
+
+/// End, width and blocks of each stretch of a prompt of `n` IDs.
+fn model_stretches(model: &mut NativeModel, n: usize) -> Vec<(usize, usize, usize)> {
+    let wide = model.blocked_wide_width(n).unwrap();
+    model.plan_blocked_prefill(wide, false).unwrap();
+    model.stretches(n, n).iter().map(|s| (s.end, s.width, s.count)).collect()
 }

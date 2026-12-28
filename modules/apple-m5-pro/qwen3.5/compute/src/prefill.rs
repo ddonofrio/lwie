@@ -1066,7 +1066,7 @@ const CUT_BANK_BYTES: usize = 10 * WEIGHT_PART_BYTES;
 
 /// Q8_0 bytes of the largest tensor that packs beside the FP16 route.
 #[cfg(feature = "prefill-fp16")]
-const RANK_PACK_BYTES: usize = 2 * RANK * HIDDEN / 32 * 34;
+pub(crate) const RANK_PACK_BYTES: usize = 2 * RANK * HIDDEN / 32 * 34;
 
 /// Positions of a long prompt that run in one command, with the work space at
 /// the ends of the caches after them.
