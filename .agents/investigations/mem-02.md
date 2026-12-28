@@ -32,14 +32,13 @@ While LWIE reads a prompt it holds about 1.1 GiB more wired memory than while it
 | | Reply | | 12.40 | |
 
 - **Prompt time is level.** At 10,000 tokens, two processes a side: 7.133 and 7.140 s against 7.145 and 7.137. At 50,000, one a side: 40.447 against 40.442. Replies are equal.
-- **110,000 tokens** hold about 1.3 GiB more in the prompt than in the reply. The gate, up, FP16 and two of the shared pieces do not fit after the prompt and go into buffers. llama.cpp was not sampled there.
+- **110,000 tokens** hold about 1.3 GiB more in the prompt than in the reply. The gate, up, FP16 and two of the shared pieces do not fit after the prompt and go into buffers. llama.cpp holds 12.73 at most there, sampled later the same day. [MEM-03](mem-03.md) closes that gap.
 
 ## Evidence
 
 - [Placement tests](../../modules/apple-m5-pro/qwen3.5/compute/src/prompt_space.rs) and the block layout tests in `prefill.rs` run on every platform that builds the module.
 - [Device check](../../modules/apple-m5-pro/qwen3.5/compute/src/prompt_space_check.rs): the recurrent states, the caches, the scores and the reply with and without the placement, for six prompt lengths, three block counts, with and without the head, and after a resumed prefix. A second check has room for the smaller pieces only.
 - Both device checks pass: 28 cases at the ends and three with room for the smaller pieces only.
-- **Missing.** llama.cpp at 110,000 tokens.
 
 ## History
 
@@ -47,4 +46,4 @@ While LWIE reads a prompt it holds about 1.1 GiB more wired memory than while it
 
 ## Next step
 
-Time six and eight shared blocks at 10,000 and 50,000 tokens: `auto_shared_blocks` holds them to four only to bound this memory. For prompts above 81,790 tokens, the caches of the prediction head could take more pieces.
+Time six and eight shared blocks at 10,000 and 50,000 tokens: `auto_shared_blocks` holds them to four only to bound this memory.

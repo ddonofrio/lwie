@@ -28,7 +28,8 @@ pub fn asked(sampling: &Sampling, lookup: usize, budget: usize) -> Reply {
 /// until `deliver` returns false. The prompt's last row gave `first`, and no pass has read it.
 ///
 /// The text it returns is the prompt and the reply, whose last token no pass has read. After
-/// a cancellation it can be longer than what was delivered.
+/// a cancellation it can be longer than what was delivered. `lasts` counts its tokens that
+/// the next prompt can repeat, and the engine ends there if its last pass allows it.
 pub fn reply<E: Engine, D: Draws>(
     engine: E,
     prompt: &[u32],
@@ -36,6 +37,7 @@ pub fn reply<E: Engine, D: Draws>(
     mut asked: Reply,
     draws: D,
     deliver: &mut dyn FnMut(u32) -> bool,
+    lasts: &dyn Fn(&[u32]) -> usize,
 ) -> io::Result<(E, Vec<u32>, Counts)> {
     let mut more = deliver(first);
     asked.tokens = if more { asked.tokens - 1 } else { 0 };
@@ -46,7 +48,7 @@ pub fn reply<E: Engine, D: Draws>(
         };
         more = tokens.into_iter().all(&mut *deliver);
     }
-    generation.end()
+    generation.end_at(lasts)
 }
 
 /// What a result says about the cycles of its reply, and the costs that the first one used.
@@ -237,6 +239,7 @@ mod device {
             sampling: &Sampling,
             budget: usize,
             deliver: &mut dyn FnMut(u32) -> bool,
+            lasts: &dyn Fn(&[u32]) -> usize,
         ) -> Result<Value> {
             let asked = asked(sampling, self.lookup, budget);
             // A probe that still runs gives way to the request.
@@ -264,6 +267,7 @@ mod device {
                         sampling,
                         asked,
                         deliver,
+                        lasts,
                     )
                 }
                 None => {
@@ -276,6 +280,7 @@ mod device {
                         sampling,
                         asked,
                         deliver,
+                        lasts,
                     )
                 }
             };
@@ -291,6 +296,7 @@ mod device {
         }
     }
 
+    #[allow(clippy::too_many_arguments)] // The parts of `Loaded` and of one request.
     fn generate(
         engine: &mut engine::Engine,
         conversation: &mut Conversation,
@@ -299,6 +305,7 @@ mod device {
         sampling: &Sampling,
         asked: Reply,
         deliver: &mut dyn FnMut(u32) -> bool,
+        lasts: &dyn Fn(&[u32]) -> usize,
     ) -> io::Result<Value> {
         let settings = sampler::Settings {
             temperature: sampling.temperature,
@@ -320,7 +327,8 @@ mod device {
         let first = odds[draws.pick(&weights)].id;
         let session = conversation.session().expect("the prompt left it");
         let joined = Joined::new(&device, engine, session, guesser, settings)?.after(read.unread);
-        let (joined, text, counts) = reply(joined, prompt.tokens, first, asked, draws, deliver)?;
+        let (joined, text, counts) =
+            reply(joined, prompt.tokens, first, asked, draws, deliver, lasts)?;
         let window = joined.spent().window;
         drop(joined);
         conversation.end(text);
@@ -356,6 +364,7 @@ impl crate::serve::Engine for Loaded {
         _: &Sampling,
         _: usize,
         _: &mut dyn FnMut(u32) -> bool,
+        _: &dyn Fn(&[u32]) -> usize,
     ) -> lwie_module_api::Result<Value> {
         match *self {}
     }

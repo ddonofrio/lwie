@@ -62,6 +62,8 @@ pub struct Generation<E, D> {
     stops: Vec<u32>,
     /// When the running cycle began. None once the reply has ended.
     began: Option<Instant>,
+    /// The kept rows of the last cycle, which `end` commits.
+    last: Vec<usize>,
     /// When the caller got control. Its time is not the cycle's, or a slow reader
     /// would make every row look expensive.
     given: Instant,
@@ -82,7 +84,7 @@ impl<E: Engine, D: Draws> Generation<E, D> {
             choices.read(&text);
             engine.prepare(choices.size())?;
         }
-        Ok(Self { engine, choices, text, left: reply.tokens, stops: reply.stops, began: (!ends).then_some(began), given: Instant::now() })
+        Ok(Self { engine, choices, text, left: reply.tokens, stops: reply.stops, began: (!ends).then_some(began), last: Vec::new(), given: Instant::now() })
     }
 
     /// As `Speculation::learned`, before the first tokens.
@@ -115,7 +117,7 @@ impl<E: Engine, D: Draws> Generation<E, D> {
         let ends = self.left == 0 || kept.tokens.last().is_some_and(|token| self.stops.contains(token));
         let now = Instant::now();
         if ends {
-            self.engine.settle(&kept.rows)?;
+            self.last.clone_from(&kept.rows);
         } else {
             self.engine.draft(&self.text, &kept.rows)?;
         }
@@ -135,9 +137,25 @@ impl<E: Engine, D: Draws> Generation<E, D> {
 
     /// Ends the reply, also before its end. A draft that runs has already
     /// committed the kept rows, so only its guesses are lost.
-    pub fn end(mut self) -> io::Result<(E, Vec<u32>, Counts)> {
+    pub fn end(self) -> io::Result<(E, Vec<u32>, Counts)> {
+        self.end_at(|text| text.len())
+    }
+
+    /// As `end`, but for a caller that knows how much of the text the next prompt
+    /// repeats. A state cannot go back, and the rows of the last cycle are not in it yet,
+    /// so those past the first `lasts` tokens stay out. If an earlier cycle has read such
+    /// a token, or the caller left before the end, all of them count.
+    pub fn end_at(mut self, lasts: impl FnOnce(&[u32]) -> usize) -> io::Result<(E, Vec<u32>, Counts)> {
         if self.began.take().is_some() {
             self.engine.guesses()?;
+        }
+        if !self.last.is_empty() {
+            // No pass has read the last token.
+            let before = self.text.len() - 1 - self.last.len();
+            if let Some(rows) = lasts(&self.text).checked_sub(before) {
+                self.last.truncate(rows);
+            }
+            self.engine.settle(&self.last)?;
         }
         Ok((self.engine, self.text, self.choices.counts))
     }

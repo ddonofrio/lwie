@@ -27,7 +27,7 @@ impl Forms {
     /// Those that won on whole prompts.
     pub const BEST: Self = Self(
         Self::SORT.0 | Self::ROUTER.0 | Self::ROUTER_TWO.0 | Self::ROUTER_SHARED.0 | Self::EXPERTS.0
-            | Self::GROUPED.0 | Self::STATE_SUMS.0 | Self::STATE_JOINED.0 | Self::NEAR_BLOCKS.0
+            | Self::GROUPED.0 | Self::STATE_SUMS.0 | Self::STATE_JOINED.0 | Self::NEAR_BLOCKS.0 | Self::SIFTED_BLOCKS.0
             | Self::MIXES.0 | Self::MIX_ONCE.0 | Self::MIX_INJECT.0
             | Self::ATTENTION_TILES.0 | Self::PAIR_LISTS.0 | Self::ONE_SUM.0,
     );
@@ -48,13 +48,16 @@ impl Forms {
         ("router_shared", Self::ROUTER_SHARED),
         ("state_sums", Self::STATE_SUMS), ("state_pairs", Self::STATE_PAIRS), ("state_blocks", Self::STATE_BLOCKS),
         ("state_rounded", Self::STATE_ROUNDED), ("state_joined", Self::STATE_JOINED),
-        ("near_blocks", Self::NEAR_BLOCKS), ("pair_lists", Self::PAIR_LISTS), ("four_lists", Self::FOUR_LISTS),
+        ("near_blocks", Self::NEAR_BLOCKS), ("sifted_blocks", Self::SIFTED_BLOCKS), ("pair_lists", Self::PAIR_LISTS), ("four_lists", Self::FOUR_LISTS),
         ("attention_tiles", Self::ATTENTION_TILES),
         ("mixes", Self::MIXES), ("mixonce", Self::MIX_ONCE), ("mixinject", Self::MIX_INJECT),
     ];
 
     /// Scores the blocks of tokens in the matrix units first, where rows choose among them.
     pub const NEAR_BLOCKS: Self = Self(1 << 10);
+    /// The same choice with finer near scores, which reads only the blocks that can be
+    /// among the best (`choice_sift.metal`). It goes before `NEAR_BLOCKS`.
+    pub const SIFTED_BLOCKS: Self = Self(1 << 27);
     /// Two neighboring rows attend over one joined list of blocks. This form and the next
     /// need `ATTENTION_TILES`.
     pub const PAIR_LISTS: Self = Self(1 << 11);
