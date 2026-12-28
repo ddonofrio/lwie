@@ -439,7 +439,9 @@ fn matrix_products_measured_in_whole_steps() {
 fn a_concurrent_joint_pass_keeps_the_bits_of_a_serial_one() {
     let (context, steps) = (number("LWIE_MATRIX_CONTEXT", 900), 6);
     let (mut model, ids) = eight(context, steps * 4);
-    for (lanes, rows, matrix) in [(8, 1, true), (8, 1, false), (8, 4, true), (4, 1, false), (4, 2, true), (3, 1, false)] {
+    for (lanes, rows, matrix) in [
+        (8, 1, true), (8, 1, false), (8, 4, true), (4, 1, false), (4, 2, true), (4, 2, false), (3, 1, false), (2, 4, false),
+    ] {
         model.set_matrix_products(matrix).unwrap();
         let mut runs = Vec::new();
         // The concurrent run twice: a missing barrier need not show the first time.

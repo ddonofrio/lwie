@@ -1507,12 +1507,16 @@ mod tests {
 
     /// `pass_lanes_mode` runs joint passes in a concurrent encoder, where only a
     /// barrier orders two dispatches.
+    /// It compares where slices begin, because a `Slice` has no length: a
+    /// dispatch that writes past its own rows goes unseen here.
     #[cfg(all(feature = "sequences", feature = "attention-chunked"))]
     #[test]
     fn a_barrier_divides_every_two_dispatches_of_a_joint_pass_that_share_what_one_writes() {
         let directory = crate::test_directory::directory();
         let plan = AttentionDispatch::new(8192, EPSILON).unwrap();
-        for (sequences, rows, matrix) in [(2, 8, true), (4, 1, false), (4, 8, true), (8, 1, false), (8, 1, true), (8, 3, true)] {
+        for (sequences, rows, matrix) in [
+            (2, 4, false), (2, 8, true), (4, 1, false), (4, 2, false), (4, 8, true), (8, 1, false), (8, 1, true), (8, 3, true),
+        ] {
             let b = Bindings::with_sequences(&directory, 8192, 4 << 30, sequences).unwrap();
             let mut scratch = Scratch::new(9, sequences);
             scratch.matrix = matrix;

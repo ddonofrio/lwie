@@ -47,7 +47,7 @@ Apple M5 Pro on the steady testbed, revision `7224ce1a`, 2026-12-28. Every proce
 | Prose | 8 | 156.2 | 211.3 | 207.3 |
 
 - **Two requests of prose lost 4%**, and one of their two replies left the one of the request alone. Two changes answer it, at `ffe04a35`. Two live requests keep the exact passes until the drafts of one are accepted seven times in ten. The plan takes the costs of the whole steps above, where thirty-two columns cost more than predicted and sixteen less, and an estimate of the head's acceptance that chance hits move less.
-- **On Linux.** The kernels, run on a CPU, stay within 6e-4 of the products in FP64 in every layout. A host test encodes joint passes of two to eight sequences and finds a barrier between every two dispatches that share a buffer position one of them writes.
+- **On Linux.** The kernels, run on a CPU, stay within 6e-4 of the products in FP64 in every layout. A unit test of the macOS module, which also runs on Linux in a build without its Metal calls, encodes joint passes of two to eight sequences and finds a barrier between every two dispatches that share a buffer position one of them writes.
 - **Limits.** The long runs are code, where nearly every draft is right. The service answers one request at a time, so these figures are those of the native session.
 
 ## History
