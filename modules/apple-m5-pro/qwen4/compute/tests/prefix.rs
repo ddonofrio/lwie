@@ -306,16 +306,11 @@ fn a_conversation_goes_on_from_its_text() {
     let (reused, live, _) = bench.turn(&mut own, ask(&next, false), 3);
     assert_eq!(reused, 315);
     let mut control = bench.engine.session().unwrap();
-    bench.engine.prompt(&mut control, &replied[..309], &BLOCKS).unwrap();
-    // `turn` looks at the state after the prompt, and the rounding of an output depends on
-    // the kept rows that still wait for the state.
-    bench.engine.step(&mut control, replied[309]).unwrap();
-    bench.engine.settle(&mut control).unwrap();
+    bench.engine.prompt_with_answer(&mut control, &replied[..310], &BLOCKS, &[]).unwrap();
     for &token in &replied[310..315] {
         bench.engine.step(&mut control, token).unwrap();
     }
-    bench.engine.prompt(&mut control, &next[315..next.len() - 1], &BLOCKS).unwrap();
-    bench.engine.step(&mut control, next[next.len() - 1]).unwrap();
+    bench.engine.prompt_with_answer(&mut control, &next[315..], &BLOCKS, &[]).unwrap();
     assert_same("a live text", &left(&mut bench.engine, &mut control), &live);
 
     // An exact request goes back to what the first prompt left, before the replies.
