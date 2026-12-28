@@ -1,7 +1,7 @@
 #!/bin/bash
 # New prompts and their experts, under benchmarks/steady.md.
 # In modules/apple-m5-pro/qwen4/compute of a clean worktree. Needs MODEL, LONG and OUT (new folder).
-# turn.sh tests | cold | lead | experts | warm
+# turn.sh tests | cold | lead | experts | warm | sizes | choice | deep
 set -uo pipefail
 : "${MODEL:?}" "${LONG:?}" "${OUT:?}"
 mkdir -p "$OUT"
@@ -27,13 +27,20 @@ times() {
 sysctl vm.swapusage >> "$OUT/swap.txt"
 case ${1:?} in
 tests)
-    cargo test --release --locked --lib --test prompt --test prefix --test ngram --test expert_slots --test prompt_experts --test speculation_device --test draft_run -- --nocapture \
+    cargo test --release --locked --lib --test prompt --test prefix --test ngram --test expert_slots --test prompt_experts --test choice --test speculation_device --test draft_run -- --nocapture \
         2>&1 | tee "$OUT/tests.log" | grep -E '^test |^error'
-    cargo build --release --locked --example plain_step ;;
+    cargo build --release --locked --example plain_step --example prompt_attention_time ;;
 cold) times cold rows-late,best,lead-3 --cold-rows --tokens 1000,4000 ;;
 lead) times lead best,lead-8,lead-10 --cold-rows --tokens 4000 ;;
 # The forms of QWEN4-90, the default since then, against the ones before.
 experts) times experts "best,best-one_sum@pair-hold32-step32-once-bf16" --tokens "${TOKENS:-64,1000,4000}" ;;
 warm) times warm rows-late,best --tokens 1000,4000 ;;
+# The choice of blocks of QWEN4-75: sizes of its kernels with made inputs, and whole prompts.
+sizes) python3 -m tools.steady run "$OUT" sizes -- target/release/examples/prompt_attention_time 2 0.5 4,11,12,13,14,15,16 32000 100000 > "$OUT/sizes.csv" ;;
+choice) times choice best-sifted_blocks,best --tokens 4000,8000,32000 ;;
+# Two processes, 40 s a prompt.
+deep)
+    run deep-1 $S "$MODEL" prompt "$LONG" --visits 1 --arms stages-sifted_blocks,stages --tokens 99000
+    run deep-2 $S "$MODEL" prompt "$LONG" --visits 1 --arms best,best-sifted_blocks --tokens 99000 ;;
 esac
 sysctl vm.swapusage >> "$OUT/swap.txt"

@@ -374,7 +374,7 @@ pub trait Encoder {
     /// Return true when the next full up projection will also produce
     /// the activation, in the up plane ready for the down projection.
     #[cfg(feature = "prefill-blocked")]
-    fn fuse_prefill_up(&mut self, _gate: Slice) -> bool { false }
+    fn fuse_prefill_up(&mut self, _gate: Slice, _positions: usize) -> bool { false }
 
     /// Stage the full feed-forward norm directly into the half input.
     /// The bindings are hidden, residual, RMS weight and logical norm.
