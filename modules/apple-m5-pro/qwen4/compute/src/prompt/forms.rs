@@ -27,7 +27,7 @@ impl Forms {
     /// Those that won on whole prompts.
     pub const BEST: Self = Self(
         Self::SORT.0 | Self::ROUTER.0 | Self::ROUTER_TWO.0 | Self::ROUTER_SHARED.0 | Self::EXPERTS.0
-            | Self::GROUPED.0 | Self::STATE_SUMS.0 | Self::STATE_JOINED.0 | Self::NEAR_BLOCKS.0
+            | Self::GROUPED.0 | Self::STATE_SUMS.0 | Self::STATE_JOINED.0 | Self::NEAR_BLOCKS.0 | Self::SIFTED_BLOCKS.0
             | Self::MIXES.0 | Self::MIX_ONCE.0 | Self::MIX_INJECT.0
             | Self::ATTENTION_TILES.0 | Self::PAIR_LISTS.0 | Self::ONE_SUM.0,
     );

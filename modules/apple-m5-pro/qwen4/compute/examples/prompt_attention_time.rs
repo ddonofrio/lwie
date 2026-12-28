@@ -65,8 +65,8 @@ mod timing {
         ("tiles, lists of 4, no values", Scoring::Near, &[], Some((4, &[("ADDS", 0)]))),
         ("tiles, lists of 2, sifted", Scoring::Sifted, &[], Some((2, &[]))),
         ("sifted by fours", Scoring::Sifted, &[("BESIDE", 4)], Some((2, &[]))),
-        ("sifted, products of 8 rows", Scoring::Sifted, &[("SET", 8)], Some((2, &[]))),
-        ("sifted, products of 8 rows, 32 a group", Scoring::Sifted, &[("SET", 8), ("NEAR_ROWS", 32)], Some((2, &[]))),
+        ("sifted, products of 4 rows", Scoring::Sifted, &[("SET", 4)], Some((2, &[]))),
+        ("sifted, products of 4 rows, 32 a group", Scoring::Sifted, &[("SET", 4), ("NEAR_ROWS", 32)], Some((2, &[]))),
         ("sifted, 32 rows a group", Scoring::Sifted, &[("NEAR_ROWS", 32)], Some((2, &[]))),
         ("sifted, scores not stored", Scoring::Sifted, &[("KEEPS", 0)], Some((2, &[]))),
     ];

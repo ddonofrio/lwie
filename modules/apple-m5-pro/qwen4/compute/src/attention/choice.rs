@@ -176,7 +176,7 @@ impl Choice {
         let near = if device.name() == HARDWARE {
             let library = device.safe_library(&format!("{source}\n{UNITS}\n{SIFT}"), macros)?;
             // Blocks that a group of `lwie_sift_near` scores.
-            let run = 1024 / value("SET").unwrap_or(4);
+            let run = 1024 / value("SET").unwrap_or(8);
             let three = |names: [&str; 3], run: usize| -> io::Result<[Pipeline; 3]> {
                 let [queries, near, settle] = names;
                 Ok([library.pipeline(queries, 128)?, library.pipeline(near, run)?, library.pipeline(settle, 256)?])

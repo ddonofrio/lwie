@@ -22,7 +22,7 @@
 #define BESIDE 8
 #endif
 #ifndef SET
-#define SET 4
+#define SET 8
 #endif
 #ifndef KEEPS
 #define KEEPS 1

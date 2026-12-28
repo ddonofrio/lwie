@@ -37,10 +37,10 @@ experts) times experts "best,best-one_sum@pair-hold32-step32-once-bf16" --tokens
 warm) times warm rows-late,best --tokens 1000,4000 ;;
 # The choice of blocks of QWEN4-75: sizes of its kernels with made inputs, and whole prompts.
 sizes) python3 -m tools.steady run "$OUT" sizes -- target/release/examples/prompt_attention_time 2 0.5 4,11,12,13,14,15,16 32000 100000 > "$OUT/sizes.csv" ;;
-choice) times choice best,best+sifted_blocks --tokens 32000 ;;
+choice) times choice best-sifted_blocks,best --tokens 4000,8000,32000 ;;
 # Two processes, 40 s a prompt.
 deep)
-    run deep-1 $S "$MODEL" prompt "$LONG" --visits 1 --arms stages,stages+sifted_blocks --tokens 99000
-    run deep-2 $S "$MODEL" prompt "$LONG" --visits 1 --arms best+sifted_blocks,best --tokens 99000 ;;
+    run deep-1 $S "$MODEL" prompt "$LONG" --visits 1 --arms stages-sifted_blocks,stages --tokens 99000
+    run deep-2 $S "$MODEL" prompt "$LONG" --visits 1 --arms best,best-sifted_blocks --tokens 99000 ;;
 esac
 sysctl vm.swapusage >> "$OUT/swap.txt"
