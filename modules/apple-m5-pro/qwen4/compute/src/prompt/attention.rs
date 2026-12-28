@@ -177,13 +177,27 @@ impl Attention {
         let own = (ATTENDED as usize).saturating_sub(chunk.position).min(chunk.rows);
         if let Some(tiles) = &self.tiles {
             ends(command, "attention store")?;
-            return self.attend_tiles(tiles, command, chunk, own, ends);
+            return self.attend_tiles(tiles, command, chunk, own, 0, ends);
         }
         self.round(command, chunk, 0..chunk.rows)?;
         command.barrier();
         ends(command, "attention store")?;
         self.attend_whole(command, chunk, 0..own, ends)?;
         self.attend_apart(command, chunk, own..chunk.rows, ends)
+    }
+
+    /// Lets the last row of a chunk read what it sees, after `encode` has stored the rows
+    /// without that. It needs tiles, and leaves the bits that it has among the other rows.
+    pub fn attend_last(&self, command: &mut Command, chunk: &Chunk<'_>, ends: &Ends<'_>) -> io::Result<()> {
+        let tiles = self.tiles.as_ref().expect("the caller has asked for tiles");
+        let own = (ATTENDED as usize).saturating_sub(chunk.position).min(chunk.rows);
+        self.attend_tiles(tiles, command, chunk, own, self.with_last(chunk.position, chunk.rows), ends)
+    }
+
+    /// The first of the rows that share a list with the last one.
+    pub fn with_last(&self, position: usize, rows: usize) -> usize {
+        let set = self.tiles.as_ref().map_or(1, |tiles| tiles.listed_rows);
+        ((position + rows - 1) / set * set).saturating_sub(position)
     }
 
     /// Stores the keys and values of the rows.
@@ -304,8 +318,8 @@ impl Attention {
     }
 
     /// Attends from the first `own` rows to the whole history, and from the others to
-    /// the blocks that they choose.
-    fn attend_tiles(&self, tiles: &Tiles, command: &mut Command, chunk: &Chunk<'_>, own: usize, ends: &Ends<'_>) -> io::Result<()> {
+    /// the blocks that they choose. Those before `from` read nothing.
+    fn attend_tiles(&self, tiles: &Tiles, command: &mut Command, chunk: &Chunk<'_>, own: usize, from: usize, ends: &Ends<'_>) -> io::Result<()> {
         let Memory { queries, rotated, rounded, entry_weights, attended, .. } = chunk.memory;
         // The rows that share a list are the same ones wherever the chunk starts, because
         // the order of a list changes how the sums of a row round.
@@ -313,7 +327,7 @@ impl Attention {
         // whose bits have to repeat start at 0 or at a copy, at a multiple of 4.
         let set = tiles.listed_rows;
         let whole_sets = ((chunk.position + own).next_multiple_of(set) - chunk.position).min(chunk.rows);
-        for rows in [0..own, own..whole_sets, whole_sets..chunk.rows] {
+        for rows in [0..own, own..whole_sets, whole_sets..chunk.rows].map(|rows| rows.start.max(from)..rows.end) {
             if rows.is_empty() {
                 continue;
             }

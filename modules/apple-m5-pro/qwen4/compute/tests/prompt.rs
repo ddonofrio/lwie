@@ -30,7 +30,7 @@ const MIXER_LIMIT: f64 = 6e-3;
 const MARGIN: f32 = 0.02;
 /// Chunks of 64 rows in groups of two, so a prompt has three and two groups.
 const OPTIONS: Options =
-    Options { width: 64, group: 2, products: product::Selection::ByMatrix, rooms: 2, room: 32, ahead_from: 100, probe: Probe::NONE, lead: 0, rows_first: false, rows_early: false, row_readers: 0, borrow: false, grow_later: false, window: 100, prime: 0, hand_over: true, experts: ExpertForm::COPIED, apart: false,
+    Options { width: 64, group: 2, products: product::Selection::ByMatrix, rooms: 2, room: 32, ahead_from: 100, probe: Probe::NONE, lead: 0, rows_first: false, rows_early: false, row_readers: 0, borrow: false, grow_later: false, window: 100, prime: 0, hand_over: true, answer: true, experts: ExpertForm::COPIED, apart: false,
         forms: Forms::BEST, checks: false, mixes: product::Staged::BEST, few: Few::NONE };
 
 fn text() -> Vec<u32> {
@@ -710,4 +710,56 @@ fn a_row_that_cannot_be_read_ends_the_prompt_with_an_error() {
     assert!(error.to_string().contains("not in the vocabulary"), "{error}");
     let expected = read(&mut engine(&device, &small, Settings::default()), &text).unwrap();
     assert!(read(&mut own, &text).unwrap() == expected, "the next prompt differs");
+}
+
+/// The last block runs for the last row alone, which has to leave the bits that it leaves
+/// among all the rows.
+#[test]
+fn an_answer_has_the_bits_of_the_last_row() {
+    answers(&[
+        (2, OPTIONS), (64, OPTIONS), (65, OPTIONS), (150, OPTIONS), (150, Options { group: 1, forms: Forms::BEST - Forms::GROUPED, ..OPTIONS }),
+    ]);
+}
+
+/// The same where the last row chooses its blocks, with a neighbor that shares its list and
+/// without one.
+#[test]
+fn an_answer_that_chooses_blocks_has_the_bits_of_the_last_row() {
+    let wide = Options { width: 1024, ..OPTIONS };
+    answers(&[(2051, wide), (2052, wide), (2053, wide), (2130, Options { forms: Forms::BEST - Forms::PAIR_LISTS, ..wide })]);
+}
+
+fn answers(cases: &[(usize, Options)]) {
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        println!("{} has no matrix units, so no prompt pass", device.name());
+        return;
+    }
+    let most = cases.iter().map(|(tokens, _)| tokens + 2).max().unwrap();
+    let text: Vec<u32> = (0..most as u32).map(|i| if i % 5 == 0 { 11 } else { (i * i + i / 200) * 37 % VOCABULARY }).collect();
+    let small = Small::new(&text);
+    let bits = |rows: &[f32]| rows.iter().map(|value| value.to_bits()).collect::<Vec<_>>();
+    for &(tokens, options) in cases {
+        let mut own = engine(&device, &small, Settings::default());
+        let (mut expected, mut session) = (Vec::new(), own.session().unwrap());
+        own.score_prompt(&mut session, &text[..tokens], &options, tokens - 1, &mut |_, hidden, scores| {
+            let best = (0..scores.len()).max_by(|&a, &b| scores[a].total_cmp(&scores[b])).unwrap();
+            expected = [bits(hidden), vec![best as u32, scores[best].to_bits()]].concat();
+        }).unwrap();
+        let then = go_on(&mut own, &mut session, &text[tokens..tokens + 2]);
+
+        let mut own = engine(&device, &small, Settings::default());
+        let mut session = own.session().unwrap();
+        let best = own.prompt_with_answer(&mut session, &text[..tokens], &options, &[]).unwrap().best;
+        let found = [bits(&own.hidden()), vec![best[0].id]].concat();
+        assert!(found[..WIDTH] == expected[..WIDTH], "{tokens} tokens: the row differs");
+        assert_eq!(found[WIDTH], expected[WIDTH], "{tokens} tokens: another best token");
+        assert!((best[0].score - f32::from_bits(expected[WIDTH + 1])).abs() <= 1e-4 * best[0].score.abs(), "{tokens} tokens: another score");
+        let after = go_on(&mut own, &mut session, &text[tokens..tokens + 2]);
+        for (name, expected, found) in [
+            ("rows", &then.hidden, &after.hidden), ("captures", &then.captures, &after.captures), ("state", &then.state, &after.state),
+        ] {
+            assert!(bits(expected) == bits(found), "{tokens} tokens: the {name} of the steps after it differ");
+        }
+    }
 }

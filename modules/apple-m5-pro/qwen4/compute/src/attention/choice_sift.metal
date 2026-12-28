@@ -240,6 +240,7 @@ kernel void lwie_sift_settle(device const float *exact [[buffer(0)]],
     // Covers the rounding of the borders below.
     const float guard = top * (1.0f / (1 << 20)), margin = 2.0f * bounds[row] * longest[0] + guard;
     // A short history goes on to write `before` with no other wait.
+    // Only the emulator shows its loss: `tests/choice.rs` with EMU_APART=1 (QWEN4-95).
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
     // The 512th highest of the peaks is no higher than the 512th score.
