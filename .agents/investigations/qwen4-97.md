@@ -1,6 +1,6 @@
 # QWEN4-97 · Can the prompt pass give the first token itself?
 
-**Status.** Confirmed · **Stage.** On by default · **Scope.** First token of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, prompts and turns of two tokens or more · **Opened.** 2026-12-28
+**Status.** Confirmed · **Stage.** On by default · **Scope.** First token of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, prompts and turns of two tokens or more. A turn of one is untimed · **Opened.** 2026-12-28
 
 ## Reason
 
@@ -36,7 +36,7 @@ The kernels take the form of a prompt without its last token, as before, so a pr
 
 ## Where a step stays
 
-- A text of one token.
+- A text of one token in an empty session.
 - An engine with `Settings::registers`, whose checks need the bits of plain steps.
 - A set of forms without `mixes`, `mixonce` or `attention_tiles`. The streams of the last block then already have what the last row would add.
 
@@ -79,4 +79,6 @@ The raw times are in `~/lwie-rows-results-6` and `~/lwie-beside-1/run` on the Ma
 
 ## Next step
 
-None needed. The step after the first token at 4,000 tokens may still give up to 7 ms, if the pass leaves the experts of the last token in the store.
+The step after the first token at 4,000 tokens may still give up to 7 ms, if the pass leaves the experts of the last token in the store: [QWEN4-99](qwen4-99.md).
+
+One new token after a held session takes the pass too. The tests compare its bits with those of `score_prompt`. Its time was not measured.

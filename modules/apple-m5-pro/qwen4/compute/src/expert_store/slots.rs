@@ -4,7 +4,7 @@
 //! and the device then waits for that load. So a kernel that reads the table for
 //! a later block sees every earlier change.
 
-use super::{Admission, Arrived, Counters, ExpertFiles, KeepAwake, Place, Placed, Reading, Replacement, ReplyUses, Residency, ABSENT, CHUNK, PAGE, STAGE_BYTES};
+use super::{Admission, Arrived, Counters, ExpertFiles, KeepAwake, Place, Placed, Reading, Release, Replacement, ReplyUses, Residency, ABSENT, CHUNK, PAGE, STAGE_BYTES};
 use crate::memory::{EXPERT_BYTES, FEWEST_SLOTS};
 use crate::metal::{Buffer, Command, Device, Pipeline, Running, View};
 use crate::routing::store::{Load, Use};
@@ -19,6 +19,7 @@ pub const STAGED: usize = 8;
 /// Experts of each of the two rooms of the first fill.
 const FILL_STAGED: usize = 32;
 const SLOT: usize = EXPERT_BYTES as usize;
+const CHUNK_BYTES: usize = CHUNK * SLOT;
 /// Gate and up each have this in a slot, and down comes after both.
 const GATE_BYTES: usize = 557_056;
 
@@ -90,7 +91,9 @@ pub struct Filled {
 /// The routed experts in device memory, in the `tiles` layout.
 pub struct Slots {
     residency: Residency,
-    chunks: Vec<Buffer>,
+    chunks: Vec<View>,
+    /// The first chunks, in one buffer, which `lend` can give away.
+    front: Option<View>,
     /// The device address of each chunk that the largest store has, zero for one
     /// that is not there.
     addresses: Buffer,
@@ -132,14 +135,27 @@ impl Growth {
 impl Slots {
     /// An empty store of `slots` slots. `policy` holds nothing and has as many.
     pub fn new(device: &Device, files: ExpertFiles, slots: usize, policy: Box<dyn Replacement>) -> io::Result<Self> {
+        Self::with_front(device, files, slots, policy, 0)
+    }
+
+    /// As `new`, with the first `front` chunks in one buffer. `lend` gives these away, and
+    /// the store never gets smaller than they are.
+    pub fn with_front(device: &Device, files: ExpertFiles, slots: usize, policy: Box<dyn Replacement>, front: usize) -> io::Result<Self> {
         if !(FEWEST_SLOTS as usize..=KEYS).contains(&slots) {
             return Err(invalid(format!("An expert store takes {FEWEST_SLOTS} to {KEYS} slots, not {slots}")));
         }
-        let chunks = (0..slots).step_by(CHUNK).map(|first| device.buffer(CHUNK.min(slots - first) * SLOT))
+        if front * CHUNK > slots {
+            return Err(invalid(format!("{front} chunks in one buffer are more than {slots} slots")));
+        }
+        let first = if front == 0 { None } else { Some(device.buffer(front * CHUNK_BYTES)?.whole()) };
+        let mut chunks = (0..front).map(|chunk| first.as_ref().expect("there is one").part(chunk * CHUNK_BYTES, CHUNK_BYTES))
             .collect::<io::Result<Vec<_>>>()?;
+        for start in (front * CHUNK..slots).step_by(CHUNK) {
+            chunks.push(device.buffer(CHUNK.min(slots - start) * SLOT)?.whole());
+        }
         let mut addresses = [0_u64; KEYS / CHUNK];
         for (address, chunk) in addresses.iter_mut().zip(&chunks) {
-            *address = chunk.whole().address()?;
+            *address = chunk.address()?;
         }
         Ok(Self {
             residency: Residency::new(slots, policy),
@@ -149,6 +165,7 @@ impl Slots {
             convert: Convert::new(device)?,
             unpublished: Cell::new(0),
             files: Arc::new(files),
+            front: first,
             chunks, device: device.clone(),
         })
     }
@@ -205,7 +222,7 @@ impl Slots {
     /// The bytes of a slot, whether an expert is in it or not.
     pub fn slot(&self, slot: u32) -> View {
         let slot = slot as usize;
-        self.chunks[slot / CHUNK].view(slot % CHUNK * SLOT, SLOT).expect("the account names slots of the store")
+        self.chunks[slot / CHUNK].part(slot % CHUNK * SLOT, SLOT).expect("the account names slots of the store")
     }
 
     /// Fills an empty store from the file, with the first experts of `best` as far
@@ -403,10 +420,69 @@ impl Slots {
         self.settled()?;
         let count = self.chunks.last().expect("a store has a chunk").length() / SLOT;
         let left = self.slots() - count;
-        if left < FEWEST_SLOTS as usize {
+        if left < self.front_slots().max(FEWEST_SLOTS as usize + self.residency.lent()) {
             return Err(invalid(format!("The expert store cannot shrink to {left} slots")));
         }
         let change = self.residency.release(count);
+        // SAFETY: the caller's promise.
+        unsafe { self.follow(&change) };
+        let last = self.chunks.pop().expect("a store has a chunk");
+        // SAFETY: as above.
+        unsafe { self.addresses.whole().write(self.chunks.len(), &[0_u64]) };
+        Ok(last.length())
+    }
+
+    /// The most bytes that `lend` gives.
+    pub fn front(&self) -> usize {
+        self.front.as_ref().map_or(0, View::length)
+    }
+
+    fn front_slots(&self) -> usize {
+        self.front() / SLOT
+    }
+
+    /// The first slots that something else has.
+    pub fn lent(&self) -> usize {
+        self.residency.lent()
+    }
+
+    /// Gives away the first chunks, enough for `bytes` bytes, until `take_back`. The
+    /// store goes on without their slots, as after `release_chunk`. No memory goes back to
+    /// the system or comes from it, so both calls cost only the experts that move. The
+    /// bytes have what the slots had.
+    ///
+    /// # Safety
+    /// As for `release_chunk`.
+    pub unsafe fn lend(&mut self, bytes: usize) -> io::Result<View> {
+        self.settled()?;
+        let count = bytes.div_ceil(CHUNK_BYTES);
+        let front = self.front.clone().filter(|front| (1..=front.length() / CHUNK_BYTES).contains(&count));
+        let front = front.ok_or_else(|| invalid(format!("The expert store cannot lend {bytes} bytes")))?;
+        if self.lent() > 0 || self.slots() - count * CHUNK < FEWEST_SLOTS as usize {
+            return Err(invalid(format!("The expert store of {} slots cannot lend {count} more chunks", self.slots())));
+        }
+        let change = self.residency.lend(count * CHUNK);
+        // SAFETY: the caller's promise.
+        unsafe { self.follow(&change) };
+        front.part(0, count * CHUNK_BYTES)
+    }
+
+    /// Takes back what `lend` gave, but for the chunks of its first `kept` bytes.
+    ///
+    /// # Safety
+    /// Nothing uses the other bytes again.
+    pub unsafe fn take_back(&mut self, kept: usize) {
+        let kept = kept.div_ceil(CHUNK_BYTES) * CHUNK;
+        if kept < self.lent() {
+            self.residency.take_back(kept);
+        }
+    }
+
+    /// Moves the experts as the account says.
+    ///
+    /// # Safety
+    /// As for `release_chunk`.
+    unsafe fn follow(&self, change: &Release) {
         // SAFETY: the caller's promise.
         unsafe { self.remove(&change.evicted) };
         for one in &change.moves {
@@ -417,10 +493,6 @@ impl Slots {
                 self.table.whole().write(one.key as usize, &[one.to]);
             }
         }
-        let last = self.chunks.pop().expect("a store has a chunk");
-        // SAFETY: as above.
-        unsafe { self.addresses.whole().write(self.chunks.len(), &[0_u64]) };
-        Ok(last.length())
     }
 
     /// Takes memory until the store has `slots` slots, and returns the bytes
@@ -469,7 +541,7 @@ impl Slots {
         self.settled()?;
         let whole = old / CHUNK;
         if let Some(last) = self.chunks.get(whole) {
-            let (from, to) = (last.whole(), chunks[0].1.view(0, last.length())?);
+            let (from, to) = (last, chunks[0].1.view(0, last.length())?);
             // SAFETY: the buffers differ, and nothing else uses the store.
             unsafe { to.bytes_mut().copy_from_slice(from.bytes_mut()) };
         }
@@ -477,7 +549,7 @@ impl Slots {
         for (address, chunk) in chunks {
             // SAFETY: as above.
             unsafe { self.addresses.whole().write(self.chunks.len(), &[address]) };
-            self.chunks.push(chunk);
+            self.chunks.push(chunk.whole());
         }
         self.residency.grow(slots - old);
         Ok((slots - old) * SLOT)

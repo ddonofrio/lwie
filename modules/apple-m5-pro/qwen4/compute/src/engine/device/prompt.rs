@@ -16,7 +16,7 @@ use crate::embedding::{Table, ROW_BYTES};
 use crate::expert_step::Matrices;
 use crate::expert_store::{self, Placed, Slots, CHUNK, STAGE_BYTES};
 use crate::memory::EXPERT_BYTES;
-use crate::metal::{Buffer, Command, Device, Library, Pipeline, Running, Times, View};
+use crate::metal::{Command, Device, Library, Pipeline, Pool, Running, Times, View};
 use crate::ngram::history::REACH;
 use crate::ngram::kernels::{State as NgramState, FACTORS};
 use crate::ngram::store::{RowStore, Window, TOKEN_BYTES};
@@ -104,7 +104,8 @@ pub struct Prompt {
     /// The captured rows of the last `Options::window` tokens, in f32. The rows
     /// of a token lie together, at its position modulo the window. The draft reads
     /// them and drops the view before the next pass, because that pass gives their
-    /// memory back to the expert store.
+    /// memory back to the expert store. A caller that keeps the view through a pass calls
+    /// `Engine::lend` before, or experts can take its bytes.
     pub window: Option<View>,
     /// Sets of rows that shared a list of blocks, and the blocks of all those lists.
     pub joined: [usize; 2],
@@ -282,6 +283,11 @@ fn factors(router: &View, norm: &View) -> [f32; 3] {
 
 /// Rows of the first chunk of a group whose experts `Options::checks` compares.
 const CHECKED: usize = 64;
+/// Views that `read_groups` takes from its pool, and a few more.
+const POOL_VIEWS: usize = 32;
+/// Chunks of the expert store that hold what the pass takes for any prompt with the
+/// default options.
+pub(super) const FRONT: usize = 20;
 
 /// How many rows do not have the best eight experts by sums in f64.
 fn strays(router: &[f32], rows: &[f32], chosen: &[u16]) -> usize {
@@ -481,9 +487,9 @@ impl Spans {
         })
     }
 
-    fn views(&self, device: &Device) -> io::Result<Vec<View>> {
-        let buffer = device.buffer(self.most)?;
-        self.views.iter().map(|span| buffer.view(span.start, span.len())).collect()
+    fn views(&self, pool: &Pool<'_>) -> io::Result<Vec<View>> {
+        let memory = pool.view(self.most)?;
+        self.views.iter().map(|span| memory.part(span.start, span.len())).collect()
     }
 }
 
@@ -515,13 +521,13 @@ struct Chunk {
 
 impl Chunk {
     /// Memory for up to `rows` rows.
-    fn new(device: &Device, options: &Options, rows: usize) -> io::Result<(Self, usize)> {
+    fn new(pool: &Pool<'_>, options: &Options, rows: usize) -> io::Result<(Self, usize)> {
         let mut spans = Spans::new();
         spans.take(0, [
             rows * ROW_BYTES, rows * ROW * FLOAT, rows * WEIGHTS, rows * WEIGHTS, rows * ROW * ROUNDED,
             rows * USED * 2, rows * (USED + 1) * FLOAT, SCORES * 4, rows * USED * 2, PromptExperts::work_bytes(options.expert_form(), rows),
         ]);
-        let mut views = spans.views(device)?.into_iter();
+        let mut views = spans.views(pool)?.into_iter();
         let mut next = || views.next().expect("each span has a view");
         Ok((Self {
             streams: next(), output: next(), weights: [next(), next()], input: next(),
@@ -609,18 +615,18 @@ struct Work {
     ngram_values: View,
     ngram_factors: View,
     ngram_slots: View,
-    rooms: Vec<Buffer>,
+    rooms: Vec<View>,
     memory: usize,
 }
 
 impl Work {
     /// For groups of `count` chunks of up to `rows` rows, a multiple of 64. The host
     /// brings `embedded` bytes of the embedding for each row.
-    fn new(device: &Device, options: &Options, rows: usize, count: usize, embedded: usize) -> io::Result<Self> {
+    fn new(pool: &Pool<'_>, options: &Options, rows: usize, count: usize, embedded: usize) -> io::Result<Self> {
         let (mut memory, mut chunk_memory) = (0, 0);
         let mut made = |spans: &Spans| {
             memory += spans.most;
-            spans.views(device).map(Vec::into_iter)
+            spans.views(pool).map(Vec::into_iter)
         };
         let next = |views: &mut std::vec::IntoIter<View>| views.next().expect("each span has a view");
 
@@ -636,12 +642,12 @@ impl Work {
 
         let grouped = options.grouped();
         let (chunks, whole) = if grouped {
-            let (whole, bytes) = Chunk::new(device, options, rows * count)?;
+            let (whole, bytes) = Chunk::new(pool, options, rows * count)?;
             chunk_memory += bytes;
             ((0..count).map(|index| whole.part(index * rows, rows)).collect::<io::Result<_>>()?, Some(whole))
         } else {
             let chunks = (0..count).map(|_| {
-                let (chunk, bytes) = Chunk::new(device, options, rows)?;
+                let (chunk, bytes) = Chunk::new(pool, options, rows)?;
                 chunk_memory += bytes;
                 Ok(chunk)
             }).collect::<io::Result<_>>()?;
@@ -689,8 +695,8 @@ impl Work {
         // SAFETY: nothing else has the new memory.
         unsafe { ngram_slots.write(0, &slots) };
 
-        let rooms = (0..options.rooms).map(|_| device.buffer(options.room * STAGE_BYTES)).collect::<io::Result<Vec<_>>>()?;
-        memory += chunk_memory + rooms.iter().map(Buffer::length).sum::<usize>();
+        let rooms = (0..options.rooms).map(|_| pool.view(options.room * STAGE_BYTES)).collect::<io::Result<Vec<_>>>()?;
+        memory += chunk_memory + rooms.iter().map(View::length).sum::<usize>();
         Ok(Self { rows, host, chunks, whole, scratch, ngram_values, ngram_factors, ngram_slots, rooms, memory })
     }
 
@@ -959,22 +965,31 @@ impl Engine {
         } else {
             Scoring::Exact
         }));
+        self.window_held = false;
+        // SAFETY: no command of this engine is running, and the caller has dropped the last window.
+        unsafe { self.store.take_back(0) };
         let borrowed = match options.borrow {
-            // SAFETY: no command of this engine is running.
-            true => unsafe { self.borrow(self.needed(options, rows, count, tokens.len(), end)) },
-            false => Ok(()),
+            // SAFETY: as above.
+            true => unsafe { self.borrow(self.needed(options, rows, count, tokens.len(), end), options.inside) },
+            false => Ok(None),
         };
         let mut begun = Duration::ZERO;
-        let read = borrowed.and_then(|()| {
+        let read = borrowed.and_then(|memory| {
             session.broken = true;
             begun = start.elapsed();
-            self.read_groups(session, tokens, options, copies, &spans, ahead, rows, count, rest)
+            self.read_groups(session, tokens, options, copies, &spans, ahead, memory, rows, count, rest)
         });
         let ended = start.elapsed();
         self.kernels.choice.set_scoring(None);
+        // Also after an error, because its scores can lie in slots that the store gets back.
+        self.kernels.choice.release();
         // The caller has the window until the next pass, whose `make_room` takes
         // these slots back. A store without a plan does not wait for that.
+        let held = if read.is_ok() { window } else { 0 };
+        // SAFETY: every command has ended, and of the memory only the window is left.
+        unsafe { self.store.take_back(held) };
         let lent = match (&read, &self.room) {
+            _ if self.store.lent() > 0 => 0,
             (Ok(_), Some(_)) if options.borrow => window.div_ceil(CHUNK * EXPERT_BYTES as usize) * CHUNK,
             _ => 0,
         };
@@ -1018,35 +1033,45 @@ impl Engine {
         (self.kernels.blocks.len() - 1) * options.prime.min(tokens) * USED * size_of::<u16>()
     }
 
-    /// The most bytes that `read_groups` takes for a prompt of `tokens` tokens.
+    /// The most bytes that `read_groups` takes for a prompt of `tokens` tokens. Its views
+    /// in a pool start on pages.
     fn needed(&self, options: &Options, rows: usize, count: usize, tokens: usize, end: usize) -> usize {
         let chosen = if end > ATTENDED as usize { self.kernels.choice.prompt_bytes(end) } else { 0 };
         // The last page has the addresses of the extents.
         Work::bytes(options, rows, count, self.kernels.embedding_table.staged()) + self.window_bytes(options, end) + self.tail_bytes(options, tokens) + chosen
-            + expert_store::PAGE
+            + POOL_VIEWS * expert_store::PAGE
     }
 
-    /// Takes `needed` bytes or a few more from the store.
+    /// Takes `needed` bytes or a few more from the store. With `inside` it gives those that
+    /// the store can lend. The others go back to the system.
     ///
     /// # Safety
-    /// No command uses the store.
-    unsafe fn borrow(&mut self, needed: usize) -> io::Result<()> {
-        let mut freed = 0;
+    /// No command uses the store, and nothing the memory that it lent before.
+    unsafe fn borrow(&mut self, needed: usize, inside: bool) -> io::Result<Option<View>> {
+        let bytes = if inside { needed.min(self.store.front()) } else { 0 };
+        // SAFETY: the caller's promise.
+        let memory = if bytes > 0 { Some(unsafe { self.store.lend(bytes)? }) } else { None };
+        let mut freed = memory.as_ref().map_or(0, View::length);
         while freed < needed {
             // SAFETY: the caller's promise.
             freed += unsafe { self.store.release_chunk()? };
         }
-        Ok(())
+        Ok(memory)
     }
 
     #[allow(clippy::too_many_arguments)] // One call, apart so that its memory goes back before the store grows.
     fn read_groups(
         &mut self, session: &mut Session, tokens: &[u32], options: &Options, copies: &[Copy], spans: &[Span],
-        ahead: Option<RowsAhead>, rows: usize, count: usize, rest: Rest<'_, '_>,
+        ahead: Option<RowsAhead>, memory: Option<View>, rows: usize, count: usize, rest: Rest<'_, '_>,
     ) -> io::Result<(Prompt, Vec<Vec<u16>>)> {
         let end = session.tokens as usize + tokens.len();
         let begun = Instant::now();
-        let work = Work::new(&self.device, options, rows, count, self.kernels.embedding_table.staged())?;
+        let device = self.device.clone();
+        let pool = memory.map_or_else(|| Pool::of(&device), |memory| Pool::inside(&device, memory));
+        let made = |bytes| if bytes == 0 { Ok(None) } else { pool.view(bytes).map(Some) };
+        // The first bytes, because the store gets the others back before.
+        let kept = made(self.window_bytes(options, end))?;
+        let work = Work::new(&pool, options, rows, count, self.kernels.embedding_table.staged())?;
         // SAFETY: no command of this session is running, and the work is new.
         unsafe {
             let [values, factors] = session.ngram.committed();
@@ -1062,8 +1087,6 @@ impl Engine {
         }
         let addresses = extents.iter().map(View::address).collect::<io::Result<Vec<_>>>()?;
         let window = options.window.min(end).max(1);
-        let made = |bytes| Ok::<_, io::Error>(if bytes == 0 { None } else { Some(self.device.buffer(bytes)?.whole()) });
-        let kept = made(self.window_bytes(options, end))?;
         let prime = options.prime.min(tokens.len());
         let blocks = self.kernels.blocks.len() - 1;
         let tail = made(self.tail_bytes(options, tokens.len()))?;
@@ -1074,7 +1097,7 @@ impl Engine {
         if end > ATTENDED as usize {
             // Any rows that end where the prompt does take the most room.
             let rotations = &work.host[0][0].rotations;
-            own.choice.prepare(device, Seen::Prompt { first: end as u32 - 1, rows: 1, rotations })?;
+            own.choice.prepare_in(&pool, Seen::Prompt { first: end as u32 - 1, rows: 1, rotations })?;
         }
         // SAFETY: no command of a prompt is running.
         let earlier = unsafe { reader.kernels.attention.joined() };
@@ -1100,9 +1123,9 @@ impl Engine {
             let next = move |packed: &mut [u8]| ahead.next(packed);
             let preparing = scope.spawn(move || prepare_groups(next, table_rows, tokens, groups, host, options.width, &free, prepare));
             let files = &files;
-            let load = |keys: &[u32], room: &Buffer| {
+            let load = |keys: &[u32], room: &View| {
                 // SAFETY: the room has `Options::room` places, starts on a page, and no command reads it now.
-                unsafe { files.read(keys, room.whole().bytes_mut().as_mut_ptr()) }.map(drop)
+                unsafe { files.read(keys, room.bytes_mut().as_mut_ptr()) }.map(drop)
             };
             let loading = scope.spawn(move || load_experts(load, rooms, &jobs, &used, arrive));
             // This drops the ends of the channels, and then the threads end too.
@@ -1122,7 +1145,6 @@ impl Engine {
         } else {
             store.give_up(converted.len());
         }
-        own.choice.release();
         // An error of a thread is the cause of the one that the pass saw.
         let (prepared, loaded) = (prepared?, loaded?);
         let mut times = outcome?;
@@ -1283,7 +1305,7 @@ fn fill_sets(
 /// that room have ended. Every command that comes through `used` has ended when
 /// this returns.
 fn load_experts(
-    read: impl FnMut(&[u32], &Buffer) -> io::Result<()>, rooms: &[Buffer], jobs: &Receiver<Job>, used: &Receiver<Running>,
+    read: impl FnMut(&[u32], &View) -> io::Result<()>, rooms: &[View], jobs: &Receiver<Job>, used: &Receiver<Running>,
     arrived: Sender<()>,
 ) -> io::Result<Measured> {
     let mut measured = Measured::default();
@@ -1294,7 +1316,7 @@ fn load_experts(
 }
 
 fn fill_rooms(
-    mut read: impl FnMut(&[u32], &Buffer) -> io::Result<()>, rooms: &[Buffer], jobs: &Receiver<Job>, used: &Receiver<Running>,
+    mut read: impl FnMut(&[u32], &View) -> io::Result<()>, rooms: &[View], jobs: &Receiver<Job>, used: &Receiver<Running>,
     arrived: Sender<()>, measured: &mut Measured,
 ) -> io::Result<()> {
     for (index, Job(keys)) in jobs.iter().enumerate() {
@@ -1791,7 +1813,7 @@ impl Pass<'_> {
         let placed: Vec<_> = room.iter().flat_map(|(_, keys)| *keys)
             .map(|&key| ((key - first) as usize, store.place(key))).collect();
         let part = Part::new(stored.start == 0, &slots, &placed);
-        let staged = self.work.rooms[room.map_or(0, |(room, _)| room)].whole();
+        let staged = self.work.rooms[room.map_or(0, |(room, _)| room)].clone();
         let chunks = store.chunks();
         let mut command = self.device.command()?;
         let outputs = self.outputs(section, sums)?;
@@ -2277,12 +2299,12 @@ mod tests {
     #[test]
     fn a_failed_read_waits_for_the_commands_that_were_sent() {
         let mut slow = Slow::new();
-        let rooms = [(); 2].map(|()| slow.device.buffer(64).unwrap());
+        let rooms = [(); 2].map(|()| slow.device.buffer(64).unwrap().whole());
         for fails in 0..4 {
             let ((ask, jobs), (done, used), (arrive, arrivals)) = (channel(), channel(), channel());
             (0..4).for_each(|key| ask.send(Job(vec![key])).unwrap());
             drop(ask);
-            let read = |keys: &[u32], _: &Buffer| if keys == [fails] { Err(io::Error::other("a failed read")) } else { Ok(()) };
+            let read = |keys: &[u32], _: &View| if keys == [fails] { Err(io::Error::other("a failed read")) } else { Ok(()) };
             let error = std::thread::scope(|scope| {
                 let rooms = &rooms;
                 let loading = scope.spawn(move || load_experts(read, rooms, &jobs, &used, arrive));
@@ -2424,10 +2446,21 @@ mod tests {
         let device = Device::open().unwrap();
         for (width, count, rooms) in [(64, 1, 2), (512, 2, 3)] {
             let options = Options { width, rooms, ..Options::default() };
-            let (taken, planned) = (Work::new(&device, &options, width, count, 0).unwrap().memory, Work::bytes(&options, width, count, 0));
+            let (taken, planned) = (Work::new(&Pool::of(&device), &options, width, count, 0).unwrap().memory, Work::bytes(&options, width, count, 0));
             assert!(taken.abs_diff(planned) * 100 <= taken, "{taken} bytes, and {planned} in the plan");
         }
         let mut choice = BlockChoice::new(&device).unwrap();
+        // The longest group of the longest prompt has room in the first chunks of the store.
+        // Only the M5 Pro has the near scores, and only there a prompt takes this pass.
+        if device.name() == HARDWARE {
+            let options = Options::default();
+            let window = options.window * crate::reference::DRAFT_BLOCKS.len() * ROW * FLOAT;
+            choice.set_scoring(Some(Scoring::Sifted));
+            let most = Work::bytes(&options, options.width, options.group, ROW) + window + POOL_VIEWS * expert_store::PAGE
+                + choice.prompt_bytes(crate::memory::CONTEXT as usize);
+            choice.set_scoring(None);
+            assert_eq!(most.div_ceil(CHUNK * EXPERT_BYTES as usize), FRONT, "chunks for {most} bytes");
+        }
         let (lists, rotations) = (choice.bytes(), device.buffer(4).unwrap().whole());
         for end in [2052, 8192, 40_000] {
             choice.prepare(&device, Seen::Prompt { first: end - 1, rows: 1, rotations: &rotations }).unwrap();
@@ -2472,7 +2505,7 @@ mod tests {
                 let extents = cache.reserve(&device, (first + ROWS) as u64).unwrap();
                 let addresses: Vec<_> = extents.iter().map(|extent| extent.address().unwrap()).collect();
                 let addresses = device.buffer_of(&addresses).unwrap().whole();
-                let work = Work::new(&device, &options, ROWS, 1, 0).unwrap();
+                let work = Work::new(&Pool::of(&device), &options, ROWS, 1, 0).unwrap();
                 let (scratch, rotations) = (&work.scratch, &work.host[0][0].rotations);
                 let mut kernels = Attention::new(&device, ROWS).unwrap();
                 if let Some((rows, macros)) = tiles {
