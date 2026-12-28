@@ -68,7 +68,7 @@ A stand-in has the shapes of the block: an attention block of the trunk with one
 | Shared, every second step | 0.376 ± 0.004 | 0.436 ± 0.011 |
 | Shared, every fourth step | 0.369 ± 0.003 | 0.432 ± 0.012 |
 
-These are means over the four texts with a standard error. Two texts chose the place, and the other two gave the answer: 0.386 ms (95% interval 0.383 to 0.389) and 0.442 (0.426 to 0.458). Both have 0.04 ms in them that is assumed for the host to score the draft's 16 candidates. Without it both still pass their limits.
+These are means over the four texts with a standard error. Two texts chose the place, and the other two gave the answer: 0.386 ms (95% interval 0.383 to 0.389) and 0.442 (0.426 to 0.458). Both have 0.04 ms in them that is assumed for the host to score the draft's 16 candidates. Without it both are still above their limits.
 
 What is left, in ms a cycle:
 
