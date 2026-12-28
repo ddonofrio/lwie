@@ -6,7 +6,7 @@
 mod small;
 
 use lwie_qwen4_metal::check::{difference, Report};
-use lwie_qwen4_metal::engine::{Engine, Form, Session, Settings};
+use lwie_qwen4_metal::engine::{Engine, Form, Prompt, Session, Settings};
 use lwie_qwen4_metal::expert_store::CHUNK;
 use lwie_qwen4_metal::memory::{extent_bytes, Limits, Parts, Plan, EXPERT_BYTES};
 use lwie_qwen4_metal::metal::{Device, HARDWARE};
@@ -717,7 +717,10 @@ fn a_row_that_cannot_be_read_ends_the_prompt_with_an_error() {
 #[test]
 fn an_answer_has_the_bits_of_the_last_row() {
     answers(&[
-        (2, OPTIONS), (64, OPTIONS), (65, OPTIONS), (150, OPTIONS), (150, Options { group: 1, forms: Forms::BEST - Forms::GROUPED, ..OPTIONS }),
+        (0, 2, OPTIONS), (0, 64, OPTIONS), (0, 65, OPTIONS), (0, 150, OPTIONS),
+        (0, 150, Options { group: 1, forms: Forms::BEST - Forms::GROUPED, ..OPTIONS }),
+        // After a held text a single token takes the pass too.
+        (70, 1, OPTIONS), (70, 24, OPTIONS),
     ]);
 }
 
@@ -726,31 +729,52 @@ fn an_answer_has_the_bits_of_the_last_row() {
 #[test]
 fn an_answer_that_chooses_blocks_has_the_bits_of_the_last_row() {
     let wide = Options { width: 1024, ..OPTIONS };
-    answers(&[(2051, wide), (2052, wide), (2053, wide), (2130, Options { forms: Forms::BEST - Forms::PAIR_LISTS, ..wide })]);
+    answers(&[(0, 2051, wide), (0, 2052, wide), (0, 2053, wide), (0, 2130, Options { forms: Forms::BEST - Forms::PAIR_LISTS, ..wide })]);
 }
 
-fn answers(cases: &[(usize, Options)]) {
+/// Each case has the tokens that the session holds, those of the prompt, and its options.
+fn answers(cases: &[(usize, usize, Options)]) {
     let device = Device::open().unwrap();
     if device.name() != HARDWARE {
         println!("{} has no matrix units, so no prompt pass", device.name());
         return;
     }
-    let most = cases.iter().map(|(tokens, _)| tokens + 2).max().unwrap();
+    let most = cases.iter().map(|(held, tokens, _)| held + tokens + 2).max().unwrap();
     let text: Vec<u32> = (0..most as u32).map(|i| if i % 5 == 0 { 11 } else { (i * i + i / 200) * 37 % VOCABULARY }).collect();
+    let all = &text;
     let small = Small::new(&text);
     let bits = |rows: &[f32]| rows.iter().map(|value| value.to_bits()).collect::<Vec<_>>();
-    for &(tokens, options) in cases {
+    // The captured rows of the last token.
+    let captured = |read: &Prompt, end: usize, options: &Options| {
+        let row = CAPTURES.len() * WIDTH;
+        // SAFETY: the prompt has ended.
+        bits(&unsafe { read.window.as_ref().unwrap().read::<f32>((end - 1) % options.window.min(end) * row, row) })
+    };
+    for &(held, tokens, options) in cases {
+        let (text, end) = (&text[held..], held + tokens);
+        let begun = |own: &mut Engine| {
+            let mut session = own.session().unwrap();
+            if held > 0 {
+                own.prompt(&mut session, &all[..held], &options).unwrap();
+            }
+            session
+        };
         let mut own = engine(&device, &small, Settings::default());
-        let (mut expected, mut session) = (Vec::new(), own.session().unwrap());
-        own.score_prompt(&mut session, &text[..tokens], &options, tokens - 1, &mut |_, hidden, scores| {
+        let (mut expected, mut session) = (Vec::new(), begun(&mut own));
+        let read = own.score_prompt(&mut session, &text[..tokens], &options, tokens - 1, &mut |_, hidden, scores| {
             let best = (0..scores.len()).max_by(|&a, &b| scores[a].total_cmp(&scores[b])).unwrap();
             expected = [bits(hidden), vec![best as u32, scores[best].to_bits()]].concat();
         }).unwrap();
+        let window = captured(&read, end, &options);
+        drop(read);
         let then = go_on(&mut own, &mut session, &text[tokens..tokens + 2]);
 
         let mut own = engine(&device, &small, Settings::default());
-        let mut session = own.session().unwrap();
-        let best = own.prompt_with_answer(&mut session, &text[..tokens], &options, &[]).unwrap().best;
+        let mut session = begun(&mut own);
+        let read = own.prompt_with_answer(&mut session, &text[..tokens], &options, &[]).unwrap();
+        assert!(captured(&read, end, &options) == window, "{tokens} tokens: the captured rows of the last one differ");
+        let best = read.best;
+        drop(read.window);
         let found = [bits(&own.hidden()), vec![best[0].id]].concat();
         assert!(found[..WIDTH] == expected[..WIDTH], "{tokens} tokens: the row differs");
         assert_eq!(found[WIDTH], expected[WIDTH], "{tokens} tokens: another best token");
