@@ -1079,6 +1079,7 @@ def options(parser):
     parser.add_argument("--splash-visits", type=Path, nargs="+", default=[], help="records of Splash from another session, for a dry run")
     parser.add_argument("--about", type=Path, help="Markdown that opens both reports: what was measured, and what a reader has to know first")
     parser.add_argument("--turns", type=Path, help="a run of the second turns alone, which takes the place of those in OUT")
+    parser.add_argument("--turns-about", type=Path, help="Markdown beside those second turns: why they were repeated")
     parser.add_argument("--title", default="LWIE and Splash on Qwen4-35B-A3B, Apple M5 Pro")
     parser.set_defaults(action=report)
 
@@ -1090,7 +1091,7 @@ def report(args):
     record = args.out / "fidelity.json"
     found = reduce(rows, processes, json.loads(args.plan.read_text()), json.loads(record.read_text()) if record.exists() else None, json.loads(args.bets.read_text()), extension(args.out))
     if args.turns:
-        found["turns"] = "**These visits were repeated in a run of their own**, in both engines, on a later commit of LWIE. The visits of the series itself follow them."
+        found["turns"] = args.turns_about.read_text(encoding="utf-8").strip() if args.turns_about else "**The second turns come from a run of their own**, with both engines. Those of the series stay in [all tables](README.md)."
     warning = "Dry run. Splash's visits come from another session, so no figure here is a result." if args.splash_visits else None
     about = args.about.read_text(encoding="utf-8").strip() if args.about else None
     args.to.mkdir(parents=True, exist_ok=True)

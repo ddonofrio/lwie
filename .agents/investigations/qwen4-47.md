@@ -48,7 +48,8 @@ Expected precision, from the baseline: 64 visits show a difference of 2 to 3 tok
 - 2026-12-25 · Took the final testbed: it refuses a visit whose mean clock is under 99% of the highest. Its sessions showed that the first long visit of a process takes longer even at a steady clock, most in Splash, which would have favored LWIE at 32,000 tokens. Each process of `depth` now warms up with a text of that length.
 
 - 2026-12-27 · Ran `depth`, `main` with its four added blocks, `repeat` and the fidelity passes. The rule on swap was not loosened after the result.
+- 2026-12-28 · Ran the short final series with the default settings, commit `b2469a75`: 24 counted processes and 382 replies, none refused. LWIE is behind only in memory: 0.81 to 0.96 GB more on short prompts, 0.99 at 32,000 tokens, 0.39 at 100,000. The second turns were repeated on `7fdbea4a8`, which keeps the model's own tokens for a reply that comes back as text. [Report](../../benchmarks/results/qwen4-beside-splash/report.md).
 
 ## Next step
 
-Run `shipped` on `main` with its default settings, once it has pull request 132 and issue 211. Then `start`.
+Compare the engine's code in `main` with `b2469a75` and `7fdbea4a8` once their pull requests are merged, and name the commits of `main` in the report.

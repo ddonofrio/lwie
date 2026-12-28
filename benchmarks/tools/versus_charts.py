@@ -211,6 +211,8 @@ def make(found, title, folder, about=None):
             name = f"{measure}-{group}"
             words = f"{GROUPS[group][3]}, {GROUPS[group][4]}" + (", wired memory of the Mac" if measure == "wired" else ", memory of the process" if measure == "memory" else "")
             text += [f"**{words}** · [CSV](charts/{name}.csv) · [SVG](charts/{name}.svg)", "", f"![{section}. {words}](charts/{name}.png)", ""]
+            if group == "second-turn" and found.get("turns"):
+                text += [found["turns"], ""]
     if gaps:
         text += ["## Charts that are missing", "", *(f"- {one}." for one in gaps), ""]
     if behind := side_by_side(charts, "Splash ahead"):

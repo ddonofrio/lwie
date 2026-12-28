@@ -1,0 +1,7 @@
+prompt,engine,median,lowest_process,highest_process,processes,visits,computed
+code-64,Splash 1.9.1,125.1559,122.9938,127.3891,4,8,0
+code-64,LWIE,162.3696,162.3696,165.4344,4,8,0
+code-256,Splash 1.9.1,130.9337,114.6313,150.7720,4,8,0
+code-256,LWIE,182.4932,159.0006,219.4015,4,8,0
+code-1k,Splash 1.9.1,137.0948,131.0436,141.8593,4,8,0
+code-1k,LWIE,238.4573,203.7902,309.9833,4,8,0
