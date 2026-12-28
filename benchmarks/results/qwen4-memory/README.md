@@ -67,7 +67,7 @@ Two runs also had three [copies of the conversation](../qwen4-prefix-reuse/READM
 
 ## Below Splash's at every length
 
-**A smaller expert store keeps LWIE's process below Splash's memory from 4,800 to 110,000 tokens, and costs 1.0% to 4.3% of the generation rate.** The first token does not change. It is [the module's default](../../../modules/apple-m5-pro/qwen4/plugin/README.md), a `memory_ceiling` of 19800000000 and a `short_saving` of 1311375360. The store then keeps about 8,700 slots at every length, and the process grows with keys and values alone.
+**A smaller expert store keeps LWIE's process below Splash's memory from short prompts to 129,000 tokens, and costs 0.6% to 4.7% of the generation rate.** The first token comes 0.03 to 0.07 s later on short prompts and does not change from 4,800 tokens on. It is [the module's default](../../../modules/apple-m5-pro/qwen4/plugin/README.md), a `memory_ceiling` of 19800000000 and a `short_saving` of 1311375360. The store then keeps about 8,700 slots at every length, and the process grows with keys and values alone.
 
 Measured on 28 December 2026 at commit `3988e76c4` on the Mac mini, six processes in the order A B C C B A, all accepted by the testbed. Each reply has 1,024 tokens, and the three forms gave equal replies. Means of two visits, which differ by 0.6% at most:
 
@@ -89,10 +89,30 @@ Memory in GB, beside Splash's of [the comparison](../qwen4-beside-splash/README.
 
 - **First token.** 1.67 s, 10.9 s and 36.1 s with every store. The largest difference of a mean is 0.4%.
 - **Beside Splash.** The comparison had LWIE's rate 45% higher at 4,000 tokens, 31% at 32,000 and 15% at 100,000. With these losses taken off it stays about 39%, 27% and 13% higher. That is arithmetic across two runs. At 100,000 tokens the ranges almost touched already.
-- **Wired memory stays above Splash's,** by 0.22 to 0.31 GB. [A store of about 8,470 slots](#a-store-for-wired-memory-too) is level with it.
+- **Wired memory stays above Splash's,** by 0.22 to 0.44 GB. [A store of about 8,470 slots](#a-store-for-wired-memory-too) is level with it.
 - **The loan passes the ceiling.** It gives keys and values 700 MB of the room that waits for an image model, so long contexts keep their slots. One of its processes reached 20.042 GB, over the ceiling of 20.03. Swap did not grow.
 - **The whole life of a process,** the load included, reached 18.84 GB with the smaller store and 19.40 with the one of before.
-- **Not timed:** short prompts and 129,000 tokens. The plan gives 17.68 GB at 1,100 tokens, where Splash has 17.86 to 18.02, and 19.01 at 130,000, where it has 19.30.
+
+### Short prompts and 129,000 tokens
+
+Four more processes with the same binaries, in the order large, small, small, large, all accepted, with equal replies and level swap. Medians of two visits:
+
+| Prompt | Tokens | tokens/s, larger store | tokens/s, smaller | First token, s, larger | smaller |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Code, first request of a process | 82 | 160.9 | 153.4 (-4.7%) | 0.287 | 0.339 |
+| Code | 82 | 151.8 | 150.9 (-0.6%) | 0.109 | 0.142 |
+| Prose | 74 | 135.4 | 132.3 (-2.3%) | 0.137 | 0.210 |
+| Prose | 129,242 | 104.9 | 103.5 (-1.3%) | 48.27 | 48.23 |
+
+| Prompt | Process, GB: larger | Smaller | Splash | Wired, GB: larger | Smaller | Splash |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Code, 82 | 18.83 | **17.67** | 18.02 | 18.52 | 17.20 | 16.97 |
+| Prose, 74 | 18.83 | **17.72** | 17.88 | 18.49 | 17.23 | 16.98 |
+| Prose, 129,242 | 19.27 | **19.02** | 19.30 | 18.85 | 18.75 | 18.31 |
+
+- **The first token of a short prompt is the new cost,** 0.03 s on code and 0.07 on prose. The comparison has Splash at 0.51 and 0.35 s with its own short prompts, so LWIE stays well ahead. The likely cause is that a smaller store holds fewer of the experts that the next prompt needs, which these runs do not separate.
+- **The texts differ from the comparison's.** Splash's figures for 129,000 tokens are of a code text, and its short prompts have fewer tokens. The long reply here ends by itself after 871 tokens.
+- **Over its whole life** a process reached 19.13 GB with the smaller store and 19.41 with the larger one.
 
 ### A store for wired memory too
 
