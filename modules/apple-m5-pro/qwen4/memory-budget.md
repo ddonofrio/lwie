@@ -95,7 +95,7 @@ For context only: Splash missed 3.7 to 22.8 experts per cycle in the runs above 
 These two comparisons are still to run, on the [steady testbed](../../../benchmarks/steady.md).
 
 1. **Experts.** Run LWIE's loop on the texts of `longcode` and `longprose` with the planned store and with 587 slots fewer, in mirrored order. The gain should have the same sign in both.
-2. **The model's own block.** Time one block of LWIE's trunk. If the block's guess costs what issue #50 assumes or less, score both drafts together against 349 experts, which take the same 594 MB, at LWIE's own store size and on code and prose apart. This run decides between ranks 1 and 2.
+2. **The model's own block.** Time one block of LWIE's trunk. If the block's guess costs what issue #50 assumes or less, score both drafts together against 349 experts, which take the same 594 MB, at LWIE's own store size and on code and prose apart. This run decides between ranks 1 and 2. **Decided on 2026-12-28:** the block [costs what it gives](../../../benchmarks/results/qwen4-own-block/README.md#its-time-beside-the-draft), so the experts keep the memory.
 
 ### Limits
 
