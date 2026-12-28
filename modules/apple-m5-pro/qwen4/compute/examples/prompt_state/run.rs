@@ -235,10 +235,6 @@ pub fn main() -> Result<(), Box<dyn Error>> {
             "rounded" => own(StateForm::Rounded)?,
             "joined" => own(StateForm::Joined)?,
             "splash" => Form::Splash(Box::new(Splash::new(&device, library.ok_or("Pass --splash with the path of splash.metallib")?, &rows)?)),
-            "joined-values" | "joined-lines" | "joined-held" => {
-                let held = match name { "joined-values" => 1, "joined-lines" => 2, _ => 3 };
-                tuned(StateForm::Joined, Tuning { held, ..Tuning::USUAL })?
-            }
             other if other.starts_with("rounded-") => {
                 let mut tuning = Tuning::USUAL;
                 for part in other.split('-').skip(1) {

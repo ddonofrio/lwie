@@ -76,7 +76,7 @@ impl StateForm {
     }
 }
 
-/// Choices inside `StateForm::Rounded` and `StateForm::Joined`, to time them.
+/// Choices inside `StateForm::Rounded`, to time them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tuning {
     /// Fast math without other orders of a sum, in place of safe math.
@@ -85,19 +85,12 @@ pub struct Tuning {
     pub first: bool,
     /// SIMD groups of a threadgroup that scans: 1, 2, 4 or 8.
     pub walk: usize,
-    /// What a scan of `StateForm::Joined` keeps in threadgroup memory: 1 the values, 2 what
-    /// the rows read, 3 both. The bits are the same.
-    pub held: u8,
     /// Rows after which a scan sets its scales anew. A prompt needs 64.
     pub fresh: usize,
 }
 
 impl Tuning {
-    pub const USUAL: Self = Self { fast: false, first: false, walk: 2, held: 0, fresh: 64 };
-
-    pub fn of(forms: Forms) -> Self {
-        Self { held: if forms.has(Forms::STATE_HELD) { 3 } else { 0 }, ..Self::USUAL }
-    }
+    pub const USUAL: Self = Self { fast: false, first: false, walk: 2, fresh: 64 };
 }
 
 /// The recurrent state over the rows of a chunk.
@@ -139,7 +132,7 @@ impl PromptState {
         Self::tuned(device, form, Tuning::USUAL)
     }
 
-    /// `tuning` counts for `StateForm::Rounded`, and `held` for `StateForm::Joined`.
+    /// `tuning` counts for `StateForm::Rounded`.
     pub fn tuned(device: &Device, form: StateForm, tuning: Tuning) -> io::Result<Self> {
         let usual = Self::library(device, StateForm::Rows)?;
         let own = Self::tuned_library(device, form, tuning)?;
@@ -302,7 +295,7 @@ impl PromptState {
         let macros = [
             ("ROWS", 8), ("SIMD_GROUPS", 16), ("PAIRED", (form == StateForm::Pairs).into()), ("SHORT", form.rounds().into()),
             ("JOINED", (form == StateForm::Joined).into()),
-            ("HELD", tuning.held.into()), ("WALK", tuning.walk as i64), ("FIRST", tuning.first.into()), ("FRESH_ROWS", tuning.fresh as i64),
+            ("WALK", tuning.walk as i64), ("FIRST", tuning.first.into()), ("FRESH_ROWS", tuning.fresh as i64),
         ];
         if form.rounds() && tuning.fast {
             // The two parts of an operand and what the decays round off need the written order.
@@ -361,8 +354,8 @@ mod tests {
         };
         let view = |bytes: usize| device.buffer(bytes).unwrap().whole();
 
-        let run_as = |form: StateForm, tuning: Tuning, chunks: &[usize]| {
-            let kernels = PromptState::tuned(&device, form, tuning).unwrap();
+        let run_in = |form: StateForm, chunks: &[usize]| {
+            let kernels = PromptState::new(&device, form).unwrap();
             let usual = PromptState::new(&device, StateForm::Rows).unwrap();
             let (state, tape) = (view(Recurrent::STATE_BYTES), view(32 * 2 * VALUES * FLOAT));
             let (mut first, mut lines, mut outputs) = (0, Vec::new(), Vec::new());
@@ -414,7 +407,6 @@ mod tests {
             let state = unsafe { state.read::<f32>(0, HEADS * HEAD * HEAD) };
             (state, lines, outputs, read)
         };
-        let run_in = |form, chunks: &[usize]| run_as(form, Tuning::USUAL, chunks);
         let run = |form| run_in(form, CHUNKS);
 
         let pick = |all: &[f32], width: usize, from: usize, count: usize| -> Vec<f32> {
@@ -474,12 +466,6 @@ mod tests {
             assert!(bits(&found.0) == bits(&expected.0), "{form:?} leaves another state");
             assert!(bits(&found.1) == bits(&expected.1), "{form:?} reads other rows");
             assert!(found.2 == expected.2, "{form:?} gives other output rows");
-        }
-        let expected = &forms[3].1;
-        for held in [1, 2, 3] {
-            let found = run_as(StateForm::Joined, Tuning { held, ..Tuning::USUAL }, CHUNKS);
-            assert!(bits(&found.0) == bits(&expected.0), "{held} in threadgroup memory leaves another state");
-            assert!(found.2 == expected.2, "{held} in threadgroup memory gives other output rows");
         }
         // A chunk may end at any multiple of 64 rows, where a prompt goes on from a copy.
         for form in [StateForm::Blocks, StateForm::Rounded, StateForm::Joined] {

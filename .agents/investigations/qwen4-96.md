@@ -1,6 +1,6 @@
 # QWEN4-96 · Does the scan of a Qwen4 prompt's state wait for its registers?
 
-**Status.** Open · **Stage.** Written, off · **Scope.** Prompt pass of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows · **Opened.** 2026-12-28
+**Status.** Rejected · **Stage.** Kernels timed, code removed · **Scope.** Prompt pass of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows · **Opened.** 2026-12-28
 
 ## Reason
 
@@ -23,6 +23,30 @@
 
 In the emulator of the Mac code the three arms leave every bit of the state and of the output rows of `state_joined`, over chunks of 130, 64, 16, 1 and 5 rows. So they do with `EMU_APART`, which shows a missing wait between SIMD groups. A whole prompt of the small model keeps its bits too.
 
+On the Mac mini with M5 Pro, 2026-12-28, each form ran twice in mirrored order, in a process of its own. Median milliseconds of a chunk of 2,048 rows:
+
+| Form | Scan | Whole stage |
+| --- | ---: | ---: |
+| `joined`, the default | 40.69, 40.69 | 49.68, 49.64 |
+| `joined-lines` | 41.53, 41.49 | 50.50, 50.51 |
+| `joined-held` | 45.69, 45.71 | 54.68, 54.73 |
+| `joined-values` | 47.93, 47.92 | 56.93, 56.96 |
+
+- **Every arm loses**, by 0.85 to 7.29 ms a chunk. So the registers are not what the scan waits for.
+- `joined-values` and `joined-held` also left other bits there. *The likely cause, from reading:* two SIMD groups wrote different places of one `float4` in threadgroup memory, by an index. Such a write can load and store the whole vector, and one group then undoes the other's. A repair would write scalars, and was not tried, because the form loses.
+- The runs were too short for `steady.py` to judge their clock. Both runs of each form agree within 0.05 ms.
+
+The raw times are in `~/lwie-rows-results-6` on the Mac mini.
+
+## What the emulator missed
+
+The emulator of the Mac code stores one place of a vector alone, so it kept every bit. `EMU_APART` does not show it either. Two SIMD groups that share a vector in threadgroup memory have to write scalars.
+
+## History
+
+- 2026-12-28 · Opened, written and tested in the emulator.
+- 2026-12-28 · Rejected on the Mac mini. The code is out, and was never on GitHub.
+
 ## Next step
 
-`benchmarks/results/qwen4-prompt-rows/turn.sh state-tests`, then `state`, on the Mac mini.
+None. It reopens with a cause for the 9 ms between the two scans that is not the registers of the values or of what the rows read.

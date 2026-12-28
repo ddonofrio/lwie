@@ -1,6 +1,6 @@
 # QWEN4-97 · Can the prompt pass give the first token itself?
 
-**Status.** Open · **Stage.** Written, on in the branch, not timed · **Scope.** First token of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, prompts and turns of two tokens or more · **Opened.** 2026-12-28
+**Status.** Confirmed · **Stage.** On by default · **Scope.** First token of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, prompts and turns of two tokens or more · **Opened.** 2026-12-28
 
 ## Reason
 
@@ -40,6 +40,34 @@ The kernels take the form of a prompt without its last token, as before, so a pr
 - An engine with `Settings::registers`, whose checks need the bits of plain steps.
 - A set of forms without `mixes`, `mixonce` or `attention_tiles`. The streams of the last block then already have what the last row would add.
 
+## Evidence
+
+On the Mac mini with M5 Pro, 2026-12-28, tree `f7f62f15` (this change with the scan of [QWEN4-96](qwen4-96.md) beside it, off), `turn.sh answer`. Four processes a row in mirrored order, two visits an arm, all eight accepted by `steady.py`. Medians of eight visits, in milliseconds:
+
+| Tokens | First token, step | First token, pass | Less | The token after it | Both tokens |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 64 | 181.8 to 191.2 | 175.5 to 202.9 | 10.6 | 0.3 more | 10.6 less |
+| 256 | 287.2 to 290.0 | 276.7 to 280.7 | 9.4 | 0.2 more | 9.1 less |
+| 1,000 | 358.5 to 361.2 | 347.1 to 349.1 | 11.8 | 1.8 more | 9.8 less |
+| 4,000 | 1,313.8 to 1,319.2 | 1,296.4 to 1,300.0 | 17.4 | 7.5 more | 11.0 less |
+| 24 after 4,000 | 194.3 to 198.8 | 181.4 to 188.6 | 14.2 | 2.8 more | 11.5 less |
+
+The ranges are those of the processes' medians. One visit of the pass at 64 tokens took 230.8 ms, with every kernel twice as long as usual, and stays in.
+
+- **It wins at every length**, by 9 to 17 ms, and by 9 to 11 ms over the first two tokens. The falsifier did not occur.
+- **Part of the gain at 4,000 tokens moves to the next token**, as the prediction allows. The step after it takes 20 ms and not 12.7. The likely reason is that it reads the experts that the step had read. *Not measured.*
+- The last block and the head take 1.6 to 1.9 ms in the pass.
+- The footprint at 4,000 tokens is 18.74 GB, against 18.85.
+- Both arms give the same first two tokens. Their margins differ by 0.005 to 0.54, because the row now rounds as in the pass.
+- `an_answer_has_the_bits_of_the_last_row`, `an_answer_that_chooses_blocks_has_the_bits_of_the_last_row` and the tests of replies and conversations pass on the Mac. The gate was not run again: the row has the bits of `score_prompt`, whose rows passed it.
+
+The raw times are in `~/lwie-rows-results-6` on the Mac mini.
+
+## History
+
+- 2026-12-28 · Opened, written and tested in the emulator.
+- 2026-12-28 · Confirmed on the Mac mini. On by default.
+
 ## Next step
 
-`benchmarks/results/qwen4-prompt-rows/turn.sh answer-tests`, then `answer`, on the Mac mini, and the gate by the prompt route.
+None needed. The step after the first token at 4,000 tokens may still give up to 7 ms, if the pass leaves the experts of the last token in the store.

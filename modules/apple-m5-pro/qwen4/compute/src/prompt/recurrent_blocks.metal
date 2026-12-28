@@ -16,18 +16,12 @@
 //   JOINED 1 writes fewer rows to memory, with SHORT 0. One kernel makes the keys and
 //          queries of a block and solves it, and the scan makes its values and the output
 //          rows. 0 has a kernel for each
-//   HELD   with JOINED, what a scan keeps in threadgroup memory and not in its registers:
-//          1 the values, 2 what the rows read, 3 both. Each is then made or used four
-//          channels of a row at a time, as memory has them. The bits are the same
 //   FRESH_ROWS  after so many rows a scan sets its scales anew. For measurements only
 #ifndef SHORT
 #define SHORT 0
 #endif
 #ifndef JOINED
 #define JOINED 0
-#endif
-#ifndef HELD
-#define HELD 0
 #endif
 #ifndef WALK
 #define WALK 2
@@ -476,40 +470,6 @@ inline float4 value_after(float4 raw, thread float4 &before, float4 weight, cons
 }
 #endif
 
-#if JOINED && (HELD & 1)
-// The values of a block after the convolution and silu, zero past the end, with the
-// operations of `Taps::at`. A SIMD group takes two neighboring rows, and a lane four channels.
-inline void hold_values(threadgroup float4 (&held)[HEAD][BLOCK / 4], device const float *projected, device const float *tape,
-                        device const float4 *convolution, constant Chunk &chunk, uint head, uint first, uint simd, uint lane) {
-    const uint own = 2 * simd, from = 2 * KEYS + head * HEAD + 4 * lane;
-    float4 rows[5];
-#pragma unroll
-    for (uint i = 0; i < 5; ++i) {
-        const uint row = first + own + i;  // counted from the three tokens before the chunk
-        rows[i] = 0.0f;
-        if (row < 3) {
-            if (chunk.last[row] != NOTHING) rows[i] = load(tape + chunk.last[row] % PLACES * RAW + from);
-        } else if (row - 3 < chunk.rows) {
-            rows[i] = load(projected + (row - 3) * PROJECTED + from);
-        }
-    }
-    float4 sums[2] = {0.0f, 0.0f};
-    const float4 a = convolution[from], b = convolution[from + 1], c = convolution[from + 2], d = convolution[from + 3];
-#pragma unroll
-    for (uint tap = 0; tap < 4; ++tap) {
-        const float4 weight(a[tap], b[tap], c[tap], d[tap]);
-        sums[0] += weight * rows[tap];
-        sums[1] += weight * rows[tap + 1];
-    }
-#pragma unroll
-    for (uint r = 0; r < 2; ++r) {
-        const float4 x = first + own + r < chunk.rows ? sums[r] * sigmoid(sums[r]) : 0.0f;
-#pragma unroll
-        for (uint i = 0; i < 4; ++i) held[4 * lane + i][own / 4][own % 4 + r] = x[i];
-    }
-}
-#endif
-
 // Walks 16 rows of a value head's state through the chunk, a block at a time. Each
 // value gives way to the output of its row, or with JOINED the kernel makes both.
 kernel void lwie_prompt_blocks_scan(device float *states [[buffer(0)]],
@@ -537,32 +497,6 @@ kernel void lwie_prompt_blocks_scan(device float *states [[buffer(0)]],
     // rows. Two blocks take turns, so one barrier a block is enough.
     static_assert(SCANNING == SHARES, "a threadgroup takes a value head");
     threadgroup float4 squares[2][SCANNING][BLOCK / 4];
-#if HELD
-    // The values of a block. With HELD & 2 a lane writes what its rows read over the values
-    // that it took, and once it has gone out, a lane writes the values of the block after
-    // the next one over what it took. So one barrier a block is still enough.
-    threadgroup float4 held[2][HEAD][BLOCK / 4];
-#endif
-#if HELD & 2
-    // Norms and gates the output rows of a block, two rows to a SIMD group.
-    const auto finish = [&](uint first) {
-        const uint turn = first / BLOCK % 2, own = 2 * simd;
-        float4 sum = 0.0f;
-        for (uint i = 0; i < SCANNING; ++i) sum += squares[turn][i][own / 4];
-        const float4 to_one = precise::rsqrt(sum / float(HEAD) + EPSILON);
-        const float4 weight = load(norm + 4 * lane);
-#pragma unroll
-        for (uint r = 0; r < 2; ++r) {
-            const uint row = first + own + r, channel = head * HEAD + 4 * lane;
-            if (row >= chunk.rows) continue;
-            float4 x;
-#pragma unroll
-            for (uint i = 0; i < 4; ++i) x[i] = held[turn][4 * lane + i][own / 4][own % 4 + r];
-            x = x * to_one[own % 4 + r] * weight * sigmoid(load(projected + row * PROJECTED + RAW + channel));
-            *(device bfloat4 *)(output + row * VALUES + channel) = bfloat4(x);
-        }
-    };
-#else
     // Norms and gates the output rows of a block, once every SIMD group has its squares there.
     const auto finish = [&](uint first, thread const float4 (&lines)[2]) {
         float4 sum = 0.0f;
@@ -585,12 +519,6 @@ kernel void lwie_prompt_blocks_scan(device float *states [[buffer(0)]],
             }
         }
     };
-#endif
-#if HELD & 1
-    hold_values(held[0], projected, tape, convolution, chunk, head, 0, simd, lane);
-    hold_values(held[1], projected, tape, convolution, chunk, head, BLOCK, simd, lane);
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-#else
     float4 weights[2], before[2];
 #pragma unroll
     for (uint r = 0; r < 2; ++r) {
@@ -602,7 +530,6 @@ kernel void lwie_prompt_blocks_scan(device float *states [[buffer(0)]],
             if (chunk.last[i] != NOTHING) before[r][i + 1] = tape[chunk.last[i] % PLACES * RAW + channel];
         }
     }
-#endif
 #endif
 
     // The keys and queries of 16 columns, the keys of 32, and the factors.
@@ -700,9 +627,7 @@ kernel void lwie_prompt_blocks_scan(device float *states [[buffer(0)]],
 #pragma unroll
         for (uint r = 0; r < 2; ++r) {
             float4 x = 0.0f;
-#if JOINED && (HELD & 1)
-            x = held[first / BLOCK % 2][dimension + at.y + 8 * r][at.x / 4];
-#elif JOINED
+#if JOINED
             const uint channel = 2 * KEYS + head * HEAD + dimension + at.y + 8 * r;
             x = value_after(raw_of(projected, chunk, first + at.x, channel), before[r], weights[r], chunk, first + at.x, lane);
 #else
@@ -738,9 +663,6 @@ kernel void lwie_prompt_blocks_scan(device float *states [[buffer(0)]],
             const float4 line = fma(decays, four(read, 8 + 4 * r) * back[r], four(sums, 8 + 4 * r) * of_reads * unlift[r]);
 #if JOINED
             lines[r] = line * ROOT;
-#if HELD & 2
-            held[first / BLOCK % 2][dimension + at.y + 8 * r][at.x / 4] = lines[r];
-#endif
 #else
 #pragma unroll
             for (uint i = 0; i < 4; ++i) {
@@ -786,14 +708,7 @@ kernel void lwie_prompt_blocks_scan(device float *states [[buffer(0)]],
         // The norm and the gate of the output rows, after the other SIMD groups have had the
         // time of an update to bring their squares.
         threadgroup_barrier(mem_flags::mem_threadgroup);
-#if HELD & 2
-        finish(first);
-#else
         finish(first, lines);
-#endif
-#if HELD & 1
-        if (first + 2 * BLOCK < chunk.rows) hold_values(held[turn], projected, tape, convolution, chunk, head, first + 2 * BLOCK, simd, lane);
-#endif
 #endif
     }
 
