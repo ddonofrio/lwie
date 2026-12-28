@@ -110,7 +110,7 @@ One request · [Report](benchmarks/results/omnicoder-m5-pro-v4/report.md#memory)
 | 100,000 tokens | 112.1 / 129.2 | 37.12 / 36.94 | 46.19 / 44.86 | 18.85 / 19.24 |
 | 129,000 tokens | 106.4 / 129.6 | 48.94 / 48.28 | 58.89 / 56.12 | 19.30 / 19.24 |
 
-- **Splash uses less memory.** The process of LWIE peaks 0.39 to 0.99 GB higher up to 100,000 tokens, and 0.06 GB lower at 129,000. LWIE also holds 0.71 to 1.58 GB more [wired memory](benchmarks/results/qwen4-beside-splash/report.md#memory).
+- **Splash uses less memory.** The process of LWIE peaks 0.39 to 0.99 GB higher up to 100,000 tokens, and 0.06 GB lower at 129,000. [The defaults since then](benchmarks/results/qwen4-memory/README.md#below-splashs-at-every-length) keep it 0.15 to 0.24 GB lower at 4,800 to 100,000 tokens, for 1.0% to 4.3% less generation speed. LWIE also holds 0.71 to 1.58 GB more [wired memory](benchmarks/results/qwen4-beside-splash/report.md#memory).
 - **Level:** the first token at 4,000 and 100,000 tokens, and generation at 100,000 and 129,000, where the processes of both engines overlap.
 - **Second turn of a conversation:** the first token takes 0.10 s in LWIE and 0.25 s in Splash after 32,000 tokens. After 4,000 it takes 0.10 and 0.21 s, but one of eight replies of LWIE took 0.49 s, so that point is level. [LWIE 0.58.2-alpha](https://github.com/ddonofrio/lwie/commit/834964f18e8603a1e7fc1b2a5b370a2e8ca56f46) gave these two.
 - **A text written again with a change:** LWIE generates 418 to 479 tokens/s and Splash 194 to 224. [All points](benchmarks/results/qwen4-beside-splash/report.md#side-by-side).

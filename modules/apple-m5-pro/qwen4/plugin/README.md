@@ -14,8 +14,8 @@ To get the model and start it, follow [the guide](../guide.md). Read the [develo
 | Load setting | Default | Meaning |
 | --- | --- | --- |
 | `context` | 131072 | Tokens that the context can reach |
-| `memory_ceiling` | 20030000000 | Bytes that the process stays under |
-| `short_saving` | 384000000 | Bytes under the ceiling that stay unused while the context holds up to 12,288 tokens, to stay [within 1 GB of Splash's memory](../../../../benchmarks/results/qwen4-memory/README.md). Longer contexts take them for keys and values. 0 gives them to the experts |
+| `memory_ceiling` | 19800000000 | Bytes that the process stays under. 20030000000 with a `short_saving` of 384000000 gives the larger store of before: [1.0% to 4.5% more tokens/s for up to 1.2 GB](../../../../benchmarks/results/qwen4-memory/README.md#below-splashs-at-every-length) |
+| `short_saving` | 1311375360 | Bytes under the ceiling that stay unused while the context holds up to 12,288 tokens, to stay [below Splash's memory](../../../../benchmarks/results/qwen4-memory/README.md#below-splashs-at-every-length). Longer contexts take them for keys and values, so the expert store keeps one size. 0 gives them to the experts |
 | `stream_embedding` | true | Reads the rows of the token embedding from the model's file and holds those used last, 12 MB in place of 350 |
 | `stream_draft` | true | The same for the draft's two tables of links, 18 MB in place of 254. The host then scores the links. [No loss of rate is shown](../../../../benchmarks/results/qwen4-memory/README.md#rate) as long as the system's file cache holds the tables. A load reads them once, and a table that the cache has lost [is read again](../../../../benchmarks/results/qwen4-memory/README.md#when-the-file-cache-loses-the-tables) beside a reply |
 | `image_reserve` | 901939200 | Bytes left empty for an image model |

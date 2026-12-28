@@ -2,7 +2,9 @@
 
 [Back to the results](../README.md) · Journal entry [QWEN4-93](../../../.agents/investigations/qwen4-93.md) · [The memory plan](../../../modules/apple-m5-pro/qwen4/compute/README.md#memory-plan) · [Issue #241](https://github.com/ddonofrio/lwie/issues/241)
 
-**LWIE's peak is now 0.90 to 0.94 GB above Splash's up to 32,000 tokens, inside the 1 GB that the project allows.** It was 1.12 to 1.35 GB above. No loss of rate is shown.
+**A smaller expert store now keeps the process [below Splash's](#below-splashs-at-every-length).** The rest of this page is the step before it.
+
+**LWIE's peak was 0.90 to 0.94 GB above Splash's up to 32,000 tokens, inside the 1 GB that the project allows.** Before, it was 1.12 to 1.35 GB above. No loss of rate is shown.
 
 Measured on 27 December 2026 on a Mac mini with M5 Pro and 24 GiB through the SDK, with the DFlash2 draft and replies of up to 1,024 tokens. The testbed of [the steady rule](../../steady.md) accepted all 36 processes of the three runs. GB is 10⁹ bytes.
 
@@ -65,11 +67,11 @@ Two runs also had three [copies of the conversation](../qwen4-prefix-reuse/READM
 
 ## Below Splash's at every length
 
-**A smaller expert store keeps LWIE's process below Splash's memory from 4,800 to 110,000 tokens, and costs 1.0% to 4.3% of the generation rate.** The first token does not change. The defaults are as before: it takes `memory_ceiling` 19800000000 and `short_saving` 1311375360 in [the module](../../../modules/apple-m5-pro/qwen4/plugin/README.md). The store then keeps about 8,700 slots at every length, and the process grows with keys and values alone.
+**A smaller expert store keeps LWIE's process below Splash's memory from 4,800 to 110,000 tokens, and costs 1.0% to 4.3% of the generation rate.** The first token does not change. It is [the module's default](../../../modules/apple-m5-pro/qwen4/plugin/README.md), a `memory_ceiling` of 19800000000 and a `short_saving` of 1311375360. The store then keeps about 8,700 slots at every length, and the process grows with keys and values alone.
 
 Measured on 28 December 2026 at commit `3988e76c4` on the Mac mini, six processes in the order A B C C B A, all accepted by the testbed. Each reply has 1,024 tokens, and the three forms gave equal replies. Means of two visits, which differ by 0.6% at most:
 
-| Prompt | Tokens | Today's store, tokens/s | Smaller store | Loan of the image model's room |
+| Prompt | Tokens | Larger store of before, tokens/s | Smaller store | Loan of the image model's room |
 | --- | ---: | ---: | ---: | ---: |
 | Code, first request of a process | 4,805 | 145.6 | 139.4 (-4.3%) | 145.4 (-0.2%) |
 | Code | 32,033 | 173.3 | 167.2 (-3.5%) | 173.4 (+0.1%) |
@@ -79,7 +81,7 @@ Measured on 28 December 2026 at commit `3988e76c4` on the Mac mini, six processe
 
 Memory in GB, beside Splash's of [the comparison](../qwen4-beside-splash/README.md) on the same day. Splash did not run in this turn, and its lengths are 4,000, 32,000 and 100,000 tokens:
 
-| Tokens | Process: today | Smaller store | Loan | Splash | Wired: today | Smaller store | Loan | Splash |
+| Tokens | Process: before | Smaller store | Loan | Splash | Wired: before | Smaller store | Loan | Splash |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 4,805 | 18.85 | **17.71** | 18.86 | 17.95 | 18.46 | 17.26 | 18.39 | 17.04 |
 | 32,033 | 19.12 | **17.96** | 19.13 | 18.13 | 18.78 | 17.53 | 18.68 | 17.29 |
@@ -89,12 +91,12 @@ Memory in GB, beside Splash's of [the comparison](../qwen4-beside-splash/README.
 - **Beside Splash.** The comparison had LWIE's rate 45% higher at 4,000 tokens, 31% at 32,000 and 15% at 100,000. With these losses taken off it stays about 39%, 27% and 13% higher. That is arithmetic across two runs. At 100,000 tokens the ranges almost touched already.
 - **Wired memory stays above Splash's,** by 0.22 to 0.31 GB. A store of about 8,300 slots would go below it too, and by the counts below it would lose the lead at 100,000 tokens on code. It was not timed.
 - **The loan passes the ceiling.** It gives keys and values 700 MB of the room that waits for an image model, so long contexts keep their slots. One of its processes reached 20.042 GB, over the ceiling of 20.03. Swap did not grow.
-- **The whole life of a process,** the load included, reached 18.84 GB with the smaller store and 19.40 with today's.
+- **The whole life of a process,** the load included, reached 18.84 GB with the smaller store and 19.40 with the one of before.
 - **Not timed:** short prompts and 129,000 tokens. The plan gives 17.68 GB at 1,100 tokens, where Splash has 17.86 to 18.02, and 19.01 at 130,000, where it has 19.30.
 
 Experts missed for each row that a reply reads, in the 1,024 tokens after the prompt. An earlier reply comes before it, and 576 slots come back empty from the prompt. Counted on 28 December 2026 with [store_sizes](../../../modules/apple-m5-pro/qwen4/compute/examples/store_sizes.rs) over recorded routes, without a device:
 
-| Text | Tokens before | Slots of today | 8,704 slots | 8,320 slots |
+| Text | Tokens before | Slots of before | 8,704 slots | 8,320 slots |
 | --- | ---: | ---: | ---: | ---: |
 | Code | 4,000 | 0.53 | 1.32 | 2.09 |
 | | 32,000 | 0.65 | 1.54 | 2.45 |
@@ -109,7 +111,7 @@ Experts missed for each row that a reply reads, in the 1,024 tokens after the pr
 
 **Without fewer slots little is left to take,** under 0.1 GB by the sizes of the parts. Making the store wait after a prompt until the system had taken the prompt's memory back was tried and left out. Its peak at 99,000 tokens was 18.75 GB against 18.86 and 18.88, but the store then lacked 648 slots for the 20 steps after the prompt, and the usual form had stood only 0.01 GB above its own level.
 
-[turn.sh](turn.sh) repeats the count and the comparison.
+No arm of these runs used `Options::prime`. [turn.sh](turn.sh) repeats the count and the comparison, and its part `ends` times short prompts and 129,000 tokens.
 
 ## Swap
 
