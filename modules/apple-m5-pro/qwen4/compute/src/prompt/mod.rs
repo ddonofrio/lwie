@@ -79,6 +79,9 @@ pub struct Options {
     pub row_readers: usize,
     /// Takes the working memory from the expert store, and gives it back.
     pub borrow: bool,
+    /// The store lends slots for it as far as it can, so that memory neither goes to the
+    /// system nor comes from it. Without this the store gets smaller and grows again.
+    pub inside: bool,
     /// Another thread gives it back while the first pass after the prompt runs. That pass
     /// has fewer slots.
     pub grow_later: bool,
@@ -156,7 +159,7 @@ impl Probe {
 
 impl Default for Options {
     fn default() -> Self {
-        Self { width: 2048, group: 4, products: product::Selection::ByMatrix, experts: ExpertForm::COPIED, rooms: 3, room: ROOM, ahead_from: 512, probe: Probe::BEST, lead: 6, rows_first: true, rows_early: true, row_readers: 96, borrow: true, grow_later: true, window: 2048, prime: 0, hand_over: true, answer: true, apart: false, forms: Forms::BEST, checks: false, mixes: product::Staged::BEST, few: Few::BEST }
+        Self { width: 2048, group: 4, products: product::Selection::ByMatrix, experts: ExpertForm::COPIED, rooms: 3, room: ROOM, ahead_from: 512, probe: Probe::BEST, lead: 6, rows_first: true, rows_early: true, row_readers: 96, borrow: true, inside: true, grow_later: true, window: 2048, prime: 0, hand_over: true, answer: true, apart: false, forms: Forms::BEST, checks: false, mixes: product::Staged::BEST, few: Few::BEST }
     }
 }
 

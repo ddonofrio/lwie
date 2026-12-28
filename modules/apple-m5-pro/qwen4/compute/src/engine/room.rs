@@ -19,6 +19,8 @@ pub struct Room {
     held: Arc<AtomicU64>,
     /// Bytes that copies of the recurrent state hold.
     aside: Arc<AtomicU64>,
+    /// Slots that the store always has.
+    fewest: u64,
 }
 
 /// Bytes beside the texts and the store. They go back when it is dropped.
@@ -42,8 +44,11 @@ pub struct Share {
 }
 
 impl Room {
-    pub fn new(plan: Plan) -> Self {
-        Self { plan, held: Arc::default(), aside: Arc::default() }
+    /// `front` are slots that the store never gives back.
+    pub fn new(plan: Plan, front: usize) -> Self {
+        // A pass has the fewest slots beside them, also while a prompt has all of them.
+        let fewest = if front == 0 { FEWEST_SLOTS } else { front as u64 + FEWEST_SLOTS };
+        Self { fewest, plan, held: Arc::default(), aside: Arc::default() }
     }
 
     pub fn share(&self) -> Share {
@@ -54,7 +59,7 @@ impl Room {
     /// none when the full context would leave the store too few slots beside them.
     pub fn aside(&self, bytes: u64) -> Option<Aside> {
         let all = self.aside.load(Ordering::Relaxed) + bytes;
-        if self.plan.slots_beside(self.plan.limits.context, all) < FEWEST_SLOTS {
+        if self.plan.slots_beside(self.plan.limits.context, all) < self.fewest {
             return None;
         }
         self.aside.store(all, Ordering::Relaxed);

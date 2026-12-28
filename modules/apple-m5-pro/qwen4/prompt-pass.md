@@ -69,9 +69,13 @@ Together, and with `Options::grow_later` below, they take 40 ms (9.1%) off the f
 
 ## Memory
 
-The working memory of a pass with four chunks of 2,048 rows takes the place of expert slots. `Options::borrow` makes the store shrink for the time of the prompt and grow back after it. The slots come back empty, and the experts that miss next take them. With `Options::grow_later` another thread allocates them while the first pass after the prompt runs, and the pass after that has them. So the first token does not wait about 9 ms for them at 1,000 tokens and 12 to 15 at 4,000. If macOS refuses that memory, the pass that would add it fails, and not the prompt. `Prompt::memory` reports the bytes.
+The working memory of a pass with four chunks of 2,048 rows takes the place of expert slots, with `Options::borrow`. The slots come back empty, and the experts that miss next take them.
 
-The captured rows for the draft leave with `Prompt::window`, 84 MB for 2,048 tokens. The store stays smaller by that much until the next pass, so the draft reads the window and drops it before.
+With `Options::inside` the pass works in the bytes of those slots. The first 20 chunks of the store are one buffer, which holds what the default options take for any prompt. `Slots::lend` empties as many of them as the prompt needs, and `Slots::take_back` returns them. So no memory comes from the system or goes to it, which costs time for every page. The kernels cannot count on zeros there. The store never gets smaller than these chunks. A plan whose store could come near that size gets none, and neither does a store from `Slots::new`.
+
+Memory past those chunks, or all of it without `inside`, goes back to the system and comes from it again: the store shrinks for the time of the prompt and grows after it. With `Options::grow_later` another thread allocates them while the first pass after the prompt runs, and the pass after that has them. So the first token does not wait about 9 ms for them at 1,000 tokens and 12 to 15 at 4,000. If macOS refuses that memory, the pass that would add it fails, and not the prompt. `Prompt::memory` reports the bytes.
+
+The captured rows for the draft leave with `Prompt::window`, 84 MB for 2,048 tokens. It is at the start of the lent memory. The store goes without those slots until the next pass, so the draft reads the window and drops it before. `Engine::lend` tells that it still has it.
 
 After an error the two helper threads still wait for every command that the pass sent them. Only then does the store grow back.
 

@@ -12,6 +12,7 @@
 //! memory that two commands should use at the same time belongs in two buffers.
 
 use crate::order::Order;
+use std::cell::RefCell;
 use std::ffi::{c_char, c_void, CStr};
 use std::marker::PhantomData;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
@@ -27,6 +28,8 @@ pub const HARDWARE: &str = "Apple M5 Pro";
 const MAX_CONSTANTS: usize = 4096;
 /// The most views that a dispatch binds. Metal has 31 places, and constants take one.
 const MAX_VIEWS: usize = 30;
+/// Where a view of a `Pool` can start.
+const POOL_PAGE: usize = 16_384;
 const MESSAGE: usize = 4096;
 /// Between two requests to keep the buffers resident. One holds for about two seconds.
 pub const BEAT: Duration = Duration::from_millis(500);
@@ -527,6 +530,37 @@ pub struct View {
     length: usize,
     /// The `ByteOrder` of a stored matrix. Clones and parts share it.
     order: Option<Arc<AtomicU8>>,
+}
+
+/// Gives views of memory that exists already, one after another, and new buffers once it
+/// is used up.
+#[derive(Debug)]
+pub struct Pool<'a> {
+    device: &'a Device,
+    left: RefCell<Option<View>>,
+}
+
+impl<'a> Pool<'a> {
+    /// Every view is a new buffer.
+    pub fn of(device: &'a Device) -> Self {
+        Self { device, left: RefCell::new(None) }
+    }
+
+    /// Nothing else uses `memory`, which starts on a page, as long as one of the views lives.
+    /// The views start on pages too, and have the bytes that were there.
+    pub fn inside(device: &'a Device, memory: View) -> Self {
+        Self { device, left: RefCell::new(Some(memory)) }
+    }
+
+    pub fn view(&self, bytes: usize) -> io::Result<View> {
+        let mut left = self.left.borrow_mut();
+        if let Some(memory) = left.take_if(|memory| (1..=memory.length()).contains(&bytes)) {
+            let next = bytes.next_multiple_of(POOL_PAGE);
+            *left = memory.part(next, memory.length().saturating_sub(next)).ok();
+            return memory.part(0, bytes);
+        }
+        Ok(self.device.buffer(bytes)?.whole())
+    }
 }
 
 /// The order of the bytes of a stored dense matrix.

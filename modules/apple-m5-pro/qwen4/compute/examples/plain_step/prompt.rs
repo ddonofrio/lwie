@@ -39,6 +39,7 @@ fn arms() -> Vec<(String, Options)> {
         ("width-4096", Options { width: 4096, group: 2, ..best }),
         // Nothing hides the wait for the n-gram rows.
         ("rows-late", Options { lead: 0, rows_first: false, rows_early: false, row_readers: 0, grow_later: false, ..best }),
+        ("fresh", Options { inside: false, ..best }),
         ("grow-first", Options { grow_later: false, ..best }),
         // The blocks that the first half of a prompt's first group runs alone.
         ("lead-0", Options { lead: 0, ..best }),
@@ -272,13 +273,17 @@ pub fn prime(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> R
         if arm == "last-step" {
             return Ok(Options { prime: 0, answer: false, ..Options::default() });
         }
+        // Memory from the system, and none of the store's own.
+        if arm == "fresh" {
+            return Ok(Options { inside: false, ..Options::default() });
+        }
         let count = arm.strip_suffix("-apart");
         Ok(Options { prime: count.unwrap_or(arm).parse()?, hand_over: count.is_none(), ..Options::default() })
     }).collect::<Result<Vec<_>, std::num::ParseIntError>>()?;
     if cold && arms.len() != 1 {
         return Err("Only the first arm of a process has a cold store".into());
     }
-    println!("text\tvisit\tanswer\tprimed tokens\thanded over\tfirst token ms\tnext token ms\tits reads\tpriming ms\texperts primed\tread apart\tms a step\treads a step\tfirst 64: ms a step\treads a step");
+    println!("text\tvisit\tinside\tanswer\tprimed tokens\thanded over\tfirst token ms\tnext token ms\tits reads\tpriming ms\texperts primed\tread apart\tms a step\treads a step\tfirst 64: ms a step\treads a step");
     for visit in 0..=if cold { 0 } else { visits } {
         let mut order = arms.clone();
         if visit % 2 == 1 {
@@ -320,8 +325,8 @@ pub fn prime(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> R
                 };
                 let (all, early) = (mean(&stepped), mean(&stepped[..steps.min(EARLY)]));
                 println!(
-                    "{index}\t{visit}\t{answers}\t{}\t{}\t{first:.1}\t{:.2}\t{}\t{:.1}\t{}\t{}\t{:.3}\t{:.2}\t{:.3}\t{:.2}",
-                    options.prime, options.hand_over, stepped[0].0, stepped[0].1, read.priming.as_secs_f64() * 1e3, read.primed, read.primed_apart, all.0, all.1, early.0, early.1,
+                    "{index}\t{visit}\t{}\t{answers}\t{}\t{}\t{first:.1}\t{:.2}\t{}\t{:.1}\t{}\t{}\t{:.3}\t{:.2}\t{:.3}\t{:.2}",
+                    options.inside, options.prime, options.hand_over, stepped[0].0, stepped[0].1, read.priming.as_secs_f64() * 1e3, read.primed, read.primed_apart, all.0, all.1, early.0, early.1,
                 );
             }
         }

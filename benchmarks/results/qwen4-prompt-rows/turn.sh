@@ -1,7 +1,7 @@
 #!/bin/bash
 # New prompts and their experts, under benchmarks/steady.md.
 # In modules/apple-m5-pro/qwen4/compute of a clean worktree. Needs MODEL, LONG and OUT (new folder).
-# turn.sh tests | cold | lead | experts | warm | sizes | choice | deep | answer-tests | answer | prime
+# turn.sh tests | cold | lead | experts | warm | sizes | choice | deep | answer-tests | answer | prime | inside-tests | inside
 set -uo pipefail
 : "${MODEL:?}" "${LONG:?}" "${OUT:?}"
 mkdir -p "$OUT"
@@ -60,6 +60,15 @@ prime)
     primed prime-4000 4 --from 4000
     primed prime-1000 2 --from 1000
     primed prime-turn 2 --from 4024 --turn 24 ;;
+# A pass that works in slots of the store, of QWEN4-100, against one with fresh memory.
+inside-tests)
+    { cargo test --release --locked --lib --test expert_slots --test prompt --test prefix --test speculation_device -- --nocapture; } 2>&1 \
+        | tee "$OUT/inside-tests.log" | grep -E '^test |^error'
+    cargo build --release --locked --example plain_step ;;
+inside)
+    times inside fresh,best --tokens 64,256,1000,4000
+    times inside-turn fresh,best --tokens 4024 --turn 24
+    times inside-long fresh,best --tokens 32000 ;;
 # Two processes, 40 s a prompt.
 deep)
     run deep-1 $S "$MODEL" prompt "$LONG" --visits 1 --arms stages-sifted_blocks,stages --tokens 99000
