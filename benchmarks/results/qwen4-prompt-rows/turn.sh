@@ -85,7 +85,7 @@ guess | guess-rest)
     { part "$prose" 101 6000; part "$LONG" 1 4100; } > "$OUT/prose-after-code.txt"
     { part "$prose" 101 6000; part "$ROUTES/long/prose-2/sequences.txt" 90 4100; } > "$OUT/prose-after-prose.txt"
     # The store has all that the prompt needs, so this shows what the second router costs.
-    { part "$LONG" 1 6000; part "$LONG" 1 4100; } > "$OUT/code-again.txt"
+    { part "$LONG" 1 6000; { part "$LONG" 1 2048; part "$LONG" 1 2048; } | tr -d '\n'; echo; } > "$OUT/code-again.txt"
     if [ "$1" = guess-rest ]; then
         guessed code-after-code-1 code-after-code guess-0,best,guess-always 24,64,256
         guessed prose-after-code-1 prose-after-code guess-0,best,guess-always 24,64,256
