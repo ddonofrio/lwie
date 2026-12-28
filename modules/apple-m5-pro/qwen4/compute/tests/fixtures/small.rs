@@ -237,18 +237,22 @@ impl Small {
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[allow(unused_imports)] // Not every test asks for the form.
-pub use device::{engine, form};
+pub use device::{engine, form, streaming, streaming_some};
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
-    use super::{Small, CAPTURES, SLOTS};
+    use super::{Small, CAPTURES, SLOTS, VOCABULARY};
     use lwie_qwen4_metal::dense::{Layout, Weights};
+    use lwie_qwen4_metal::embedding::Table;
     use lwie_qwen4_metal::engine::{Engine, Form, Settings};
     use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots};
     use lwie_qwen4_metal::files::ModelFiles;
     use lwie_qwen4_metal::metal::Device;
     use lwie_qwen4_metal::ngram::store::{Reads, RowStore};
     use lwie_qwen4_metal::output::Scored;
+    use lwie_qwen4_metal::token_rows::{Embeddings, HELD};
+    use std::fs::File;
+    use std::sync::{Arc, Mutex};
 
     /// The usual form with the scores of all tokens, for `Engine::scores`.
     pub fn form() -> Form {
@@ -257,16 +261,36 @@ mod device {
 
     /// The captured blocks are `CAPTURES`, whatever `settings` say. Has the form above.
     pub fn engine(device: &Device, small: &Small, settings: Settings) -> Engine {
+        with(device, small, settings, None)
+    }
+
+    /// Takes the rows of the embedding from the file.
+    pub fn streaming(device: &Device, small: &Small, settings: Settings) -> Engine {
+        streaming_some(device, small, settings, VOCABULARY as usize)
+    }
+
+    /// The same, where only the first `rows` tokens have a row.
+    pub fn streaming_some(device: &Device, small: &Small, settings: Settings, rows: usize) -> Engine {
+        with(device, small, settings, Some(rows))
+    }
+
+    fn with(device: &Device, small: &Small, settings: Settings, streamed: Option<usize>) -> Engine {
         let trunk = small.trunk();
         let files = ModelFiles::open(&small.directory).unwrap();
-        let weights = Weights::load(device, &files, &Layout::new(&trunk)).unwrap();
+        let weights = Weights::load(device, &files, &Layout::with(&trunk, streamed.is_some())).unwrap();
+        let table = if let Some(rows) = streamed {
+            let file = File::open(&small.directory.parts[trunk.embedding.part].path).unwrap();
+            Table::Streamed(Arc::new(Mutex::new(Embeddings::of(file, trunk.embedding.offset, rows, HELD).unwrap())))
+        } else {
+            Table::Resident(weights.view(trunk.embedding).unwrap().clone())
+        };
         // Empty, so the first steps miss every expert that they use.
         let experts = ExpertFiles::open(&small.directory, &trunk, Reading::default()).unwrap();
         let store = Slots::new(device, experts, SLOTS, Box::new(Recent::new(SLOTS))).unwrap();
         let rows = RowStore::open(&small.directory, &trunk.ngram, 1 << 20, Reads::default()).unwrap();
         let settings = Settings { captures: CAPTURES.to_vec(), ..settings };
         // SAFETY: the weights are new and only this engine has them.
-        let mut engine = unsafe { Engine::new(device, &weights, &trunk, store, rows, settings).unwrap() };
+        let mut engine = unsafe { Engine::new(device, &weights, table, &trunk, store, rows, settings).unwrap() };
         engine.form = form();
         engine
     }

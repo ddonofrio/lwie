@@ -184,3 +184,6 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Score ways to guess for Qwen4 without the Mac](2026-12-24-qwen4-speculation-replay.md)
 - [Measure eight Qwen3.5 requests again with LWIE 0.49.0-alpha, publish them and name the version and build of each point](2026-12-26-qwen35-eight-again.md)
 - [Leave the rising clock after a pause out of the steady verdict](2026-12-27-steady-rising-clock.md)
+- [Bring Qwen4's memory within 1 GB of Splash's](2026-12-27-qwen4-memory-allowance.md)
+- [Reuse the start of a Qwen4 prompt by default, with one copy](2026-12-27-qwen4-one-copy.md)
+- [Send the first token of Qwen4 before the draft reads the prompt](2026-12-27-qwen4-first-token-before-draft.md)

@@ -32,20 +32,21 @@
   - Three copies cost 0.5% of the generation rate at 32,033 tokens: 181.4 to 181.5 tokens/s in four processes, against 182.2 to 182.5. This **contradicts the prediction** of a change below the noise. At 4,805 tokens the ranges overlap
   - They take 96 and 116 slots, where the arithmetic gave 116 to 117
   - No bit of the real model differs in prompts of 9,000 and 32,000 tokens resumed at 14 places, 20 of 20 replies with a seed repeat, and all 34 device tests pass
-- **Not measured.** One and two copies, other texts, and the distance of 256 tokens between copies.
+- **Not measured.** Two copies, one copy past 32,033 tokens, other texts, and the distance of 256 tokens between copies.
 
 ## History
 
 - 2026-12-24 · Opened before the first run on the device.
 - 2026-12-26 · The measurement follows the rule for a steady Mac, still before the first run. Copies stand at multiples of 64 tokens, with the new default form of the recurrent state. The run now also reads `prepare_ms` of a prompt of 100,000 tokens for [QWEN4-45](qwen4-45.md).
 - 2026-12-27 · Ran on the Mac mini. The reuse saves 11 s of a second turn at 32,000 tokens, and three copies cost 0.5% of the rate there.
+- 2026-12-27 · One copy against none, on the smaller memory of [QWEN4-93](qwen4-93.md), with 50 of its 66 MB from what that form leaves unused: +0.12% and +0.16% of the rate at 4,037 and 32,033 tokens, inside the spread of equal processes. A run of 28 processes with zero to three copies on the memory before was stopped after five, one an arm, and decides nothing.
 
 ## Decision
 
-Open: the maintainer decides on the default. The falsifier holds for the rate at 32,000 tokens, so the reuse is a trade and not free. A gain goes on by default only if it harms no other metric, so the copies are **off by default** (`prefix_snapshots` 0) until then.
+**One copy is on by default** (`prefix_snapshots` 1), the largest number that shows no loss of rate. It serves the two second turns that were timed. The falsifier holds for three copies at 32,000 tokens, so three stay a setting for conversations with tool calls or shared instructions.
 
-The proposal is to turn three on. A reply of 1,024 tokens takes about 0.03 s longer at that length, and one follow-up turn saves 11 s. To allocate a copy only at the second prompt, as the rule above says, would make that prompt read everything, which is the case that the reuse is for. A prompt already makes only the copies that it has places for, and none under 256 tokens.
+To allocate a copy only at the second prompt, as the rule above says, would make that prompt read everything, which is the case that the reuse is for. A prompt makes only the copies that it has places for, and none under 256 tokens. The memory of one copy stays between prompts, because new memory took 4 to 6 ms before the first token.
 
 ## Next step
 
-Take the maintainer's answer, and set `prefix::COPIES` to 3 if it is yes.
+Keep the copies at the end of the instructions and of a far query in a file, so that they take no memory from the experts. Then time contexts of 100,000 tokens with one copy.

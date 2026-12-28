@@ -564,6 +564,11 @@ impl View {
         self.length
     }
 
+    /// Whether both are the same bytes of the same buffer.
+    pub fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.buffer.0, &other.buffer.0) && (self.offset, self.length) == (other.offset, other.length)
+    }
+
     /// A span inside this one.
     pub fn part(&self, offset: usize, length: usize) -> io::Result<Self> {
         if length == 0 || offset.checked_add(length).is_none_or(|end| end > self.length) {

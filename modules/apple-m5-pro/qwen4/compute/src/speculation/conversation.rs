@@ -1,7 +1,7 @@
 //! The session that stays between two requests, with the copies that let the next
 //! prompt start inside the text. `../prefix.rs` plans what a prompt reuses.
 
-use super::device::{read_prompt, Guesser};
+use super::device::{start_prompt, Begun, Guesser, Unread};
 use crate::draft::WINDOW;
 use crate::engine::{Copy, Engine, Session};
 use crate::metal::Device;
@@ -33,6 +33,11 @@ pub struct Read {
     /// The time until the first token was read: to make or take back a session, and to
     /// make room for the copies.
     pub before: Duration,
+    /// The prompt pass, and the step of the last token after it.
+    pub pass: Duration,
+    pub steps: Duration,
+    /// For `Joined::after`, before the first pass of the reply.
+    pub unread: Unread,
 }
 
 /// The text of one engine and one draft.
@@ -44,6 +49,9 @@ pub struct Conversation {
     /// As `prefix::Held::few`.
     few: bool,
     copies: Vec<Copy>,
+    /// The memory of a copy that no text needs now. The next prompt with a copy takes it,
+    /// and so spends no time on new memory.
+    spare: Option<Copy>,
     limit: usize,
     /// False from the start of a prompt to the end of its reply, so what an error
     /// leaves is not used again.
@@ -53,7 +61,7 @@ pub struct Conversation {
 impl Conversation {
     /// Keeps up to `limit` copies. 0 reuses nothing of a text, only its memory.
     pub fn new(limit: usize) -> Self {
-        Self { session: None, text: Vec::new(), whole: 0, few: false, copies: Vec::new(), limit, ended: false }
+        Self { session: None, text: Vec::new(), whole: 0, few: false, copies: Vec::new(), spare: None, limit, ended: false }
     }
 
     /// Reads a prompt, but for what it shares with the text before. `end` has to
@@ -86,12 +94,13 @@ impl Conversation {
         }
         engine.penalize(&mut session, penalties, tokens)?;
 
-        // The memory of the copies that go serves the new ones, and the rest goes back.
-        let (mut kept, mut free) = (Vec::new(), Vec::new());
+        // The memory of the copies that go serves the new ones, one more stays for the next
+        // prompt, and the rest goes back.
+        let (mut kept, mut free) = (Vec::new(), Vec::from_iter(self.spare.take()));
         for (index, copy) in self.copies.drain(..).enumerate() {
             if plan.keep.contains(&index) { &mut kept } else { &mut free }.push(copy);
         }
-        free.truncate(plan.make.len());
+        let spare = free.drain(plan.make.len().min(free.len())..).next();
         let more = plan.make.len() - free.len();
         if more > 0 {
             free.extend(engine.copies(&mut session, more, count)?);
@@ -104,10 +113,11 @@ impl Conversation {
         let last = tokens.len() - 1;
         let options = if exact { options.as_whole(last, last - plan.reused) } else { *options };
         let before = start.elapsed();
-        let best = read_prompt(device, engine, &mut session, guesser, &tokens[plan.reused..], Some(&options), &free)?;
+        let begun = start_prompt(device, engine, &mut session, guesser, &tokens[plan.reused..], Some(&options), &free)?;
         kept.append(&mut free);
-        (self.copies, self.whole, self.few, self.session) = (kept, plan.whole, plan.few, Some(session));
-        Ok(Read { best, reused: plan.reused, before })
+        (self.copies, self.whole, self.few, self.session, self.spare) = (kept, plan.whole, plan.few, Some(session), spare);
+        let Begun { best, unread, pass, steps } = begun;
+        Ok(Read { best, reused: plan.reused, before, pass, steps, unread })
     }
 
     /// The session of the last prompt, for its reply.
@@ -122,6 +132,11 @@ impl Conversation {
         self.ended = read > 0 && read <= text.len();
         text.truncate(read);
         self.text = text;
+    }
+
+    /// The copies whose memory the conversation holds, with one that no text needs.
+    pub fn held(&self) -> usize {
+        self.copies.len() + usize::from(self.spare.is_some())
     }
 
     /// The positions of the copies, ascending.

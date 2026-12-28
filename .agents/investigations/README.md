@@ -162,7 +162,7 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-78](qwen4-78.md) | Can the mixes of a Qwen4 prompt take half their time? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, prompts of 4,000 and 32,000 tokens |
 | [QWEN4-44](qwen4-44.md) | What does a pass pay to choose 512 blocks in a long context? | Open | Qwen4-35B-A3B on Apple M5 Pro, 2,052 to 131,072 tokens |
 | [QWEN4-47](qwen4-47.md) | Is the first version of LWIE faster than Splash on Qwen4, with its fidelity and inside the memory ceiling? | Confirmed for speed, fidelity and the memory ceiling. The rule on swap fails | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, one request |
-| [QWEN4-46](qwen4-46.md) | What does reusing the start of a Qwen4 prompt save, and what do its copies cost? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, one conversation |
+| [QWEN4-46](qwen4-46.md) | What does reusing the start of a Qwen4 prompt save, and what do its copies cost? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, one conversation, one and three copies |
 | [QWEN4-51](qwen4-51.md) | Do LWIE's dense products lose to Splash's from 4 rows, and would BF16 rows close the gap? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS, isolated kernels and whole passes |
 | [QWEN4-62](qwen4-62.md) | Does the draft guess faster from a short list of tokens? | Open | DFlash2 for Qwen4-35B-A3B on Apple M5 Pro, one sequence |
 | [QWEN4-64](qwen4-64.md) | Can the choice of 512 blocks cost little more than reading its keys? | Open | Qwen4-35B-A3B on Apple M5 Pro, 2,052 to 131,072 tokens |
@@ -174,8 +174,10 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-86](qwen4-86.md) | Do the routed experts run faster from Splash's order of the codes? | Rejected | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, replies of 1 to 8 rows and prompt chunks |
 | [QWEN4-68](qwen4-68.md) | Can the weights of the next product be read while the small kernels before it run? | Rejected | Qwen4-35B-A3B UD-IQ4_XS, passes of 1, 2, 4 and 8 rows |
 | [QWEN4-91](qwen4-91.md) | What keeps the router of a Qwen4 prompt from the rate of the matrix units? | Confirmed | Prompt pass of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows |
+| [QWEN4-94](qwen4-94.md) | Must the first token of a Qwen4 prompt wait for the draft? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS with DFlash2, Apple M5 Pro |
 | [QWEN4-45](qwen4-45.md) | What does serving a Qwen4 request through the SDK and HTTP cost over the engine alone? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, short prompts, replies of 1,024 tokens |
 | [QWEN4-52](qwen4-52.md) | Which ways to guess are worth their time, on recorded texts? | Open | Qwen4-35B-A3B UD-IQ4_XS, recorded replies with modeled times |
 | [QWEN4-59](qwen4-59.md) | Does a verify row pay for the new experts that its place brings? | Open | Qwen4-35B-A3B UD-IQ4_XS, recorded routes, times modeled from the measured verify pass |
 | [QWEN4-61](qwen4-61.md) | Do better odds for the draft's candidates keep more guesses? | Open | Qwen4-35B-A3B UD-IQ4_XS with DFlash2, recorded replies |
+| [QWEN4-93](qwen4-93.md) | Can Qwen4 stay within 1 GB of Splash's memory without a loss of speed? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS with DFlash2 on Apple M5 Pro, 82 to 32,033 tokens |
 | [QWEN4-92](qwen4-92.md) | Does a cheap form of the model's own block pay as a second opinion? | Open | Qwen4-35B-A3B UD-IQ4_XS with DFlash2, recorded replies |

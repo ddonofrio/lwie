@@ -21,7 +21,7 @@ The candidates are those of the scalar form in 97.4% of the rows, and the first 
 
 The check that decides is the record of [the example](compute/examples/draft/main.rs) on the real draft, level by level against the scalar form. The device tests use one layer with random weights. One of them compares a run past the end of the window with the scalar form, and the others compare the kernels with each other.
 
-`Draft::encode` adds the run to a command that the caller owns. A prompt only needs step 1, which is `Draft::encode_window`. `Draft::keep` forgets the rows after a position, for [a text that goes back](prefix-reuse.md).
+`Draft::encode` adds the run to a command that the caller owns. A prompt only needs step 1, which is `Draft::encode_window`, or `Draft::read_window` for all the rows at once: the device then has the next command before one ends. `Draft::keep` forgets the rows after a position, for [a text that goes back](prefix-reuse.md).
 
 ## How the kernels save time
 
@@ -69,5 +69,7 @@ The list starts again with each request, so a seed gives the same text whatever 
 | All | 435,828,480 |
 
 The device held 18,688 bytes more than the plan after a load.
+
+With `stream_draft`, the default of the module, the two tables stay in their file and the draft takes 199,483,136 bytes. [The host](compute/src/draft/links.rs) then does the work of the last kernel after a run: it reads the rows of about 130 tokens, most of them held, and scores the links in 0.04 ms. Its sums round in another order, so a guess can differ and a token of the reply cannot. [The report](../../../benchmarks/results/qwen4-memory/README.md) has the memory and the rate.
 
 Splash plans 406,208,512 bytes, which is close to the first three rows. The memory plan of a load takes the exact figure.

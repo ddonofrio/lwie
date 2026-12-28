@@ -2,7 +2,7 @@
 
 **What was measured.** LWIE 0.58.1-alpha, commit [`b2469a754a26daabd43c5bb3aa6306a12029f484`](https://github.com/ddonofrio/lwie/tree/b2469a754a26daabd43c5bb3aa6306a12029f484) with its default settings, and Splash 1.9.1 at `4250b866`, both with Qwen4-35B-A3B UD-IQ4_XS, one request at a time, on a Mac mini with M5 Pro and 24 GB, on 28 December 2026. LWIE guesses with incoai's DFlash2 draft and Splash with the draft of its own launch. [The steady testbed](../../steady.md) watched the clock, with the fan at its maximum.
 
-**The code.** Every figure is of commit `b2469a75`, except the second turns, which are of `7fdbea4a8`. Neither is in `main` yet. The later one only changes which tokens of a prompt LWIE reuses, so the other points should not move. That is a reading of the code and not a measurement.
+**The code.** Every figure is of commit `b2469a75`, except the second turns, which are of `7fdbea4a8`. The first has the same files as `main` at [`8db3e809`](https://github.com/ddonofrio/lwie/tree/8db3e809c767b1adf7c0e154cfa79a65cb3ce1a5). The second is not in `main` yet. It only changes which tokens of a prompt LWIE reuses, so the other points should not move. That is a reading of the code and not a measurement.
 
 **Replies behind each point.** Each engine made them in four processes, in mirrored order: 8 up to 4,000 tokens, on the short prompts and on the rewritten texts, and 4 at 32,000, 100,000 and 129,000. The second turn has 8 at 4,000 tokens and 4 at 32,000.
 

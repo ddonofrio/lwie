@@ -26,6 +26,12 @@ pub const FEWEST_SLOTS: u64 = EXPERTS;
 pub const KEY_VALUE_BYTES: u64 = 11_040;
 /// Tokens that one extent of keys and values holds. The context grows by extents.
 pub const EXTENT_TOKENS: u64 = 4096;
+/// Splash's process keeps its size up to about this context and then grows with keys
+/// and values: 17.87 GB on short prompts, 18.12 at 32,000 tokens and 18.86 at 100,000.
+pub const SHORT_TOKENS: u64 = 3 * EXTENT_TOKENS;
+/// `Limits::short_saving` of the module. With the tables read from their files it keeps the
+/// process within 1 GB of Splash's, with 50 MB of it given to the copy of a prompt's state.
+pub const SHORT_SAVING: u64 = 384_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
@@ -35,11 +41,19 @@ pub struct Limits {
     pub context: u64,
     /// A smaller store than the bytes allow, for a model with fewer experts or a test.
     pub most_slots: u64,
+    /// Bytes under the ceiling that stay unused while the context holds up to
+    /// `SHORT_TOKENS` tokens. Keys and values past them take these first, so that the
+    /// store keeps its slots until the process reaches the ceiling.
+    pub short_saving: u64,
+    /// Reads the rows of the token embedding from the file.
+    pub stream_embedding: bool,
+    /// Reads the rows of the draft's two tables from their file.
+    pub stream_draft: bool,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Self { ceiling: CEILING, image_reserve: IMAGE_RESERVE, context: CONTEXT, most_slots: ALL_EXPERTS }
+        Self { ceiling: CEILING, image_reserve: IMAGE_RESERVE, context: CONTEXT, most_slots: ALL_EXPERTS, short_saving: 0, stream_embedding: false, stream_draft: false }
     }
 }
 
@@ -103,7 +117,7 @@ pub struct Plan {
 }
 
 impl Plan {
-    /// Fails when the full context leaves too few slots.
+    /// Fails when a context leaves too few slots.
     pub fn new(limits: Limits, parts: Parts) -> io::Result<Self> {
         let taken = parts.total().and_then(|bytes| bytes.checked_add(limits.image_reserve));
         let shared = taken.and_then(|bytes| limits.ceiling.checked_sub(bytes)).ok_or_else(|| invalid(format!(
@@ -117,6 +131,11 @@ impl Plan {
                 limits.context, limits.ceiling
             )));
         }
+        if limits.most_slots >= FEWEST_SLOTS && plan.slots(SHORT_TOKENS) < FEWEST_SLOTS {
+            return Err(invalid(format!(
+                "A short saving of {} bytes leaves fewer than {FEWEST_SLOTS} expert slots", limits.short_saving
+            )));
+        }
         Ok(plan)
     }
 
@@ -128,7 +147,10 @@ impl Plan {
     /// Expert slots when `bytes` more are taken for something else.
     pub fn slots_beside(&self, tokens: u64, bytes: u64) -> u64 {
         let held = key_value_bytes(tokens.min(self.limits.context)).expect("`new` checked the whole context");
-        ((self.shared - held).saturating_sub(bytes) / EXPERT_BYTES).min(self.limits.most_slots).min(ALL_EXPERTS)
+        // What a context of this size leaves unused under the ceiling.
+        let grown = held.saturating_sub(key_value_bytes(SHORT_TOKENS).expect("three extents"));
+        let unused = self.limits.short_saving.saturating_sub(grown);
+        ((self.shared - held).saturating_sub(bytes).saturating_sub(unused) / EXPERT_BYTES).min(self.limits.most_slots).min(ALL_EXPERTS)
     }
 }
 
