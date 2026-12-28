@@ -13,7 +13,7 @@ use crate::{
     native_encoder::raw,
     spec_matrix::{instance, Hold, Shape, EIGHT, ROUND_ENTRY, SOURCE},
 };
-use std::{collections::HashMap, env, fs::File, io::BufReader, time::Instant};
+use std::{collections::HashMap, env, fs::File, hash::{DefaultHasher, Hash, Hasher}, io::BufReader, time::Instant};
 
 /// Position 0 of the columns stored in BF16, after what `Rig` lays out.
 /// They take the place of the last reference columns, which no check reads.
@@ -320,7 +320,7 @@ fn eight(context: usize, following: usize) -> (NativeModel, Vec<Vec<u32>>) {
 /// The model's first choice after each ID of eight texts, by the way the
 /// texts share the passes: alone in plain steps, four and eight at a time with
 /// the exact products, and eight with the matrix products in the engine's form
-/// (one ID of each text in a pass, and two) and in those that
+/// (one, two and four IDs of each text in a pass) and in those that
 /// `LWIE_MATRIX_HOLDS` names. Prints the share of each that
 /// agrees with the plain steps, so the exact products give the noise that the
 /// number of requests brings by itself. Asks 98% of the engine's form.
@@ -330,13 +330,13 @@ fn matrix_products_keep_the_first_choices_of_plain_steps() {
     let (context, steps) = (number("LWIE_MATRIX_CONTEXT", 512), number("LWIE_MATRIX_STEPS", 256));
     let (mut model, ids) = eight(context, steps);
     let holds = env::var("LWIE_MATRIX_HOLDS").unwrap_or_else(|_| "bf16,fp16,simd".into());
-    let mut arms = vec![("plain", 1), ("exact", 4), ("exact", 8), ("matrix", 8), ("wide", 8)];
+    let mut arms = vec![("plain", 1), ("exact", 4), ("exact", 8), ("matrix", 8), ("wide", 8), ("widest", 8)];
     arms.extend(holds.split(',').filter(|name| !name.is_empty()).map(|name| (name, 8)));
     let (mut plain, mut engine) = (Vec::new(), 1.0_f64);
     for (name, group) in arms {
         match name {
             "plain" | "exact" => model.set_matrix_products(false).unwrap(),
-            "matrix" | "wide" => model.set_matrix_products(true).unwrap(),
+            "matrix" | "wide" | "widest" => model.set_matrix_products(true).unwrap(),
             _ => if let Err(error) = model.set_matrix_hold(hold(name)) {
                 println!("MATRIX_REFUSED {name}: {error}");
                 continue;
@@ -349,11 +349,12 @@ fn matrix_products_keep_the_first_choices_of_plain_steps() {
             model.greedy(&ids[..context]).unwrap();
         }
         for first in (0..8).step_by(group) {
-            // Two IDs of each text in a pass of sixteen columns.
-            if name == "wide" {
-                for step in (0..steps).step_by(2) {
+            // Two IDs of each text in a pass of sixteen columns, and four in one of thirty-two.
+            if let "wide" | "widest" = name {
+                let rows = if name == "wide" { 2 } else { 4 };
+                for step in (0..steps).step_by(rows) {
                     let lanes: Vec<(usize, &[u32])> = ids.iter().enumerate()
-                        .map(|(s, ids)| (s, &ids[context + step..context + steps.min(step + 2)])).collect();
+                        .map(|(s, ids)| (s, &ids[context + step..context + steps.min(step + rows)])).collect();
                     let mut tokens = model.run_lanes(&lanes, crate::speculate::Pass::Tokens).unwrap().into_iter();
                     for (s, ids) in lanes { for i in 0..ids.len() { run[s][step + i] = tokens.next().unwrap(); } }
                 }
@@ -374,47 +375,102 @@ fn matrix_products_keep_the_first_choices_of_plain_steps() {
         let share = each.iter().sum::<usize>() as f64 / (steps * 8) as f64;
         println!("MATRIX_CHOICES arm={name} requests={group} context={context} positions={} same={share:.4} by_sequence={each:?}",
             steps * 8);
-        if matches!(name, "matrix" | "wide") { engine = engine.min(share); }
+        if matches!(name, "matrix" | "wide" | "widest") { engine = engine.min(share); }
     }
     assert!(engine >= 0.98, "{engine}");
 }
 
-/// The time of a whole joint step of eight sequences, exact and with the
-/// matrix products by turns, from the same contexts, and of a pass of two
-/// tokens for each sequence, whose rate is that of drafts that are all right
-/// and cost nothing. `LWIE_MATRIX_ROUNDS`
-/// (default 6) rounds of exact, matrix, matrix, exact with `LWIE_MATRIX_STEPS`
-/// (default 16) steps in each visit. `LWIE_MATRIX_LANES` (default 8) sequences share a step.
+/// The time of whole joint steps from the same contexts, one arm after another and
+/// then back. `LWIE_MATRIX_ARMS` names them as `REQUESTSxROWS:FORM`: that many
+/// sequences with that many tokens each, whose rate is that of drafts that are all
+/// right and cost nothing. The forms are `exact`, `registers` (rounded in registers),
+/// `stored` (rounded once in memory) and `joint`, the engine's: `stored` in a concurrent
+/// encoder. `LWIE_MATRIX_ROUNDS` (default 4)
+/// rounds have two visits of `LWIE_MATRIX_STEPS` (default 12) steps for each arm.
 #[test]
 #[ignore = "loads OmniCoder and generates on the GPU; requires exclusive machine access"]
 fn matrix_products_measured_in_whole_steps() {
     let context = number("LWIE_MATRIX_CONTEXT", 1000);
-    let (rounds, steps) = (number("LWIE_MATRIX_ROUNDS", 6), number("LWIE_MATRIX_STEPS", 16));
-    let lanes = number("LWIE_MATRIX_LANES", 8);
-    assert!((5..=8).contains(&lanes), "the matrix products serve five to eight sequences");
-    let (mut model, ids) = eight(context, (rounds + 1) * 8 * steps);
-    let mut times: [Vec<f64>; 3] = Default::default();
+    let (rounds, steps) = (number("LWIE_MATRIX_ROUNDS", 4), number("LWIE_MATRIX_STEPS", 12));
+    let names = env::var("LWIE_MATRIX_ARMS").unwrap_or_else(|_|
+        "8x1:exact,8x1:registers,8x1:stored,8x1:joint".into());
+    let arms: Vec<(&str, usize, usize, &str)> = names.split(',').map(|name| {
+        let (shape, form) = name.split_once(':').expect("REQUESTSxROWS:FORM");
+        let (lanes, rows) = shape.split_once('x').expect("REQUESTSxROWS");
+        (name, lanes.parse().unwrap(), rows.parse().unwrap(), form)
+    }).collect();
+    let following = arms.iter().map(|arm| arm.2).sum::<usize>() * 2 * steps * (rounds + 1);
+    let (mut model, ids) = eight(context, following);
+    let mut times = vec![Vec::new(); arms.len()];
+    let mut at = [context; 8];
     let timed = Timed::start();
-    let mut at = context;
     for round in 0..=rounds {
-        for arm in [0, 1, 2, 2, 1, 0] {
-            model.set_matrix_products(arm > 0).unwrap();
-            let rows = arm.max(1);
+        for arm in (0..arms.len()).chain((0..arms.len()).rev()) {
+            let (name, lanes, rows, form) = arms[arm];
+            model.set_matrix_products(form != "exact").unwrap();
+            let scratch = &mut model.speculation.as_mut().unwrap().scratch;
+            (scratch.stores_positions, scratch.one_by_one) = match form {
+                "exact" | "registers" => (false, true),
+                "stored" => (true, true),
+                "joint" => (true, false),
+                _ => panic!("unknown form in {name}"),
+            };
             let started = Instant::now();
             for _ in 0..steps {
-                let step: Vec<(usize, &[u32])> = ids[..lanes].iter().enumerate().map(|(s, ids)| (s, &ids[at..at + rows])).collect();
+                let step: Vec<(usize, &[u32])> = (0..lanes).map(|s| (s, &ids[s][at[s]..at[s] + rows])).collect();
                 model.run_lanes(&step, crate::speculate::Pass::Tokens).unwrap();
-                at += rows;
+                for at in &mut at[..lanes] { *at += rows; }
             }
             // The first round warms up.
             if round > 0 { times[arm].push(started.elapsed().as_secs_f64() * 1e3 / steps as f64); }
         }
     }
     drop(timed);
-    for ((name, rows), times) in [("exact", 1.0), ("matrix", 1.0), ("wide", 2.0)].into_iter().zip(&mut times) {
+    for (&(name, lanes, rows, _), times) in arms.iter().zip(&mut times) {
         let (median, min, max) = stats(times);
-        println!("MATRIX_STEP arm={name} requests={lanes} context={context} median_ms={median:.3} min_ms={min:.3} max_ms={max:.3} \
-            tokens_s={:.1}", lanes as f64 * 1e3 * rows / median);
+        println!("MATRIX_STEP arm={name} context={context} median_ms={median:.3} min_ms={min:.3} max_ms={max:.3} tokens_s={:.1}",
+            (lanes * rows) as f64 * 1e3 / median);
+    }
+}
+
+/// A concurrent encoder gives a joint step the scores of a serial one, bit for bit.
+#[test]
+#[ignore = "loads OmniCoder and generates on the GPU; requires exclusive machine access"]
+fn a_concurrent_joint_pass_keeps_the_bits_of_a_serial_one() {
+    let (context, steps) = (number("LWIE_MATRIX_CONTEXT", 900), 6);
+    let (mut model, ids) = eight(context, steps * 4);
+    for (lanes, rows, matrix) in [
+        (8, 1, true), (8, 1, false), (8, 4, true), (4, 1, false), (4, 2, true), (4, 2, false), (3, 1, false), (2, 4, false),
+    ] {
+        model.set_matrix_products(matrix).unwrap();
+        let mut runs = Vec::new();
+        // The concurrent run twice: a missing barrier need not show the first time.
+        for one_by_one in [true, false, false] {
+            model.speculation.as_mut().unwrap().scratch.one_by_one = one_by_one;
+            for (s, ids) in ids[..lanes].iter().enumerate() {
+                model.select(s).unwrap();
+                model.reset().unwrap();
+                // Sequences at different lengths take different readers of their caches.
+                model.greedy(&ids[..context - s * 100]).unwrap();
+            }
+            let mut scores: Vec<u64> = Vec::new();
+            for step in 0..steps {
+                let step: Vec<(usize, &[u32])> = ids[..lanes].iter().enumerate().map(|(s, ids)| {
+                    let at = context - s * 100 + step * rows;
+                    (s, &ids[at..at + rows])
+                }).collect();
+                model.run_lanes(&step, crate::speculate::Pass::Full).unwrap();
+                for i in 0..lanes * rows {
+                    let logits = model.speculation.as_ref().unwrap().scratch.logits(i);
+                    let mut hash = DefaultHasher::new();
+                    model.speculation_bytes(logits, VOCABULARY as usize * 4).unwrap().hash(&mut hash);
+                    scores.push(hash.finish());
+                }
+            }
+            runs.push(scores);
+        }
+        assert!(runs[0] == runs[1] && runs[0] == runs[2], "{lanes} requests of {rows}");
+        println!("CONCURRENT_BITS requests={lanes} rows={rows} matrix={matrix} same");
     }
 }
 

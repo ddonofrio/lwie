@@ -59,6 +59,8 @@ fn d52_terminal_outputs_leave_exact_resumable_trunk_prefixes()->io::Result<()> {
     let cap=546;
     let mut model=NativeModel::load_sequences(BufReader::new(file),bytes,cap,2)?;
     model.enable_speculation()?;
+    // The passes of this check have to keep the bits of plain steps.
+    model.set_matrix_products(false)?;
     model.set_fp16_prefill(true)?;
     let mut head=Head::load(&model,env::var_os("LWIE_MTP_GGUF").unwrap())?;
     head.set_variants(&[crate::mtp::DraftVocab::Context(16384)])?;
@@ -142,6 +144,8 @@ fn d52_exposed_code_tails_keep_both_terminal_anchors_pending()->io::Result<()> {
     let bytes=file.metadata()?.len();
     let mut model=NativeModel::load_sequences(BufReader::new(file),bytes,8448,2)?;
     model.enable_speculation()?;
+    // The passes of this check have to keep the bits of plain steps.
+    model.set_matrix_products(false)?;
     model.set_fp16_prefill(true)?;
     let mut head=Head::load(&model,env::var_os("LWIE_MTP_GGUF").unwrap())?;
     head.set_variants(&[crate::mtp::DraftVocab::Context(16384)])?;

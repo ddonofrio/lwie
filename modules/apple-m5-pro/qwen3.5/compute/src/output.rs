@@ -37,15 +37,22 @@ impl OutputDispatch {
     }
 
     pub(crate) fn select(encoder: &mut impl Encoder, work: &Workspace) -> io::Result<()> {
-        encoder.dispatch(
-            Kernel::ArgmaxTiles, TILES as u32, 128, &[work.logits, work.tiles],
-            Some((2, &(VOCABULARY as u32).to_le_bytes())),
-        )?;
+        Self::select_rows(encoder, 1, |_| Workspace { ..*work })
+    }
+
+    /// `select` for `count` rows with their own scores, tiles and token each.
+    /// The tiles of all rows come first, so that one barrier serves them.
+    pub(crate) fn select_rows(encoder: &mut impl Encoder, count: usize, row: impl Fn(usize) -> Workspace) -> io::Result<()> {
+        for work in (0..count).map(&row) {
+            encoder.dispatch(Kernel::ArgmaxTiles, TILES as u32, 128, &[work.logits, work.tiles],
+                Some((2, &(VOCABULARY as u32).to_le_bytes())))?;
+        }
         encoder.buffer_barrier()?;
-        encoder.dispatch(
-            Kernel::ArgmaxFinal, 1, 128, &[work.tiles, work.token],
-            Some((2, &(TILES as u32).to_le_bytes())),
-        )
+        for work in (0..count).map(&row) {
+            encoder.dispatch(Kernel::ArgmaxFinal, 1, 128, &[work.tiles, work.token],
+                Some((2, &(TILES as u32).to_le_bytes())))?;
+        }
+        Ok(())
     }
 }
 

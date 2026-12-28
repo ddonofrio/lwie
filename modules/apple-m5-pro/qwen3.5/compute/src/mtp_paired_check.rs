@@ -119,6 +119,7 @@ fn group_tails_of_eight_sequences_match_each_sequence_alone() {
         (&[&[101], &[700, 701], &[9], &[], &[13], &[], &[], &[]], &[1, 1, 1, 1, 1, 0, 0, 0], None),
         (&[&[101], &[700, 701], &[9, 10], &[11], &[], &[], &[], &[]], &[2, 1, 1, 1, 1, 1, 0, 0], None),
         (&[&[101], &[700, 701], &[9], &[], &[13, 14, 21, 22], &[15], &[17, 18], &[19]], &[4, 0, 2, 1, 7, 1, 0, 3], Some(4)),
+        (&[&[101], &[700, 701], &[9], &[], &[13, 14], &[15], &[17, 18], &[19]], &[0, 3, 0, 0, 0, 1, 0, 0], None),
     ]);
 }
 
@@ -180,6 +181,8 @@ fn d02_seeded_joint_generation_retains_plain_id_sequences() {
     let prompts = [&ids[0][..321], &ids[1][..477]];
     let mut model = NativeModel::load_sequences(file, len, 640, 2).unwrap();
     model.enable_speculation().unwrap();
+    // The passes of this check have to keep the bits of plain steps.
+    model.set_matrix_products(false).unwrap();
     model.set_fp16_prefill(true).unwrap();
     let params = crate::sample::Params::recommended(20261219);
     model.set_sampling(Some(params)).unwrap();

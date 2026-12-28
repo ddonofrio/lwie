@@ -25,6 +25,8 @@ fn completed_anchor_reuse_preserves_the_paired_successor() {
     let size = file.metadata().unwrap().len();
     let mut model = NativeModel::load_sequences(BufReader::new(file), size, 1_024, 2).unwrap();
     model.enable_speculation().unwrap();
+    // The passes of this check have to keep the bits of plain steps.
+    model.set_matrix_products(false).unwrap();
     model.set_fp16_prefill(true).unwrap();
     let mut head = Head::load(&model, env::var_os("LWIE_MTP_GGUF").unwrap()).unwrap();
     head.set_variants(&[crate::mtp::DraftVocab::Context(16384)]).unwrap();
