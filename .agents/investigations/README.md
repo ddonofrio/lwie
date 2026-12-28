@@ -185,4 +185,4 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-92](qwen4-92.md) | Does a cheap form of the model's own block pay as a second opinion? | Open | Qwen4-35B-A3B UD-IQ4_XS with DFlash2, recorded replies |
 | [MEM-01](mem-01.md) | Can the token table leave the GPU's wired memory without a loss of speed? | Confirmed | Qwen3.5 (OmniCoder 9B Q8_0) on Apple M5 Pro |
 | [MEM-02](mem-02.md) | Can a prompt work in the unused end of the K/V caches, with the same bits and time? | Confirmed | Qwen3.5 (OmniCoder 9B Q8_0) on Apple M5 Pro |
-| [MEM-03](mem-03.md) | Can a prompt too long for the free end of the caches run in stretches that fit? | Open | Qwen3.5 (OmniCoder 9B Q8_0) on Apple M5 Pro |
+| [MEM-03](mem-03.md) | Can a prompt too long for the free end of the caches run in stretches that fit? | Confirmed | Qwen3.5 (OmniCoder 9B Q8_0) on Apple M5 Pro |

@@ -1,6 +1,6 @@
 # MEM-03 · Read a long prompt in stretches that fit the caches
 
-**Status.** Open · **Stage.** Implemented · **Scope.** Qwen3.5 (OmniCoder 9B Q8_0) on Apple M5 Pro, prompts above about 82,000 tokens in a context of 131,072 · **Opened.** 2026-12-28
+**Status.** Confirmed · **Stage.** Device test · **Scope.** Qwen3.5 (OmniCoder 9B Q8_0) on Apple M5 Pro, prompts above about 82,000 tokens in a context of 131,072 · **Opened.** 2026-12-28
 
 ## Reason
 
@@ -32,16 +32,27 @@ At 110,000 tokens there are five stretches and nine expansions instead of seven.
 
 The memory holds and the time does not: 6% more. The prompt of 10,000 tokens takes 7.03 s, as before.
 
+**Final form, measured on the same day.** With the kernels of a full block in every stretch (b8ea1ac3), one process with two visits, accepted, replies equal to both forms above:
+
+| 110,000 tokens | Whole | In stretches | llama.cpp |
+| --- | ---: | ---: | ---: |
+| Highest memory in the prompt, GiB | 13.74 and 13.67 | 12.58 | 12.73 |
+| Highest memory in the reply, GiB | 12.42 | 12.34 | 12.63 |
+| Prompt, s, both visits | 115.27 to 115.47 | 112.92 and 112.84 | |
+
+The prediction holds, and the prompt is 2.2% faster than whole. A whole prompt without a head reads attention in registers up to position 98,304. The later stretches do it to the end, which may explain the gain; it was not measured apart. The time rests on one process: enough to show no loss, not a figure to publish as a comparison.
+
 ## Evidence
 
 - Host tests in `prompt_space.rs`, `prefill.rs` and `native_hybrid.rs`: the plan of each length and what it spills, every position run once, the first stretch equal to the start of the whole prompt, and no tensor across two pieces.
 - [Device check](../../modules/apple-m5-pro/qwen3.5/compute/src/prompt_space_check.rs) `a_prompt_in_stretches_leaves_the_same_bits`: states, caches, scores and reply against the whole prompt with a buffer of its own, with and without the head, and after a resumed prefix. `a_prompt_near_the_end_of_the_context_leaves_the_same_bits` compares 124,003 tokens, which have every kind of stretch.
-- **Missing.** The device checks and the measurement.
+- Both device checks pass at b8ea1ac3, with stretches of 1,024, of 512 and of one block at a time.
+- **Missing.** The time and memory past 113,000 tokens and with the prediction head.
 
 ## History
 
-- 2026-12-28 · Opened and implemented.
+- 2026-12-28 · Opened and implemented. The first form was 6% slower, the final one is faster than the whole prompt.
 
 ## Next step
 
-Run the device check, then two mirrored pairs at 110,000 tokens.
+Time blocks of 1,024 with the full-block kernels on prompts that fit: they need half the work space, and this run suggests that they cost no time.
