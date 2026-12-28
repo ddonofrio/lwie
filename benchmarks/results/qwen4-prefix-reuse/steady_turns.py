@@ -4,8 +4,8 @@
 
 ARMS names the arm of each process in their order, 3003 0330 for ABBA BAAB: a digit is a value of
 `prefix_snapshots`, `r` takes three copies out of the image reserve, `s` has no copy and a store smaller by three.
-`o` keeps three tables in memory and leaves none unused, `m` names the module's defaults for both, `e` has the
-draft's two tables in memory, and `M` is `m` with three copies.
+`o` keeps three tables in memory and leaves none unused, `m` reads them from their files and leaves 434 MB unused,
+`e` has the draft's two tables in memory, `M` is `m` with three copies, and `a` names the module's defaults: one copy, 384 MB.
 OUT/results.jsonl gets every line of `turns` with its process, its interval and the verdict of the process.
 A refused process runs again once at the end. Its lines stay, marked. OUT keeps all records.
 """
@@ -29,6 +29,7 @@ ARMS["o"] = {"prefix_snapshots": 0, "stream_embedding": False, "stream_draft": F
 ARMS["m"] = LESS | {"prefix_snapshots": 0}
 ARMS["e"] = ARMS["m"] | {"stream_draft": False}
 ARMS["M"] = LESS | {"prefix_snapshots": 3}
+ARMS["a"] = ARMS["m"] | {"prefix_snapshots": 1, "short_saving": 384_000_000}
 
 
 def swap():

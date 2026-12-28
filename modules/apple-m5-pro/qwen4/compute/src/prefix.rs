@@ -8,10 +8,11 @@
 
 use std::ops::Range;
 
-/// Copies that a conversation keeps unless told otherwise. Three have the end of the
-/// prompt, of the last user query and of the system instructions, and cost 0.5% of the
-/// generation rate at 32,000 tokens. None reuses nothing.
-pub const COPIES: usize = 0;
+/// Copies that a conversation keeps unless told otherwise. One has the end of the prompt,
+/// or the end of the last user query if that is close to it, and shows no loss of rate.
+/// Three also have the system instructions and a query far from the end, and cost 0.5%
+/// of the generation rate at 32,000 tokens. None reuses nothing.
+pub const COPIES: usize = 1;
 pub const MOST_COPIES: usize = 8;
 
 /// Tokens that share an index key of the attention. A text goes back only to a
