@@ -167,7 +167,8 @@ Mac mini, M5 Pro, 2026-12-28, 11:38 to 11:53 UTC, at d0d1733e: main at 0.58.4-al
 - 2026-12-25 · Confirmed. The three forms are on, the lead only from two chunks on.
 - 2026-12-25 · The SSD limits the rows. `rows_early`, a lead of 6 and `grow_later` are on.
 - 2026-12-28 · Timed again with the fan at its maximum. The gain repeats, a lead of 6 stays, and the smaller first part lost and left the code.
+- 2026-12-28 · Leads of 8 and 10 bring nothing at 4,000 new tokens: 1,371.9 and 1,373.3 ms against 1,370.6 with 6, medians of eight visits, and slower than 6 in six and eight of them. They read 66 and 131 more experts. 6 stays.
 
 ## Next step
 
-Time a lead of 8 and of 10 at 4,000 tokens with new rows. The device is still idle for 40 ms there.
+The device is still idle for 40 ms at 4,000 tokens with new rows. A longer lead does not hide them.
