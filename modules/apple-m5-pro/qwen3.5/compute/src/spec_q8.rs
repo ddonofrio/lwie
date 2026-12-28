@@ -99,6 +99,9 @@ impl Projection {
     }
 
     pub(crate) fn threadgroups(&self) -> io::Result<u32> {
+        if !SpecWidth::ALL.contains(&self.width) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "The exact products end at sixteen positions"));
+        }
         self.threadgroups_for(shape(self.layout, self.width))
     }
 
@@ -120,16 +123,30 @@ impl Projection {
     }
 
     /// The same product in the matrix units, near the exact one and not equal
-    /// to it, for eight or sixteen positions.
+    /// to it, for eight, sixteen or thirty-two positions.
     #[cfg(feature = "sequences")]
     pub(crate) fn encode_matrix(&self, encoder: &mut impl Encoder, weights: &[Slice], x: Slice, y: Slice)
         -> io::Result<()>
     {
-        self.threadgroups()?; // the same bounds and strides
+        // The bounds and strides of the exact products. Every matrix that sixteen positions take, more do too.
+        self.threadgroups_for(shape(self.layout, SpecWidth::Sixteen))?;
         let (groups, shape) = crate::spec_matrix::kernels(self.width).map(|kernels| kernels[self.layout.index()].1)
             .and_then(|shape| Some((shape.groups(self.rows)?, shape)))
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid matrix projection shape"))?;
         self.launch(encoder, Kernel::SpecMatrix(self.layout, self.width), groups, shape.threads(), weights, x, y)
+    }
+
+    /// `encode_matrix` over the FP16 positions that `Kernel::SpecRoundHalf` left at `x`.
+    #[cfg(feature = "sequences")]
+    pub(crate) fn encode_stored(&self, encoder: &mut impl Encoder, weights: &[Slice], x: Slice, y: Slice)
+        -> io::Result<()>
+    {
+        self.threadgroups_for(shape(self.layout, SpecWidth::Sixteen))?;
+        let (groups, shape) = crate::spec_matrix::table(self.width)
+            .map(|i| crate::spec_matrix::STORED[i][self.layout.index()].1)
+            .and_then(|shape| Some((shape.groups(self.rows)?, shape)))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid matrix projection shape"))?;
+        self.launch(encoder, Kernel::SpecStored(self.layout, self.width), groups, shape.threads(), weights, x, y)
     }
 
     #[allow(clippy::too_many_arguments)] // One dispatch and its operands.

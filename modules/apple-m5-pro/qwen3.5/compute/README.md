@@ -30,11 +30,11 @@ Read `pair_optimization_counts()` before and after each request. The differences
 
 ## Matrix products of joint passes
 
-`NativeModel::set_matrix_products(true)` runs the projections of a pass over five to eight sequences, one token each, [in the matrix units of the M5](src/spec_matrix.metal). `enable_speculation()` turns it on in sessions of five sequences or more on the M5 Pro. `LWIE_SPEC_MATRIX=0` keeps the exact kernels, and `set_matrix_products(false)` returns to them. `matrix_products()` says which ones serve. A step of eight requests of 10K takes 49.7 ms in place of 60.7 ([SPEC-03](../../../../.agents/investigations/spec-03.md)).
+`NativeModel::set_matrix_products(true)` runs the projections of a joint pass of five columns or more [in the matrix units of the M5](src/spec_matrix.metal). `enable_speculation()` turns it on in sessions of two sequences or more on the M5 Pro. `LWIE_SPEC_MATRIX=0` keeps the exact kernels, and `set_matrix_products(false)` returns to them. `matrix_products()` says which ones serve. The positions are rounded to FP16 once for each group of products, and the work that each sequence does on its own state overlaps in a concurrent encoder. A step of eight requests of 10K takes 48.3 ms in place of 61.6 ([SPEC-05](../../../../.agents/investigations/spec-05.md), after [SPEC-03](../../../../.agents/investigations/spec-03.md)).
 
-A session of eight sequences also runs passes of sixteen columns there, so its requests carry drafts. The prediction head catches all of them up and drafts for all in one read of its weights. Eight requests of 10K generate at 235.6 tokens/s with MTP ([SPEC-04](../../../../.agents/investigations/spec-04.md)).
+A session of two sequences runs passes of up to sixteen columns there, and one of three or more up to thirty-two, so its requests carry drafts ([SPEC-05](../../../../.agents/investigations/spec-05.md)). `LWIE_SPEC_COLUMNS` sets 8, 16 or 32. The prediction head catches all of them up and drafts for all in one read of its weights. Two, four and eight requests of 10K generate at 229.5, 354.0 and 353.3 tokens/s with MTP. Two live requests whose drafts are often wrong keep the exact passes.
 
-The units round, so a greedy reply can depend on the requests beside it. In 4,096 positions the first choice was that of plain steps in all but three. Passes of one sequence, plain steps and every narrower pass keep the exact kernels. So do passes that verify drafts in sessions of fewer than eight sequences.
+The units round, so a greedy reply can depend on the requests beside it. In 4,096 positions the first choice was that of plain steps in all but three. Passes of one sequence, plain steps and every narrower pass keep the exact kernels.
 
 The checks need the model and the Mac alone. Take the times [on the steady testbed](../../../../benchmarks/steady.md):
 

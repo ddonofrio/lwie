@@ -88,6 +88,7 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [SPEC-02](spec-02.md) | Does a suffix-lookup proposer make speculative generation faster? | Unrecorded | Greedy and sampled generation |
 | [SPEC-03](spec-03.md) | Do passes of eight rows cost about what one row does in the matrix units? | Confirmed | Joint passes of several requests |
 | [SPEC-04](spec-04.md) | Do eight requests gain from drafts in passes of sixteen rows? | Confirmed | Eight requests at once with MTP |
+| [SPEC-05](spec-05.md) | Do passes of up to thirty-two rows, stored FP16 rows and overlapped lanes put two to eight requests clearly ahead? | Confirmed | Two to eight requests at once |
 | [SPEC-06](spec-06.md) | Do passes of five and six rows at their own width beat paying for eight? | Confirmed | One request with MTP, and joint passes of up to four |
 | [SEQ-01](seq-01.md) | Is advancing two sequences together faster than one after the other? | Unrecorded | Native sessions with two lanes |
 | [MTP-01](mtp-01.md) | How does fixed four-token MTP compare with stock draft-mtp? | Inconclusive | `bench-mtp` build |

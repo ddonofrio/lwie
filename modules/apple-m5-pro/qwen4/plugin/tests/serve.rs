@@ -282,27 +282,38 @@ fn a_reply_that_comes_back_as_text_keeps_the_tokens_that_the_model_wrote() {
 }
 
 #[test]
-fn a_text_that_differs_in_a_byte_keeps_its_own_tokens() {
-    let same = |script: &str, thought: &str, content: &str| {
+fn a_text_that_differs_in_a_byte_does_not_go_on_from_the_end() {
+    let parts = |script: &str, thought: &str, content: &str| {
         let [(held, _), sent, own] = second_turn(script, json!({}), said(thought, content), 4096);
-        assert_eq!(sent.0.starts_with(&held), sent != own);
-        sent == own
+        // Whatever tokens the prompt takes, it spells the text of the client.
+        let tokenizer = vocabulary::tokenizer(&vocabulary::reduced());
+        let spelled = |tokens: &[u32]| -> Vec<u8> {
+            let bytes = tokens.iter().map(|&id| tokenizer.bytes(id).unwrap());
+            bytes.flatten().copied().collect()
+        };
+        assert_eq!(spelled(&sent.0), spelled(&own.0));
+        let control = |tokens: &[u32]| -> Vec<u32> {
+            let ids = tokens.iter().copied();
+            ids.filter(|&id| tokenizer.text(id).is_none()).collect()
+        };
+        assert_eq!(control(&sent.0), control(&own.0));
+        !sent.0.starts_with(&held)
     };
     let script = "Why.</think>The user.<|im_end|>";
-    assert!(!same(script, "Why.", "The user."));
-    assert!(same(script, "Why.", "The user!"));
-    assert!(same(script, "why.", "The user."));
-    assert!(same(script, "", "The user."));
-    assert!(same(script, "Why.", "The user"));
+    assert!(!parts(script, "Why.", "The user."));
+    assert!(parts(script, "Why.", "The user!"));
+    assert!(parts(script, "why.", "The user."));
+    assert!(parts(script, "", "The user."));
+    assert!(parts(script, "Why.", "The user"));
     // The template trims both parts, so the prompt lacks what the model wrote around them.
-    assert!(same(
+    assert!(parts(
         "Why.</think>\n\nThe user.<|im_end|>",
         "Why.",
         "\n\nThe user."
     ));
     // A control token is not the text that spells it.
     let quoted = "Why.</think>The <tool_call> user.<|im_end|>";
-    assert!(same(quoted, "Why.", "The <tool_call> user."));
+    assert!(parts(quoted, "Why.", "The <tool_call> user."));
 }
 
 /// The next prompt has the reply without the white space at its end, where a limit can cut it.

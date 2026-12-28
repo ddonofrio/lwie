@@ -910,15 +910,16 @@ impl MtpHead {
         (LAYER_MS + vocab_ms) / PLAIN_STEP_MS
     }
 
-    /// `draft_cost` of a draft made with those of `lanes - 1` other sequences.
-    /// Predicted: one layer for all, and each lane's attention and vocabulary.
+    /// The cost of a round of drafts, one for each of several sequences, and
+    /// what each draft adds to it, in plain steps. Predicted: one layer for
+    /// all, and each lane's attention and vocabulary.
     #[cfg(feature = "sequences")]
-    pub(crate) fn group_draft_cost(&self, lanes: usize) -> f64 {
+    pub(crate) fn group_draft_costs(&self) -> (f64, f64) {
         const SHARED_MS: f64 = 1.2;
         const ATTENTION_MS: f64 = 0.15;
         const LAYER_MS: f64 = 1.0;
         let own = self.draft_cost() - LAYER_MS / PLAIN_STEP_MS;
-        own + (ATTENTION_MS + SHARED_MS / lanes.max(1) as f64) / PLAIN_STEP_MS
+        (SHARED_MS / PLAIN_STEP_MS, own + ATTENTION_MS / PLAIN_STEP_MS)
     }
 
     /// Start drafting after the prompt the model just consumed by itself with
@@ -2823,6 +2824,8 @@ impl MtpHead {
         let mut lanes: Vec<DraftLane> = tails.iter().filter(|t| t.depth > 0).map(|t| DraftLane { sequence: t.sequence,
             position: t.start + t.kept.len(), anchor: t.anchor, length: t.depth }).collect();
         lanes.sort_by_key(|lane| std::cmp::Reverse(lane.length));
+        // Two lanes also share the read of the vocabulary.
+        if let [a, b_lane] = lanes[..] { return self.encode_paired_drafts(e, b, base, spec, [a, b_lane], prepared); }
         self.encode_group_drafts(e, b, base, spec, &lanes, matrix, prepared)
     }
 

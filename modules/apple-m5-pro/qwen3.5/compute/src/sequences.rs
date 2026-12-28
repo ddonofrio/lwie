@@ -83,10 +83,10 @@ impl NativeModel {
         Ok(())
     }
 
-    /// Run the projections of joint passes over five to sixteen columns in the
+    /// Run the projections of joint passes over five to thirty-two columns in the
     /// matrix units (`on`), or in the exact kernels, which end at eight. The matrix units round,
     /// so a sequence can then get other tokens than its plain steps alone
-    /// give. On after `enable_speculation` in a session of five sequences or
+    /// give. On after `enable_speculation` in a session of two sequences or
     /// more on the M5 Pro, unless `LWIE_SPEC_MATRIX=0`. An error leaves the
     /// exact kernels in use.
     pub fn set_matrix_products(&mut self, on: bool) -> io::Result<()> {
@@ -95,6 +95,12 @@ impl NativeModel {
         if on { unsafe { self.pipelines.enable_spec_matrix(self.device.0, self.queue.0)?; } }
         spec.scratch.matrix = on;
         Ok(())
+    }
+
+    /// Let joint passes in the matrix units hold up to `columns`, 8, 16 or 32,
+    /// and no more than the session has.
+    pub(crate) fn set_joint_columns(&mut self, columns: usize) {
+        if let Some(spec) = self.speculation.as_mut() { spec.scratch.widest = columns; }
     }
 
     /// The most columns of a joint pass with the eager rollback.
@@ -109,6 +115,7 @@ impl NativeModel {
     pub(crate) fn set_matrix_hold(&mut self, hold: crate::spec_matrix::Hold) -> io::Result<()> {
         self.set_matrix_products(false)?;
         unsafe { self.pipelines.replace_spec_matrix(self.device.0, self.queue.0, hold)?; }
+        if let Some(spec) = self.speculation.as_mut() { spec.scratch.stores_positions = false; }
         self.set_matrix_products(true)
     }
 
@@ -320,7 +327,14 @@ impl NativeModel {
         let spec = self.speculation.as_ref().ok_or_else(|| io::Error::other("Speculation is not enabled"))?;
         #[cfg(feature = "sampling")]
         let mut filtered = false;
-        let command = Pending::begin(&self.queue)?;
+        // The sequences' own work overlaps where no barrier divides it. The
+        // forms for a pair, sampling and the deferred rollback were not read for that.
+        let concurrent = lanes.len() > 1 && (lanes.len() > 2 || verify) && cached.is_none() && journal.is_none();
+        #[cfg(feature = "sampling")]
+        let concurrent = concurrent && self.sampling().is_none();
+        #[cfg(test)]
+        let concurrent = concurrent && !spec.scratch.one_by_one;
+        let command = Pending::begin_as(&self.queue, concurrent)?;
         {
             let mut encoder = unsafe { MetalEncoder::new(command.encoder.0, &self.pipelines, &self.handles)? };
             if let Some((bank, previous)) = journal {
@@ -534,7 +548,10 @@ pub fn speculate_from(model: &mut NativeModel, prompts: &[&[u32]], firsts: &[u32
 {
     let defer = std::env::var("LWIE_SPEC_RECURRENCE").as_deref() == Ok("deferred");
     let mut journal = None;
+    let columns = model.joint_width();
     let result = speculate_from_inner(model, prompts, firsts, at, max, eos, head, defer, &mut journal);
+    // A run of two requests narrows it for the passes that stay exact.
+    if columns > MAX_WIDTH { model.set_joint_columns(columns); }
     if !model.poisoned { model.drain_journal(&mut journal)?; }
     result
 }
@@ -551,7 +568,7 @@ fn speculate_from_inner(model: &mut NativeModel, prompts: &[&[u32]], firsts: &[u
 ) -> io::Result<SpeculativeJoint> {
     use crate::{
         propose::{Proposer, SuffixConfig, SuffixLookup},
-        speculate::{carry, draft_length, pass_rate, plan_lanes, plan_wide, Acceptance, LaneDraft},
+        speculate::{carry, draft_length, pass_rate, plan_lanes, plan_wide, Acceptance, LaneDraft, PAIR_WIDE_FROM},
     };
     let count = prompts.len();
     if count == 0 || count > model.sequences() || max.len() != count || firsts.len() != count || at.len() != count
@@ -609,19 +626,23 @@ fn speculate_from_inner(model: &mut NativeModel, prompts: &[&[u32]], firsts: &[u
     let mut head_anchors = [None::<HeadAnchor>; MAX_WIDTH];
     #[cfg(feature = "mtp")]
     let mut was_plain = false;
+    let columns = model.joint_width();
     loop {
         let live: Vec<usize> = (0..count).filter(|&s| last[s].is_none()).collect();
         if live.is_empty() { break; }
         // The matrix units take a wide pass for little more than a narrow one,
         // so there each lane's offer is all it can draft and the plan weighs
         // what the drafts cost.
+        if columns > MAX_WIDTH {
+            let sure = |s: usize| from_head[s].0.max(from_lookup[s].0) >= PAIR_WIDE_FROM;
+            let exact = live.len() == 2 && !live.iter().any(|&s| sure(s));
+            model.set_joint_columns(if exact { MAX_WIDTH } else { columns });
+        }
         let matrix = live.len() > 1 && model.joint_width() > MAX_WIDTH;
         #[cfg(feature = "mtp")]
-        let per_grouped = head.as_deref_mut().map_or(0.0, |h| {
-            if live.len() > 2 { h.group_draft_cost(live.len()) } else { h.draft_cost() }
-        });
+        let (round, per_grouped) = head.as_deref().map_or((0.0, 0.0), Head::group_draft_costs);
         #[cfg(not(feature = "mtp"))]
-        let per_grouped = per_draft;
+        let (round, per_grouped) = (0.0, per_draft);
         // The joint policy only reads lengths and acceptance estimates.
         // Plan the full offers before generating the chosen prefix.
         let mut intended = [0; MAX_WIDTH];
@@ -638,7 +659,7 @@ fn speculate_from_inner(model: &mut NativeModel, prompts: &[&[u32]], firsts: &[u
             LaneDraft { context: position, available: available.min(space), p,
                 per_proposal: if matrix && !use_lookup[s] { per_grouped } else { 0.0 } }
         }).collect();
-        let plan = if matrix { plan_wide(&lanes, if defer { MAX_WIDTH } else { model.joint_width() }) }
+        let plan = if matrix { plan_wide(&lanes, if defer { MAX_WIDTH } else { model.joint_width() }, round) }
             else { plan_lanes(&lanes) };
         #[cfg(all(test, feature = "mtp", feature = "prefill-fp16", feature = "kv-fp16"))]
         let plan = paired_catch_up_check::plan(&live, &lanes, &mut use_lookup, &guesses, plan, &outputs, max);
@@ -721,7 +742,9 @@ fn speculate_from_inner(model: &mut NativeModel, prompts: &[&[u32]], firsts: &[u
             if judged > 0 {
                 let (estimate, source) = if use_lookup[s] { (&mut from_lookup[s], &mut result.lookup[s]) }
                     else { (&mut from_head[s], &mut result.head[s]) };
-                estimate.judge(judged, keep - 1);
+                // The head's acceptance changes slowly, and chance hits would ask for drafts that don't repay.
+                if columns > MAX_WIDTH && !use_lookup[s] { estimate.judge_steady(judged, keep - 1); }
+                else { estimate.judge(judged, keep - 1); }
                 source.0 += 1;
                 source.1 += carried;
                 source.2 += keep - 1;
@@ -903,7 +926,10 @@ fn head_tails(model: &mut NativeModel, head: &mut Head, tails: &[HeadTail<'_>],
             _ => None,
         };
         // Sessions of wide passes share every read of the head's weights.
-        let grouped = crate::attention_inputs::KV_FP16_ENABLED && tails.len() > 2 && spec.joint_width() > MAX_WIDTH;
+        let grouped = crate::attention_inputs::KV_FP16_ENABLED && tails.len() > 1 && spec.joint_width() > MAX_WIDTH;
+        // A pair that kept the same one or two rows has a shorter way.
+        #[cfg(feature = "kv-fp16")]
+        let grouped = grouped && paired_catch_up.is_none();
         #[cfg(feature = "kv-fp16")]
         if grouped {
             let group: Vec<_> = tails.iter().map(|t| super::mtp::GroupTail { sequence: t.lane, start: t.start,
@@ -1009,6 +1035,8 @@ mod journal_checks {
         ];
         let mut model = NativeModel::load_sequences(reader, size, 256, 2).unwrap();
         model.enable_speculation().unwrap();
+        // The passes of this check have to keep the bits of plain steps.
+        model.set_matrix_products(false).unwrap();
         let first = prompt(&mut model, &ids);
         let mut gold = [Vec::new(), Vec::new()];
         for (s, tokens) in gold.iter_mut().enumerate() {
