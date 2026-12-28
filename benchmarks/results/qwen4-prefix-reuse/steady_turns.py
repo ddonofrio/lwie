@@ -5,7 +5,10 @@
 ARMS names the arm of each process in their order, 3003 0330 for ABBA BAAB: a digit is a value of
 `prefix_snapshots`, `r` takes three copies out of the image reserve, `s` has no copy and a store smaller by three.
 `o` keeps three tables in memory and leaves none unused, `m` reads them from their files and leaves 434 MB unused,
-`e` has the draft's two tables in memory, `M` is `m` with three copies, and `a` names the module's defaults: one copy, 384 MB.
+`e` has the draft's two tables in memory, `M` is `m` with three copies, and `a` has one copy and 384 MB: the module's defaults.
+`b` is `a` with a process below Splash's at every length: its store keeps one size, and the process grows with keys and values only.
+`w` is `b` with 360 MB less, to hold less wired memory than Splash too.
+`i` lends keys and values 700 MB of the image model's room, so long contexts keep their slots.
 OUT/results.jsonl gets every line of `turns` with its process, its interval and the verdict of the process.
 A refused process runs again once at the end. Its lines stay, marked. OUT keeps all records.
 """
@@ -30,15 +33,21 @@ ARMS["m"] = LESS | {"prefix_snapshots": 0}
 ARMS["e"] = ARMS["m"] | {"stream_draft": False}
 ARMS["M"] = LESS | {"prefix_snapshots": 3}
 ARMS["a"] = ARMS["m"] | {"prefix_snapshots": 1, "short_saving": 384_000_000}
+# The keys and values of 131,072 tokens past the first 12,288.
+ARMS["b"] = ARMS["a"] | {"memory_ceiling": 19_800_000_000, "short_saving": 29 * 45_219_840}
+ARMS["w"] = ARMS["b"] | {"memory_ceiling": 19_440_000_000}
+ARMS["i"] = ARMS["a"] | {"image_reserve": 201_939_200, "short_saving": 1_084_000_000}
 
 
 def swap():
     return subprocess.run(["sysctl", "-n", "vm.swapusage"], capture_output=True, text=True, check=True).stdout.strip()
 
 
-def sample(child, footprints):
-    """The footprint ten times a second, and the highest one of the process so far."""
+def sample(child, footprints, wired):
+    """The footprint ten times a second, with the highest one of the process so far, and the Mac's wired memory once."""
     while child.poll() is None:
+        if len(footprints) % 10 == 0:
+            wired.append((steady.now(), splash.wired()))
         if found := splash.usage(child.pid):
             footprints.append((steady.now(), found["phys_footprint"], found["lifetime_max_phys_footprint"]))
         time.sleep(0.1)
@@ -47,10 +56,10 @@ def sample(child, footprints):
 def process(bed, out, label, command):
     """The lines of one process, each with the interval of its request."""
     bed.before(label)
-    lines, before = [], swap()
+    lines, before, idle = [], swap(), splash.wired()
     with bed.during(label) as run, (out / f"{label}.err").open("w") as errors:
         child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors, text=True, bufsize=1)
-        watch = threading.Thread(target=sample, args=(child, footprints := []))
+        watch = threading.Thread(target=sample, args=(child, footprints := [], wired := []))
         watch.start()
         for text in child.stdout:
             end = steady.now()
@@ -66,6 +75,8 @@ def process(bed, out, label, command):
     highest = max(most for _, _, most in footprints)
     for line in lines:
         line["footprint"] = max(own for at, own, _ in footprints if line["start_ns"] <= at <= line["end_ns"])
+        # Above what was wired before the process. None for a request too short for a sample.
+        line["wired"] = max((held - idle for at, held in wired if held and line["start_ns"] <= at <= line["end_ns"]), default=None)
         line |= {"process_footprint": highest, "swap": [before, swap()]}
     return [line | {"process": label, "accepted": verdict["accepted"], "reasons": verdict["reasons"]} for line in lines]
 
@@ -80,8 +91,10 @@ def summary(lines, mode):
         if mode == "generate":
             figures["ms a cycle"] = [1e3 * row["seconds"] / row["speculation"]["cycles"] for row in rows]
             figures["tok/s"] = [(row["tokens"] - 1) / row["seconds"] for row in rows]
+        held = [row["wired"] / 1e9 for row in rows if row["wired"]]
+        wired = f"{statistics.median(held):.3f} (highest {max(held):.3f})" if held else "none"
         text = "  ".join(f"{name} {statistics.median(values):.3f} ({min(values):.3f} to {max(values):.3f})" for name, values in figures.items())
-        print(f"{cell}  arm {arm}  n {len(rows)}  cached {rows[0]['cached_tokens']} of {rows[0]['prompt_tokens']}  slots {rows[0]['slots']}  peak {statistics.median(row['footprint'] for row in rows) / 1e9:.3f} (highest {max(row['footprint'] for row in rows) / 1e9:.3f}, process {max(row['process_footprint'] for row in rows) / 1e9:.3f}) GB  misses {statistics.median(row['speculation']['missing_experts'] for row in rows)}  {text}")
+        print(f"{cell}  arm {arm}  n {len(rows)}  cached {rows[0]['cached_tokens']} of {rows[0]['prompt_tokens']}  slots {rows[0]['slots']}  peak {statistics.median(row['footprint'] for row in rows) / 1e9:.3f} (highest {max(row['footprint'] for row in rows) / 1e9:.3f}, process {max(row['process_footprint'] for row in rows) / 1e9:.3f}) GB  wired {wired} GB  misses {statistics.median(row['speculation']['missing_experts'] for row in rows)}  {text}")
     replies = {}
     for line in counted:
         replies.setdefault((line["cell"], line["round"]), set()).add(line["reply"])
