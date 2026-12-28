@@ -97,7 +97,7 @@ One request · [Report](benchmarks/results/omnicoder-m5-pro-v4/report.md#memory)
 
 [Full report](benchmarks/results/qwen4-beside-splash/report.md) · [Method](benchmarks/qwen4-comparison.md#the-short-plan-with-the-default-settings) · [Reproduction](benchmarks/qwen4-comparison.md#run-it) · [LWIE 8db3e809](https://github.com/ddonofrio/lwie/tree/8db3e809c767b1adf7c0e154cfa79a65cb3ce1a5) · [Splash 4250b866](https://github.com/incoai/splash/tree/4250b8664936b2cfb21d556bea517c9dfe1961a8)
 
-**Splash / LWIE**
+**Each cell gives Splash / LWIE.** Memory is the peak of the process.
 
 | Prompt | Generation (tokens/s) | First token (s) | Whole request (s) | Memory (GB) |
 | --- | ---: | ---: | ---: | ---: |
