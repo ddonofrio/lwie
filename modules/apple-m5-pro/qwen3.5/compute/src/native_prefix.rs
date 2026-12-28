@@ -164,7 +164,7 @@ impl NativeModel {
             return Ok(None);
         }
         let wide = self.blocked_wide_width(len)?;
-        self.allocate_blocked_prefill(wide)?;
+        self.plan_blocked_prefill(wide, false)?;
         let blocked = self.blocked_prefill.as_ref().ok_or_else(|| io::Error::other("No blocked prefill plan"))?;
         let width = blocked.plan.hybrid_width(len);
         if len <= width { return Ok(None); }
@@ -192,6 +192,7 @@ impl NativeModel {
         let index = self.prefix.copies.iter().position(|c| c.position == position)
             .ok_or_else(|| io::Error::other("Missing prefix snapshot"))?;
         self.poisoned = true;
+        self.trim_embedding();
         for (range, at) in recurrent_copy(&self.bindings) {
             let from = buffer_bytes(std::slice::from_mut(&mut self.prefix.copies[index].buffer),
                 Slice { buffer: 0, byte_offset: at }, range.byte_len)?;

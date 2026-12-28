@@ -90,7 +90,7 @@ impl DecodeDispatch {
         &self, encoder: &mut impl Encoder, bindings: &Bindings, position: usize, token: u32,
     ) -> io::Result<()> {
         self.check_position(bindings, position)?;
-        embedding::encode(encoder, bindings.embedding, bindings.workspace.hidden().start, token)?;
+        embedding::encode(encoder, &bindings.embedding, bindings.workspace.hidden().start, token)?;
         encoder.buffer_barrier()?;
         self.encode_hidden(encoder, bindings, position)
     }
