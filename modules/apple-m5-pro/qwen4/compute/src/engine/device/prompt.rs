@@ -54,8 +54,6 @@ const ROTATION: usize = 64;
 const SCORES: usize = EXPERTS as usize + 1;
 /// Host memory sets. While the device reads one, the host fills the other.
 const SETS: usize = 2;
-/// Memory for guessed experts. A block runs those of one while the next block's arrive.
-const SHELVES: usize = 2;
 
 /// What reading a prompt took.
 #[derive(Debug, Default, Clone)]
@@ -628,8 +626,6 @@ struct Work {
     ngram_factors: View,
     ngram_slots: View,
     rooms: Vec<View>,
-    /// Each has a place for every expert that a block may guess.
-    shelves: Vec<View>,
     memory: usize,
 }
 
@@ -710,13 +706,8 @@ impl Work {
         unsafe { ngram_slots.write(0, &slots) };
 
         let rooms = (0..options.rooms).map(|_| pool.view(options.room * STAGE_BYTES)).collect::<io::Result<Vec<_>>>()?;
-        let shelves = if options.guess.most > 0 {
-            (0..SHELVES).map(|_| pool.view(options.guess.most * STAGE_BYTES)).collect::<io::Result<Vec<_>>>()?
-        } else {
-            Vec::new()
-        };
-        memory += chunk_memory + rooms.iter().chain(&shelves).map(View::length).sum::<usize>();
-        Ok(Self { rows, host, chunks, whole, scratch, ngram_values, ngram_factors, ngram_slots, rooms, shelves, memory })
+        memory += chunk_memory + rooms.iter().map(View::length).sum::<usize>();
+        Ok(Self { rows, host, chunks, whole, scratch, ngram_values, ngram_factors, ngram_slots, rooms, memory })
     }
 
     /// The most rows whose routed experts run at once.
@@ -738,7 +729,7 @@ impl Work {
             + 2 * OUTPUT_WIDTH * ROUNDED) + ATTENTION_BATCH;
         let ngram = (REACH + rows) * (ROW + FACTORS) * FLOAT + rows * 16;
         SETS * count * host + count * chunk + shared + recurrent.max(experts).max(attention).max(router) + ngram
-            + (options.rooms * options.room + SHELVES * options.guess.most) * STAGE_BYTES
+            + options.rooms * options.room * STAGE_BYTES
     }
 }
 
@@ -826,9 +817,9 @@ impl RowsAhead {
     }
 }
 
-/// Experts of one block to read, into the next room or into a shelf.
+/// Experts of one block to read into the next room.
 enum Job {
-    Room(Vec<u32>),
+    Needed(Vec<u32>),
     Guesses(Guesses),
 }
 
@@ -1149,8 +1140,7 @@ impl Engine {
                 // SAFETY: the room has a place for each key, starts on a page, and no command reads it now.
                 unsafe { files.read(keys, room.bytes_mut().as_mut_ptr()) }.map(drop)
             };
-            let shelves = &work.shelves;
-            let loading = scope.spawn(move || load_experts(load, rooms, shelves, &jobs, &used, arrive));
+            let loading = scope.spawn(move || load_experts(load, rooms, &jobs, &used, arrive));
             // This drops the ends of the channels, and then the threads end too.
             let outcome = pass.run(groups, Links { freed, preparations, ask, done, arrivals }, rest, &mut read);
             (outcome, preparing.join().expect("the preparation does not panic"), loading.join().expect("the reads do not panic"))
@@ -1328,21 +1318,20 @@ fn fill_sets(
 /// that room have ended. Every command that comes through `used` has ended when
 /// this returns.
 fn load_experts(
-    read: impl FnMut(&[u32], &View) -> io::Result<()>, rooms: &[View], shelves: &[View], jobs: &Receiver<Job>,
-    used: &Receiver<Running>, arrived: Sender<()>,
+    read: impl FnMut(&[u32], &View) -> io::Result<()>, rooms: &[View], jobs: &Receiver<Job>,
+    used: &Receiver<Option<Running>>, arrived: Sender<()>,
 ) -> io::Result<Measured> {
     let mut measured = Measured::default();
     // This drops `arrived`, so after an error the pass ends and sends no more.
-    let outcome = fill_rooms(read, rooms, shelves, jobs, used, arrived, &mut measured);
-    let ended = finish(used, &mut measured.times);
+    let outcome = fill_rooms(read, rooms, jobs, used, arrived, &mut measured);
+    let ended = finish(used.iter().flatten(), &mut measured.times);
     outcome.and(ended).map(|()| measured)
 }
 
 fn fill_rooms(
-    mut read: impl FnMut(&[u32], &View) -> io::Result<()>, rooms: &[View], shelves: &[View], jobs: &Receiver<Job>,
-    used: &Receiver<Running>, arrived: Sender<()>, measured: &mut Measured,
+    mut read: impl FnMut(&[u32], &View) -> io::Result<()>, rooms: &[View], jobs: &Receiver<Job>,
+    used: &Receiver<Option<Running>>, arrived: Sender<()>, measured: &mut Measured,
 ) -> io::Result<()> {
-    let mut filled = 0;
     let mut timed = |keys: &[u32], place: &View, measured: &mut Measured| {
         let start = Instant::now();
         read(keys, place)?;
@@ -1350,15 +1339,15 @@ fn fill_rooms(
         measured.count += keys.len();
         io::Result::Ok(())
     };
-    for job in jobs {
+    for (index, job) in jobs.iter().enumerate() {
+        if index >= rooms.len() {
+            let Ok(command) = used.recv() else { return Ok(()) };
+            finish(command, &mut measured.times)?;
+        }
+        let room = &rooms[index % rooms.len()];
         match job {
-            Job::Room(keys) => {
-                if filled >= rooms.len() {
-                    let Ok(command) = used.recv() else { return Ok(()) };
-                    finish([command], &mut measured.times)?;
-                }
-                timed(&keys, &rooms[filled % rooms.len()], measured)?;
-                filled += 1;
+            Job::Needed(keys) => {
+                timed(&keys, room, measured)?;
                 if arrived.send(()).is_err() {
                     break;
                 }
@@ -1370,7 +1359,7 @@ fn fill_rooms(
                     if !guesses.begin() {
                         break;
                     }
-                    timed(&[*key], &shelves[guesses.shelf].part(place * STAGE_BYTES, STAGE_BYTES)?, measured)?;
+                    timed(&[*key], &room.part(place * STAGE_BYTES, STAGE_BYTES)?, measured)?;
                     // Nobody listens once the pass has closed them and needs no more.
                     let _ = guesses.landed.send(());
                 }
@@ -1384,7 +1373,6 @@ fn fill_rooms(
 struct Guesses {
     /// The likeliest first. Each has the place of its number.
     keys: Vec<u32>,
-    shelf: usize,
     /// How many reads have begun, and [`Self::CLOSED`] once no other may begin.
     begun: Arc<AtomicUsize>,
     landed: Sender<()>,
@@ -1403,7 +1391,7 @@ impl Guesses {
 /// The pass's end of [`Guesses`].
 struct Guessed {
     keys: Vec<u32>,
-    shelf: usize,
+    room: usize,
     begun: Arc<AtomicUsize>,
     landed: Receiver<()>,
 }
@@ -1414,7 +1402,7 @@ impl Guessed {
         self.begun.fetch_or(Guesses::CLOSED, Ordering::AcqRel) & !Guesses::CLOSED
     }
 
-    /// The first `count` experts, once they are in the shelf.
+    /// The first `count` experts, once they are in the room.
     fn wait(mut self, count: usize, waiting: &mut Duration) -> io::Result<Vec<u32>> {
         for _ in 0..count {
             wait_for(&self.landed, waiting)?;
@@ -1429,7 +1417,8 @@ struct Links {
     freed: Sender<Vec<Running>>,
     preparations: Receiver<Prepared>,
     ask: Sender<Job>,
-    done: Sender<Running>,
+    /// The command that reads each room, in their order, or none if no row needs its experts.
+    done: Sender<Option<Running>>,
     arrivals: Receiver<()>,
 }
 
@@ -1544,7 +1533,7 @@ impl Pass<'_> {
             for (step, &(block, section)) in run.iter().enumerate() {
                 let ends = section.spans.last().map(|span| span.rows.end) == group.last().map(|span| span.rows.end);
                 let next = !ahead && block + 1 < routed_blocks
-                    && self.options.guess.pays(block, lacked, [read.guesses, read.guessed]) && self.keeps_outputs(section);
+                    && self.options.guess.pays(block, lacked) && self.keeps_outputs(section);
                 let first = self.mixers(block, section, block < routed_blocks, next, links, commands, read)?;
                 if waits && step == 0 {
                     ask();
@@ -1559,9 +1548,9 @@ impl Pass<'_> {
                         left.for_each(|block| { self.ask(block, None, &links.ask); });
                     }
                 }
-                let pays = !ahead && block + 1 < routed_blocks && self.options.guess.pays(block + 1, lacked, [read.guesses, read.guessed]) && self.keeps_outputs(section);
+                let pays = !ahead && block + 1 < routed_blocks && self.options.guess.pays(block + 1, lacked) && self.keeps_outputs(section);
                 // The routes of this block have ended, and those of the next router with them.
-                guessed = if pays && next { self.guess(block + 1, &self.next_choice(block + 1, section), links) } else { None };
+                guessed = if pays && next { self.guess(&self.next_choice(block + 1, section), links, read) } else { None };
             }
         }
         if last && matches!(rest, Rest::Answer) {
@@ -1714,21 +1703,21 @@ impl Pass<'_> {
         chosen.into_iter().map(|expert| (block * EXPERTS as usize + expert) as u32).collect()
     }
 
-    /// Asks for the first absent ones of `keys`, experts of `block`, while the blocks before
-    /// it run. The reads that those need go first, because they were asked for before.
-    fn guess(&self, block: usize, keys: &[u32], links: &Links) -> Option<Guessed> {
-        let shelf = block % SHELVES;
-        let most = self.work.shelves.get(shelf)?.length() / STAGE_BYTES;
+    /// Asks for the first absent ones of `keys`, experts of the next block, while the blocks
+    /// before it run. The reads that those need go first, because they were asked for before.
+    fn guess(&self, keys: &[u32], links: &Links, read: &mut Prompt) -> Option<Guessed> {
         let store = self.store.borrow();
-        let keys: Vec<_> = keys.iter().copied().filter(|&key| store.slot_of(key).is_none()).take(most.min(self.options.guess.most)).collect();
+        let keys: Vec<_> = keys.iter().copied().filter(|&key| store.slot_of(key).is_none()).take(self.options.guess.most.min(self.options.room)).collect();
         if keys.is_empty() {
             return None;
         }
+        let room = read.reads % self.work.rooms.len();
+        read.reads += 1;
         let begun = Arc::new(AtomicUsize::new(0));
         let (land, landed) = channel();
         // If the thread is gone, the arrival that never comes tells it.
-        let _ = links.ask.send(Job::Guesses(Guesses { keys: keys.clone(), shelf, begun: begun.clone(), landed: land }));
-        Some(Guessed { keys, shelf, begun, landed })
+        let _ = links.ask.send(Job::Guesses(Guesses { keys: keys.clone(), begun: begun.clone(), landed: land }));
+        Some(Guessed { keys, room, begun, landed })
     }
 
     /// Runs the routed experts of a block after `mixers`, whose commands start at `first`.
@@ -1774,7 +1763,7 @@ impl Pass<'_> {
             read.waiting += start.elapsed();
             let mut hidden = 0;
             // No other guess is read after this, so the experts that the block needs are next.
-            let shelved = guessed.map(|guessed| {
+            let guessed = guessed.map(|guessed| {
                 let begun = guessed.close();
                 read.guesses += begun;
                 let needed = guessed.keys[..begun].iter().map(|&key| std::mem::take(&mut used[key as usize % EXPERTS as usize]));
@@ -1784,14 +1773,14 @@ impl Pass<'_> {
                     (count, hidden) = (index + 1, hidden + 1);
                 }
                 (guessed, count)
-            }).filter(|(_, count)| *count > 0);
+            });
             read.guessed += hidden;
             let lacked = self.ask(block, Some(&used), &links.ask) + hidden;
             if claims {
                 self.claim(block);
             }
             if together {
-                self.experts_apart(block, section, &used, shelved, links, commands, read)?;
+                self.experts_apart(block, section, &used, guessed, links, commands, read)?;
             } else {
                 self.experts(block, section, Some(&used), links, commands, read)?;
             }
@@ -1831,7 +1820,7 @@ impl Pass<'_> {
         self.absent(block, used).into_iter().map(|keys| {
             let count = keys.len();
             // If the thread is gone, the arrival that never comes tells it.
-            let _ = jobs.send(Job::Room(keys));
+            let _ = jobs.send(Job::Needed(keys));
             count
         }).sum()
     }
@@ -1892,17 +1881,22 @@ impl Pass<'_> {
         Ok(())
     }
 
-    /// Runs the shelf and the rooms of a block after the experts of the store, and then adds all.
-    #[allow(clippy::too_many_arguments)] // Those of `experts`, and the shelf.
+    /// Runs the guesses and the rooms of a block after the experts of the store, and then adds all.
+    #[allow(clippy::too_many_arguments)] // Those of `experts`, and the guesses.
     fn experts_apart(
-        &self, block: usize, section: &Section<'_>, used: &[bool; EXPERTS as usize], shelved: Option<(Guessed, usize)>,
+        &self, block: usize, section: &Section<'_>, used: &[bool; EXPERTS as usize], guessed: Option<(Guessed, usize)>,
         links: &Links, commands: &mut Vec<Running>, read: &mut Prompt,
     ) -> io::Result<()> {
-        if let Some((guessed, count)) = shelved {
-            let shelf = &self.work.shelves[guessed.shelf];
-            let keys = guessed.wait(count, &mut read.waiting)?;
-            self.note(section, &keys, read);
-            self.part(block, section, 0..0, Some((shelf, &keys)), false, commands)?;
+        if let Some((guessed, count)) = guessed {
+            let mut command = None;
+            if count > 0 {
+                let room = &self.work.rooms[guessed.room];
+                let keys = guessed.wait(count, &mut read.waiting)?;
+                self.note(section, &keys, read);
+                self.part(block, section, 0..0, Some((room, &keys)), false, commands)?;
+                command = commands.pop();
+            }
+            let _ = links.done.send(command);
         }
         for keys in &self.absent(block, Some(used)) {
             wait_for(&links.arrivals, &mut read.waiting)?;
@@ -1911,7 +1905,7 @@ impl Pass<'_> {
         self.sum(section, commands)
     }
 
-    /// With `Options::checks`, keeps which rows take experts from a room or a shelf.
+    /// With `Options::checks`, keeps which rows take experts from a room.
     fn note(&self, section: &Section<'_>, keys: &[u32], read: &mut Prompt) {
         if let (true, Some(first), Some(last)) = (self.options.checks, section.spans.first(), section.spans.last()) {
             read.roomed.extend(keys.iter().map(|&key| (first.rows.start..last.rows.end, key)));
@@ -1928,7 +1922,7 @@ impl Pass<'_> {
         read.reads += 1;
         self.note(section, keys, read);
         self.part(block, section, stored, Some((&self.work.rooms[room], keys)), sums, commands)?;
-        let _ = links.done.send(commands.pop().expect("the part is the last command"));
+        let _ = links.done.send(Some(commands.pop().expect("the part is the last command")));
         Ok(())
     }
 
@@ -2481,17 +2475,17 @@ mod tests {
         let rooms = [(); 2].map(|()| slow.device.buffer(64).unwrap().whole());
         for fails in 0..4 {
             let ((ask, jobs), (done, used), (arrive, arrivals)) = (channel(), channel(), channel());
-            (0..4).for_each(|key| ask.send(Job::Room(vec![key])).unwrap());
+            (0..4).for_each(|key| ask.send(Job::Needed(vec![key])).unwrap());
             drop(ask);
             let read = |keys: &[u32], _: &View| if keys == [fails] { Err(io::Error::other("a failed read")) } else { Ok(()) };
             let error = std::thread::scope(|scope| {
                 let rooms = &rooms;
-                let loading = scope.spawn(move || load_experts(read, rooms, &[], &jobs, &used, arrive));
+                let loading = scope.spawn(move || load_experts(read, rooms, &jobs, &used, arrive));
                 // The pass sends a command for each room that arrives, and stops when none comes.
                 while arrivals.recv().is_ok() {
-                    done.send(slow.command()).unwrap();
+                    done.send(Some(slow.command())).unwrap();
                 }
-                done.send(slow.command()).unwrap();
+                done.send(Some(slow.command())).unwrap();
                 drop(done);
                 loading.join().unwrap().err().unwrap()
             });
@@ -2504,32 +2498,32 @@ mod tests {
     #[test]
     fn a_needed_read_comes_after_the_guess_that_is_being_read() {
         let device = Device::open().unwrap();
-        let [room, shelf] = [1, 4].map(|places| device.buffer(places * STAGE_BYTES).unwrap().whole());
+        let rooms = [(); 2].map(|()| device.buffer(4 * STAGE_BYTES).unwrap().whole());
         for closes in 1..=4 {
             let ((ask, jobs), (done, used), (arrive, arrivals)) = (channel(), channel(), channel());
             let (land, landed) = channel();
             let begun = Arc::new(AtomicUsize::new(0));
             let keys = vec![7, 5, 6, 4];
-            ask.send(Job::Guesses(Guesses { keys: keys.clone(), shelf: 0, begun: begun.clone(), landed: land })).unwrap();
-            let guessed = Guessed { keys: keys.clone(), shelf: 0, begun, landed };
+            ask.send(Job::Guesses(Guesses { keys: keys.clone(), begun: begun.clone(), landed: land })).unwrap();
+            let guessed = Guessed { keys: keys.clone(), room: 0, begun, landed };
             let (enter, entered) = channel();
             let (go, gone) = channel::<()>();
             let mut order: Vec<u32> = Vec::new();
             std::thread::scope(|scope| {
-                let (rooms, shelves, order) = (std::slice::from_ref(&room), std::slice::from_ref(&shelf), &mut order);
+                let (rooms, order) = (&rooms, &mut order);
                 let read = move |keys: &[u32], _: &View| {
                     order.extend(keys);
                     enter.send(()).unwrap();
                     gone.recv().unwrap();
                     Ok(())
                 };
-                let loading = scope.spawn(move || load_experts(read, rooms, shelves, &jobs, &used, arrive));
+                let loading = scope.spawn(move || load_experts(read, rooms, &jobs, &used, arrive));
                 // The pass closes them while the thread reads the guess with the number `closes`.
                 for index in 1..=closes {
                     entered.recv().unwrap();
                     if index == closes {
                         assert_eq!(guessed.close(), closes);
-                        ask.send(Job::Room(vec![9])).unwrap();
+                        ask.send(Job::Needed(vec![9])).unwrap();
                     }
                     go.send(()).unwrap();
                 }

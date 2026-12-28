@@ -282,7 +282,7 @@ fn no_bit_depends_on_a_guess() {
     }
     let text = text();
     let small = Small::new(&text);
-    let wait = Options { ahead_from: usize::MAX, few: Few { tokens: usize::MAX, room: 4, parts: 1 }, ..OPTIONS };
+    let wait = Options { ahead_from: usize::MAX, few: Few { tokens: usize::MAX, room: 12, parts: 1 }, ..OPTIONS };
     let run = |engine: &mut Engine, options: Options, tokens: usize| {
         let mut session = engine.session().unwrap();
         let read = engine.prompt(&mut session, &text[..tokens], &options).unwrap();
@@ -296,7 +296,7 @@ fn no_bit_depends_on_a_guess() {
     for most in [1, 5, 12] {
         let (mut guesses, mut guessed) = (0, 0);
         for (tokens, expected) in &expected {
-            let (rows, read) = run(&mut own, Options { guess: Guess { most, lacked: 0, right: 0 }, ..wait }, *tokens);
+            let (rows, read) = run(&mut own, Options { guess: Guess { most, lacked: 0 }, ..wait }, *tokens);
             assert!(rows == *expected, "{most} at most, {tokens} tokens: other bits");
             assert!(read.guessed <= read.guesses && read.guesses <= read.reads);
             (guesses, guessed) = (guesses + read.guesses, guessed + read.guessed);
@@ -743,11 +743,9 @@ fn a_probe_reads_ahead_where_the_mac_mini_gained() {
 /// The rows of the embedding are the same bytes from the file, so every bit stays.
 #[test]
 fn a_group_guesses_only_after_blocks_that_lacked_experts() {
-    let guess = Guess { most: 12, lacked: 25, ..Guess::BEST };
-    let pays = |blocks, lacked| guess.pays(blocks, lacked, [0, 0]);
-    assert!(pays(2, 5) && !pays(2, 4) && pays(4, 10) && !pays(4, 9));
-    assert!(guess.pays(2, 5, [15, 0]) && !guess.pays(2, 5, [20, 2]) && guess.pays(2, 5, [20, 3]));
-    assert!(!Guess::NONE.pays(2, 500, [0, 0]));
+    let guess = Guess { most: 8, lacked: 25 };
+    assert!(guess.pays(0, 0) && guess.pays(2, 5) && !guess.pays(2, 4) && guess.pays(4, 10) && !guess.pays(4, 9));
+    assert!(!Guess::NONE.pays(2, 500));
 }
 
 #[test]

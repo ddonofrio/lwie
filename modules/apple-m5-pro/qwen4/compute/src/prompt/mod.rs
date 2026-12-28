@@ -162,28 +162,22 @@ impl Probe {
 /// How a group that waits for its routes uses the time in which the SSD would rest. The
 /// router of the next block also runs on the rows that the experts of a block read. It names
 /// most of the experts that it will choose for its own rows, and the absent ones are read
-/// one after another until those are known. It pays if the store holds another kind of text
-/// than the prompt.
+/// one after another until those are known. They go into the next of `Options::rooms`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Guess {
-    /// The most experts for a block. 0 reads none.
+    /// The most experts for a block, up to a room of them. 0 reads none.
     pub most: usize,
     /// The absent experts that the blocks before must have used, for each ten of them.
     pub lacked: usize,
-    /// Of a hundred guesses, those that must have been right for the group to go on after its first.
-    pub right: usize,
 }
 
 impl Guess {
-    pub const BEST: Self = Self { most: 12, lacked: 25, right: 15 };
-    /// The guesses after which `right` counts.
-    const JUDGED: usize = 16;
+    pub const BEST: Self = Self { most: 8, lacked: 2 };
     pub const NONE: Self = Self { most: 0, ..Self::BEST };
 
     /// Whether to guess for the next block after `blocks` that used `lacked` absent experts.
-    /// Of the first number of `guesses` so far, the second were right.
-    pub fn pays(&self, blocks: usize, lacked: usize, [guesses, right]: [usize; 2]) -> bool {
-        self.most > 0 && lacked * 10 >= self.lacked * blocks && (guesses < Self::JUDGED || right * 100 >= guesses * self.right)
+    pub fn pays(&self, blocks: usize, lacked: usize) -> bool {
+        self.most > 0 && lacked * 10 >= self.lacked * blocks
     }
 }
 

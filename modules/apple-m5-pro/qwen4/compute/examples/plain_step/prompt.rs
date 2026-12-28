@@ -79,9 +79,8 @@ fn arms() -> Vec<(String, Options)> {
         // A pass that waits for the routes of its first blocks, and then decides.
         // Likely experts read before the routes of their block are known. Without absent experts `guess-always` shows what the second router costs.
         ("guess-0", Options { guess: Guess::NONE, ..best }),
-        ("guess-always", Options { guess: Guess { lacked: 0, right: 0, ..Guess::BEST }, ..best }),
-        ("guess-6", Options { guess: Guess { most: 6, ..Guess::BEST }, ..best }),
-        ("guess-20", Options { guess: Guess { most: 20, ..Guess::BEST }, ..best }),
+        ("guess-always", Options { guess: Guess { lacked: 0, ..Guess::BEST }, ..best }),
+        ("guess-4", Options { guess: Guess { most: 4, ..Guess::BEST }, ..best }),
         // Those of 24 to 511 tokens without the choice to read everything ahead.
         ("probe-0-guess-0", Options { probe: probe(0), guess: Guess::NONE, ..best }),
         ("probe-0", Options { probe: probe(0), ..best }),

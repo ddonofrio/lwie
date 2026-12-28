@@ -1,7 +1,7 @@
 #!/bin/bash
 # New prompts and their experts, under benchmarks/steady.md.
 # In modules/apple-m5-pro/qwen4/compute of a clean worktree. Needs MODEL, LONG and OUT (new folder).
-# turn.sh tests | cold | lead | experts | warm | sizes | choice | deep | answer-tests | answer | prime | inside-tests | inside | guess-tests | guess | guess-rest
+# turn.sh tests | cold | lead | experts | warm | sizes | choice | deep | answer-tests | answer | prime | inside-tests | inside | guess-tests | guess | guess-rest | guess-last
 set -uo pipefail
 : "${MODEL:?}" "${LONG:?}" "${OUT:?}"
 mkdir -p "$OUT"
@@ -75,7 +75,7 @@ guess-tests)
     { cargo test --release --locked --lib prompt -- --nocapture
       cargo test --release --locked --test prompt --test prefix -- --nocapture; } 2>&1 | tee "$OUT/guess-tests.log" | grep -E '^test |^error'
     cargo build --release --locked --example plain_step ;;
-guess | guess-rest)
+guess | guess-rest | guess-last)
     : "${ROUTES:?}"
     guessed() { run "$1" $S "$MODEL" prompt "$OUT/$2.txt" --visits 3 --after 4096 --keep 2048 --arms "$3" --tokens "$4"; }
     part() { awk -v from="$2" -v count="$3" 'NR == 1 { for (i = from; i < from + count; i++) printf "%s ", $i; print "" }' "$1"; }
@@ -90,9 +90,19 @@ guess | guess-rest)
         guessed code-after-code-1 code-after-code guess-0,best,guess-always 24,64,256
         guessed prose-after-code-1 prose-after-code guess-0,best,guess-always 24,64,256
         guessed code-again-1 code-again guess-0,best,guess-always 2,24,64,256
-        guessed code-after-prose-6 code-after-prose guess-6,best,guess-20 24,64,256,448
+        guessed code-after-prose-6 code-after-prose guess-6,best,guess-20 24,64,256,448 # of ade424d8
         guessed prose-after-code-2 prose-after-code guess-always,best,guess-0 24,64,256
         guessed code-again-2 code-again guess-always,best,guess-0 2,24,64,256
+        exit
+    fi
+    # The guesses in the rooms that the pass has.
+    if [ "$1" = guess-last ]; then
+        guessed code-again-1 code-again guess-0,best 2,24,64,256
+        guessed code-after-code-1 code-after-code guess-0,best 24,64,256
+        guessed code-after-prose-1 code-after-prose guess-0,best 24,64,128,256,448
+        guessed prose-after-code-1 prose-after-code best,guess-0 24,64,256
+        run turn-1 $S "$MODEL" prompt "$OUT/code-after-code.txt" --visits 5 --arms guess-0,best --tokens 4024 --turn 24
+        guessed code-again-2 code-again best,guess-0 2,24,64,256
         exit
     fi
     guessed code-after-prose-1 code-after-prose guess-0,best,probe-0 24,64,128,256
