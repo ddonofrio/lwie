@@ -168,7 +168,7 @@ pub(crate) const TABLES: [&[(&str, Shape); 4]; 3] = [&EIGHT, &SIXTEEN, &THIRTY_T
 /// The place of `width` in `TABLES`.
 pub(crate) const fn table(width: SpecWidth) -> Option<usize> {
     match width {
-        SpecWidth::Two | SpecWidth::Four => None,
+        SpecWidth::Two | SpecWidth::Four | SpecWidth::Five | SpecWidth::Six => None,
         SpecWidth::Eight => Some(0),
         SpecWidth::Sixteen => Some(1),
         SpecWidth::ThirtyTwo => Some(2),
