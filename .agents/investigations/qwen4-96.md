@@ -73,6 +73,7 @@ Mac mini, 2026-12-28, at `bcbafbfa` under the testbed. Every interval was accept
 ## History
 
 - 2026-12-28 · Opened. Timed the same day.
+- 2026-12-28 · Replies [beside Splash](../../benchmarks/results/qwen4-long-conversation/README.md) with these forms on: with new text LWIE is faster at 100,000 and at 129,000 tokens, where the ranges had overlapped. The run does not tell what these forms add to it.
 
 ## Next step
 

@@ -8,7 +8,9 @@
 //! `turns MODEL.gguf SPLIT.json CELLS ROUNDS split [SETTINGS.json]` times a second turn whose
 //! text the engine read in other tokens. Each cell of SPLIT.json has a `text` and `ids`, the
 //! chat prompt of that text with one word near its end in other tokens. The second turn
-//! sends text only, once without a seed and once with one.
+//! sends text only, once without a seed and once with one. After the first of
+//! these the same turn comes again with another message, so the text parts after the word and
+//! after the copy.
 //! `turns MODEL.gguf PROMPTS.json CELLS ROUNDS cut [SETTINGS.json]` times a second turn whose
 //! last reply was cut inside white space. A reply with a seed shows where that can happen,
 //! and the same reply then gets this limit.
@@ -136,6 +138,12 @@ fn split(engine: &mut Engine, texts: &Value, cells: &[&str], rounds: usize) -> R
                 let messages = [user(text), sent(&first.text), user(NEXT)];
                 let next = ask(engine, &messages, 8, seed)?;
                 print(next.line, name, round, json!(arm));
+                if seed.is_none() {
+                    let [text, first, _] = messages;
+                    let other = user(&[NEXT; 16].join(" "));
+                    let next = ask(engine, &[text, first, other], 8, None)?;
+                    print(next.line, name, round, json!("another message"));
+                }
             }
         }
     }
