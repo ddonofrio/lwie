@@ -1,5 +1,5 @@
 #!/bin/bash
-# Issue 201 on main, 17 minutes, under benchmarks/steady.md.
+# New prompts and their experts, under benchmarks/steady.md.
 # In modules/apple-m5-pro/qwen4/compute of a clean worktree. Needs MODEL, LONG and OUT (new folder).
 # turn.sh tests | cold | lead | experts | warm
 set -uo pipefail
@@ -32,9 +32,8 @@ tests)
     cargo build --release --locked --example plain_step ;;
 cold) times cold rows-late,best,lead-3 --cold-rows --tokens 1000,4000 ;;
 lead) times lead best,lead-8,lead-10 --cold-rows --tokens 4000 ;;
-experts)
-    A=pair-hold32-step32-once-bf16
-    times experts best,best@$A-advance,best@$A-eights,best+one_sum,best+one_sum@$A-advance-eights --tokens 16000 ;;
+# The forms of QWEN4-90, the default since then, against the ones before.
+experts) times experts "best,best-one_sum@pair-hold32-step32-once-bf16" --tokens "${TOKENS:-64,1000,4000}" ;;
 warm) times warm rows-late,best --tokens 1000,4000 ;;
 esac
 sysctl vm.swapusage >> "$OUT/swap.txt"

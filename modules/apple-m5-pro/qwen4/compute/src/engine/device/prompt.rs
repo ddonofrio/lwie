@@ -1542,8 +1542,10 @@ impl Pass<'_> {
     ) -> io::Result<()> {
         // The experts before this one have run.
         let mut next = 0;
-        let each = !(self.options.forms.has(Forms::ONE_SUM) && self.keeps_outputs(section));
-        for keys in &self.absent(block, used) {
+        let absent = self.absent(block, used);
+        // Without a room the block runs in one part, whose command has the sum.
+        let each = absent.is_empty() || !self.options.forms.has(Forms::ONE_SUM) || !self.keeps_outputs(section);
+        for keys in &absent {
             let number = |key: &u32| *key as usize % EXPERTS as usize;
             let [first, last] = [keys.first(), keys.last()].map(|key| number(key.expect("a room has an expert")));
             let arrived = match links.arrivals.try_recv() {

@@ -1,6 +1,6 @@
 # QWEN4-90 · Where can the routed experts of a long prompt still save time?
 
-**Status.** Open · **Stage.** Device test · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, prompt chunks of 256 to 2,048 rows · **Opened.** 2026-12-25
+**Status.** Confirmed · **Stage.** Used by default · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, prompt chunks of 256 to 2,048 rows · **Opened.** 2026-12-25
 
 ## Question
 
@@ -45,12 +45,36 @@ Kernels alone at `9dc8d9f0`, two blocks and four chunks, medians of eight rounds
 - The control again differs from itself by up to 1.0% over all stages together, so the stages decide and not the totals.
 - In a prompt of 99,000 tokens 20.7% of the tiles come from rooms, and a block runs in 2.1 parts on average (*counts of one run*). The first product takes 5.58 s there, the second one 2.72 and the sum 0.93.
 
-## First reading, to confirm under the rule
+### Whole prompts under the rule
+
+28 December 2026, 0da66264 with these forms, the fan at its maximum. 16,000 tokens, four accepted processes with two visits each in mirrored order, rows cached. First token in ms:
+
+| Form | Median | Lowest to highest | Against the control, same visit | Faster in |
+| --- | ---: | ---: | ---: | ---: |
+| Control | 5,382.6 | 5,371.8 to 5,388.4 | | |
+| `advance` | 5,370.5 | 5,357.5 to 5,377.5 | -11.3 | 8 of 8 |
+| `eights` | 5,383.1 | 5,373.5 to 5,387.6 | +0.8 | 4 of 8 |
+| `one_sum` | 5,344.1 | 5,329.1 to 5,347.7 | -38.7 | 8 of 8 |
+| **All three** | **5,330.8** | 5,319.2 to 5,336.0 | **-52.0** | 8 of 8 |
+
+The first token, the next one and the margin between them are the same in every arm. The largest footprint is 18.99 GB, and swap stayed at 580 MB.
+
+## Reading before the rule
 
 - **`advance` takes 1.0% to 1.5% off both products** at 2,048 rows, in both runs. That is a fifth of Splash's lead on gate and up. The rest is not explained.
 - **`eights` takes 1% to 3% off the sum.**
-- **Parts make the sum longer:** 0.60 against 0.36 ms with half of the experts in rooms. `one_sum` has no time yet.
+- **Parts make the sum longer:** 0.60 against 0.36 ms with half of the experts in rooms. `one_sum` had no time yet.
+
+## Conclusion
+
+- **`one_sum` gives most of the gain**, 0.7% of the first token at 16,000 tokens, and `advance` 0.2%. Both are on by default. A block whose experts are all in the store runs in one part, so its sum stays in that part's command.
+- **`eights` shows no gain on whole prompts** and is out of the code. The sum is too short a part of a prompt for its 1% to 3%.
 
 ## Next step
 
-Kernels and prompts of 32,000 tokens under the rule, with the stages timed, `one_sum` and the form in which each lane decodes its scales among them. The estimate for all together is 0.2 to 0.3 s of a prompt of 99,000 tokens.
+The rest of Splash's lead on gate and up at 2,048 rows is not explained.
+
+## Record
+
+- 2026-12-25 · Opened, with times of the kernels alone.
+- 2026-12-28 · Confirmed on whole prompts. `advance` and `one_sum` are the default.
