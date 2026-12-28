@@ -204,6 +204,16 @@ const void *lwie_metal_shared_buffer(const void *raw_device, size_t length) {
                                                              options:MTLResourceStorageModeShared];
 }
 
+// A buffer over mapped, page-aligned bytes, which the caller keeps mapped.
+// Only a command that binds it wires its pages.
+const void *lwie_metal_mapped_buffer(const void *raw_device, const void *bytes, size_t length) {
+    id<MTLDevice> device = (__bridge id<MTLDevice>)raw_device;
+    return (__bridge_retained const void *)[device newBufferWithBytesNoCopy:(void *)bytes
+                                                                    length:length
+                                                                   options:MTLResourceStorageModeShared
+                                                               deallocator:nil];
+}
+
 uint8_t *lwie_metal_buffer_range(const void *raw_buffer, size_t offset, size_t length) {
     // Keep ARC's interior-pointer retain local to this call. The caller
     // owns raw_buffer for the lifetime of the returned bytes.

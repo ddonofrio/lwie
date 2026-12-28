@@ -218,6 +218,8 @@ const PIPELINE_SPECS: &[(&str, &str, u32)] = &[
     ("lwie_mtp_prefill_input", "", 256),
     #[cfg(feature = "mtp")]
     ("lwie_mtp_map", "", 32),
+    #[cfg(feature = "mtp")]
+    ("lwie_mtp_embed_held", "", 128),
 
     // The sampler's exact top candidates; the source follows vocab_prune.metal.
     #[cfg(feature = "sampling")]
@@ -237,7 +239,7 @@ const CHUNKED_PIPELINES: usize = if cfg!(feature = "attention-chunked") { 6 } el
     + if cfg!(all(feature = "sequences", feature = "attention-chunked", feature = "kv-fp16")) { 2 } else { 0 };
 const SPEC_PIPELINES: usize = if cfg!(feature = "speculative") { 23 } else { 0 }
     + if cfg!(feature = "sequences") { 9 } else { 0 };
-const MTP_PIPELINES: usize = if cfg!(feature = "mtp") { 4 } else { 0 };
+const MTP_PIPELINES: usize = if cfg!(feature = "mtp") { 5 } else { 0 };
 const SAMPLE_PIPELINES: usize = if cfg!(feature = "sampling") { 5 } else { 0 };
 /// The table up to the appended groups, which the older offsets count from.
 const BASE_LEN: usize = PIPELINE_SPECS.len() - CHUNKED_PIPELINES - SPEC_PIPELINES - MTP_PIPELINES - SAMPLE_PIPELINES;
@@ -434,6 +436,8 @@ fn pipeline_index(kernel: Kernel) -> usize {
             unreachable!("Paired sampling uses a separate library"),
         #[cfg(feature = "mtp")]
         Kernel::MtpMap => MTP_PIPELINE_BASE + 3,
+        #[cfg(feature = "mtp")]
+        Kernel::MtpEmbedHeld => MTP_PIPELINE_BASE + 4,
     }
 }
 
@@ -638,6 +642,8 @@ pub(crate) fn entry(kernel: Kernel) -> &'static str {
         Kernel::MtpPrefillInput => "lwie_mtp_prefill_input",
         #[cfg(feature = "mtp")]
         Kernel::MtpMap => "lwie_mtp_map",
+        #[cfg(feature = "mtp")]
+        Kernel::MtpEmbedHeld => "lwie_mtp_embed_held",
         #[cfg(feature = "sampling")]
         Kernel::TopRank => "lwie_top_rank",
         #[cfg(feature = "sampling")]
@@ -1380,6 +1386,8 @@ pub(crate) struct MetalEncoder<'a> {
     encoder: *const c_void,
     pipelines: &'a Pipelines,
     buffers: &'a [*const c_void],
+    #[cfg(feature = "prefill-blocked")]
+    places: Option<&'a crate::prompt_space::Places>,
 }
 
 impl<'a> MetalEncoder<'a> {
@@ -1395,7 +1403,21 @@ impl<'a> MetalEncoder<'a> {
         if encoder.is_null() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "Missing Metal encoder"));
         }
-        Ok(Self { encoder, pipelines, buffers })
+        Ok(Self { encoder, pipelines, buffers, #[cfg(feature = "prefill-blocked")] places: None })
+    }
+
+    /// Find the pieces of a prompt's work space in `places`.
+    #[cfg(feature = "prefill-blocked")]
+    pub(crate) fn with_places(self, places: Option<&'a crate::prompt_space::Places>) -> Self { Self { places, ..self } }
+
+    /// The buffer and offset of `slice`.
+    fn bind(&self, slice: Slice) -> io::Result<Binding> {
+        #[cfg(feature = "prefill-blocked")]
+        let slice = self.places.map_or(slice, |places| places.resolve(slice));
+        match self.buffers.get(slice.buffer) {
+            Some(&buffer) if !buffer.is_null() => Ok(Binding { buffer, offset: slice.byte_offset }),
+            _ => Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid Metal binding")),
+        }
     }
 }
 
@@ -1413,12 +1435,7 @@ impl Encoder for MetalEncoder<'_> {
         if buffers.len() > bindings.len() {
             return Err(invalid());
         }
-        for (binding, slice) in bindings.iter_mut().zip(buffers) {
-            *binding = Binding {
-                buffer: *self.buffers.get(slice.buffer).ok_or_else(invalid)?,
-                offset: slice.byte_offset,
-            };
-        }
+        for (binding, slice) in bindings.iter_mut().zip(buffers) { *binding = self.bind(*slice)?; }
         #[cfg(feature = "prefill-blocked")]
         if matches!(kernel, Kernel::PrefillEmbed | Kernel::PrefillEmbedNorm) {
             let Some((index, data)) = inline else { return Err(invalid()) };
@@ -1491,12 +1508,7 @@ impl MetalEncoder<'_> {
             .ok_or_else(|| io::Error::other("Missing device-query pipelines"))?;
         let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "Invalid Metal device-query binding");
         let mut bindings = [Binding { buffer: ptr::null(), offset: 0 }; 5];
-        for (binding, slice) in bindings.iter_mut().zip(inputs.into_iter().chain([packed])) {
-            *binding = Binding {
-                buffer: *self.buffers.get(slice.buffer).ok_or_else(invalid)?,
-                offset: slice.byte_offset,
-            };
-        }
+        for (binding, slice) in bindings.iter_mut().zip(inputs.into_iter().chain([packed])) { *binding = self.bind(slice)?; }
         let pack = [bindings[0], bindings[4]];
         let encoder = self.encoder;
         let [producer, reader] = [producer.0, reader.0];
@@ -1528,12 +1540,7 @@ impl MetalEncoder<'_> {
         params[4..].copy_from_slice(&ring_start.to_le_bytes());
         let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "Invalid Metal recurrent binding");
         let mut bindings = [Binding { buffer: ptr::null(), offset: 0 }; 7];
-        for (binding, slice) in bindings.iter_mut().zip(slices) {
-            *binding = Binding {
-                buffer: *self.buffers.get(slice.buffer).ok_or_else(invalid)?,
-                offset: slice.byte_offset,
-            };
-        }
+        for (binding, slice) in bindings.iter_mut().zip(slices) { *binding = self.bind(slice)?; }
         let status = unsafe {
             lwie_metal_dispatch(self.encoder, pipeline.0, 512, 128, bindings.as_ptr(),
                 bindings.len(), params.as_ptr(), params.len())
@@ -1763,7 +1770,7 @@ mod pipeline_table {
             }
         }
         #[cfg(feature = "mtp")]
-        all.extend([Kernel::MtpEmbed, Kernel::MtpCopy, Kernel::MtpPrefillInput, Kernel::MtpMap]);
+        all.extend([Kernel::MtpEmbed, Kernel::MtpEmbedHeld, Kernel::MtpCopy, Kernel::MtpPrefillInput, Kernel::MtpMap]);
         #[cfg(feature = "sampling")]
         all.extend([Kernel::TopRank, Kernel::TopExactSeed, Kernel::TopCutoff, Kernel::TopExactKept, Kernel::TopCompact]);
         all

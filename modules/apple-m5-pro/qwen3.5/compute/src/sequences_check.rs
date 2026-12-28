@@ -591,7 +591,7 @@ fn check_prepared_pair_ffn_input(direct_norm: bool) {
     let handles = |m: &NativeModel| {
         let plan = m.blocked_prefill.as_ref().unwrap();
         let staging = m.prepared_pair.as_ref().unwrap().staging.as_ref().unwrap();
-        (plan._buffer.0, plan.working_set_bytes, staging.handles.clone(), staging.bytes)
+        (plan._buffer.as_ref().unwrap().0, plan.working_set_bytes, staging.handles.clone(), staging.bytes)
     };
     let ready = handles(&model);
     let metal = model.metal_allocated_bytes();

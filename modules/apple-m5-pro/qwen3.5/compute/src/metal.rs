@@ -280,6 +280,9 @@ pub enum Kernel { Q8MatVec, PrepareHeads, Attention, Convolution, DeltaInputs, D
     // MTP head: embed a token held on the GPU, copy one hidden row.
     #[cfg(feature = "mtp")]
     MtpEmbed,
+    /// `MtpEmbed` from the resident rows, through the list of each ID's row.
+    #[cfg(feature = "mtp")]
+    MtpEmbedHeld,
     #[cfg(feature = "mtp")]
     MtpCopy,
     /// The head's input stage for a block of prompt positions.

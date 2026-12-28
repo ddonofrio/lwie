@@ -5,6 +5,7 @@ use std::{ffi::c_void, mem::size_of, io::{self, Read, Seek, SeekFrom}, ptr, slic
 use crate::{
     attention_dispatch::{AttentionPath, KvSharing, MatrixReader},
     attention_inputs::text_rotation,
+    embedding_table::{Memory, HELD_ROWS, ROW_BYTES, SLOT_BYTES},
     forward::DecodeDispatch,
     gguf,
     metal::Slice,
@@ -12,6 +13,17 @@ use crate::{
     native_encoder::{MetalEncoder, OwnedMetal, Pipelines, setup_error},
     qwen35::VOCABULARY,
 };
+
+#[path = "table_file.rs"]
+mod table_file;
+pub use table_file::ModelSource;
+
+#[cfg(all(test, feature = "mtp", feature = "prefill-fp16"))]
+#[path = "table_check.rs"]
+mod table_check;
+#[cfg(all(test, feature = "mtp", feature = "prefill-fp16"))]
+#[path = "prompt_space_check.rs"]
+mod prompt_space_check;
 
 #[cfg(feature="prefill-hybrid")]
 #[path="native_hybrid.rs"]
@@ -62,6 +74,7 @@ extern "C" {
     fn lwie_metal_prepare_weights(device: *const c_void, queue: *const c_void,
                                   weights: *const *const c_void, count: usize) -> *const c_void;
     fn lwie_metal_shared_buffer(device: *const c_void, len: usize) -> *const c_void;
+    fn lwie_metal_mapped_buffer(device: *const c_void, bytes: *const c_void, len: usize) -> *const c_void;
     fn lwie_metal_buffer_range(buffer: *const c_void, offset: usize, len: usize) -> *mut u8;
     fn lwie_metal_begin(queue: *const c_void, concurrent: i32, cb: *mut *const c_void, ce: *mut *const c_void) -> i32;
     fn lwie_metal_end(encoder: *const c_void);
@@ -74,7 +87,9 @@ mod pair_readiness;
 
 #[cfg(feature = "prefill-blocked")]
 struct BlockedPrefill {
-    _buffer: OwnedMetal,
+    /// What the ends of the K/V caches don't hold of the work space.
+    _buffer: Option<OwnedMetal>,
+    bytes: usize,
     plan: crate::prefill::Plan,
     #[cfg(feature = "prefill-hybrid")]
     // Geometry policy uses the equivalent full layout even if the buffer is smaller.
@@ -157,6 +172,8 @@ pub struct NativeModel {
     queue: OwnedMetal,
     pipelines: Pipelines,
     buffers: Vec<OwnedMetal>,
+    /// Unmapped after its buffer, one of `buffers`, has been released.
+    _table: Option<table_file::Mapping>,
     handles: Vec<*const c_void>,
     position: usize,
     /// Positions of the sequences that are not selected (`sequences`).
@@ -179,20 +196,28 @@ thread_local! {
 impl NativeModel {
     /// Load the supported GGUF into shared GPU-visible memory. Read directly
     /// into resident buffers, without a second copy of the complete model.
-    pub fn load<R: Read + Seek>(reader: R, file_len: u64, capacity: usize) -> io::Result<Self> {
+    /// From a file, the token table stays mapped instead (`embedding_table`);
+    /// keep the file unchanged while the model is loaded.
+    pub fn load<R: ModelSource>(reader: R, file_len: u64, capacity: usize) -> io::Result<Self> {
         Self::open(reader, file_len, capacity, 1)
     }
 
     /// `load` with `sequences` sequences of `capacity` positions each,
     /// sequence 0 selected and reset; the others are reset by the caller.
-    fn open<R: Read + Seek>(mut reader: R, file_len: u64, capacity: usize, sequences: usize) -> io::Result<Self> {
+    fn open<R: ModelSource>(mut reader: R, file_len: u64, capacity: usize, sequences: usize) -> io::Result<Self> {
         #[cfg(feature = "sequences")]
         let pair_options = sequences::PairOptions::for_session(sequences)?;
         reader.seek(SeekFrom::Start(0))?;
         let directory = gguf::inspect(&mut reader, file_len)?;
         let device = object(unsafe { lwie_metal_device() }, "No Apple Silicon Metal device")?;
         let limit = unsafe { lwie_metal_max_buffer(device.0) };
-        let bindings = Bindings::with_sequences(&directory, capacity, limit.min(isize::MAX as usize), sequences)?;
+        let limit = limit.min(isize::MAX as usize);
+        // Without a mapping the table loads into resident memory.
+        let table = reader.file().and_then(|file| table_file::map(file, file_len, &directory, device.0));
+        let bindings = match &table {
+            Some((mapping, _)) => Bindings::with_mapped_table(&directory, capacity, limit, sequences, mapping.offset())?,
+            None => Bindings::with_sequences(&directory, capacity, limit, sequences)?,
+        };
         let bytes = bindings.buffer_lengths().iter().try_fold(0_u64, |sum, &len| {
             sum.checked_add(len as u64).ok_or_else(|| io::Error::other("Metal memory total overflow"))
         })?;
@@ -207,12 +232,25 @@ impl NativeModel {
         let dispatch = DecodeDispatch::new(&bindings, 1e-6)?;
         let pipelines = unsafe { Pipelines::compile(device.0)? };
         let queue = object(unsafe { lwie_metal_queue(device.0) }, "Couldn't create Metal queue")?;
-        let mut buffers = Vec::with_capacity(bindings.buffer_lengths().len());
+        // Declared before the buffers, so that an error unmaps it after them.
+        let (table, table_buffer) = table.unzip();
+        let mut buffers = Vec::with_capacity(bindings.buffer_lengths().len() + 2);
         for &len in bindings.buffer_lengths() {
             buffers.push(object(
                 unsafe { lwie_metal_shared_buffer(device.0, len) },
                 "Couldn't allocate shared Metal memory",
             )?);
+        }
+        buffers.extend(table_buffer);
+        if let (Some(mapping), Some([rows, slots])) = (&table, bindings.embedding.held_buffers()) {
+            let memory = Memory {
+                table: mapping.table(),
+                rows: buffer_bytes(&mut buffers, rows, HELD_ROWS * ROW_BYTES)?.as_mut_ptr(),
+                slots: buffer_bytes(&mut buffers, slots, SLOT_BYTES)?.as_mut_ptr(),
+            };
+            // SAFETY: the model owns the mapping and both buffers with the
+            // table, and nothing else writes the buffers.
+            unsafe { bindings.embedding.attach(memory) };
         }
         let mut packed_ffn = Vec::new();
         for item in bindings.uploads() {
@@ -251,7 +289,8 @@ impl NativeModel {
         // Enroll only allocations filled from the GGUF. Decode workspaces and
         // separately allocated metadata still follow ordinary command residency.
         let uploaded_buffers: std::collections::BTreeSet<_> = bindings.uploads().iter()
-            .map(|upload| upload.destination.buffer).collect();
+            .map(|upload| upload.destination.buffer)
+            .chain(bindings.embedding.held_buffers().map(|[rows, _]| rows.buffer)).collect();
         let weights: Vec<_> = uploaded_buffers.into_iter().map(|index| buffers[index].0).collect();
         let lease = unsafe { lwie_metal_prepare_weights(device.0, queue.0, weights.as_ptr(), weights.len()) };
         #[cfg(feature = "speculative")]
@@ -308,7 +347,7 @@ impl NativeModel {
             pair_counts: (0, 0, 0),
             #[cfg(feature = "sequences")]
             prepared_pair: None,
-            bindings, dispatch, queue, pipelines, buffers, handles, position: 0, poisoned: false };
+            bindings, dispatch, queue, pipelines, buffers, _table: table, handles, position: 0, poisoned: false };
         model.reset()?;
         Ok(model)
     }
@@ -681,8 +720,63 @@ impl NativeModel {
         Ok(None)
     }
 
-    #[cfg(feature = "prefill-blocked")]
+    /// The blocks and one buffer for all their memory.
+    #[cfg(all(test, feature = "prefill-blocked"))]
     fn allocate_blocked_prefill(&mut self,wide_hybrid:Option<usize>)->io::Result<()> {
+        self.plan_blocked_prefill(wide_hybrid, true)?;
+        let bytes = self.blocked_prefill.as_ref().map_or(0, |b| b.plan.bytes());
+        self.hold_prompt_space(bytes)
+    }
+
+    /// Keep a buffer of `bytes` at least for the work space, or none.
+    #[cfg(feature = "prefill-blocked")]
+    fn hold_prompt_space(&mut self, bytes: usize) -> io::Result<()> {
+        let slot = self.handles.len() - 1;
+        let Some(blocked) = self.blocked_prefill.as_mut() else { return Ok(()) };
+        #[cfg(feature = "sequences")]
+        debug_assert_eq!(slot, blocked.slot);
+        blocked.plan.seated = false;
+        if bytes != 0 && bytes <= blocked.bytes { return Ok(()); }
+        // Release the former buffer first, so that both are never held.
+        (blocked._buffer, blocked.bytes, self.handles[slot]) = (None, 0, ptr::null());
+        if bytes != 0 {
+            let buffer = object(unsafe { lwie_metal_shared_buffer(self.device.0, bytes) }, "Couldn't allocate blocked prefill scratch")?;
+            self.handles[slot] = buffer.0;
+            (blocked._buffer, blocked.bytes) = (Some(buffer), bytes);
+        }
+        Ok(())
+    }
+
+    /// Place the work space of a prompt that ends at `end` at the ends of the
+    /// K/V caches, and hold a buffer for the rest. A session of several
+    /// sequences prepares its own buffers for joint prompts.
+    #[cfg(feature = "prefill-blocked")]
+    fn seat_prompt(&mut self, prompt: usize, end: usize, hybrid: bool) -> io::Result<(crate::prompt_space::Places, Vec<crate::prompt_space::End>)> {
+        let slot = self.handles.len() - 1;
+        let workspace = &self.bindings.workspace;
+        let Some(blocked) = self.blocked_prefill.as_mut() else { return Ok(Default::default()) };
+        #[cfg(feature = "sequences")]
+        debug_assert_eq!(slot, blocked.slot);
+        let pieces = blocked.plan.pieces(prompt, hybrid);
+        #[cfg(test)]
+        let pieces = if std::env::var_os("LWIE_TEST_SEPARATE_PREFILL").is_some() { Vec::new() } else { pieces };
+        if workspace.sequences() != 1 || pieces.is_empty() {
+            let bytes = blocked.plan.bytes();
+            self.hold_prompt_space(bytes)?;
+            return Ok(Default::default());
+        }
+        let mut places = crate::prompt_space::Places::default();
+        let mut ends = crate::prompt_space::ends(workspace.persistent(), workspace.capacity(), end);
+        let spilled = places.seat(&mut ends, Slice { buffer: slot, byte_offset: 0 }, &pieces, slot);
+        self.hold_prompt_space(spilled)?;
+        if let Some(blocked) = self.blocked_prefill.as_mut() { blocked.plan.seated = true; }
+        Ok((places, ends))
+    }
+
+    /// Choose the blocks of a prompt. Only `reserve` allocates their memory
+    /// here, for a session that cannot place it at the ends of its caches.
+    #[cfg(feature = "prefill-blocked")]
+    fn plan_blocked_prefill(&mut self, wide_hybrid: Option<usize>, reserve: bool) -> io::Result<()> {
         #[cfg(feature = "sequences")]
         if let Some(ready) = self.prepared_pair.as_mut() {
             if let Some(blocked) = self.blocked_prefill.as_mut() {
@@ -703,9 +797,10 @@ impl NativeModel {
             next<=limit && (recommended==0 || self.resident_bytes.checked_add((next+old+extra) as u64)
                 .is_some_and(|n|n<=recommended))
         };
-        let blocked = |buffer, plan: crate::prefill::Plan| BlockedPrefill {
+        let blocked = |buffer: Option<OwnedMetal>, plan: crate::prefill::Plan| BlockedPrefill {
             #[cfg(feature = "prefill-hybrid")]
             working_set_bytes: plan.bytes(),
+            bytes: buffer.as_ref().map_or(0, |_| plan.bytes()),
             _buffer: buffer, plan,
             #[cfg(feature = "sequences")]
             slot,
@@ -742,10 +837,13 @@ impl NativeModel {
             #[cfg(not(feature = "prefill-fp16"))]
             let wide_choice = former_wide_choice;
             if wide_choice {
-                let raw=unsafe {lwie_metal_shared_buffer(self.device.0,plan.bytes())};
-                if let Ok(buffer)=object(raw,"Could not allocate wide prefill scratch") {
-                    if current.is_some() {self.handles[slot]=buffer.0;}
-                    else {self.handles.push(buffer.0);}
+                let buffer = if !reserve { Ok(None) } else {
+                    object(unsafe {lwie_metal_shared_buffer(self.device.0,plan.bytes())},"Could not allocate wide prefill scratch").map(Some)
+                };
+                if let Ok(buffer)=buffer {
+                    let handle = buffer.as_ref().map_or(ptr::null(), |b| b.0);
+                    if current.is_some() {self.handles[slot]=handle;}
+                    else {self.handles.push(handle);}
                     self.blocked_prefill=Some(blocked(buffer, plan));
                     return Ok(());
                 }
@@ -756,8 +854,10 @@ impl NativeModel {
         if !fits(plan.bytes(),0,0) {
             return Err(io::Error::other("Blocked prefill scratch exceeds the Metal working set"));
         }
-        let buffer=object(unsafe{lwie_metal_shared_buffer(self.device.0,plan.bytes())},"Couldn't allocate blocked prefill scratch")?;
-        self.handles.push(buffer.0);
+        let buffer=if !reserve { None } else {
+            Some(object(unsafe{lwie_metal_shared_buffer(self.device.0,plan.bytes())},"Couldn't allocate blocked prefill scratch")?)
+        };
+        self.handles.push(buffer.as_ref().map_or(ptr::null(), |b| b.0));
         self.blocked_prefill=Some(blocked(buffer, plan));
         Ok(())
     }
@@ -768,6 +868,7 @@ impl NativeModel {
         self.poisoned = true;
         #[cfg(all(feature = "prefill-fp16", feature = "speculative"))]
         self.prefix.clear();
+        self.trim_embedding();
         for range in self.bindings.reset_ranges() {
             buffer_bytes(&mut self.buffers, range.start, range.byte_len)?.fill(0);
         }
@@ -776,6 +877,13 @@ impl NativeModel {
         self.stage(&[]);
         self.poisoned = false;
         Ok(())
+    }
+
+    /// Give the resident embedding rows room for a new request. Several
+    /// sequences share them: a trim drops rows that the others' drafts may
+    /// choose, which are then repeated, so it waits until a token finds no room.
+    fn trim_embedding(&self) {
+        self.bindings.embedding.trim(self.bindings.workspace.sequences() > 1);
     }
 
     /// Process all provided IDs in order, projecting logits only for the last.
@@ -870,7 +978,8 @@ impl NativeModel {
             if head.is_some() { self.prepared_pair = None; }
             #[cfg(feature="prefill-hybrid")]
             let started=hybrid::host_seconds();
-            self.allocate_blocked_prefill(wide_hybrid)?;
+            let several = self.bindings.workspace.sequences() > 1;
+            self.plan_blocked_prefill(wide_hybrid, several)?;
             if let Some(blocked) = self.blocked_prefill.as_mut() { blocked.plan.one_tail = !select; }
             #[cfg(feature = "sequences")]
             if let Some(cache) = self.blocked_prefill.as_mut().and_then(|b| b.first_projection.as_deref_mut()) {
@@ -882,7 +991,13 @@ impl NativeModel {
             }
         }
         #[cfg(feature="prefill-hybrid")]
-        if use_blocked && self.hybrid_enabled && tokens.len()>=hybrid::min_prompt(!select && self.uses_half_operands()) {
+        let hybrid_route=self.hybrid_enabled && tokens.len()>=hybrid::min_prompt(!select && self.uses_half_operands());
+        #[cfg(all(feature = "prefill-blocked", not(feature = "prefill-hybrid")))]
+        let hybrid_route=false;
+        #[cfg(feature = "prefill-blocked")]
+        let (places, _ends) = if use_blocked { self.seat_prompt(tokens.len(), end, hybrid_route)? } else { Default::default() };
+        #[cfg(feature="prefill-hybrid")]
+        if use_blocked && hybrid_route {
             self.poisoned=true;
             let started=hybrid::host_seconds();
             let mut dense=std::mem::take(&mut self.hybrid_dense);
@@ -890,7 +1005,8 @@ impl NativeModel {
             if hybrid::profile_mode().is_some() {
                 eprintln!("prefill_host dense_ms={:.3}",(hybrid::host_seconds()-started)*1e3);
             }
-            let result=hybrid::execute(self,tokens,end,&mut dense,head,_plain_prefill,skip,select);
+            let result=hybrid::execute(self,tokens,end,&mut dense,head,_plain_prefill,skip,select,
+                hybrid::Seats { places, ends: _ends });
             self.hybrid_dense=dense;
             #[cfg(feature = "prefill-fp16")]
             { self.half_skipped_host_workspace |= self.half_prefill; }
@@ -914,7 +1030,10 @@ impl NativeModel {
         {
             // The buffers match the validated binding plan. All are retained
             // until the synchronous command completes; this is its sole encoder.
+            #[allow(unused_mut)]
             let mut encoder = unsafe { MetalEncoder::new(command.encoder.0, &self.pipelines, &handles)? };
+            #[cfg(feature = "prefill-blocked")]
+            let mut encoder = encoder.with_places(Some(&places));
             #[cfg(feature = "prefill-blocked")]
             let consumed=if use_blocked {
                 let feed=block_feed(head,base);
@@ -2507,7 +2626,7 @@ mod compact_prefill_checks {
         let plan = model.blocked_prefill.as_ref().unwrap();
         if let Some(width) = wanted { assert!(plan.plan.has_wide_hybrid(width)); }
         let bytes = plan.plan.bytes();
-        let ptr = unsafe { lwie_metal_buffer_range(plan._buffer.0, 0, bytes) };
+        let ptr = unsafe { lwie_metal_buffer_range(plan._buffer.as_ref().unwrap().0, 0, bytes) };
         assert!(!ptr.is_null());
         // Poison outside the graph. Every live read must come from a write
         // in this invocation, even when padded rows share the arena.

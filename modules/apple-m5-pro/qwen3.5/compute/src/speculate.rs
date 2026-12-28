@@ -23,6 +23,7 @@ use crate::{
     attention_inputs::{KV_FP16_ENABLED, ROTARY_PAIRS},
     decode_workspace::Persistent,
     embedding,
+    embedding_table::EmbeddingTable,
     first_projection,
     metal::{Encoder, Kernel, Slice, SpecLayout, SpecWidth},
     model_bindings::{Bindings, BoundMixer},
@@ -951,7 +952,7 @@ impl Scratch {
         self.encode_lanes_mode(e, b, plan, lanes, width, Pass::Verdict, None, Some((bank, previous)))
     }
 
-    fn embed_lanes(&self, e: &mut impl Encoder, table: Slice, lanes: &[Lane<'_>], n: usize,
+    fn embed_lanes(&self, e: &mut impl Encoder, table: &EmbeddingTable, lanes: &[Lane<'_>], n: usize,
         norm: Option<Slice>) -> io::Result<()> {
         if n == 1 {
             embedding::encode(e, table, self.hidden.slice, lanes[0].ids[0])?;
@@ -1014,7 +1015,7 @@ impl Scratch {
         let columns: Vec<usize> = lanes.iter().scan(0, |next, l| { let c = *next; *next += l.ids.len(); Some(c) }).collect();
         let first = b.layers().first().ok_or_else(|| io::Error::other("Empty model"))?;
         let restores = cached_first.is_some_and(first_projection::Pair::restores);
-        self.embed_lanes(e, b.embedding, lanes, n, (!restores).then_some(first.norm))?;
+        self.embed_lanes(e, &b.embedding, lanes, n, (!restores).then_some(first.norm))?;
         let mut r = 0;
         for (index, layer) in b.layers().iter().enumerate() {
             match &layer.mixer {
@@ -1582,7 +1583,7 @@ mod tests {
                          Lane { sequence: 0, start: 39, ids: &ids[1..n] }];
             for weights in [Some(norm), None] {
                 let mut spy = Spy::default();
-                s.embed_lanes(&mut spy, table, &lanes, n, weights).unwrap();
+                s.embed_lanes(&mut spy, &EmbeddingTable::resident(table), &lanes, n, weights).unwrap();
                 assert_eq!((spy.0.len(), spy.1), (1,1));
                 let (k,g,t,b,data) = spy.0.pop().unwrap();
                 assert_eq!(data, &ids[..n]);
@@ -1599,7 +1600,7 @@ mod tests {
         let lanes = [Lane { sequence: 0, start: 0, ids: &ids[..1] },
                      Lane { sequence: 1, start: 0, ids: &invalid }];
         let mut spy = Spy::default();
-        assert_eq!(s.embed_lanes(&mut spy, table, &lanes, 2, Some(norm)).unwrap_err().kind(),
+        assert_eq!(s.embed_lanes(&mut spy, &EmbeddingTable::resident(table), &lanes, 2, Some(norm)).unwrap_err().kind(),
             io::ErrorKind::InvalidInput);
         assert!(spy.0.is_empty());
     }

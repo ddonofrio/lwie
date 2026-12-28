@@ -513,3 +513,44 @@ fn speculative_head_only_drafts_the_prefix_carried_by_each_lane() {
         assert_eq!(lookup.joint.sequences[s].output, &plain.sequences[s].output[..n]);
     }
 }
+
+/// Two lanes that draft the same tokens, after other requests' trim dropped
+/// the rows of all of them: each lane repeats its own drafts, whichever lane
+/// holds a row first, and with either scoring of the pair.
+#[cfg(all(feature = "mtp", feature = "kv-fp16"))]
+#[test]
+#[ignore = "loads OmniCoder and the MTP head; requires exclusive machine access"]
+fn drafts_of_two_lanes_without_rows_are_repeated_in_both() {
+    let prompt = &check_prompts()[0];
+    for prepare in [false, true] {
+        let mut model = load(prompt.len() + 64);
+        let mut head = Head::load(&model, env::var_os("LWIE_MTP_GGUF").expect("point at the prediction head")).unwrap();
+        head.set_variants(&[crate::mtp::DraftVocab::Context(16_384)]).unwrap();
+        for s in 0..2 { model.select(s).unwrap(); model.reset().unwrap(); }
+        if prepare { assert!(head.prepare_vocab_scoring(&mut model)); }
+        let anchor = [0, 1].map(|s| {
+            model.select(s).unwrap();
+            head.select(s).unwrap();
+            super::super::mtp::prefill_with_head(&mut model, &mut head, prompt).unwrap()
+        });
+        assert_eq!(anchor[0], anchor[1]);
+        for depths in [[4, 4], [2, 4], [4, 3]] {
+            for s in 0..2 { head_vocab(&mut model, &mut head, s, prompt, None, true).unwrap(); }
+            let tails = [0, 1].map(|lane| HeadTail { lane, start: prompt.len(), column: 0, kept: &[], anchor: anchor[lane],
+                depth: depths[lane], reuse_anchor: false });
+            let mut run = |model: &mut NativeModel| {
+                let before = head.clock.repeats;
+                let drafts = head_tails(model, &mut head, &tails, &mut [None; MAX_WIDTH]).unwrap();
+                (drafts, head.clock.repeats - before)
+            };
+            let (listed, none) = run(&mut model);
+            assert_eq!(none, 0, "every listed token has its row");
+            let ids: Vec<u32> = listed.iter().flat_map(|(_, ids)| ids.iter().copied()).collect();
+            model.bindings.embedding.forget(&ids);
+            let (repeated, repeats) = run(&mut model);
+            println!("SEQ_REPEATS prepared={prepare} depths={depths:?} repeats={repeats} drafts={ids:?}");
+            assert_eq!(repeated, listed);
+            assert!(repeats >= 2, "both lanes repeat");
+        }
+    }
+}

@@ -17,6 +17,10 @@ impl Forms {
     /// The routed experts run over the rows of a whole group and not of one chunk,
     /// where a group has up to 8,192 rows.
     pub const GROUPED: Self = Self(1 << 6);
+    /// A block adds its routed experts once, after the last part, and not after each one.
+    /// It needs the outputs of all of them at once, so it works with
+    /// `GROUPED`, or in a group whose rows fit those of one chunk.
+    pub const ONE_SUM: Self = Self(1 << 26);
     /// The attention takes tiles of neighboring rows in one kernel that stores no scores
     /// (`attention_tile.metal`), over the whole history and over lists of blocks.
     pub const ATTENTION_TILES: Self = Self(1 << 7);
@@ -25,7 +29,7 @@ impl Forms {
         Self::SORT.0 | Self::ROUTER.0 | Self::ROUTER_TWO.0 | Self::ROUTER_SHARED.0 | Self::EXPERTS.0
             | Self::GROUPED.0 | Self::STATE_SUMS.0 | Self::STATE_JOINED.0 | Self::NEAR_BLOCKS.0
             | Self::MIXES.0 | Self::MIX_ONCE.0 | Self::MIX_INJECT.0
-            | Self::ATTENTION_TILES.0 | Self::PAIR_LISTS.0,
+            | Self::ATTENTION_TILES.0 | Self::PAIR_LISTS.0 | Self::ONE_SUM.0,
     );
     /// A mix takes three dispatches: the small step after each product runs in its
     /// kernel, `staged.metal` with `MIX`.
@@ -39,7 +43,7 @@ impl Forms {
     /// Every form with the name that `plain_step prompt --arms` takes. A name says
     /// what the form changes.
     pub const NAMES: &'static [(&'static str, Self)] = &[
-        ("experts", Self::EXPERTS), ("grouped", Self::GROUPED),
+        ("experts", Self::EXPERTS), ("grouped", Self::GROUPED), ("one_sum", Self::ONE_SUM),
         ("sort", Self::SORT), ("router", Self::ROUTER), ("router_two", Self::ROUTER_TWO),
         ("router_shared", Self::ROUTER_SHARED),
         ("state_sums", Self::STATE_SUMS), ("state_pairs", Self::STATE_PAIRS), ("state_blocks", Self::STATE_BLOCKS),

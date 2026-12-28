@@ -123,10 +123,10 @@ Another program times the state alone, stage by stage, beside Splash's own kerne
 cargo run --release --example prompt_state -- --splash SPLASH/src/build/splash.metallib
 ```
 
-The routed experts have a set of forms with names of their own (`ExpertForm`), which follow an arm after `@`: `best@pair-4` is the default with that one. `-experts` goes back to the first form, and `-grouped` runs any of them over one chunk and not over a whole group. The default is the fastest from 32 to 2,048 rows ([QWEN4-81](../../../.agents/investigations/qwen4-81.md)). [QWEN4-79](../../../.agents/investigations/qwen4-79.md) lists the names, and a program times the kernels alone beside those of Splash:
+The routed experts have a set of forms with names of their own (`ExpertForm`), which follow an arm after `@`: `best@pair-4` is the default with that one. `-experts` goes back to the first form, and `-grouped` runs any of them over one chunk and not over a whole group. The default is the fastest from 32 to 2,048 rows ([QWEN4-81](../../../.agents/investigations/qwen4-81.md)). With `one_sum`, on by default, the experts of a block that runs in several parts are added once, after the last one ([QWEN4-90](../../../.agents/investigations/qwen4-90.md)). It needs `grouped` or a group whose rows fit those of one chunk. [QWEN4-79](../../../.agents/investigations/qwen4-79.md) lists the names, and a program times the kernels alone beside those of Splash:
 
 ```sh
-cargo run --release --example prompt_experts -- MODEL ROUTES --forms copied,pair,pair-hold32-step32-once-bf16
+cargo run --release --example prompt_experts -- MODEL ROUTES --forms copied,pair,pair-hold32-step32-once-bf16-advance
 ```
 
 ### The dense products
