@@ -30,7 +30,7 @@ const MIXER_LIMIT: f64 = 6e-3;
 const MARGIN: f32 = 0.02;
 /// Chunks of 64 rows in groups of two, so a prompt has three and two groups.
 const OPTIONS: Options =
-    Options { width: 64, group: 2, products: product::Selection::ByMatrix, rooms: 2, room: 32, ahead_from: 100, probe: Probe::NONE, lead: 0, rows_first: false, rows_early: false, row_readers: 0, borrow: false, grow_later: false, window: 100, prime: 0, hand_over: true, experts: ExpertForm::COPIED, apart: false,
+    Options { width: 64, group: 2, products: product::Selection::ByMatrix, rooms: 2, room: 32, ahead_from: 100, probe: Probe::NONE, lead: 0, rows_first: false, rows_early: false, row_readers: 0, borrow: false, grow_later: false, grow_under: false, window: 100, prime: 0, hand_over: true, experts: ExpertForm::COPIED, apart: false,
         forms: Forms::BEST, checks: false, mixes: product::Staged::BEST, few: Few::NONE };
 
 fn text() -> Vec<u32> {
@@ -517,8 +517,8 @@ fn a_store_that_grows_later_changes_no_bit() {
     let ceiling = MOST as u64 * EXPERT_BYTES + extent_bytes();
     let plan = Plan::new(Limits { ceiling, image_reserve: 0, context: 4096, most_slots: MOST as u64, short_saving: 0, stream_draft: false, stream_embedding: false }, parts).unwrap();
     let mut own = engine(&device, &small, Settings::default()).with_plan(plan);
-    let mut read = |grow_later: bool| {
-        let options = Options { borrow: true, grow_later, ..OPTIONS };
+    let mut read = |grow_later: bool, grow_under: bool| {
+        let options = Options { borrow: true, grow_later, grow_under, ..OPTIONS };
         let mut session = own.session().unwrap();
         for part in [&text[..80], &text[80..PROMPT]] {
             own.prompt(&mut session, part, &options).unwrap();
@@ -537,8 +537,10 @@ fn a_store_that_grows_later_changes_no_bit() {
         assert_eq!(own.slots(), MOST);
         [left.hidden, left.captures, left.state, own.hidden()].concat().into_iter().map(f32::to_bits).collect::<Vec<_>>()
     };
-    let usual = read(false);
-    assert!(usual == read(true), "the rows differ");
+    let usual = read(false, false);
+    for grow_under in [false, true] {
+        assert!(usual == read(true, grow_under), "the rows differ with `grow_under` {grow_under}");
+    }
 }
 
 /// The experts of the last rows come from the rooms of the pass. The steps after the

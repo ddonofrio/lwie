@@ -10,7 +10,7 @@ use crate::expert_step::{Chain, Conversion, ExpertStep, Finished, Matrices, Mech
 use crate::expert_store::{model_mark, Counters, ExpertFiles, Growth, KeepAwake, Reading, Recent, Slots, UsesAtStart, UsesFile, CHUNK};
 use crate::gguf::Tensor;
 use crate::memory::{self, EXPERT_BYTES, FEWEST_SLOTS};
-use crate::metal::{now, Command, Device, Kernel, Pipeline, Played, Times, View, HARDWARE};
+use crate::metal::{footprint, now, Command, Device, Kernel, Pipeline, Played, Times, View, HARDWARE};
 use crate::ngram::kernels::{Kernels as NgramKernels, State as NgramState, Tensors as NgramTensors};
 use crate::model::Model;
 use crate::order::Order;
@@ -345,15 +345,44 @@ impl Trace {
 /// A thread that allocates memory for the store, and the slots that the store then has.
 struct Growing {
     slots: usize,
+    /// Someone waits for the memory, so the thread no longer waits for the system.
+    hurry: Arc<AtomicBool>,
     thread: Option<JoinHandle<io::Result<Growth>>>,
+}
+
+/// The longest wait for memory that the system still has to take back.
+const TAKEN_BACK: Duration = Duration::from_millis(250);
+
+impl Growing {
+    /// Allocates `growth` on another thread. With `under`, each chunk waits until the
+    /// process stays under so many bytes with it, for `TAKEN_BACK` in all.
+    fn start(growth: Growth, under: Option<u64>) -> io::Result<Self> {
+        let (slots, hurry) = (growth.slots(), Arc::new(AtomicBool::new(false)));
+        let hurried = hurry.clone();
+        let allocate = move || {
+            let Some(under) = under else { return growth.allocate() };
+            let start = Instant::now();
+            growth.allocate_after(|bytes| {
+                // Without a figure of the system there is nothing to wait for.
+                while !hurried.load(Ordering::Relaxed) && start.elapsed() < TAKEN_BACK && footprint().is_ok_and(|held| held + bytes as u64 > under) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            })
+        };
+        let thread = std::thread::Builder::new().name("expert-memory".into()).spawn(allocate)?;
+        Ok(Self { slots, hurry, thread: Some(thread) })
+    }
+
+    fn join(&mut self) -> Option<io::Result<Growth>> {
+        self.hurry.store(true, Ordering::Relaxed);
+        self.thread.take().map(|thread| thread.join().expect("an allocation does not panic"))
+    }
 }
 
 impl Drop for Growing {
     /// Waits for it, because the library can be unloaded after this.
     fn drop(&mut self) {
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
+        self.join();
     }
 }
 
@@ -604,7 +633,7 @@ impl Engine {
     /// a prompt calls it once before the first of them. After an error the session
     /// is as before. The store can have another size then, which the next call sets.
     pub fn make_room(&mut self, session: &mut Session, tokens: u64) -> io::Result<()> {
-        if let Some(Growing { slots, thread: Some(thread) }) = &self.growing {
+        if let Some(Growing { slots, thread: Some(thread), .. }) = &self.growing {
             // A pass goes on without the slots that are still on their way, unless the
             // plan has less room for them now.
             let fits = match (&self.room, &session.share) {
@@ -641,14 +670,12 @@ impl Engine {
         self.lent = bytes.div_ceil(CHUNK * EXPERT_BYTES as usize) * CHUNK;
     }
 
-    /// Starts to give the store its memory back while the next pass runs.
-    fn grow_later(&mut self, slots: usize) -> io::Result<()> {
+    /// Starts to give the store its memory back while the next pass runs. `under` as in `Growing::start`.
+    fn grow_later(&mut self, slots: usize, under: Option<u64>) -> io::Result<()> {
         if slots == self.store.slots() {
             return Ok(());
         }
-        let growth = self.store.growth(slots)?;
-        let thread = std::thread::Builder::new().name("expert-memory".into()).spawn(move || growth.allocate())?;
-        self.growing = Some(Growing { slots, thread: Some(thread) });
+        self.growing = Some(Growing::start(self.store.growth(slots)?, under)?);
         Ok(())
     }
 
@@ -657,8 +684,8 @@ impl Engine {
     /// Until then nothing changes its size: `make_room` leaves the store alone while the
     /// memory is on its way, or calls this first. `attach` refuses a growth for another size.
     fn grown(&mut self) -> io::Result<()> {
-        let Some(thread) = self.growing.take().and_then(|mut growing| growing.thread.take()) else { return Ok(()) };
-        let growth = thread.join().expect("an allocation does not panic")?;
+        let Some(growth) = self.growing.take().and_then(|mut growing| growing.join()) else { return Ok(()) };
+        let growth = growth?;
         // SAFETY: a pass waits for its commands, and no other command uses the store.
         unsafe { self.store.attach(growth) }.map(drop)
     }

@@ -120,8 +120,14 @@ impl Growth {
         self.slots
     }
 
-    pub fn allocate(mut self) -> io::Result<Self> {
+    pub fn allocate(self) -> io::Result<Self> {
+        self.allocate_after(|_| ())
+    }
+
+    /// As `allocate`. `wait` comes before each chunk and gets its bytes.
+    pub fn allocate_after(mut self, mut wait: impl FnMut(usize)) -> io::Result<Self> {
         for &length in &self.lengths {
+            wait(length);
             let chunk = self.device.buffer(length)?;
             self.chunks.push((chunk.whole().address()?, chunk));
         }

@@ -90,6 +90,15 @@ fn a_short_context_can_take_less() {
 }
 
 #[test]
+fn a_store_can_keep_one_size_at_every_length() {
+    let grown = key_value_bytes(131_072).unwrap() - key_value_bytes(SHORT_TOKENS).unwrap();
+    let plan = Plan::new(Limits { short_saving: grown, ..Limits::default() }, DESIGN).unwrap();
+    for tokens in [20_000, 32_000, 100_000, 131_072] {
+        assert_eq!(plan.slots(tokens), plan.slots(SHORT_TOKENS));
+    }
+}
+
+#[test]
 fn a_store_can_be_kept_smaller() {
     let plan = Plan::new(Limits { most_slots: 9000, ..Limits::default() }, DESIGN).unwrap();
     assert_eq!(plan.slots(0), 9000);

@@ -16,7 +16,7 @@ use crate::embedding::{Table, ROW_BYTES};
 use crate::expert_step::Matrices;
 use crate::expert_store::{self, Placed, Slots, CHUNK, STAGE_BYTES};
 use crate::memory::EXPERT_BYTES;
-use crate::metal::{Buffer, Command, Device, Library, Pipeline, Running, Times, View};
+use crate::metal::{footprint, Buffer, Command, Device, Library, Pipeline, Running, Times, View};
 use crate::ngram::history::REACH;
 use crate::ngram::kernels::{State as NgramState, FACTORS};
 use crate::ngram::store::{RowStore, Window, TOKEN_BYTES};
@@ -100,6 +100,8 @@ pub struct Prompt {
     pub priming: Duration,
     /// Memory taken for the time of the prompt.
     pub memory: usize,
+    /// Bytes of the process while it still had that memory, with `Options::grow_under`.
+    pub footprint: Option<u64>,
     /// The captured rows of the last `Options::window` tokens, in f32. The rows
     /// of a token lie together, at its position modulo the window. The draft reads
     /// them and drops the view before the next pass, because that pass gives their
@@ -936,7 +938,7 @@ impl Engine {
         };
         let slots = slots.saturating_sub(lent).max(self.store.slots());
         let grown = match options.grow_later {
-            true => self.grow_later(slots),
+            true => self.grow_later(slots, read.as_ref().ok().and_then(|(read, _)| read.footprint)),
             // SAFETY: `read_groups` waits for its commands, also after an error.
             false => unsafe { self.store.grow(slots) }.map(drop),
         };
@@ -1068,6 +1070,7 @@ impl Engine {
         } else {
             store.give_up(converted.len());
         }
+        read.footprint = if options.grow_under { footprint().ok() } else { None };
         own.choice.release();
         // An error of a thread is the cause of the one that the pass saw.
         let (prepared, loaded) = (prepared?, loaded?);

@@ -6,6 +6,7 @@ ARMS names the arm of each process in their order, 3003 0330 for ABBA BAAB: a di
 `prefix_snapshots`, `r` takes three copies out of the image reserve, `s` has no copy and a store smaller by three.
 `o` keeps three tables in memory and leaves none unused, `m` reads them from their files and leaves 434 MB unused,
 `e` has the draft's two tables in memory, `M` is `m` with three copies, and `a` names the module's defaults: one copy, 384 MB.
+`b` is `a` with a process below Splash's at every length: its store keeps one size, and the process grows with keys and values only.
 OUT/results.jsonl gets every line of `turns` with its process, its interval and the verdict of the process.
 A refused process runs again once at the end. Its lines stay, marked. OUT keeps all records.
 """
@@ -30,6 +31,8 @@ ARMS["m"] = LESS | {"prefix_snapshots": 0}
 ARMS["e"] = ARMS["m"] | {"stream_draft": False}
 ARMS["M"] = LESS | {"prefix_snapshots": 3}
 ARMS["a"] = ARMS["m"] | {"prefix_snapshots": 1, "short_saving": 384_000_000}
+# The keys and values of 131,072 tokens past the first 12,288.
+ARMS["b"] = ARMS["a"] | {"memory_ceiling": 19_800_000_000, "short_saving": 29 * 45_219_840}
 
 
 def swap():

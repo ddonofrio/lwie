@@ -40,6 +40,8 @@ fn arms() -> Vec<(String, Options)> {
         // Nothing hides the wait for the n-gram rows.
         ("rows-late", Options { lead: 0, rows_first: false, rows_early: false, row_readers: 0, grow_later: false, ..best }),
         ("grow-first", Options { grow_later: false, ..best }),
+        // The store grows once the system has the working memory back.
+        ("grow-under", Options { grow_under: true, ..best }),
         // The blocks that the first half of a prompt's first group runs alone.
         ("lead-0", Options { lead: 0, ..best }),
         ("lead-3", Options { lead: 3, ..best }),

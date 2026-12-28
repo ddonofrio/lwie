@@ -63,6 +63,27 @@ Two runs also had three [copies of the conversation](../qwen4-prefix-reuse/READM
 - **The cache also loses rows without another program.** In a run before, the share of the embedding in the cache fell to 66% and 5% within five replies. With the change it stayed over 83%, and each table was read again once or twice in a process.
 - **Equal processes** differ by up to 0.22%. The first token shows no difference beyond the spread of equal processes when the five visits are left out. All replies are equal.
 
+## Below Splash's at every length
+
+**The peak can go below Splash's at every length measured, for 135 to 679 of LWIE's expert slots.** This is arithmetic on recorded runs, not a measurement. It needs two settings of [the module](../../../modules/apple-m5-pro/qwen4/plugin/README.md) and no code: `memory_ceiling` 19800000000 and `short_saving` 1311375360. The defaults are unchanged.
+
+| Context, tokens | Peak now, GB | Splash, GB | Peak with fewer slots, GB | Slots now | Slots then |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,100 | 18.83 | 17.86 | 17.68 | 9,404 | 8,725 |
+| 5,000 | 18.83 | 17.95 | 17.68 | 9,378 | 8,699 |
+| 33,000 | 19.12 | 18.12 | 17.96 | 9,351 | 8,672 |
+| 101,000 | 19.24 | 18.85 | 18.69 | 8,993 | 8,672 |
+| 130,000 | 19.24 | 19.30 | 19.01 | 8,807 | 8,672 |
+
+The store then keeps one size, and the process grows with keys and values alone. The peaks are those of the plan plus the 0.09 to 0.11 GB that the process holds beyond it.
+
+- **Rate.** On short prompts a store of 8,788 slots was measured against one of 9,331: 1.7% to 3.2% slower on three texts and 3.0% faster on one, unresolved. For longer contexts the estimate takes the missing experts of [issue #190](https://github.com/ddonofrio/lwie/issues/190) in passes of eight rows and 0.32 to 0.40 ms for each. It gives 4% to 8% at 5,000 tokens, 7% to 11% at 33,000, 4% to 10% at 101,000 and 3% to 5% at 130,000. Those counts come from code, the kind of text that misses most.
+- **Splash stays behind.** LWIE's lead in rate is 25% to 59% on short prompts, 45% at 4,000 tokens, 31% at 32,000, 15% at 100,000 and 22% at 129,000. At the two longest the ranges already overlap, and the lead gets thinner.
+- **First token.** A prompt reads up to 679 experts more for each group of chunks, 0.17 s if nothing hides them. Long prompts hide them behind the device's work. At 4,000 tokens they nearly do, and there LWIE is only level with Splash, so a run has to decide.
+- **Wired memory** would still be 0.3 to 0.5 GB above Splash's, because Splash's prompt memory and image model are not wired. Below it too, the store has about 8,300 slots, and the estimate loses 14% to 28% at 100,000 tokens. LWIE could then fall behind.
+
+**Without fewer slots little is left to take,** under 0.1 GB by the sizes of the parts. One peak can go: after a prompt of 100,000 tokens the process stands 0.15 GB higher for a moment, and 0.04 to 0.10 GB after others. The likely cause is that the store grows back before the system has taken the prompt's working memory. `Options::grow_under` lets the thread that allocates wait for that. It is off until a run on the Mac shows the lower peak.
+
 ## Swap
 
 In the 24 processes with one or all of the tables in their files, swap in use grew by 0.7 MB at most. In the 12 processes of the old form it grew by 1.4 MB at most. It started at 719 MB and ended at 707. These runs do not explain the growth of up to 4.4 MB that [issue #236](https://github.com/ddonofrio/lwie/issues/236) saw.
