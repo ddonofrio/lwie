@@ -593,7 +593,7 @@ impl Engine {
             // A pass goes on without the slots that are still on their way, unless the
             // plan has less room for them now.
             let fits = match (&self.room, &session.share) {
-                (Some(room), Some(share)) => room.slots(share, tokens, *slots)? >= *slots,
+                (Some(room), Some(share)) => room.slots(share, tokens, *slots + self.lent)? >= *slots + self.lent,
                 _ => true,
             };
             if fits && !thread.is_finished() {

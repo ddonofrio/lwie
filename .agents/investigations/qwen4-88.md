@@ -134,7 +134,26 @@ The step after the first token takes 12.1 to 13.2 ms with the memory given back 
 - `grow_later` wins at every length, by 8 to 14 ms, with cached rows too. It became the default. Its sum with a lead of 6 was not timed.
 - At 4,000 tokens 40 to 100 ms of the wait are left.
 
+## Third turn: with the fan at its maximum
+
+Mac mini, M5 Pro, 2026-12-28, 11:38 to 11:53 UTC, at d0d1733e: main at 0.58.4-alpha with every form of this entry. High Power, fan at its maximum, one text of code. **The times of the first two turns were taken with the automatic fan and are provisional. These replace them.** Four processes for new texts and four for cached rows, arms in mirrored order, two visits each after one that is left out. All eight count as accepted by [steady.py](../../benchmarks/steady.md). Median of eight visits, lowest and highest in brackets, first token in ms.
+
+| Tokens | Before | Three blocks ahead | Six, the default | Before, rows cached | Default, rows cached |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 433.6 (432.3 to 435.6) | 394.5 (393.0 to 395.5) | **394.0 (392.9 to 395.1)** | 367.8 (367.0 to 371.3) | 358.9 (358.6 to 359.7) |
+| 4,000 | 1,458.9 (1,456.0 to 1,461.8) | 1,387.0 (1,385.5 to 1,389.6) | **1,371.4 (1,369.0 to 1,374.2)** | 1,330.9 (1,328.1 to 1,338.6) | 1,326.3 (1,324.2 to 1,336.1) |
+
+- **The default takes 39.6 ms (9.1%) off a new text of 1,000 tokens and 87.5 ms (6.0%) off one of 4,000**, against `rows-late`, which has none of the forms. No visit of one arm reaches the range of the other.
+- **With cached rows** it takes 8.9 ms (2.4%) off 1,000 tokens. At 4,000 the ranges overlap, so no difference is shown.
+- **Six blocks ahead beat three by 15.6 ms at 4,000 tokens.** At 1,000 the prompt has one chunk and no lead.
+- **A smaller first part loses.** `Options::first` cut the first chunk after 512 or 1,024 rows, so that its n-gram rows came sooner. With 512 rows the first token took 410.4 and 1,419.2 ms, and with 1,024 rows 1,401.7 at 4,000 tokens. Each part reads the absent experts of its blocks again: 1,238 reads against 1,124 at 1,000 tokens, where the SSD already limits the prompt. The option left the code with this turn.
+- The step after the first token takes 12.1 to 12.3 ms at 1,000 tokens against 11.7 to 11.9 before, and 12.6 to 12.7 against 12.2 to 12.4 at 4,000. That is 0.4 ms of the gain back.
+- All arms of a length give the same first token with the same margin. The footprint is 18.86 GB at most, 0.01 more than `rows-late`. Swap stayed at 580 MB.
+- At 4,000 tokens the device is still idle for 40 ms, against 128 before.
+
 ## Evidence
+
+- All 86 device tests of the library, `prompt`, `prefix`, `ngram`, `expert_slots`, `speculation_device` and `draft_run` pass on the Mac mini at d0d1733e. Raw output of the third turn: `~/lwie-rows-results` and `~/lwie-rows-results-2` there. [The script](../../benchmarks/results/qwen4-prompt-rows/turn.sh)
 
 - `the_order_of_the_first_group_changes_no_bit` and the tests of the n-gram store pass on the Mac mini at 5b200225, and at ef2ac2d8 with the three forms on by default: groups of one, two and three chunks, with `lead` from 0 to every block, at the start of a session and after 20 tokens
 - At ef2ac2d8 the 39 device tests of the library, `prompt`, `ngram` and `long` pass there too
@@ -147,7 +166,8 @@ The step after the first token takes 12.1 to 13.2 ms with the memory given back 
 - 2026-12-25 · Opened from recorded runs. `plain_step prompt` drops the first visit of a text, so its published times up to 32,000 tokens leave this wait out.
 - 2026-12-25 · Confirmed. The three forms are on, the lead only from two chunks on.
 - 2026-12-25 · The SSD limits the rows. `rows_early`, a lead of 6 and `grow_later` are on.
+- 2026-12-28 · Timed again with the fan at its maximum. The gain repeats, a lead of 6 stays, and the smaller first part lost and left the code.
 
 ## Next step
 
-A first section of fewer rows than a chunk, whose n-gram rows arrive while block 0 runs. It has to win more than its smaller products lose.
+Time a lead of 8 and of 10 at 4,000 tokens with new rows. The device is still idle for 40 ms there.
