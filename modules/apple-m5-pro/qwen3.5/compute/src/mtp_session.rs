@@ -1302,7 +1302,6 @@ pub fn stream_mtp(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u32], f
     lookup.observe(&[first]);
     head.start_vocab(model, prompt)?;
     head.observe_vocab(model, &[first])?;
-    let per_draft = head.draft_cost();
     let (mut from_lookup, mut from_head) = (Acceptance::new(), Acceptance::new());
     let mut stats = LoopStats::default();
     let mut left = remaining;
@@ -1311,8 +1310,10 @@ pub fn stream_mtp(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u32], f
     // Which proposer the pass after the anchor at `at` uses, and how many
     // tokens the head drafts for it: the lookup's proposal (free) when its
     // expected rate is at least the head's net of the drafts' cost; otherwise
-    // the head's draft of the length the policy weighs worth its cost.
-    let plan = |model: &NativeModel, guesses: &[u32], lookup_p: f64, head_p: f64, at: usize, left: usize| {
+    // the head's draft of the length the policy weighs worth its cost, priced
+    // by the vocabulary that makes it now: a window over the full one costs
+    // three times the subset's.
+    let plan = |model: &NativeModel, per_draft: f64, guesses: &[u32], lookup_p: f64, head_p: f64, at: usize, left: usize| {
         // A pass that carries c proposals can emit c + 1 tokens.
         let room = model.capacity().saturating_sub(at + 1).min(left.saturating_sub(1));
         let k = carry_drafted(MAX_DRAFT.min(MAX_WIDTH - 1), head_p, per_draft).min(room);
@@ -1320,7 +1321,7 @@ pub fn stream_mtp(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u32], f
         if carried > 0 && pass_rate(carried, lookup_p, 0.0) >= pass_rate(k, head_p, per_draft) { (true, 0) } else { (false, k) }
     };
     lookup.propose(MAX_WIDTH - 1, &mut guesses);
-    let (mut use_lookup, k) = plan(model, &guesses, from_lookup.0, from_head.0, model.position, left);
+    let (mut use_lookup, k) = plan(model, head.draft_cost(), &guesses, from_lookup.0, from_head.0, model.position, left);
     let mut drafts = if lazy {
         head.start_lazy(model)?;
         head.lazy_tail(model, None, id, k)?
@@ -1355,7 +1356,7 @@ pub fn stream_mtp(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u32], f
         };
         stats.passes[if pass.len() == 1 { 1 } else { width_for(pass.len()).map_or(1, |w| w.positions()) }] += 1;
         if carried > 0 {
-            estimate.judge(carried, keep - 1);
+            if use_lookup { estimate.judge(carried, keep - 1); } else { estimate.judge_steady(carried, keep - 1); }
             let source = if use_lookup { &mut stats.lookup } else { &mut stats.head };
             source.0 += 1;
             source.1 += carried;
@@ -1384,7 +1385,7 @@ pub fn stream_mtp(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u32], f
         guesses.clear();
         if !done { lookup.propose(MAX_WIDTH - 1, &mut guesses); }
         let k = if done { 0 } else {
-            let (lookup_next, k) = plan(model, &guesses, from_lookup.0, from_head.0, model.position, left);
+            let (lookup_next, k) = plan(model, head.draft_cost(), &guesses, from_lookup.0, from_head.0, model.position, left);
             use_lookup = lookup_next;
             k
         };

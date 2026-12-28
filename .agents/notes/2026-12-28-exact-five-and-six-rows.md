@@ -4,4 +4,6 @@ A step with four drafts verifies five rows, and the engine ran them in the exact
 
 The exact kernels are now also built for five and six rows, from the same template, with their own shapes. The products of five rows take 31.6 ms, and every value keeps the bits of the one-row kernel. A joint pass takes these widths too, unless the matrix units run it. The check of the lane plan now requires the best plan of all, because a long context can make more drafts pay, not fewer.
 
-The whole passes, the replies beside llama.cpp and the six-row kernels are not measured on the Mac yet, and the costs of both widths in the pass policy are estimates until then. [SPEC-05](../investigations/spec-05.md) has the figures and the open work.
+Whole passes at 10,000 tokens take 37.0 ms with five rows and 39.7 with six, against 50.6 with eight. Prose with four drafts goes from 37.3 to 47.9 tokens/s, and llama.cpp gives 40.4 in the same session.
+
+Under the ordinary load prose lost 1%, because the policy took chance hits for a better acceptance and asked for a fourth and fifth draft too often. A lone request now keeps a steadier estimate and prices each draft by the vocabulary that makes it. With both, the ordinary load gains 1.8% on prose and 1.3% on a conversation, and code keeps its speed. [SPEC-06](../investigations/spec-06.md) has the figures and the open work.

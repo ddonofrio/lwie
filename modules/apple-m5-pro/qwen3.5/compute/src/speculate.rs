@@ -54,9 +54,9 @@ const EPSILON: f32 = 1e-6;
 /// Cost of a pass of each width, in plain steps: the pass plus a rollback
 /// (about 0.95 ms), measured in place on the M5 Pro with the chunked reader at
 /// 13 to 4,252 tokens of context. Width 1 is the plain step. The one
-/// place the pass size policy reads. Widths 5 and 6 add their measured products
-/// to the pass of 4, until whole passes are timed (SPEC-05).
-pub const PASS_COST: [(usize, f64); 6] = [(1, 1.0), (2, 1.09), (4, 1.13), (5, 1.17), (6, 1.27), (8, 1.60)];
+/// place the pass size policy reads. `measure_whole_passes_by_rows` gave
+/// widths 5 and 6 at 64 to 10,000 tokens (SPEC-06).
+pub const PASS_COST: [(usize, f64); 6] = [(1, 1.0), (2, 1.09), (4, 1.13), (5, 1.18), (6, 1.27), (8, 1.60)];
 
 /// The widest joint pass, in the matrix units only (`Scratch::matrix`).
 #[cfg(feature = "sequences")]
@@ -273,15 +273,26 @@ pub struct Acceptance(pub f64);
 impl Acceptance {
     const PRIOR: f64 = 0.5;
     const WEIGHT: f64 = 0.15;
+    /// The weight of `judge_steady`: from 0.03 to 0.08 the replayed replies
+    /// of SPEC-06 take the same time within 0.3%.
+    const STEADY: f64 = 0.05;
     const DRIFT: f64 = 0.05;
 
     pub fn new() -> Self { Self(Self::PRIOR) }
 
     /// After a pass that carried `carried` proposals and kept `accepted`.
-    pub fn judge(&mut self, carried: usize, accepted: usize) {
+    pub fn judge(&mut self, carried: usize, accepted: usize) { self.judge_by(Self::WEIGHT, carried, accepted); }
+
+    /// `judge` for the head's drafts of a lone sequence. The head always has
+    /// a draft to offer and its acceptance changes slowly. Counts of three to
+    /// five drafts rate within a few percent of each other, so an estimate
+    /// that moves by `WEIGHT` asks for the longer ones on chance hits.
+    pub fn judge_steady(&mut self, carried: usize, accepted: usize) { self.judge_by(Self::STEADY, carried, accepted); }
+
+    fn judge_by(&mut self, weight: f64, carried: usize, accepted: usize) {
         for i in 0..carried.min(accepted + 1) {
             let hit = if i < accepted { 1.0 } else { 0.0 };
-            self.0 += Self::WEIGHT * (hit - self.0);
+            self.0 += weight * (hit - self.0);
         }
     }
 
@@ -1286,6 +1297,18 @@ mod tests {
     }
 
     #[test]
+    fn chance_hits_leave_a_steady_estimate_at_three_drafts() {
+        // One whole draft of three lifts the quick estimate past three.
+        let quick = { let mut p = Acceptance::new(); p.judge(3, 3); carry_drafted(7, p.0, 0.038) };
+        let steady = { let mut p = Acceptance::new(); p.judge_steady(3, 3); carry_drafted(7, p.0, 0.038) };
+        assert!(quick > 3 && steady == 3, "quick {quick}, steady {steady}");
+        // A text the head knows still gets the long drafts.
+        let mut p = Acceptance::new();
+        for _ in 0..12 { p.judge_steady(5, 5); }
+        assert!(carry_drafted(7, p.0, 0.038) >= 5);
+    }
+
+    #[test]
     fn the_acceptance_estimate_follows_judged_proposals_and_drifts_back_when_idle() {
         let mut a = Acceptance::new();
         for _ in 0..30 { a.judge(3, 3); }
@@ -1348,6 +1371,10 @@ mod tests {
                 assert!((0..MAX_WIDTH - 1).all(|c| rate(plan[0]) >= rate(c)), "context {context} p {p}: {plan:?}");
             }
         }
+        // The plans of these costs, so that a change of a table shows here.
+        let carried = |context, p| plan_lanes(&[lane(context, 7, p), lane(context, 0, 0.0)])[0];
+        assert_eq!([carried(13, 0.3), carried(13, 0.5), carried(13, 0.9)], [2, 3, 4]);
+        assert_eq!([carried(50_000, 0.3), carried(50_000, 0.5), carried(50_000, 0.9)], [2, 3, 6]);
         // The cost of a lone row is a plain step plus its context's attention.
         assert_eq!(pass_cost(&[(0, 1)]), 1.0);
         assert!(pass_cost(&[(50_000, 1), (50_000, 1)]) > pass_cost(&[(3000, 1), (3000, 1)]));

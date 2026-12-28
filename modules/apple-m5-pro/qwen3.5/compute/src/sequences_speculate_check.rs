@@ -39,9 +39,10 @@ fn sequences_speculative_lanes_roll_back_each_sequence_to_its_plain_steps() {
     // rejected at its first proposal next to one accepted whole, the other
     // way round, both rejected in part, both accepted, a lone anchor next to
     // a full lane, and the lanes in both orders.
-    let schedule: [((usize, usize), (usize, usize), bool); 8] = [
+    let schedule: [((usize, usize), (usize, usize), bool); 9] = [
         ((4, 1), (4, 4), false), ((4, 4), (4, 1), false), ((3, 2), (5, 3), true), ((2, 2), (2, 2), false),
         ((1, 1), (7, 7), true), ((7, 3), (1, 1), false), ((4, 1), (4, 4), true), ((2, 1), (3, 1), false),
+        ((3, 1), (3, 3), true),
     ];
     let mut done = [0_usize; 2];
     for (pass, &(l0, l1, swapped)) in schedule.iter().enumerate() {
