@@ -5,7 +5,7 @@
 //! next blocks into rooms. The caller's encodes, and waits only for those two.
 //! `../../../../prompt-pass.md` lists the commands of a block.
 
-use super::{invalid, Copy, Engine, Matrix, Mix, Session, FLOAT, ROW};
+use super::{invalid, needs_every_score, Copy, Engine, Matrix, Mix, Session, FLOAT, ROW};
 use crate::attention::choice::{Scoring, Seen};
 use crate::attention::{
     self, ATTENDED, INDEX_QUERY_WIDTH, INDEX_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH,
@@ -20,9 +20,10 @@ use crate::metal::{Buffer, Command, Device, Library, Pipeline, Running, Times, V
 use crate::ngram::history::REACH;
 use crate::ngram::kernels::{State as NgramState, FACTORS};
 use crate::ngram::store::{RowStore, Window, TOKEN_BYTES};
+use crate::output::{Candidate, Scored, Selection};
 use crate::prompt::experts::{Operands as ExpertOperands, PromptExperts, Stage};
 use crate::prompt::attention::{self as prompt_attention, ring, Attention, Memory};
-use crate::prompt::product::{Form, Operand, Products, Staged, Stored};
+use crate::prompt::product::{Form, Operand, Products, Staged, Stored, ROOM_ROWS};
 use crate::prompt::recurrent::{PromptState, StateForm, StateRows};
 use crate::prompt::{self, chunks, Forms, Options, Part, ATTENTION_BATCH};
 use crate::qwen4::{EXPERTS, EXPERT_WIDTH, MIX_RANK, NGRAM_BLOCK, STREAMS};
@@ -107,6 +108,8 @@ pub struct Prompt {
     pub window: Option<View>,
     /// Sets of rows that shared a list of blocks, and the blocks of all those lists.
     pub joined: [usize; 2],
+    /// The best tokens after the last one, of `Engine::prompt_with_answer`.
+    pub best: Vec<Candidate>,
 }
 
 impl<'a> From<&'a Matrix> for Operand<'a> {
@@ -817,6 +820,20 @@ struct Measured {
     times: Vec<Times>,
 }
 
+/// What a prompt gives beside what it leaves in the session.
+enum Rest<'a, 'b> {
+    None,
+    /// The scores after each row from this one on.
+    Scores(usize, &'a mut See<'b>),
+    /// The best tokens after the last row.
+    Answer,
+}
+
+/// The weights with which the streams take the output of a block.
+fn after_of(chunk: &Chunk, block: usize) -> &View {
+    &chunk.weights[block % 2]
+}
+
 /// What `Engine::score_prompt` shows for a row of the prompt: its index, the row
 /// that the head reads, and the scores.
 pub type See<'a> = dyn FnMut(usize, &[f32], &[f32]) + 'a;
@@ -838,7 +855,7 @@ impl Engine {
     /// Reads tokens as if each had been a step, without the scores of any. The
     /// session goes on with a step or with another prompt.
     pub fn prompt(&mut self, session: &mut Session, tokens: &[u32], options: &Options) -> io::Result<Prompt> {
-        self.read_prompt(session, tokens, options, &[], None)
+        self.read_prompt(session, tokens, options, &[], Rest::None)
     }
 
     /// As `prompt`, and fills `copies` with the state at their positions, which are
@@ -847,7 +864,27 @@ impl Engine {
     pub fn prompt_with_copies(
         &mut self, session: &mut Session, tokens: &[u32], options: &Options, copies: &[Copy],
     ) -> io::Result<Prompt> {
-        self.read_prompt(session, tokens, options, copies, None)
+        self.read_prompt(session, tokens, options, copies, Rest::None)
+    }
+
+    /// Whether a prompt can end with an answer: whether its last block is one that only
+    /// stores, and its forms leave that block's streams as they were.
+    pub fn answers(&self, options: &Options) -> bool {
+        options.answer && !self.settings.registers && options.forms.has(Forms::MIXES | Forms::MIX_ONCE | Forms::ATTENTION_TILES)
+            && self.kernels.blocks.len() > NGRAM_BLOCK + 1 && self.kernels.blocks.last().is_some_and(|block| matches!(block.mixer, Mix::Attention { .. }))
+    }
+
+    /// As `prompt_with_copies`, and `Prompt::best` has the best tokens after the last one,
+    /// as a step for that token gives them. The last row goes through the last block and
+    /// the head alone. `odds`, `scores` and `hidden` then tell of it too. The form of the
+    /// kernels is that of a prompt without the last token.
+    pub fn prompt_with_answer(
+        &mut self, session: &mut Session, tokens: &[u32], options: &Options, copies: &[Copy],
+    ) -> io::Result<Prompt> {
+        if !self.answers(options) {
+            return Err(invalid("This engine reads the last token of a prompt by a step".into()));
+        }
+        self.read_prompt(session, tokens, options, copies, Rest::Answer)
     }
 
     /// Drops the cached n-gram rows, as a text that was never read finds them. For measurements.
@@ -880,11 +917,11 @@ impl Engine {
     pub fn score_prompt(
         &mut self, session: &mut Session, tokens: &[u32], options: &Options, first: usize, see: &mut See<'_>,
     ) -> io::Result<Prompt> {
-        self.read_prompt(session, tokens, options, &[], Some((first, see)))
+        self.read_prompt(session, tokens, options, &[], Rest::Scores(first, see))
     }
 
     fn read_prompt(
-        &mut self, session: &mut Session, tokens: &[u32], options: &Options, copies: &[Copy], see: Option<(usize, &mut See<'_>)>,
+        &mut self, session: &mut Session, tokens: &[u32], options: &Options, copies: &[Copy], rest: Rest<'_, '_>,
     ) -> io::Result<Prompt> {
         let start = Instant::now();
         if session.broken || session.open.is_some() {
@@ -902,7 +939,8 @@ impl Engine {
             before = copy.position;
         }
         self.prepare_prompt(options)?;
-        let options = &options.at(tokens.len());
+        let answers = matches!(rest, Rest::Answer);
+        let options = &options.at(if answers { (tokens.len() - 1).max(1) } else { tokens.len() });
         self.grown()?;
         self.make_room(session, end as u64)?;
         self.settle(session)?;
@@ -930,7 +968,7 @@ impl Engine {
         let read = borrowed.and_then(|()| {
             session.broken = true;
             begun = start.elapsed();
-            self.read_groups(session, tokens, options, copies, &spans, ahead, rows, count, see)
+            self.read_groups(session, tokens, options, copies, &spans, ahead, rows, count, rest)
         });
         let ended = start.elapsed();
         self.kernels.choice.set_scoring(None);
@@ -949,8 +987,11 @@ impl Engine {
         let (mut read, tail) = read?;
         grown?;
         self.prime(session.tokens as usize, &tail, &mut read)?;
-        for &token in tokens {
+        for (position, &token) in (session.tokens..).zip(tokens) {
             session.window = session.window.then(token);
+            if let Some(stored) = &mut session.penalties {
+                stored.history.add(position, token);
+            }
         }
         session.tokens = end as u32;
         session.broken = false;
@@ -1001,7 +1042,7 @@ impl Engine {
     #[allow(clippy::too_many_arguments)] // One call, apart so that its memory goes back before the store grows.
     fn read_groups(
         &mut self, session: &mut Session, tokens: &[u32], options: &Options, copies: &[Copy], spans: &[Span],
-        ahead: Option<RowsAhead>, rows: usize, count: usize, see: Option<(usize, &mut See<'_>)>,
+        ahead: Option<RowsAhead>, rows: usize, count: usize, rest: Rest<'_, '_>,
     ) -> io::Result<(Prompt, Vec<Vec<u16>>)> {
         let end = session.tokens as usize + tokens.len();
         let begun = Instant::now();
@@ -1013,6 +1054,12 @@ impl Engine {
             work.ngram_factors.write(0, &factors);
         }
         let extents = session.cache.reserve(&self.device, end as u64)?;
+        let answers = matches!(rest, Rest::Answer);
+        if let (true, Some(stored)) = (answers, &mut session.penalties) {
+            let along = stored.history.along((session.tokens..).zip(tokens.iter().copied()));
+            // SAFETY: no command of this session is running.
+            unsafe { stored.place(vec![along]) };
+        }
         let addresses = extents.iter().map(View::address).collect::<io::Result<Vec<_>>>()?;
         let window = options.window.min(end).max(1);
         let made = |bytes| Ok::<_, io::Error>(if bytes == 0 { None } else { Some(self.device.buffer(bytes)?.whole()) });
@@ -1021,6 +1068,7 @@ impl Engine {
         let blocks = self.kernels.blocks.len() - 1;
         let tail = made(self.tail_bytes(options, tokens.len()))?;
         let ahead = ahead.map_or_else(|| self.read_rows(session, tokens, options, spans), Ok)?;
+        let scored = self.form.scored;
         let Self { kernels: own, reader, store, device, settings, .. } = self;
         let reader = reader.as_mut().expect("prepare_prompt makes it");
         if end > ATTENDED as usize {
@@ -1033,7 +1081,7 @@ impl Engine {
         let files = store.files();
         let groups: Vec<_> = spans.chunks(count).collect();
         let pass = Pass {
-            own, kernels: &reader.kernels, store: RefCell::new(store), device, settings, session,
+            own, scored, kernels: &reader.kernels, store: RefCell::new(store), device, settings, session,
             claimed: RefCell::default(), converted: RefCell::default(), waited: RefCell::default(), split: RefCell::default(),
             options, copies, work: &work, addresses: device.buffer_of(&addresses)?.whole(), extents, end,
             kept: kept.as_ref().map(|view| (view, window)), tail: tail.as_ref().map(|view| (view, prime)),
@@ -1058,7 +1106,7 @@ impl Engine {
             };
             let loading = scope.spawn(move || load_experts(load, rooms, &jobs, &used, arrive));
             // This drops the ends of the channels, and then the threads end too.
-            let outcome = pass.run(groups, Links { freed, preparations, ask, done, arrivals }, see, &mut read);
+            let outcome = pass.run(groups, Links { freed, preparations, ask, done, arrivals }, rest, &mut read);
             (outcome, preparing.join().expect("the preparation does not panic"), loading.join().expect("the reads do not panic"))
         });
         let Pass { store, converted, .. } = pass;
@@ -1085,6 +1133,15 @@ impl Engine {
         read.stages = stages(&mut times);
         (read.span, read.busy) = busy(times);
         read.window = kept;
+        if answers {
+            // SAFETY: every command has ended.
+            unsafe {
+                read.best = Selection::read(&own.work.best, settings.keep, 0);
+                own.work.mixed.write(0, &work.scratch.exact.read::<f32>(0, ROW));
+            }
+            self.head_rounded = false;
+            self.all_scored = scored == Scored::All || needs_every_score(session, settings);
+        }
 
         session.tape.restart();
         let last = spans.last().expect("a prompt has a chunk").rows.len();
@@ -1288,6 +1345,8 @@ struct Pass<'a> {
     device: &'a Device,
     settings: &'a super::Settings,
     session: &'a Session,
+    /// `Form::scored`, for the answer.
+    scored: Scored,
     options: &'a Options,
     copies: &'a [Copy],
     work: &'a Work,
@@ -1306,12 +1365,12 @@ impl Pass<'_> {
     /// Returns once every command has ended, also after an error. Those that a
     /// thread waits for have ended when it joins.
     fn run(
-        &self, groups: &[&[Span]], links: Links, mut see: Option<(usize, &mut See<'_>)>, read: &mut Prompt,
+        &self, groups: &[&[Span]], links: Links, mut rest: Rest<'_, '_>, read: &mut Prompt,
     ) -> io::Result<Vec<Times>> {
         let mut commands = Vec::new();
         let encoded = groups.iter().enumerate().try_for_each(|(index, group)| {
             // The device keeps few commands, and those that ended hold memory.
-            self.group(group, index, index + 1 == groups.len(), &links, &mut see, &mut commands, read)
+            self.group(group, index, index + 1 == groups.len(), &links, &mut rest, &mut commands, read)
         });
         drop(links);
         let mut times = self.waited.take();
@@ -1334,7 +1393,7 @@ impl Pass<'_> {
 
     #[allow(clippy::too_many_arguments)] // Both ends of the channels, and what the caller collects.
     fn group(
-        &self, group: &[Span], index: usize, last: bool, links: &Links, see: &mut Option<(usize, &mut See<'_>)>, commands: &mut Vec<Running>,
+        &self, group: &[Span], index: usize, last: bool, links: &Links, rest: &mut Rest<'_, '_>, commands: &mut Vec<Running>,
         read: &mut Prompt,
     ) -> io::Result<()> {
         let Prepared::Tokens(set) = wait_for(&links.preparations, &mut read.waiting)? else {
@@ -1343,7 +1402,7 @@ impl Pass<'_> {
         let host = &self.work.host[set];
         let blocks = self.own.blocks.len();
         // The rows after the last mixer serve only the scores.
-        let scored = see.as_ref().is_some_and(|(from, _)| group.last().is_some_and(|span| *from < span.rows.end));
+        let scored = matches!(rest, Rest::Scores(from, _) if group.last().is_some_and(|span| *from < span.rows.end));
         let routed_blocks = if scored { blocks } else { blocks - 1 };
         let all = self.section(group, host, 0..group.len())?;
         let mut ahead = all.rows() >= self.options.ahead_from;
@@ -1388,13 +1447,84 @@ impl Pass<'_> {
                 }
             }
         }
-        if let (true, Some((from, see))) = (scored, see) {
+        if last && matches!(rest, Rest::Answer) {
+            self.answer(group, host, links, commands, read)?;
+        }
+        if let (true, Rest::Scores(from, see)) = (scored, rest) {
             let first = commands.len();
             for (span, chunk) in group.iter().zip(&self.work.chunks) {
                 self.scores(span, chunk, *from, *see)?;
             }
             let _ = links.freed.send(commands.split_off(first));
         }
+        Ok(())
+    }
+
+    /// Runs the last block for the last row, after it has stored the keys and values of all of
+    /// them, and then the head. The memory of the last chunk still has what the row needs.
+    fn answer(
+        &self, group: &[Span], host: &[HostRows], links: &Links, commands: &mut Vec<Running>, read: &mut Prompt,
+    ) -> io::Result<()> {
+        let index = group.len() - 1;
+        let (span, host, block) = (&group[index], &host[index], self.own.blocks.len() - 1);
+        let (rows, scratch, own) = (span.rows.len(), &self.work.scratch, &self.own.blocks[block]);
+        let last = rows - 1;
+        // A product reads whole tiles of its rows, so the experts read theirs from the front of
+        // the chunk, and the products here start at a tile.
+        let one = || Ok::<_, io::Error>(Chunk { input: self.work.chunks[index].input.clone(), ..self.work.chunks[index].part(last, 1)? });
+        let (chunk, tile) = (one()?, last / ROOM_ROWS * ROOM_ROWS);
+        let Mix::Attention { index: place, index_queries, norms, index_query_norm, output, .. } = &own.mixer else {
+            unreachable!("`Engine::answers` has looked")
+        };
+        let of = |view: &View, from: usize, rows: usize, bytes: usize| view.part(from * bytes, rows * bytes);
+
+        let mut command = self.device.command()?;
+        if span.position + rows > ATTENDED as usize {
+            // Those of the rows that share its list too.
+            let from = self.kernels.attention.with_last(span.position, rows) / ROOM_ROWS * ROOM_ROWS;
+            let to = of(&scratch.index_queries, from, rows - from, INDEX_QUERY_WIDTH * FLOAT)?;
+            self.product(&mut command, index_queries.into(), &of(&scratch.mixed, from, self.work.rows - from, ROW * ROUNDED)?, &to, rows - from);
+            command.barrier();
+        }
+        self.kernels.attention.attend_last(&mut command, &prompt_attention::Chunk {
+            cache: &self.session.cache, choice: &self.own.choice, extents: &self.extents, addresses: &self.addresses, rotations: &host.rotations,
+            memory: scratch.attention(), block: *place, position: span.position, rows, norms, index_query_norm,
+        }, &|command, stage| self.ends(command, stage))?;
+        let to = of(&scratch.added, tile, rows - tile, ROW * FLOAT)?;
+        self.product(&mut command, output.into(), &of(&scratch.attended, tile, self.work.rows - tile, OUTPUT_WIDTH * ROUNDED)?, &to, rows - tile);
+        let added = of(&scratch.added, last, 1, ROW * FLOAT)?;
+        command.barrier();
+        // As in `mixer`, where the first mix has stored no streams.
+        let weights = of(&scratch.weights, last, 1, WEIGHTS)?;
+        let [before, after] = [block + 1, block].map(|block| after_of(&chunk, block));
+        self.mix(&mut command, &own.expert_mix, &chunk, &MixRows {
+            waiting: &[(&chunk.output, before), (&added, &weights)], stores: true, weights: after, mixed: &chunk.input, keeps: true, exact: true,
+        }, 1)?;
+        self.route(&mut command, block, &own.experts, &chunk, 1)?;
+        let whole = self.work.whole.is_some();
+        if whole {
+            command.barrier();
+            self.kernels.experts.encode_sort(&mut command, &chunk.chosen, &chunk.firsts, &chunk.routes, 1);
+        }
+        command.name("answer");
+        let first = commands.len();
+        commands.push(command.commit());
+
+        let spans = [Span { rows: span.rows.end - 1..span.rows.end, position: span.position + last }];
+        let whole = if whole { Some(one()?) } else { None };
+        let chunks = [chunk];
+        let section = Section { spans: &spans, chunks: &chunks, host: std::slice::from_ref(host), whole };
+        self.routed(block, &section, true, false, false, first, links, commands, read)?;
+
+        let mut command = self.device.command()?;
+        let [chunk] = &chunks;
+        self.mix(&mut command, &self.own.output_mix, chunk, &MixRows {
+            waiting: &[(&chunk.output, after_of(chunk, block))], stores: true, weights: &scratch.weights, mixed: &scratch.mixed, keeps: true, exact: true,
+        }, 1)?;
+        let hidden = Rows { view: &scratch.exact, stride: ROW };
+        self.own.encode_head(&mut command, hidden, false, self.session, self.settings, self.scored, 1);
+        command.name("answer");
+        commands.push(command.commit());
         Ok(())
     }
 

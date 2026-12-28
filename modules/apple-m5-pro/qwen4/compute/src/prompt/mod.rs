@@ -90,6 +90,9 @@ pub struct Options {
     /// Takes them from the memory where the pass reads them, if experts of earlier
     /// blocks can leave. The others, or all without this, are read after the prompt.
     pub hand_over: bool,
+    /// The pass also gives the best tokens after the last one, in place of a step for it.
+    /// Its row then rounds as the others of the prompt do. `Engine::answers` tells when.
+    pub answer: bool,
     /// Ends a command after each stage, so that `Prompt::stages` tells their times.
     /// For measurements.
     pub apart: bool,
@@ -153,7 +156,7 @@ impl Probe {
 
 impl Default for Options {
     fn default() -> Self {
-        Self { width: 2048, group: 4, products: product::Selection::ByMatrix, experts: ExpertForm::COPIED, rooms: 3, room: ROOM, ahead_from: 512, probe: Probe::BEST, lead: 6, rows_first: true, rows_early: true, row_readers: 96, borrow: true, grow_later: true, window: 2048, prime: 0, hand_over: true, apart: false, forms: Forms::BEST, checks: false, mixes: product::Staged::BEST, few: Few::BEST }
+        Self { width: 2048, group: 4, products: product::Selection::ByMatrix, experts: ExpertForm::COPIED, rooms: 3, room: ROOM, ahead_from: 512, probe: Probe::BEST, lead: 6, rows_first: true, rows_early: true, row_readers: 96, borrow: true, grow_later: true, window: 2048, prime: 0, hand_over: true, answer: true, apart: false, forms: Forms::BEST, checks: false, mixes: product::Staged::BEST, few: Few::BEST }
     }
 }
 

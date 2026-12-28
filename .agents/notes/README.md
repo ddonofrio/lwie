@@ -197,6 +197,7 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Read Qwen4's tables again when the file cache has lost them](2026-12-28-qwen4-lost-tables.md)
 - [The routed experts of a long Qwen4 prompt are added once](2026-12-28-qwen4-advancing-experts.md)
 - [Read fewer scores to choose the blocks of a long Qwen4 prompt](2026-12-28-qwen4-sifted-blocks.md)
+- [The pass that reads a Qwen4 prompt gives its first token](2026-12-28-qwen4-answer-in-the-pass.md)
 - [Read a long Qwen3.5 prompt in stretches that fit the caches](2026-12-28-prompt-stretches.md)
 - [Go on from a Qwen4 reply that was cut inside white space](2026-12-28-qwen4-white-end.md)
 - [Give passes of five and six rows a width of their own](2026-12-28-exact-five-and-six-rows.md)
