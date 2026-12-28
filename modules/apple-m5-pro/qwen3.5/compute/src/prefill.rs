@@ -1292,14 +1292,14 @@ mod alias_tests {
 
     #[test]
     fn every_plane_of_a_seated_block_stays_in_one_piece() {
-        for wide in [512, 1024, 2048] {
-            let full = Workspace::new(9, wide, true);
+        for (wide, wide_rows) in [512, 1024, 2048].into_iter().flat_map(|n| [(n, true), (n, false)]) {
+            let full = Workspace::new(9, wide, wide_rows);
             assert!(full.in_pieces());
             let mut at = 0;
             let pieces = full.pieces().map(|len| { at += len; at - len..at });
             assert_eq!(at, full.len);
             for n in std::iter::once(4).chain((32..=wide).step_by(32)) {
-                let own = Workspace::new(9, n, true);
+                let own = Workspace::new(9, n, wide_rows);
                 let w = own.within(&full);
                 let concat = |w: &Workspace| Plane { stride: 2 * HIDDEN, ..w.gate };
                 let planes = |w: &Workspace| [w.hidden, w.norm, w.projected, w.gate, w.up, w.qkv, w.z, w.mixed, w.key,

@@ -5,5 +5,6 @@ Commands bind 32,768 resident rows in place of the 248,320 of the token table, w
 - `NativeModel::load` maps the table when its source offers a file (`ModelSource`). Another reader loads it as before.
 - The drafts that eight sequences make together read the resident rows too.
 - Drafts over the full vocabulary read the resident rows too. The ones that follow a token without a row are repeated once it has one.
-- A draft list that began before a trim of the rows reads the mapped table.
+- A draft list that began before a trim of the rows is treated the same way.
+- Each sequence of a joint command repeats its own drafts. `drafts_of_two_lanes_without_rows_are_repeated_in_both` checks it on the device.
 - The hidden states, replies and drafts must equal those of the resident table. `a_mapped_table_leaves_the_bits_of_a_resident_one` checks it on the device.

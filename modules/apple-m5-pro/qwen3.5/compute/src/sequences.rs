@@ -891,7 +891,7 @@ fn head_tails(model: &mut NativeModel, head: &mut Head, tails: &[HeadTail<'_>],
     let handles = head.table(model);
     let base = model.handles.len();
     let command = Pending::begin(&model.queue)?;
-    {
+    let encoded = (|| -> io::Result<()> {
         let mut e = unsafe { MetalEncoder::new(command.encoder.0, &model.pipelines, &handles)? };
         let spec = &model.speculation.as_ref().ok_or_else(|| io::Error::other("Speculation is not enabled"))?.scratch;
         let shared = match tails {
@@ -939,9 +939,11 @@ fn head_tails(model: &mut NativeModel, head: &mut Head, tails: &[HeadTail<'_>],
                 tail.kept, tail.anchor, draft, tail.reuse_anchor, prepared)?;
         }
         if let Some(lanes) = shared { head.encode_paired_drafts(&mut e, &model.bindings, base, spec, lanes, prepared)?; }
-    }
-    model.poisoned = true;
+        Ok(())
+    })();
     head.settles = false;
+    encoded?;
+    model.poisoned = true;
     command.finish()?;
     model.poisoned = false;
     let mut drafts = Vec::new();

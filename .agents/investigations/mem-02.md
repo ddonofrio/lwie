@@ -21,7 +21,7 @@ While LWIE reads a prompt it holds about 1.1 GiB more wired memory than while it
 ## Evidence
 
 - [Placement tests](../../modules/apple-m5-pro/qwen3.5/compute/src/prompt_space.rs) and the block layout tests in `prefill.rs` run on every platform that builds the module.
-- [Device check](../../modules/apple-m5-pro/qwen3.5/compute/src/prompt_space_check.rs): the recurrent states, the caches, the scores and the reply with and without the placement, for six prompt lengths, three block counts, with and without the head, and after a resumed prefix.
+- [Device check](../../modules/apple-m5-pro/qwen3.5/compute/src/prompt_space_check.rs): the recurrent states, the caches, the scores and the reply with and without the placement, for six prompt lengths, three block counts, with and without the head, and after a resumed prefix. A second check has room for the smaller pieces only.
 - **Missing.** Every run on the Mac.
 
 ## History
@@ -30,4 +30,4 @@ While LWIE reads a prompt it holds about 1.1 GiB more wired memory than while it
 
 ## Next step
 
-Run the device check, then sample the memory at 10,000, 50,000 and 110,000 tokens and time the first token in mirrored pairs. Time six and eight shared blocks at 10,000 and 50,000 tokens: `auto_shared_blocks` holds them to four only to bound this memory.
+Run the two device checks, then sample the memory at 10,000, 50,000 and 110,000 tokens and time the first token in mirrored pairs. Time six and eight shared blocks at 10,000 and 50,000 tokens: `auto_shared_blocks` holds them to four only to bound this memory.

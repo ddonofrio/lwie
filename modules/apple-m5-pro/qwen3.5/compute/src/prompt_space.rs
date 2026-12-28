@@ -83,7 +83,7 @@ pub(crate) fn ends(layers: &[Persistent], capacity: usize, end: usize) -> Vec<En
     }).collect()
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "prefill-fp16", feature = "prefill-hybrid"))]
 mod tests {
     use super::*;
     use crate::{decode_workspace::DecodeWorkspace, attention_inputs::KV_SLOT_BYTES, prefill::{auto_shared_blocks, auto_width, Plan}};
@@ -139,6 +139,11 @@ mod tests {
         }
         // Past 81,920 tokens the pieces of 96 MiB leave the caches.
         assert_eq!(prompt(&workspace, 90_000, 8).1, [192 * MIB, 96 * MIB, 192 * MIB]);
+        // In a shorter context only the large ones leave.
+        let workspace = DecodeWorkspace::new(32_768, 8 << 30).unwrap();
+        let (places, spilled) = prompt(&workspace, 10_000, 4);
+        assert!(places.0.iter().any(|p| p.to.buffer < 90));
+        assert!(spilled.iter().all(|&n| n > 0) && spilled[0] < 339 * MIB);
         // Without room everything is where it was: one buffer of the same size.
         let workspace = DecodeWorkspace::new(12_288, 8 << 30).unwrap();
         let (places, spilled) = prompt(&workspace, 10_000, 4);

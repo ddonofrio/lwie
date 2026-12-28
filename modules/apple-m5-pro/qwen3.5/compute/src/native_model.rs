@@ -726,6 +726,8 @@ impl NativeModel {
     fn hold_prompt_space(&mut self, bytes: usize) -> io::Result<()> {
         let slot = self.handles.len() - 1;
         let Some(blocked) = self.blocked_prefill.as_mut() else { return Ok(()) };
+        #[cfg(feature = "sequences")]
+        debug_assert_eq!(slot, blocked.slot);
         blocked.plan.seated = false;
         if bytes != 0 && bytes <= blocked.bytes { return Ok(()); }
         // Release the former buffer first, so that both are never held.
@@ -746,6 +748,8 @@ impl NativeModel {
         let slot = self.handles.len() - 1;
         let workspace = &self.bindings.workspace;
         let Some(blocked) = self.blocked_prefill.as_mut() else { return Ok(Default::default()) };
+        #[cfg(feature = "sequences")]
+        debug_assert_eq!(slot, blocked.slot);
         let pieces = blocked.plan.pieces(prompt, hybrid);
         #[cfg(test)]
         let pieces = if std::env::var_os("LWIE_TEST_SEPARATE_PREFILL").is_some() { Vec::new() } else { pieces };
@@ -869,8 +873,8 @@ impl NativeModel {
     }
 
     /// Give the resident embedding rows room for a new request. Several
-    /// sequences share them: a trim sends the drafts of the others to the
-    /// whole table until their next request, so it waits until that is bound.
+    /// sequences share them: a trim drops rows that the others' drafts may
+    /// choose, which are then repeated, so it waits until a token finds no room.
     fn trim_embedding(&self) {
         self.bindings.embedding.trim(self.bindings.workspace.sequences() > 1);
     }

@@ -122,9 +122,18 @@ impl EmbeddingTable {
     /// Whether every new token has found room for its row since the last trim.
     pub(crate) fn has_room(&self) -> bool { self.held.as_ref().is_some_and(|h| !h.state.borrow().spilled) }
 
-    /// Whether `id` lacks a resident row.
-    pub(crate) fn lacks(&self, id: u32) -> bool {
-        self.held.as_ref().is_some_and(|h| h.state.borrow().row.get(id as usize) == Some(&ABSENT))
+    /// Whether `id` had no resident row when `held` rows were held. Rows only
+    /// follow each other between trims, so a later one says that it did not.
+    pub(crate) fn lacked(&self, id: u32, held: usize) -> bool {
+        self.held.as_ref().is_some_and(|h| h.state.borrow().row.get(id as usize).is_some_and(|&row| row as usize >= held))
+    }
+
+    /// Drop the rows of `ids` as a trim does, for a device check.
+    #[cfg(all(test, feature = "sequences", feature = "mtp", feature = "kv-fp16"))]
+    pub(crate) fn forget(&self, ids: &[u32]) {
+        let mut state = self.held.as_ref().unwrap().state.borrow_mut();
+        for &id in ids { state.set_row(id, ABSENT); }
+        state.trims += 1;
     }
 
     /// The binding for a token that the GPU chooses. `listed` says that it
@@ -250,7 +259,11 @@ mod tests {
         assert_eq!(ids.map(|id| b.slots[id as usize]), rows);
         assert_eq!(b.table.held_rows(), Some(FIRST_ROWS + 3));
         assert_eq!(b.slots[100_000], ABSENT);
-        assert!(b.table.lacks(100_000) && !b.table.lacks(200_000));
+        let now = b.table.held_rows().unwrap();
+        assert!(b.table.lacked(100_000, now) && !b.table.lacked(200_000, now));
+        // A token held after a command lacked its row there.
+        b.table.hold(&[100_000]);
+        assert!(b.table.lacked(100_000, now) && !b.table.lacked(100_000, now + 1) && !b.table.lacked(200_000, now));
         assert!(b.table.locate(&mut [VOCABULARY as u32]).is_err());
     }
 
@@ -266,7 +279,7 @@ mod tests {
         assert_eq!(b.table.locate(&mut ids).unwrap(), WHOLE);
         assert_eq!(ids, [7, 240_000], "The whole table is read by token ID");
         assert_eq!(b.table.device_rows(true), DeviceRows::Whole(WHOLE));
-        assert!(!b.table.has_room() && b.table.lacks(240_000));
+        assert!(!b.table.has_room() && b.table.lacked(240_000, HELD_ROWS));
         // Held tokens still avoid the whole table.
         assert_eq!(b.table.locate(&mut [7]).unwrap(), ROWS);
 
@@ -305,7 +318,7 @@ mod tests {
         let mut ids = [7, 240_000];
         assert_eq!(table.locate(&mut ids).unwrap(), WHOLE);
         assert_eq!((ids, table.held_rows()), ([7, 240_000], None));
-        assert!(!table.has_room() && !table.lacks(240_000));
+        assert!(!table.has_room() && !table.lacked(240_000, 0));
         assert_eq!(table.device_rows(true), DeviceRows::Whole(WHOLE));
     }
 }

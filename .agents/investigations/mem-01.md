@@ -18,7 +18,7 @@ LWIE holds 0.7 GiB more wired memory than llama.cpp with the same model and cont
 | The CPU writes the rows of each command | 1,031 MiB less | A draft exists only on the GPU, so a chain of four drafts would stop for the CPU between them |
 | Resident rows: the ones that the session has read, with the GPU's own kernels | 894 MiB less | Implemented |
 
-**Implemented form.** The [table](../../modules/apple-m5-pro/qwen3.5/compute/src/embedding_table.rs) stays mapped. A resident buffer holds up to 32,768 rows: the first 16,384 IDs from the load on, and each further token at its first use. Prompt and pass kernels are unchanged and take the resident row in place of the token ID. A drafted token comes from the per-request draft vocabulary, whose tokens are all held, and `lwie_mtp_embed_held` finds its row in a list of 1 MiB. The drafts that eight sequences make together ([SPEC-04](spec-04.md)) take their rows in the same way. A window that drafts over the full vocabulary reads the resident rows as well. When a draft chooses a token without one, the host adds the row after the command and repeats the drafts that follow it. The mapped table is bound for a session above 32,768 distinct tokens. A new request with one sequence starts again with the first rows once 24,576 are held. Several sequences share the rows, so theirs wait until a token finds no room. A draft list that began before a trim reads the mapped table until its next request.
+**Implemented form.** The [table](../../modules/apple-m5-pro/qwen3.5/compute/src/embedding_table.rs) stays mapped. A resident buffer holds up to 32,768 rows: the first 16,384 IDs from the load on, and each further token at its first use. Prompt and pass kernels are unchanged and take the resident row in place of the token ID. A drafted token comes from the per-request draft vocabulary, whose tokens are all held, and `lwie_mtp_embed_held` finds its row in a list of 1 MiB. The drafts that eight sequences make together ([SPEC-04](spec-04.md)) take their rows in the same way. A window that drafts over the full vocabulary reads the resident rows as well. When a draft chooses a token without one, the host adds the row after the command and repeats the drafts that follow it, for each sequence whose own command lacked it. The mapped table is bound for a session above 32,768 distinct tokens. A new request with one sequence starts again with the first rows once 24,576 are held. Several sequences share the rows, so theirs wait until a token finds no room. A draft list that began before a trim may name tokens without a row, so its drafts are repeated in the same way.
 
 **Risks to measure.** The page faults of the first use of a rare token, the first command that binds the mapped table, and the draft's extra read of the row list. Also whether the table's pages stay wired after the command that binds it, and the load and first prompt with a cold file.
 
@@ -38,14 +38,15 @@ LWIE holds 0.7 GiB more wired memory than llama.cpp with the same model and cont
 ## Evidence
 
 - [Tests of the resident rows](../../modules/apple-m5-pro/qwen3.5/compute/src/embedding_table.rs) run on every platform.
-- [Device check](../../modules/apple-m5-pro/qwen3.5/compute/src/table_check.rs): the bits of the hidden state, the reply, the passes and the drafts against the table in resident memory, with code, rare tokens, 17,000 distinct tokens and a trim. A second check drafts after a restored prefix whose restore trims the rows.
-- **Missing.** The prose reply with the repeated drafts, a cold file, and the time after many rare tokens.
+- [Device check](../../modules/apple-m5-pro/qwen3.5/compute/src/table_check.rs): the bits of the hidden state, the reply, the passes and the drafts against the table in resident memory, with code, rare tokens, 17,000 distinct tokens and a trim. A second check drafts after a restored prefix whose restore trims the rows. A [third](../../modules/apple-m5-pro/qwen3.5/compute/src/sequences_speculate_check.rs) drops the rows of the tokens that two sequences draft and compares the repeated drafts.
+- **Missing.** The third check, the prose reply with the repeated drafts, a cold file, and the time after many rare tokens.
 
 ## History
 
 - 2026-12-26 · Opened and implemented. The Rust code type-checks for the Mac and the shared tests pass.
 - 2026-12-28 · Joined with the wide passes of eight sequences, whose grouped drafts now read the resident rows too. The turn on the Mac is cut to what decides the change.
 - 2026-12-28 · Measured on the Mac. The windows over the full vocabulary now read the resident rows.
+- 2026-12-28 · Review found two cases with several sequences where a draft kept the wrong row, at the cost of accepted drafts only. Both are repaired.
 
 ## Next step
 

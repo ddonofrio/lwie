@@ -102,7 +102,7 @@ pub struct MtpHead {
     /// The pending row still has to be copied into the backlog ring.
     seed: bool,
     /// The second submissions of the speculative loop, timed.
-    clock: TailClock,
+    pub(crate) clock: TailClock,
     /// Catch-ups the backlog ring's bound forced into a pass's buffer.
     clock_flushes: usize,
     /// What each sequence that is not selected keeps of the fields above
@@ -737,15 +737,16 @@ impl MtpHead {
     }
 
     /// Let the next command's drafts take the resident embedding rows even
-    /// where they choose among the full vocabulary. Returns whether they do:
-    /// pass that to [`Self::settle_drafts`] for each sequence that drafts.
+    /// where they choose among the full vocabulary. If they do, returns how
+    /// many rows are held: pass that to [`Self::settle_drafts`] for each
+    /// sequence that drafts, and clear `settles` once they are encoded.
     /// `anchors` get their rows first, so none is refused during encoding.
     #[cfg(feature = "speculative")]
-    pub(crate) fn begin_drafts(&mut self, model: &NativeModel, anchors: impl Iterator<Item = u32>) -> bool {
+    pub(crate) fn begin_drafts(&mut self, model: &NativeModel, anchors: impl Iterator<Item = u32>) -> Option<usize> {
         let rows = &model.bindings.embedding;
         for id in anchors { rows.hold(&[id]); }
         self.settles = matches!(self.variants[..], [DraftVocab::Context(_)]) && rows.has_room();
-        self.settles
+        if self.settles { rows.held_rows() } else { None }
     }
 
     /// Read the `k` drafts of the selected sequence, the first one at
@@ -753,30 +754,33 @@ impl MtpHead {
     /// [`Self::begin_drafts`] returned. A draft that followed a token without
     /// a resident row read another token's: hold the row, then repeat the
     /// chain from there. The mapped table stays out of the GPU's memory.
+    /// Another sequence may have held the row since, so the count tells which
+    /// tokens lacked one in that command. The repeat runs this sequence alone:
+    /// where joint products round, its drafts may differ from joint ones.
     #[cfg(feature = "speculative")]
-    pub(crate) fn settle_drafts(&mut self, model: &mut NativeModel, position: usize, k: usize, settles: bool)
+    pub(crate) fn settle_drafts(&mut self, model: &mut NativeModel, position: usize, k: usize, settles: Option<usize>)
         -> io::Result<Vec<u32>>
     {
         let mut ids = self.read_drafts(k)?.swap_remove(0);
-        if !settles || self.drafts_listed(&model.bindings) { return Ok(ids); }
+        let Some(mut held) = settles.filter(|_| !self.drafts_listed(&model.bindings)) else { return Ok(ids) };
         let mut from = 0;
-        while let Some(at) = (from..k.saturating_sub(1)).find(|&i| model.bindings.embedding.lacks(ids[i])) {
+        while let Some(at) = (from..k.saturating_sub(1)).find(|&i| model.bindings.embedding.lacked(ids[i], held)) {
             let began = std::time::Instant::now();
             // Without room, the rest of the chain reads the whole table.
             let settles = self.begin_drafts(model, std::iter::once(ids[at]));
             let handles = self.handles(model);
             let base = model.handles.len();
             let command = Pending::begin(&model.queue)?;
-            {
-                let mut e = unsafe { MetalEncoder::new(command.encoder.0, &model.pipelines, &handles)? };
+            let encoded = unsafe { MetalEncoder::new(command.encoder.0, &model.pipelines, &handles) }.and_then(|mut e|
                 self.encode_draft_from(&mut e, &model.bindings, base, Token::Host(ids[at]), self.draft_row(base, at),
-                    position, at + 1, k, 0, false)?;
-            }
+                    position, at + 1, k, 0, false));
+            self.settles = false;
+            encoded?;
             self.submit_tail(model, command, began)?;
             self.clock.repeats += 1;
             ids = self.read_drafts(k)?.swap_remove(0);
-            if !settles { break; }
-            from = at + 1;
+            let Some(now) = settles else { break };
+            (held, from) = (now, at + 1);
         }
         Ok(ids)
     }
@@ -950,7 +954,7 @@ impl MtpHead {
         let handles = self.handles(model);
         let base = model.handles.len();
         let command = Pending::begin(&model.queue)?;
-        {
+        let encoded = (|| -> io::Result<()> {
             let mut e = unsafe { MetalEncoder::new(command.encoder.0, &model.pipelines, &handles)? };
             let b = &model.bindings;
             let spec = &model.speculation.as_ref().ok_or_else(|| io::Error::other("Speculation is not enabled"))?.scratch;
@@ -975,7 +979,10 @@ impl MtpHead {
             if k > 0 {
                 self.encode_draft(&mut e, b, base, Token::Host(anchor), pending, start + kept.len(), k, 0)?;
             }
-        }
+            Ok(())
+        })();
+        self.settles = false;
+        encoded?;
         self.submit_tail(model, command, began)?;
         self.settle_drafts(model, start + kept.len(), k, settles)
     }
@@ -1048,7 +1055,6 @@ impl MtpHead {
     #[cfg(feature = "speculative")]
     fn submit_tail(&mut self, model: &mut NativeModel, mut command: Pending, began: std::time::Instant) -> io::Result<()> {
         command.end();
-        self.settles = false;
         let committed = std::time::Instant::now();
         model.poisoned = true;
         let mut error = [0; 1024];
@@ -1184,7 +1190,7 @@ impl MtpHead {
         let handles = self.handles(model);
         let base = model.handles.len();
         let command = Pending::begin(&model.queue)?;
-        {
+        let encoded = (|| -> io::Result<()> {
             let mut e = unsafe { MetalEncoder::new(command.encoder.0, &model.pipelines, &handles)? };
             let b = &model.bindings;
             let spec = &model.speculation.as_ref().ok_or_else(|| io::Error::other("Speculation is not enabled"))?.scratch;
@@ -1194,7 +1200,10 @@ impl MtpHead {
                 self.encode_backlog(&mut e, b, base, position)?;
                 self.encode_draft(&mut e, b, base, Token::Host(anchor), self.backlog_row(base, position - 1), position, k, 0)?;
             }
-        }
+            Ok(())
+        })();
+        self.settles = false;
+        encoded?;
         self.submit_tail(model, command, began)?;
         self.seed = false;
         if k == 0 { return Ok(Vec::new()); }
@@ -2973,6 +2982,10 @@ impl MtpHead {
             return Err(bad("Invalid prepared MTP pair"));
         };
         e.buffer_barrier()?;
+        for lane in lanes {
+            self.select(lane.sequence)?;
+            self.encode_draft_row(e, b, base, index, lane.length)?;
+        }
         for c in [a,b_column] {
             e.dispatch(Kernel::VocabNorm, 1, 128, &[c.normalized, c.length], None)?;
         }
