@@ -1,7 +1,7 @@
 #!/bin/bash
 # New prompts and their experts, under benchmarks/steady.md.
 # In modules/apple-m5-pro/qwen4/compute of a clean worktree. Needs MODEL, LONG and OUT (new folder).
-# turn.sh tests | cold | lead | experts | warm | sizes | choice | deep | answer-tests | answer | prime | inside-tests | inside | guess-tests | guess
+# turn.sh tests | cold | lead | experts | warm | sizes | choice | deep | answer-tests | answer | prime | inside-tests | inside | guess-tests | guess | guess-rest
 set -uo pipefail
 : "${MODEL:?}" "${LONG:?}" "${OUT:?}"
 mkdir -p "$OUT"
@@ -75,15 +75,26 @@ guess-tests)
     { cargo test --release --locked --lib prompt -- --nocapture
       cargo test --release --locked --test prompt --test prefix -- --nocapture; } 2>&1 | tee "$OUT/guess-tests.log" | grep -E '^test |^error'
     cargo build --release --locked --example plain_step ;;
-guess)
+guess | guess-rest)
     : "${ROUTES:?}"
+    guessed() { run "$1" $S "$MODEL" prompt "$OUT/$2.txt" --visits 3 --after 4096 --keep 2048 --arms "$3" --tokens "$4"; }
     part() { awk -v from="$2" -v count="$3" 'NR == 1 { for (i = from; i < from + count; i++) printf "%s ", $i; print "" }' "$1"; }
     prose=$ROUTES/long/prose-1/sequences.txt
     { part "$LONG" 1 6000; part "$prose" 101 4100; } > "$OUT/code-after-prose.txt"
     { part "$LONG" 1 6000; part "$LONG" 20001 4100; } > "$OUT/code-after-code.txt"
     { part "$prose" 101 6000; part "$LONG" 1 4100; } > "$OUT/prose-after-code.txt"
     { part "$prose" 101 6000; part "$ROUTES/long/prose-2/sequences.txt" 90 4100; } > "$OUT/prose-after-prose.txt"
-    guessed() { run "$1" $S "$MODEL" prompt "$OUT/$2.txt" --visits 3 --after 4096 --keep 2048 --arms "$3" --tokens "$4"; }
+    # The store has all that the prompt needs, so this shows what the second router costs.
+    { part "$LONG" 1 6000; part "$LONG" 1 4100; } > "$OUT/code-again.txt"
+    if [ "$1" = guess-rest ]; then
+        guessed code-after-code-1 code-after-code guess-0,best,guess-always 24,64,256
+        guessed prose-after-code-1 prose-after-code guess-0,best,guess-always 24,64,256
+        guessed code-again-1 code-again guess-0,best,guess-always 2,24,64,256
+        guessed code-after-prose-6 code-after-prose guess-6,best,guess-20 24,64,256,448
+        guessed prose-after-code-2 prose-after-code guess-always,best,guess-0 24,64,256
+        guessed code-again-2 code-again guess-always,best,guess-0 2,24,64,256
+        exit
+    fi
     guessed code-after-prose-1 code-after-prose guess-0,best,probe-0 24,64,128,256
     guessed prose-after-code-1 prose-after-code guess-0,best,probe-0 24,64,128,256
     guessed code-after-code-1 code-after-code guess-0,best,guess-always 24,64,256

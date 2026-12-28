@@ -1801,16 +1801,18 @@ impl Pass<'_> {
 
     /// Gives slots to the absent experts that the last rows of the prompt use in this
     /// block, once the commands that choose them have ended. The blocks before it have
-    /// run for every row, so only their experts leave.
+    /// run for every row, so only their experts leave, but for those that this pass brings.
     fn claim(&self, block: usize) {
         let (tail, held) = self.tail.expect("the caller has looked");
         // SAFETY: the commands that write the part of this block have ended.
         let chosen = unsafe { tail.read::<u16>(block * held * USED, held * USED) };
         let (load, uses) = tail_load(self.end - held, block, &chosen);
         let first = block as u32 * EXPERTS as u32;
+        let converted = self.converted.borrow();
+        let may_leave = |key| key < first && converted.iter().all(|one| one.key != key);
         // SAFETY: a prompt reads no table. The commands that write the slots start after
         // those of the blocks before, whose rows they need.
-        let change = unsafe { self.store.borrow_mut().begin_among(&load, &uses, &|key| key < first) };
+        let change = unsafe { self.store.borrow_mut().begin_among(&load, &uses, &may_leave) };
         self.claimed.replace(change.reads);
     }
 
