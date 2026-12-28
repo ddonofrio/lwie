@@ -556,7 +556,7 @@ class Defaults(unittest.TestCase):
             self.assertEqual(gaps, [])
             self.assertEqual(len(list(Path(folder).glob("charts/*.png"))), 3 * 6 + 2 * 2 + 1)
             lines = (Path(folder) / "charts/first-token-second-turn.csv").read_text().splitlines()
-            self.assertEqual([line.rpartition(",")[2] for line in lines[1:]], ["8", "8", "4", "4"])
+            self.assertEqual([line.split(",")[-2] for line in lines[1:]], ["8", "8", "4", "4"])
             self.assertIn("| `code-4k`, second turn, temperature 0 |", (Path(folder) / "report.md").read_text())
         text = versus_report.write(found, "T")
         self.assertIn("**The second turn (T)**", text)
@@ -587,6 +587,12 @@ class Defaults(unittest.TestCase):
 
     def test_a_whole_prompt_with_cached_tokens_stops_the_run(self):
         self.assertEqual(self.run_it(self.PLAN, chosen=("draft=x",), STUB_CACHED="600"), 2)
+
+    def test_a_request_is_timed_for_the_same_tokens_in_both_engines(self):
+        row = {"short": True, "tok_s": 100.0, "ttft_s": 0.5, "request_s": 5.0, "series": "D"}
+        self.assertEqual(versus_report.as_whole(row, 1024), row | {"request_s": 0.5 + 10.23, "computed": True})
+        for other in ({"short": False}, {"series": "E"}, {"series": "T"}):
+            self.assertEqual(versus_report.as_whole(row | other, 1024), row | other)
 
     def test_no_setting_but_the_draft_is_changed(self):
         self.assertEqual(self.run_it(self.PLAN), 2)

@@ -440,8 +440,20 @@ def steadiness(rows):
     return found
 
 
+def as_whole(row, tokens):
+    """A visit with the time that its request would take with `tokens` tokens, if the reply ended before. The rate stays the measured one.
+
+    A text to rewrite ends at the same place in both engines, so its time stays as measured.
+    """
+    if not row["short"] or not row["tok_s"] or row["series"] not in ("L", "G", "D"):
+        return row
+    return row | {"request_s": row["ttft_s"] + (tokens - 1) / row["tok_s"], "computed": True}
+
+
 def reduce(rows, processes, plan, fidelity, bets, extended=()):
     """All that the report says, as data."""
+    if plan.get("defaults"):  # Replies of unequal length favor the engine whose reply ends first
+        rows = [as_whole(row, plan["tokens"]) for row in rows]
     counted = [row for row in rows if counts(row)]
     cells = {}
     for row in counted:
@@ -964,6 +976,10 @@ def first_token(found):
     return table(["Prompt", "First token", "The engine reads the prompt", "It makes the state", "The rest", "Visits"], body) if body else ["LWIE reported no time of its own."]
 
 
+def equal_length(tokens):
+    return f"A request on a new text is timed for {tokens:,} tokens in both engines. If its reply ended before, its time is computed: the first token, and the rest at the measured rate."
+
+
 def short_series(processes):
     """What opens the report of LWIE's default settings. The settings come from the service's own answer."""
     loads = [((row.get("started") or {}).get("loaded") or {}).get("settings") or {} for row in processes if row["engine"] == "lwie" and row.get("finished")]
@@ -1001,6 +1017,8 @@ def write(found, title, warning=None, about=None):
     text += ["## Latency", ""]
     for metric in ("ttft_s", "request_s"):
         text += [f"**{METRICS[metric][0]}**", "", *(comparison(main, metric) if main else ["Not measured."]), ""]
+    if usual:
+        text += [f"{equal_length(found['plan']['tokens'])} That holds for {sum(bool(row.get('computed')) for row in found['counted'])} of {len(found['counted'])} replies.", ""]
     text += ["## Prompts by length", "", *deep(depth), ""]
     if depth:
         for metric in ("tok_s", "ttft_s", "request_s") if usual else ("tok_s", "ttft_s", "tokens_per_cycle", "ms_per_cycle"):
@@ -1022,7 +1040,7 @@ def write(found, title, warning=None, about=None):
     return "\n".join(text)
 
 
-COLUMNS = ("engine", "stage", "process", "round", "series", "prompt", "seed", "prompt_tokens", "cached_tokens", "tokens", "tok_s", "ttft_s", "request_s", "cycles", "experts_read", "prompt_experts_read", "slots", "copied", "peak_footprint_bytes", "wired_peak_bytes", "peak_swap_bytes", "mhz", "gpu_c_max", "finish", "left_out")
+COLUMNS = ("engine", "stage", "process", "round", "series", "prompt", "seed", "prompt_tokens", "cached_tokens", "tokens", "tok_s", "ttft_s", "request_s", "cycles", "experts_read", "prompt_experts_read", "slots", "copied", "peak_footprint_bytes", "wired_peak_bytes", "peak_swap_bytes", "mhz", "gpu_c_max", "finish", "left_out", "computed")
 
 
 def tabulated(rows):

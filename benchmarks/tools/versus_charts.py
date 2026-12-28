@@ -81,14 +81,15 @@ def points(rows, measure, group, shown=(SPLASH, LWIE)):
     for prompt in prompts:
         sides = {}
         for arm in shown:
-            own = {}
+            own, computed = {}, 0
             for row in rows:
                 # The visits that a block added to `main` are of the same request in the same place, so they count
                 if (tables.length_of(row), row["series"], row["prompt"], tables.arm_of(row["process"])) == (stage, series, prompt, arm) and value(row, field) is not None:
                     own.setdefault(row["process"], []).append(value(row, field))
+                    computed += field == "request_s" and bool(row.get("computed"))
             middle = [statistics.median(values) for values in own.values()]
             sides[arm] = {"median": statistics.median(one for values in own.values() for one in values) if own else None,
-                          "low": min(middle, default=None), "high": max(middle, default=None), "processes": len(own), "visits": sum(map(len, own.values()))}
+                          "low": min(middle, default=None), "high": max(middle, default=None), "processes": len(own), "visits": sum(map(len, own.values())), "computed": computed}
             if len(own) < ROUNDS:
                 gaps.append(f"{prompt}: {len(own)} rounds of {NAMES[arm]}")
         if len({(one["processes"], one["visits"]) for one in sides.values()}) > 1:
@@ -124,6 +125,8 @@ def draw(file, chart, measure, group):
     sides = [side for one in chart.values() for side in one.values()]
     fig.text(0.055, 0.86, f"Qwen4-35B-A3B · UD-IQ4_XS  /  Mac mini · M5 Pro · 24 GB  /  one request at a time  /  {sampling}", fontsize=10, color=SOFT)
     fig.text(0.055, 0.815, f"Median of {number_of([side['visits'] for side in sides])} replies in {number_of([side['processes'] for side in sides])} processes of each engine. The thin line spans the medians of the processes.", fontsize=10, color=SOFT)
+    if any(side["computed"] for side in sides):
+        fig.text(0.055, 0.115, "* Some of these replies ended before 1,024 tokens. Their time is computed for 1,024: first token, then the measured rate.", fontsize=9, color=SOFT)
     top = max(side["high"] for side in sides)
     width = 0.8 / len(shown)
     for place, arm in enumerate(shown):
@@ -132,7 +135,7 @@ def draw(file, chart, measure, group):
         ax.bar(at, [one["median"] for one in own], width * 0.94, color=COLORS[arm], label=NAMES[arm])
         ax.vlines(at, [one["low"] for one in own], [one["high"] for one in own], colors=INK, lw=1.2)
         for x, one in zip(at, own, strict=True):
-            ax.text(x, max(one["high"], one["median"]) + top * 0.015, f"{one['median']:.{digits}f}", ha="center", va="bottom", fontsize=9, color=INK)
+            ax.text(x, max(one["high"], one["median"]) + top * 0.015, f"{one['median']:.{digits}f}{'*' if one['computed'] else ''}", ha="center", va="bottom", fontsize=9, color=INK)
     ax.set_xticks(range(len(order)), [f"{prompts[prompt]:,} tokens" if isinstance(prompts[prompt], int) else prompts[prompt] for prompt in order])
     ax.tick_params(axis="x", length=0)
     ax.set_xlim(-0.55, len(order) - 0.45)
@@ -147,9 +150,9 @@ def draw(file, chart, measure, group):
     plt.close(fig)
     with file.with_suffix(".csv").open("w", newline="", encoding="utf-8") as out:
         lines = csv.writer(out, lineterminator="\n")
-        lines.writerow(["prompt", "engine", "median", "lowest_process", "highest_process", "processes", "visits"])
+        lines.writerow(["prompt", "engine", "median", "lowest_process", "highest_process", "processes", "visits", "computed"])
         for prompt, one in chart.items():
-            lines.writerows([prompt, NAMES[arm], *(f"{side[name]:.4f}" for name in ("median", "low", "high")), side["processes"], side["visits"]] for arm, side in one.items())
+            lines.writerows([prompt, NAMES[arm], *(f"{side[name]:.4f}" for name in ("median", "low", "high")), side["processes"], side["visits"], side["computed"]] for arm, side in one.items())
 
 
 def side_by_side(charts, only=None):
@@ -164,7 +167,7 @@ def side_by_side(charts, only=None):
                 if only not in (None, stands):
                     continue
                 theirs, ours = sides[arm], sides[LWIE]
-                shown = [f"{one['median']:.{digits}f} ({one['low']:.{digits}f} to {one['high']:.{digits}f})" for one in (theirs, ours)]
+                shown = [f"{one['median']:.{digits}f}{'*' if one['computed'] else ''} ({one['low']:.{digits}f} to {one['high']:.{digits}f})" for one in (theirs, ours)]
                 change = f"{ours['median'] - theirs['median']:+.2f} GB" if unit == "GB" else f"{ours['median'] / theirs['median'] - 1:+.1%}"  # The allowance of memory is 1 GB and not a share
                 body.append([f"{TITLES.get(measure, title)}, {unit}", f"`{prompt}`{', second turn' if GROUPS[group][1] == 'T' else ''}, {GROUPS[group][4]}", "all rows verified" if arm == ALL else "as launched", *shown, change, stands, ours["processes"], ours["visits"]])
     return tables.table(["Figure", "Request", "Splash", "Splash 1.9.1", "LWIE", "LWIE against Splash", "Standing", "Processes", "Replies"], body, right=(3, 4, 5, 7, 8)) if body else []
@@ -202,6 +205,8 @@ def make(found, title, folder, about=None):
         own = [key for key in charts if MEASURES[key[0]][1] == section]
         if own:
             text += [f"## {section}", ""]
+            if section == "Whole request" and found["plan"].get("defaults"):
+                text += [tables.equal_length(found["plan"]["tokens"]) + " An asterisk marks a point with such replies.", ""]
         for measure, group in own:
             name = f"{measure}-{group}"
             words = f"{GROUPS[group][3]}, {GROUPS[group][4]}" + (", wired memory of the Mac" if measure == "wired" else ", memory of the process" if measure == "memory" else "")
