@@ -5,6 +5,7 @@ use std::{ffi::c_void, mem::size_of, io::{self, Read, Seek, SeekFrom}, ptr, slic
 use crate::{
     attention_dispatch::{AttentionPath, KvSharing, MatrixReader},
     attention_inputs::text_rotation,
+    embedding_table::{Memory, HELD_ROWS, ROW_BYTES, SLOT_BYTES},
     forward::DecodeDispatch,
     gguf,
     metal::Slice,
@@ -12,6 +13,14 @@ use crate::{
     native_encoder::{MetalEncoder, OwnedMetal, Pipelines, setup_error},
     qwen35::VOCABULARY,
 };
+
+#[path = "table_file.rs"]
+mod table_file;
+pub use table_file::ModelSource;
+
+#[cfg(all(test, feature = "mtp", feature = "prefill-fp16"))]
+#[path = "table_check.rs"]
+mod table_check;
 
 #[cfg(feature="prefill-hybrid")]
 #[path="native_hybrid.rs"]
@@ -62,6 +71,7 @@ extern "C" {
     fn lwie_metal_prepare_weights(device: *const c_void, queue: *const c_void,
                                   weights: *const *const c_void, count: usize) -> *const c_void;
     fn lwie_metal_shared_buffer(device: *const c_void, len: usize) -> *const c_void;
+    fn lwie_metal_mapped_buffer(device: *const c_void, bytes: *const c_void, len: usize) -> *const c_void;
     fn lwie_metal_buffer_range(buffer: *const c_void, offset: usize, len: usize) -> *mut u8;
     fn lwie_metal_begin(queue: *const c_void, cb: *mut *const c_void, ce: *mut *const c_void) -> i32;
     fn lwie_metal_end(encoder: *const c_void);
@@ -157,6 +167,8 @@ pub struct NativeModel {
     queue: OwnedMetal,
     pipelines: Pipelines,
     buffers: Vec<OwnedMetal>,
+    /// Unmapped after its buffer, one of `buffers`, has been released.
+    _table: Option<table_file::Mapping>,
     handles: Vec<*const c_void>,
     position: usize,
     /// Positions of the sequences that are not selected (`sequences`).
@@ -179,20 +191,28 @@ thread_local! {
 impl NativeModel {
     /// Load the supported GGUF into shared GPU-visible memory. Read directly
     /// into resident buffers, without a second copy of the complete model.
-    pub fn load<R: Read + Seek>(reader: R, file_len: u64, capacity: usize) -> io::Result<Self> {
+    /// From a file, the token table stays mapped instead (`embedding_table`);
+    /// keep the file unchanged while the model is loaded.
+    pub fn load<R: ModelSource>(reader: R, file_len: u64, capacity: usize) -> io::Result<Self> {
         Self::open(reader, file_len, capacity, 1)
     }
 
     /// `load` with `sequences` sequences of `capacity` positions each,
     /// sequence 0 selected and reset; the others are reset by the caller.
-    fn open<R: Read + Seek>(mut reader: R, file_len: u64, capacity: usize, sequences: usize) -> io::Result<Self> {
+    fn open<R: ModelSource>(mut reader: R, file_len: u64, capacity: usize, sequences: usize) -> io::Result<Self> {
         #[cfg(feature = "sequences")]
         let pair_options = sequences::PairOptions::for_session(sequences)?;
         reader.seek(SeekFrom::Start(0))?;
         let directory = gguf::inspect(&mut reader, file_len)?;
         let device = object(unsafe { lwie_metal_device() }, "No Apple Silicon Metal device")?;
         let limit = unsafe { lwie_metal_max_buffer(device.0) };
-        let bindings = Bindings::with_sequences(&directory, capacity, limit.min(isize::MAX as usize), sequences)?;
+        let limit = limit.min(isize::MAX as usize);
+        // Without a mapping the table loads into resident memory.
+        let table = reader.file().and_then(|file| table_file::map(file, file_len, &directory, device.0));
+        let bindings = match &table {
+            Some((mapping, _)) => Bindings::with_mapped_table(&directory, capacity, limit, sequences, mapping.offset())?,
+            None => Bindings::with_sequences(&directory, capacity, limit, sequences)?,
+        };
         let bytes = bindings.buffer_lengths().iter().try_fold(0_u64, |sum, &len| {
             sum.checked_add(len as u64).ok_or_else(|| io::Error::other("Metal memory total overflow"))
         })?;
@@ -207,12 +227,25 @@ impl NativeModel {
         let dispatch = DecodeDispatch::new(&bindings, 1e-6)?;
         let pipelines = unsafe { Pipelines::compile(device.0)? };
         let queue = object(unsafe { lwie_metal_queue(device.0) }, "Couldn't create Metal queue")?;
-        let mut buffers = Vec::with_capacity(bindings.buffer_lengths().len());
+        // Declared before the buffers, so that an error unmaps it after them.
+        let (table, table_buffer) = table.unzip();
+        let mut buffers = Vec::with_capacity(bindings.buffer_lengths().len() + 2);
         for &len in bindings.buffer_lengths() {
             buffers.push(object(
                 unsafe { lwie_metal_shared_buffer(device.0, len) },
                 "Couldn't allocate shared Metal memory",
             )?);
+        }
+        buffers.extend(table_buffer);
+        if let (Some(mapping), Some([rows, slots])) = (&table, bindings.embedding.held_buffers()) {
+            let memory = Memory {
+                table: mapping.table(),
+                rows: buffer_bytes(&mut buffers, rows, HELD_ROWS * ROW_BYTES)?.as_mut_ptr(),
+                slots: buffer_bytes(&mut buffers, slots, SLOT_BYTES)?.as_mut_ptr(),
+            };
+            // SAFETY: the model owns the mapping and both buffers with the
+            // table, and nothing else writes the buffers.
+            unsafe { bindings.embedding.attach(memory) };
         }
         let mut packed_ffn = Vec::new();
         for item in bindings.uploads() {
@@ -251,7 +284,8 @@ impl NativeModel {
         // Enroll only allocations filled from the GGUF. Decode workspaces and
         // separately allocated metadata still follow ordinary command residency.
         let uploaded_buffers: std::collections::BTreeSet<_> = bindings.uploads().iter()
-            .map(|upload| upload.destination.buffer).collect();
+            .map(|upload| upload.destination.buffer)
+            .chain(bindings.embedding.held_buffers().map(|[rows, _]| rows.buffer)).collect();
         let weights: Vec<_> = uploaded_buffers.into_iter().map(|index| buffers[index].0).collect();
         let lease = unsafe { lwie_metal_prepare_weights(device.0, queue.0, weights.as_ptr(), weights.len()) };
         #[cfg(feature = "speculative")]
@@ -308,7 +342,7 @@ impl NativeModel {
             pair_counts: (0, 0, 0),
             #[cfg(feature = "sequences")]
             prepared_pair: None,
-            bindings, dispatch, queue, pipelines, buffers, handles, position: 0, poisoned: false };
+            bindings, dispatch, queue, pipelines, buffers, _table: table, handles, position: 0, poisoned: false };
         model.reset()?;
         Ok(model)
     }
@@ -761,6 +795,7 @@ impl NativeModel {
         self.poisoned = true;
         #[cfg(all(feature = "prefill-fp16", feature = "speculative"))]
         self.prefix.clear();
+        self.trim_embedding();
         for range in self.bindings.reset_ranges() {
             buffer_bytes(&mut self.buffers, range.start, range.byte_len)?.fill(0);
         }
@@ -769,6 +804,13 @@ impl NativeModel {
         self.stage(&[]);
         self.poisoned = false;
         Ok(())
+    }
+
+    /// Give the resident embedding rows room for a new request. Several
+    /// sequences share them: a trim sends the drafts of the others to the
+    /// whole table until their next request, so it waits until that is bound.
+    fn trim_embedding(&self) {
+        self.bindings.embedding.trim(self.bindings.workspace.sequences() > 1);
     }
 
     /// Process all provided IDs in order, projecting logits only for the last.

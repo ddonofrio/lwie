@@ -25,6 +25,7 @@ use crate::{
     attention_dispatch::{self as attention, AttentionDispatch, AttentionPath, KvSharing},
     attention_inputs::{KvSlot, KV_FP16_ENABLED, ROTARY_PAIRS},
     embedding,
+    embedding_table::DeviceRows,
     ffn::{self, FfnDispatch},
     metal::{project_q8, Encoder, Kernel, Q8Dispatch, ATTENTION_INPUTS_THREADGROUPS, ATTENTION_INPUTS_THREADS_PER_GROUP},
     mtp::{self as head, rebase, DraftVocab, HeadPlan, BACKLOG_ROWS, MAX_DRAFT, MAX_VARIANTS},
@@ -62,6 +63,8 @@ pub enum Token {
     Host(u32),
     /// Four bytes on the GPU, as a slice of the encoder's buffer table.
     Device(Slice),
+    /// The same, chosen by the previous draft among the head's vocabulary.
+    Drafted(Slice),
 }
 
 /// Arg-max of the first `rows` scores into `token`, ties to the smallest ID,
@@ -130,6 +133,8 @@ struct HeadSequence {
 struct DraftSubset {
     ids: Vec<u32>,
     member: Vec<u64>,
+    /// `EmbeddingTable::trims` when the list began: a later trim dropped rows.
+    trims: usize,
     /// Proof that the local first rows were gathered in canonical order from
     /// this prepared model's immutable output. Private rows stay local.
     #[cfg(feature = "sequences")]
@@ -371,6 +376,13 @@ impl MtpHead {
         KvSlot::new(local, self.capacity).ok_or_else(|| bad("Position outside the MTP head's cache"))
     }
 
+    /// Whether the selected sequence drafts among `subset.ids`, whose
+    /// embedding rows `observe_vocab` holds, without a trim since the list began.
+    fn drafts_listed(&self, b: &Bindings) -> bool {
+        matches!(self.variants[..], [DraftVocab::Context(_)]) && !self.subset.full && !self.subset.ids.is_empty()
+            && self.subset.trims == b.embedding.trims()
+    }
+
     /// Embed the token and normalize both inputs to the head projection.
     fn encode_concat(&self, e: &mut impl Encoder, b: &Bindings, base: usize, token: Token,
         hidden: Slice, concat: Slice) -> io::Result<()>
@@ -378,8 +390,15 @@ impl MtpHead {
         let (w, k) = (self.plan.weights(), self.plan.work());
         let embedded = self.slice(k.embedding, base);
         match token {
-            Token::Host(id) => embedding::encode(e, b.embedding, embedded, id)?,
-            Token::Device(id) => e.dispatch(Kernel::MtpEmbed, 32, 128, &[b.embedding, id, embedded], None)?,
+            Token::Host(id) => embedding::encode(e, &b.embedding, embedded, id)?,
+            Token::Device(id) | Token::Drafted(id) => {
+                let listed = matches!(token, Token::Drafted(_)) && self.drafts_listed(b);
+                match b.embedding.device_rows(listed) {
+                    DeviceRows::Whole(table) => e.dispatch(Kernel::MtpEmbed, 32, 128, &[table, id, embedded], None)?,
+                    DeviceRows::Held { rows, slots } =>
+                        e.dispatch(Kernel::MtpEmbedHeld, 32, 128, &[rows, id, embedded, slots], None)?,
+                }
+            }
         }
         e.buffer_barrier()?;
         residual_rms::encode(e, embedded, None, self.slice(w.enorm, base), concat, EPSILON)?;
@@ -551,7 +570,8 @@ impl MtpHead {
     /// own rows. Nothing to do for another variant.
     pub fn start_vocab(&mut self, model: &mut NativeModel, context: &[u32]) -> io::Result<()> {
         let Some(DraftVocab::Context(first)) = self.variants.first().copied() else { return Ok(()) };
-        self.subset = DraftSubset { member: vec![0; (VOCABULARY as usize).div_ceil(64)], ..Default::default() };
+        self.subset = DraftSubset { member: vec![0; (VOCABULARY as usize).div_ceil(64)],
+            trims: model.bindings.embedding.trims(), ..Default::default() };
         let low: Vec<u32> = (0..first).collect();
         self.observe_vocab(model, &low)?;
         self.observe_vocab(model, context)?;
@@ -569,6 +589,7 @@ impl MtpHead {
     pub fn observe_vocab(&mut self, model: &mut NativeModel, ids: &[u32]) -> io::Result<()> {
         if !matches!(self.variants.first(), Some(DraftVocab::Context(_))) || self.subset.member.is_empty() { return Ok(()); }
         let work = *self.plan.work();
+        let listed = self.subset.ids.len();
         for &id in ids {
             if self.subset.ids.len() == head::CONTEXT_ROWS || u64::from(id) >= VOCABULARY { break; }
             if self.subset.holds(id) { continue; }
@@ -581,6 +602,7 @@ impl MtpHead {
             self.subset.ids.push(id);
             self.subset.member[id as usize / 64] |= 1 << (id % 64);
         }
+        model.bindings.embedding.hold(&self.subset.ids[listed..]);
         Ok(())
     }
 
@@ -646,7 +668,7 @@ impl MtpHead {
         self.slot(position + k - 1)?;
         let hidden_out = self.slice(self.plan.work().hidden_out, base);
         for i in first..k {
-            let token = if i == first { anchor } else { Token::Device(self.token_slot(base, variant, i - 1)) };
+            let token = if i == first { anchor } else { Token::Drafted(self.token_slot(base, variant, i - 1)) };
             self.encode_input(e, b, base, token, if i == first { hidden } else { hidden_out })?;
             self.encode_layer(e, b, base, position + i)?;
             self.encode_vocab(e, b, base, variant, self.token_slot(base, variant, i), prepared_solo)?;
@@ -2494,7 +2516,7 @@ impl MtpHead {
                 let (token, hidden) = if index == 0 {
                     (Token::Host(lane.anchor), self.pending(base))
                 } else {
-                    (Token::Device(self.token_slot(base, 0, index - 1)),
+                    (Token::Drafted(self.token_slot(base, 0, index - 1)),
                      self.slice(self.plan.work().hidden_out, base))
                 };
                 self.encode_concat(e, b, base, token, hidden, work.query.at(column))?;
@@ -2516,7 +2538,7 @@ impl MtpHead {
         for lane in lanes {
             if lane.length == shared { continue; }
             self.select(lane.sequence)?;
-            let previous = Token::Device(self.token_slot(base, 0, shared - 1));
+            let previous = Token::Drafted(self.token_slot(base, 0, shared - 1));
             let hidden = self.slice(self.plan.work().hidden_out, base);
             self.encode_draft_from(e, b, base, previous, hidden, lane.position, shared, lane.length, 0, prepared)?;
         }
@@ -2801,7 +2823,7 @@ impl MtpHead {
                 let (token, hidden) = if index == 0 {
                     (Token::Host(lane.anchor), self.pending(base))
                 } else {
-                    (Token::Device(self.token_slot(base, 0, index - 1)), self.slice(self.plan.work().hidden_out, base))
+                    (Token::Drafted(self.token_slot(base, 0, index - 1)), self.slice(self.plan.work().hidden_out, base))
                 };
                 self.encode_concat(e, b, base, token, hidden, work.query.at(column))?;
             }

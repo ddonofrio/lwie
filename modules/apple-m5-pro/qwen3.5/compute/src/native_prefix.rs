@@ -192,6 +192,7 @@ impl NativeModel {
         let index = self.prefix.copies.iter().position(|c| c.position == position)
             .ok_or_else(|| io::Error::other("Missing prefix snapshot"))?;
         self.poisoned = true;
+        self.trim_embedding();
         for (range, at) in recurrent_copy(&self.bindings) {
             let from = buffer_bytes(std::slice::from_mut(&mut self.prefix.copies[index].buffer),
                 Slice { buffer: 0, byte_offset: at }, range.byte_len)?;

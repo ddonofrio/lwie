@@ -64,7 +64,7 @@ fn bounded_verdict(ids: &[u32], tokens: &[u32], limit: usize) -> io::Result<crat
 impl NativeModel {
     /// Load the model with `sequences` sequences of `capacity` positions
     /// each, every one reset, sequence 0 selected.
-    pub fn load_sequences<R: io::Read + io::Seek>(reader: R, file_len: u64, capacity: usize, sequences: usize)
+    pub fn load_sequences<R: super::ModelSource>(reader: R, file_len: u64, capacity: usize, sequences: usize)
         -> io::Result<Self>
     {
         let mut model = Self::open(reader, file_len, capacity, sequences)?;
@@ -149,6 +149,7 @@ impl NativeModel {
         let ranges: Vec<_> = self.bindings.workspace.reset_ranges_of(s)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "No such sequence"))?.collect();
         self.poisoned = true;
+        self.trim_embedding();
         for range in ranges {
             buffer_bytes(&mut self.buffers, range.start, range.byte_len)?.fill(0);
         }

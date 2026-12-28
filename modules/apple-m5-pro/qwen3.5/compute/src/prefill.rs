@@ -5,6 +5,7 @@ use std::io;
 use crate::{
     attention_inputs::{KV_FP16_ENABLED, KV_SLOT_BYTES, KvSlot, ROTARY_PAIRS},
     embedding,
+    embedding_table::EmbeddingTable,
     metal::{Encoder, Kernel, Slice},
     model_bindings::{Bindings, BoundMixer},
     qwen35::{FFN, KV_WIDTH, RECURRENT_QKV, RECURRENT_RANK, WIDTH},
@@ -444,7 +445,7 @@ impl Workspace {
 
     /// Bind one transient list of table indices per grid. Only the trunk
     /// starts with an RMS norm. The head needs raw rows for concatenation.
-    fn embed(&self, e:&mut impl Encoder, table:Slice, tokens:&[u32], norm:Option<Slice>) -> io::Result<()> {
+    fn embed(&self, e:&mut impl Encoder, table:&EmbeddingTable, tokens:&[u32], norm:Option<Slice>) -> io::Result<()> {
         debug_assert_eq!((self.hidden.stride, self.norm.stride), (HIDDEN, HIDDEN));
         embedding::encode_rows::<{ crate::metal::EMBED_ROWS }>(e, table, self.hidden.slice,
             tokens, norm.map(|weights| (weights, self.norm.slice)))
@@ -482,7 +483,7 @@ impl Workspace {
         };
         #[cfg(not(all(feature = "prefill-fp16", feature = "sequences")))]
         let recurrent: Option<Slice> = None;
-        self.embed(e,b.embedding,tokens,Some(b.layers().first().ok_or_else(unsupported)?.norm))?;
+        self.embed(e,&b.embedding,tokens,Some(b.layers().first().ok_or_else(unsupported)?.norm))?;
         #[cfg(feature = "speculative")]
         let mut copy = _copy.map(|to| (to, recurrent_copy(b)));
         for (index,layer) in b.layers().iter().enumerate() {
@@ -681,7 +682,7 @@ impl Workspace {
             e.dispatch(Kernel::SpecCopy, words.div_ceil(256), 256, &[self.norm.slice, offset(to, start * HIDDEN * 4)],
                 Some((2, &words.to_le_bytes())))?;
         }
-        self.embed(e,b.embedding,tokens,None)?;
+        self.embed(e,&b.embedding,tokens,None)?;
         // The FFN is done. Its gate holds the concatenation until eh_proj
         // consumes it, before the head can reuse the mixer planes.
         let concat=Plane {slice:self.gate.slice,stride:2*HIDDEN};
@@ -1028,7 +1029,7 @@ mod tests {
         let w=Workspace::new(9,ids.len(),true);
         for norm in [Some(weights),None] {
             let mut r=Record::default();
-            w.embed(&mut r,table,&ids,norm).unwrap();
+            w.embed(&mut r,&EmbeddingTable::resident(table),&ids,norm).unwrap();
             assert_eq!((r.0.len(),r.1),(3,1));
             for (i,(k,g,t,b,data)) in r.0.into_iter().enumerate() {
                 let start=i*256;
@@ -1045,10 +1046,10 @@ mod tests {
         }
         let mut r=Record::default();
         ids[514]=max+1;
-        assert_eq!(w.embed(&mut r,table,&ids,None).unwrap_err().kind(),io::ErrorKind::InvalidInput);
+        assert_eq!(w.embed(&mut r,&EmbeddingTable::resident(table),&ids,None).unwrap_err().kind(),io::ErrorKind::InvalidInput);
         ids[514]=0;
         let overflow=Slice{byte_offset:usize::MAX,..table};
-        assert_eq!(w.embed(&mut r,overflow,&ids,None).unwrap_err().kind(),io::ErrorKind::InvalidInput);
+        assert_eq!(w.embed(&mut r,&EmbeddingTable::resident(overflow),&ids,None).unwrap_err().kind(),io::ErrorKind::InvalidInput);
         assert!(r.0.is_empty());
     }
 

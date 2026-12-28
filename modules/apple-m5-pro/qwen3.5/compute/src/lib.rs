@@ -31,6 +31,7 @@ pub mod residual_rms;
 pub mod ffn;
 pub mod forward;
 pub mod embedding;
+pub mod embedding_table;
 pub mod output;
 
 #[cfg(feature = "vocab-prune")]

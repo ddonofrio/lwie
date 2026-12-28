@@ -218,6 +218,8 @@ const PIPELINE_SPECS: &[(&str, &str, u32)] = &[
     ("lwie_mtp_prefill_input", "", 256),
     #[cfg(feature = "mtp")]
     ("lwie_mtp_map", "", 32),
+    #[cfg(feature = "mtp")]
+    ("lwie_mtp_embed_held", "", 128),
 
     // The sampler's exact top candidates; the source follows vocab_prune.metal.
     #[cfg(feature = "sampling")]
@@ -237,7 +239,7 @@ const CHUNKED_PIPELINES: usize = if cfg!(feature = "attention-chunked") { 6 } el
     + if cfg!(all(feature = "sequences", feature = "attention-chunked", feature = "kv-fp16")) { 2 } else { 0 };
 const SPEC_PIPELINES: usize = if cfg!(feature = "speculative") { 23 } else { 0 }
     + if cfg!(feature = "sequences") { 9 } else { 0 };
-const MTP_PIPELINES: usize = if cfg!(feature = "mtp") { 4 } else { 0 };
+const MTP_PIPELINES: usize = if cfg!(feature = "mtp") { 5 } else { 0 };
 const SAMPLE_PIPELINES: usize = if cfg!(feature = "sampling") { 5 } else { 0 };
 /// The table up to the appended groups, which the older offsets count from.
 const BASE_LEN: usize = PIPELINE_SPECS.len() - CHUNKED_PIPELINES - SPEC_PIPELINES - MTP_PIPELINES - SAMPLE_PIPELINES;
@@ -434,6 +436,8 @@ fn pipeline_index(kernel: Kernel) -> usize {
             unreachable!("Paired sampling uses a separate library"),
         #[cfg(feature = "mtp")]
         Kernel::MtpMap => MTP_PIPELINE_BASE + 3,
+        #[cfg(feature = "mtp")]
+        Kernel::MtpEmbedHeld => MTP_PIPELINE_BASE + 4,
     }
 }
 
@@ -633,6 +637,8 @@ pub(crate) fn entry(kernel: Kernel) -> &'static str {
         Kernel::MtpPrefillInput => "lwie_mtp_prefill_input",
         #[cfg(feature = "mtp")]
         Kernel::MtpMap => "lwie_mtp_map",
+        #[cfg(feature = "mtp")]
+        Kernel::MtpEmbedHeld => "lwie_mtp_embed_held",
         #[cfg(feature = "sampling")]
         Kernel::TopRank => "lwie_top_rank",
         #[cfg(feature = "sampling")]
@@ -1747,7 +1753,7 @@ mod pipeline_table {
             }
         }
         #[cfg(feature = "mtp")]
-        all.extend([Kernel::MtpEmbed, Kernel::MtpCopy, Kernel::MtpPrefillInput, Kernel::MtpMap]);
+        all.extend([Kernel::MtpEmbed, Kernel::MtpEmbedHeld, Kernel::MtpCopy, Kernel::MtpPrefillInput, Kernel::MtpMap]);
         #[cfg(feature = "sampling")]
         all.extend([Kernel::TopRank, Kernel::TopExactSeed, Kernel::TopCutoff, Kernel::TopExactKept, Kernel::TopCompact]);
         all
