@@ -342,14 +342,29 @@ impl Trace {
     }
 }
 
+/// A thread that allocates memory for the store, and the slots that the store then has.
+struct Growing {
+    slots: usize,
+    thread: Option<JoinHandle<io::Result<Growth>>>,
+}
+
+impl Drop for Growing {
+    /// Waits for it, because the library can be unloaded after this.
+    fn drop(&mut self) {
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 pub struct Engine {
     pub form: Form,
     settings: Settings,
     kernels: Kernels,
     experts: ExpertStep,
     store: Slots,
-    /// The slots that the store has once this thread has their memory.
-    growing: Option<(usize, JoinHandle<io::Result<Growth>>)>,
+    /// Memory for the store on its way.
+    growing: Option<Growing>,
     /// Without a plan the store keeps its size.
     room: Option<Room>,
     /// Slots that `make_room` leaves out, because their memory is lent.
@@ -589,7 +604,7 @@ impl Engine {
     /// a prompt calls it once before the first of them. After an error the session
     /// is as before. The store can have another size then, which the next call sets.
     pub fn make_room(&mut self, session: &mut Session, tokens: u64) -> io::Result<()> {
-        if let Some((slots, thread)) = &self.growing {
+        if let Some(Growing { slots, thread: Some(thread) }) = &self.growing {
             // A pass goes on without the slots that are still on their way, unless the
             // plan has less room for them now.
             let fits = match (&self.room, &session.share) {
@@ -628,9 +643,12 @@ impl Engine {
 
     /// Starts to give the store its memory back while the next pass runs.
     fn grow_later(&mut self, slots: usize) -> io::Result<()> {
+        if slots == self.store.slots() {
+            return Ok(());
+        }
         let growth = self.store.growth(slots)?;
         let thread = std::thread::Builder::new().name("expert-memory".into()).spawn(move || growth.allocate())?;
-        self.growing = Some((slots, thread));
+        self.growing = Some(Growing { slots, thread: Some(thread) });
         Ok(())
     }
 
@@ -639,7 +657,7 @@ impl Engine {
     /// Until then nothing changes its size: `make_room` leaves the store alone while the
     /// memory is on its way, or calls this first. `attach` refuses a growth for another size.
     fn grown(&mut self) -> io::Result<()> {
-        let Some((_, thread)) = self.growing.take() else { return Ok(()) };
+        let Some(thread) = self.growing.take().and_then(|mut growing| growing.thread.take()) else { return Ok(()) };
         let growth = thread.join().expect("an allocation does not panic")?;
         // SAFETY: a pass waits for its commands, and no other command uses the store.
         unsafe { self.store.attach(growth) }.map(drop)
