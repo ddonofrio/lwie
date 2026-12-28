@@ -34,11 +34,9 @@
 
 - 2026-12-27 · Opened, measured in three runs of 12 processes and turned on by default.
 - 2026-12-28 · The cost of a lost file cache measured in 18 processes, and lost tables read again.
-- 2026-12-28 · [The price of a peak below Splash's](../../benchmarks/results/qwen4-memory/README.md#below-splashs-at-every-length) worked out from recorded runs: 135 to 679 slots by the length of the context. `Options::grow_under` written against the short peak at the end of a prompt. The Mac has not run either.
-- 2026-12-28 · Misses of seven sizes counted over recorded routes. About 8,700 slots cost an estimated 6% to 9% on code and 1% to 4% on other texts. About 8,300 would lose the lead over Splash on code at 100,000 tokens, so that size is not timed. No other rule of replacement wins the slots back.
+- 2026-12-28 · Misses of seven store sizes counted over recorded routes. No other rule of replacement wins lost slots back. About 8,300 slots would lose the lead over Splash on code at 100,000 tokens, so that size was not timed.
+- 2026-12-28 · [A store of about 8,700 slots](../../benchmarks/results/qwen4-memory/README.md#below-splashs-at-every-length) measured in six processes. The process stays below Splash's, the rate falls by 1.0% to 4.3% and the first token is level. A loan of 700 MB of the image model's room gives 1.2% to 1.5% at 100,000 to 110,000 tokens and nothing below, and one process passed the ceiling by 0.01 GB. A store that waits for the prompt's memory before it grows was left out.
 
 ## Next step
 
-Run arm `b` of [steady_turns.py](../../benchmarks/results/qwen4-prefix-reuse/steady_turns.py), whose process stays below Splash's, against `a` at 4,000, 32,000 and 100,000 tokens, and `grow-under` of `plain_step prompt` against `best` at 100,000. The maintainer decides whether the smaller store becomes the default.
-
-Time the three copies again under [issue #238](https://github.com/ddonofrio/lwie/issues/238).
+The maintainer decides whether the smaller store becomes the default. Then time the three copies again under [issue #238](https://github.com/ddonofrio/lwie/issues/238).

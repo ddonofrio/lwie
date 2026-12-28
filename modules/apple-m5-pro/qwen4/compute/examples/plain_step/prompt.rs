@@ -13,9 +13,7 @@ use lwie_qwen4_metal::prompt::{Few, Forms, Options, Probe};
 use lwie_qwen4_metal::qwen4::{LAYERS, WIDTH};
 use lwie_qwen4_metal::reference::DRAFT_BLOCKS;
 use std::error::Error;
-use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 /// Rows of a group of the n-gram table, and what a read of one brings.
 const GROUP_ROWS: usize = 8;
@@ -42,8 +40,6 @@ fn arms() -> Vec<(String, Options)> {
         // Nothing hides the wait for the n-gram rows.
         ("rows-late", Options { lead: 0, rows_first: false, rows_early: false, row_readers: 0, grow_later: false, ..best }),
         ("grow-first", Options { grow_later: false, ..best }),
-        // The store grows once the system has the working memory back.
-        ("grow-under", Options { grow_under: true, ..best }),
         // The blocks that the first half of a prompt's first group runs alone.
         ("lead-0", Options { lead: 0, ..best }),
         ("lead-3", Options { lead: 3, ..best }),
@@ -152,47 +148,6 @@ pub fn arm(name: &str) -> Result<Options, String> {
 
 fn list(arguments: &[String], name: &str, default: &str) -> Result<Vec<String>, String> {
     Ok(option(arguments, name)?.unwrap_or(default).split(',').map(str::to_owned).collect())
-}
-
-/// The highest footprint of the process while `run` runs and for 300 ms after it, read every 2 ms.
-fn highest<T>(run: impl FnOnce() -> T) -> (T, u64) {
-    let ended = AtomicBool::new(false);
-    std::thread::scope(|scope| {
-        let watching = scope.spawn(|| {
-            let mut most = 0;
-            while !ended.load(Ordering::Relaxed) {
-                most = most.max(footprint().unwrap_or_default());
-                std::thread::sleep(Duration::from_millis(2));
-            }
-            most
-        });
-        let done = run();
-        std::thread::sleep(Duration::from_millis(300));
-        ended.store(true, Ordering::Relaxed);
-        (done, watching.join().expect("the watch does not panic"))
-    })
-}
-
-/// Reads one prompt again in each arm, and prints the highest footprint and the one after it.
-pub fn peak(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
-    let text = texts.iter().max_by_key(|text| text.len()).ok_or("Pass a text")?;
-    let text = text.get(..number(arguments, "--tokens", 1000)?).ok_or("The text is shorter")?;
-    println!("arm\tprompt ms\tslots\thighest footprint GB\tfootprint after it GB");
-    for name in list(arguments, "--arms", "best,grow-under,grow-under,best")? {
-        let options = arm(&name)?;
-        engine.prepare_prompt(&options)?;
-        let mut session = engine.session()?;
-        let (read, most) = highest(|| {
-            let read = engine.prompt(&mut session, text, &options)?;
-            // As a reply, whose passes go on while the store grows.
-            for _ in 0..20 {
-                engine.step(&mut session, text[0])?;
-            }
-            io::Result::Ok(read)
-        });
-        println!("{name}\t{:.1}\t{}\t{:.3}\t{:.3}", read?.total.as_secs_f64() * 1e3, engine.slots(), most as f64 / 1e9, footprint()? as f64 / 1e9);
-    }
-    Ok(())
 }
 
 /// Times prompts cut from the longest text, and the first token after each. The
