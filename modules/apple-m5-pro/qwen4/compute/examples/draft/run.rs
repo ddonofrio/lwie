@@ -2,6 +2,7 @@ use lwie_qwen4_metal::draft::list::{Span, LISTED};
 use lwie_qwen4_metal::draft::{
     Dispatch, Draft, Folder, Guesses, Request, Sizes, Tuning, Vocabulary, Window, BLOCK, CANDIDATES, LEVELS, MOST_ROWS, TILE, WINDOW,
 };
+use lwie_qwen4_metal::embedding::Table;
 use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::gguf::{self, Directory};
 use lwie_qwen4_metal::metal::{footprint, Device, Times, View, HARDWARE};
@@ -49,7 +50,7 @@ struct Text {
 
 struct Target {
     device: Device,
-    embedding: View,
+    embedding: Table,
     head: View,
 }
 
@@ -71,7 +72,7 @@ pub fn main() -> Outcome<()> {
     }
     let directory = gguf::open(Path::new(model))?;
     let target = Target {
-        embedding: tensor(&device, &directory, "token_embd.weight")?,
+        embedding: Table::Resident(tensor(&device, &directory, "token_embd.weight")?),
         head: tensor(&device, &directory, "output.weight")?,
         device,
     };
@@ -137,7 +138,7 @@ fn guess(target: &Target, draft: &mut Draft, text: &Text, start: usize, joined: 
     draft.encode(&mut command, &text.captures, joined, Vocabulary::of(&text.tokens[..start]));
     let times = command.commit().wait()?;
     // SAFETY: the command has ended.
-    Ok((unsafe { draft.guesses() }, times))
+    Ok((unsafe { draft.guesses()? }, times))
 }
 
 fn record(target: &Target, folder: &Folder, texts: &[Text], output: &Path, tuning: Tuning) -> Outcome<()> {
@@ -157,7 +158,7 @@ fn record(target: &Target, folder: &Folder, texts: &[Text], output: &Path, tunin
             for level in 0..LEVELS {
                 let token = tokens[start - 1 + level];
                 // SAFETY: no command runs.
-                let scores = unsafe { draft.scores_after(&guesses, level, token) };
+                let scores = unsafe { draft.scores_after(&guesses, level, token)? };
                 let place = if level == 0 { Some(0) } else { guesses.ids[level - 1].iter().position(|&id| id == token) };
                 if let Some(place) = place {
                     let at = (level * CANDIDATES + place) * CANDIDATES;

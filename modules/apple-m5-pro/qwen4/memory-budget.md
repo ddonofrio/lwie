@@ -6,6 +6,8 @@
 
 LWIE may use up to 1 GB more than Splash. This note asks where that memory gains the most tokens per second. **Experts are the best measured use of 1 GB in Splash.** It generates 5.6% faster on a long code reply and 3.0% on a long prose reply. LWIE's store starts larger than Splash's, and there the ranking of experts against the model's own prediction block is open. Experts stay the default until [a run in LWIE](#what-confirms-it-in-lwie) decides. GB is 10⁹ bytes and GiB is 2³⁰. Splash is read at `4250b8664936b2cfb21d556bea517c9dfe1961a8`.
 
+**Since 27 December** the module stays within 1 GB of Splash's peak on short contexts too. [It took that memory from tables, not from experts](../../../benchmarks/results/qwen4-memory/README.md).
+
 ## Results
 
 Measured on 2026-12-24 on the reference Mac (M5 Pro, 24 GiB, macOS 27.2.1) with a copy of Splash 1.9.1: 82 runs in two rounds, none failed. Within a case every run made the same text, so all differences are between equal cycles. Times are milliseconds of the mean cycle.

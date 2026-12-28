@@ -54,6 +54,8 @@ The plan is a pure function of the ceiling, the reserve for an image model, the 
 
 Under the ceiling of 20,030,000,000 bytes this leaves room for 9,376 expert slots at an empty context and 8,526 at 131,072 tokens. Stores with the same bytes held on the Mac mini for ten minutes with swap level. The store has to be filled by the device: when the processor wrote it, the system compressed what the device had not used yet, and swap grew. The store never has fewer than 256 slots, the experts of one block, because a prompt goes through all of them.
 
+**What the module changes.** Two settings of `Limits` keep [tables with a row for each token](src/token_rows.rs) in their files, and the rows used last in memory. `stream_embedding` takes 337,562,624 bytes off the dense weights and `stream_draft` 236,345,344 off the draft. `short_saving` leaves 434,000,000 bytes under the ceiling unused up to 12,288 tokens. Keys and values past them take these bytes first, so the store keeps its slots until the process reaches the ceiling at about 50,000 tokens. Together they keep the process [within 1 GB of Splash's](../../../../benchmarks/results/qwen4-memory/README.md), with 9,414 slots on a short prompt and 9,361 at 32,033 tokens. All three are off in `Limits::default()`, which the examples use, and on in [the module](../plugin/README.md).
+
 The copies of [a reused prompt](../prefix-reuse.md#memory) take 66 MB each from the same room, when a prompt first needs one.
 
 ## Two files

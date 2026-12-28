@@ -25,7 +25,7 @@ fn the_module_describes_itself() {
     assert_eq!(found["hardware"], "Apple M5 Pro");
     assert_eq!(found["architecture"], "qwen4exp");
     assert_eq!(found["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(found["options"].as_object().unwrap().len(), 7);
+    assert_eq!(found["options"].as_object().unwrap().len(), 10);
     let context = &found["options"]["context"];
     assert_eq!(context["default"], 131072);
     assert_eq!(context["minimum"], 2);
@@ -33,6 +33,9 @@ fn the_module_describes_itself() {
     assert_eq!(context["scope"], "load");
     let defaults = [
         ("memory_ceiling", json!(20_030_000_000_u64)),
+        ("short_saving", json!(434_000_000)),
+        ("stream_embedding", json!(true)),
+        ("stream_draft", json!(true)),
         ("image_reserve", json!(901_939_200)),
         ("draft", json!("auto")),
         ("prefix_snapshots", json!(0)),
@@ -179,6 +182,6 @@ fn settings_are_checked_first() {
             assert!(error.contains(needle), "{error}");
         }
     }
-    let accepted = json!({"context":4096,"memory_ceiling":20_000_000_000_u64,"image_reserve":0,"draft":"off","expert_uses":"uses.bin","lookup":3});
+    let accepted = json!({"context":4096,"memory_ceiling":20_000_000_000_u64,"short_saving":374_000_000,"stream_embedding":true,"stream_draft":true,"image_reserve":0,"draft":"off","expert_uses":"uses.bin","lookup":3});
     call(json!({"op":"validate","settings":accepted,"template":"qwen4"})).unwrap();
 }

@@ -70,4 +70,6 @@ The list starts again with each request, so a seed gives the same text whatever 
 
 The device held 18,688 bytes more than the plan after a load.
 
+With `stream_draft`, the default of the module, the two tables stay in their file and the draft takes 199,483,136 bytes. [The host](compute/src/draft/links.rs) then does the work of the last kernel after a run: it reads the rows of about 130 tokens, most of them held, and scores the links in 0.04 ms. Its sums round in another order, so a guess can differ and a token of the reply cannot. [The report](../../../benchmarks/results/qwen4-memory/README.md) has the memory and the rate.
+
 Splash plans 406,208,512 bytes, which is close to the first three rows. The memory plan of a load takes the exact figure.

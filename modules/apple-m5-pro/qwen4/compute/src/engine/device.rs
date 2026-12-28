@@ -5,7 +5,7 @@ use crate::attention::{self, Cache, INDEX_QUERY_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, 
 use crate::decode::from_bf16;
 use crate::dense::Weights;
 use crate::dense_product::{prepare, DenseProducts, Rows, Shape, MOST_ROWS};
-use crate::embedding::{Embedding, ROW_BYTES};
+use crate::embedding::{Embedding, Table, ROW_BYTES};
 use crate::expert_step::{Chain, Conversion, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Output, Pass};
 use crate::expert_store::{model_mark, Counters, ExpertFiles, KeepAwake, Reading, Recent, Slots, UsesAtStart, UsesFile, CHUNK};
 use crate::gguf::Tensor;
@@ -272,6 +272,8 @@ struct Block {
 /// Rows between two dispatches of a step.
 struct Work {
     tokens: View,
+    /// The rows of the embedding, if they come from the file.
+    embedded: Option<View>,
     streams: View,
     mixed: View,
     projected: View,
@@ -296,7 +298,7 @@ struct Pieces {
 struct Kernels {
     vocabulary: usize,
     embedding: Embedding,
-    embedding_matrix: View,
+    embedding_table: Table,
     exact: Pieces,
     rounded: Option<Pieces>,
     choice: Choice,
@@ -437,7 +439,7 @@ impl Engine {
     /// # Safety
     /// The weights have the order of the file, and nothing else uses them.
     pub unsafe fn new(
-        device: &Device, weights: &Weights, trunk: &Trunk<'_>, store: Slots, rows: RowStore, settings: Settings,
+        device: &Device, weights: &Weights, embedding: Table, trunk: &Trunk<'_>, store: Slots, rows: RowStore, settings: Settings,
     ) -> io::Result<Self> {
         if trunk.layers.len() <= NGRAM_BLOCK || settings.captures.iter().any(|&block| block + 1 >= trunk.layers.len()) {
             return Err(invalid("The model has too few blocks for the n-gram rows or the captured blocks".into()));
@@ -464,7 +466,7 @@ impl Engine {
         }
 
         Ok(Self {
-            kernels: Kernels::new(device, weights, trunk, &settings)?,
+            kernels: Kernels::new(device, weights, embedding, trunk, &settings)?,
             experts: ExpertStep::new(device, &experts)?,
             form: Form::default(),
             room: None,
@@ -489,7 +491,7 @@ impl Engine {
     /// with the slots that the plan has at `tokens` tokens. The first pass gives it
     /// the size for its text.
     pub fn load(model: Model, tokens: u64, settings: Settings) -> io::Result<Self> {
-        let Model { plan, dense, directory, device, .. } = model;
+        let Model { plan, dense, embedding, directory, device, .. } = model;
         let trunk = bind(&directory).map_err(io::Error::other)?.trunk;
         let slots = plan.slots(tokens) as usize;
         let files = ExpertFiles::open(&directory, &trunk, Reading::default())?;
@@ -502,7 +504,7 @@ impl Engine {
         store.fill(&saved.as_ref().map(|saved| saved.uses().best()).unwrap_or_default())?;
         let rows = RowStore::open(&directory, &trunk.ngram, plan.parts.ngram_cache, Reads::default())?;
         // SAFETY: the model was loaded for this engine and has run nothing.
-        let engine = unsafe { Self::new(&device, &dense, &trunk, store, rows, settings)?.with_plan(plan) };
+        let engine = unsafe { Self::new(&device, &dense, embedding, &trunk, store, rows, settings)?.with_plan(plan) };
         Ok(Self { saved, ..engine })
     }
 
@@ -639,7 +641,7 @@ impl Engine {
         // `keep` uses neither.
         unsafe {
             session.ngram.place(&tree.parents);
-            kernels.work.tokens.write(0, &tree.tokens);
+            kernels.embedding_table.place(&tree.tokens, &kernels.work.tokens, kernels.work.embedded.as_ref())?;
             if let Some(stored) = &mut session.penalties {
                 let along = tree.along(&stored.history);
                 stored.place(along);
@@ -1051,7 +1053,7 @@ impl Encoder<'_> {
 }
 
 impl Kernels {
-    fn new(device: &Device, weights: &Weights, trunk: &Trunk<'_>, settings: &Settings) -> io::Result<Self> {
+    fn new(device: &Device, weights: &Weights, embedding_table: Table, trunk: &Trunk<'_>, settings: &Settings) -> io::Result<Self> {
         let matrix = |tensor| Matrix::new(weights, tensor);
         let (mut recurrent, mut attention) = (0.., 0..);
         let next = |counter: &mut std::ops::RangeFrom<usize>| counter.next().expect("a range without end");
@@ -1108,10 +1110,11 @@ impl Kernels {
             attention: attention::Kernels::compile(device, &[("ROUNDED", 1)])?.sharing(&exact.attention),
         })).transpose()?;
         let rows = |bytes: usize| io::Result::Ok(device.buffer(MOST_ROWS * bytes)?.whole());
+        let embedded = Some(embedding_table.staged()).filter(|&bytes| bytes > 0).map(rows).transpose()?;
         Ok(Self {
             vocabulary: head.outputs,
             embedding: Embedding::new(device)?,
-            embedding_matrix: weights.view(trunk.embedding)?.clone(),
+            embedding_table,
             exact,
             rounded,
             choice: Choice::new(device)?,
@@ -1123,6 +1126,7 @@ impl Kernels {
             head: unsafe { Head::new(device, weights.view(trunk.output)?, head, MOST_ROWS, settings.in_registers(Stage::Head))? },
             work: Work {
                 tokens: rows(size_of::<u32>())?,
+                embedded,
                 streams: rows(ROW_BYTES)?,
                 mixed: rows(ROW * FLOAT)?,
                 projected: rows(Recurrent::PROJECTED_BYTES)?,
@@ -1143,7 +1147,7 @@ impl Kernels {
         let (settings, ngram, count) = (plan.settings, &plan.session.ngram, plan.rows);
         // With an early first command the rows can still be on their way here.
         let rows_ready = !plan.form.early || plan.form.apart;
-        self.embedding.encode(encoder.command(), &self.embedding_matrix, &work.tokens, &work.streams, count);
+        self.embedding.encode(encoder.command(), self.embedding_table.matrix(work.embedded.as_ref()), &work.tokens, &work.streams, count);
         if rows_ready {
             encoder.beside(Part::Embedding)?;
             self.ngram.decode(encoder.command(), ngram, count);

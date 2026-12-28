@@ -151,6 +151,7 @@ mod device {
             let places = context.next_multiple_of(EXTENT_TOKENS).min(MOST_TOKENS);
             let capacity = context.min(places - MOST_ROWS as u64);
             let draft = model.draft.take();
+            let table = model.embedding.clone();
             // The engine stores the head in the order that the draft reads, so it comes first.
             // The store starts with the slots of an empty context, and makes room for each text.
             let settings = Settings {
@@ -168,6 +169,11 @@ mod device {
             }
             if let Some(reason) = engine.experts().reason() {
                 eprintln!("expert_step: this load runs the slower host step: {reason}");
+            }
+            // The store has its memory now, so what the file cache takes can stay.
+            match &draft {
+                Some(draft) => draft.warm()?,
+                None => table.warm()?,
             }
             let mut loaded = Self {
                 engine,
