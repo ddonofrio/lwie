@@ -1,5 +1,5 @@
-//! Counts what stores of several sizes miss, over routes that `plain_step routes`
-//! recorded. No device. Issue #190.
+//! Counts what stores of several sizes miss, over recorded routes, the folders
+//! that `routing.md` describes. No device. Issue #190.
 //!
 //!     cargo run --release --example store_sizes -- FOLDER... [--reply 1024] [--lent 576]
 //!
