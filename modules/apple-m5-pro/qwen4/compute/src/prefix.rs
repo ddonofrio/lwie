@@ -84,24 +84,25 @@ pub struct Plan {
 /// did. A reply that comes back as text can split into other tokens than the model wrote,
 /// and only the tokens that the engine read let the prompt go on from the end of the text.
 ///
-/// `held` has to end between two tokens of the prompt and leave one to read, or nothing
-/// changes. `text` gives the bytes of a token that text can spell. For any other, such as a
+/// It takes them up to the last place where a token starts on both sides. That is the end of
+/// `held` if the prompt goes on from there. Where the end differs, the tokens before it still
+/// let a copy near it serve. `text` gives the bytes of a token that text can spell. For any other, such as a
 /// control token, it gives `None`, and only the same ID equals it. Each `stable` position
 /// moves with its text, back to the last place where a token starts on both sides.
 pub fn take_tokens<'a>(held: &[u32], prompt: &mut Vec<u32>, stable: &mut [usize], text: impl Fn(u32) -> Option<&'a [u8]>) -> bool {
     let mut moved = stable.to_vec();
+    // The last such place, on each side.
+    let mut both = (0, 0);
     // The next token of each side, and the bytes left of the one before it.
     let (mut old, mut new) = (0, 0);
     let (mut old_left, mut new_left): (&[u8], &[u8]) = (&[], &[]);
-    loop {
+    'text: loop {
         if old_left.is_empty() && new_left.is_empty() {
             for (moved, _) in moved.iter_mut().zip(&*stable).filter(|(_, &position)| position >= new) {
                 *moved = old;
             }
-            if new == prompt.len() {
-                return false;
-            }
-            if old == held.len() {
+            both = (old, new);
+            if new == prompt.len() || old == held.len() {
                 break;
             }
             if held[old] == prompt[new] {
@@ -112,24 +113,25 @@ pub fn take_tokens<'a>(held: &[u32], prompt: &mut Vec<u32>, stable: &mut [usize]
         for (left, at, tokens) in [(&mut old_left, &mut old, held), (&mut new_left, &mut new, &prompt[..])] {
             if left.is_empty() {
                 let Some(bytes) = tokens.get(*at).and_then(|&id| text(id)) else {
-                    return false;
+                    break 'text;
                 };
                 (*left, *at) = (bytes, *at + 1);
             }
         }
         let same = old_left.len().min(new_left.len());
         if old_left[..same] != new_left[..same] {
-            return false;
+            break;
         }
         (old_left, new_left) = (&old_left[same..], &new_left[same..]);
     }
-    if prompt[..new] == *held {
+    let (old, new) = both;
+    if prompt[..new] == held[..old] {
         return false;
     }
     for (position, moved) in stable.iter_mut().zip(moved) {
         *position = if *position >= new { *position - new + old } else { moved };
     }
-    prompt.splice(..new, held.iter().copied());
+    prompt.splice(..new, held[..old].iter().copied());
     true
 }
 
@@ -249,22 +251,43 @@ mod tests {
 
     #[test]
     fn a_prompt_with_another_text_keeps_its_tokens() {
-        // Nothing held, the same tokens, or no token left to read.
+        // Nothing held, or the same tokens.
         assert_eq!(taken(&[], &[0, 1], &[1]), None);
         assert_eq!(taken(&[0, 1], &[0, 1, 3], &[1]), None);
-        assert_eq!(taken(&[0, 1], &[2], &[1]), None);
-        // Another byte, before, inside or after the tokens that differ.
+        // Another byte before the tokens that differ.
         assert_eq!(taken(&[3, 0, 1], &[0, 2, 3], &[]), None);
-        assert_eq!(taken(&[0, 1, 3], &[2, 0, 3], &[]), None);
-        assert_eq!(taken(&[0, 1, 3, 3], &[5, 0, 3], &[]), None);
-        // The held text ends inside a token of the prompt, or goes on after its end.
+        // The held text ends inside a token of the prompt.
         assert_eq!(taken(&[0, 1], &[5, 3], &[]), None);
         assert_eq!(taken(&[6], &[8, 3], &[]), None);
-        assert_eq!(taken(&[0, 1, 3], &[2], &[]), None);
+    }
+
+    #[test]
+    fn a_prompt_takes_the_tokens_before_the_first_difference() {
+        // Another byte, a held text that goes on, and one that ends inside a token.
+        assert_eq!(taken(&[0, 1, 3], &[2, 0, 3], &[1, 2]), Some((vec![0, 1, 0, 3], vec![2, 3])));
+        assert_eq!(taken(&[0, 1, 3], &[2], &[]), Some((vec![0, 1], vec![])));
+        assert_eq!(taken(&[0, 1, 3, 0], &[2, 3, 5], &[]), Some((vec![0, 1, 3, 5], vec![])));
+        // Up to the last place where a token starts on both sides.
+        assert_eq!(taken(&[0, 1, 0, 1, 0], &[2, 5, 3], &[2]), Some((vec![0, 1, 5, 3], vec![3])));
         // A control token equals its own ID only.
-        assert_eq!(taken(&[0, 1, 100, 3], &[2, 101, 3], &[]), None);
-        assert_eq!(taken(&[0, 1, 100], &[2, 3, 3], &[]), None);
-        assert_eq!(taken(&[0, 1, 3], &[2, 100, 3], &[]), None);
+        assert_eq!(taken(&[0, 1, 100, 3], &[2, 101, 3], &[]), Some((vec![0, 1, 101, 3], vec![])));
+        assert_eq!(taken(&[0, 1, 100], &[2, 3, 3], &[]), Some((vec![0, 1, 3, 3], vec![])));
+        assert_eq!(taken(&[0, 1, 3], &[2, 100, 3], &[]), Some((vec![0, 1, 100, 3], vec![])));
+    }
+
+    /// An early reply came back in other tokens, and the end of the last one differs. The copy
+    /// lies between the two.
+    #[test]
+    fn a_copy_after_a_reply_in_other_tokens_serves() {
+        let held = [vec![100, 0, 1], vec![3; 1000], vec![0]].concat();
+        let own = [vec![100, 2], vec![3; 1000], vec![5; 9]].concat();
+        let start = |prompt: &[u32]| {
+            let held = Held { text: &held, whole: 0, few: false, copies: &[900], window: 0..held.len() };
+            let plan = plan(&held, &request(prompt, &[]));
+            (plan.start, plan.reused)
+        };
+        assert_eq!(start(&own), (Start::Empty, 0));
+        assert_eq!(start(&taken(&held, &own, &[]).unwrap().0), (Start::Copy(0), 900));
     }
 
     const NOTHING: Held<'_> = Held { text: &[], whole: 0, few: false, copies: &[], window: 0..0 };
