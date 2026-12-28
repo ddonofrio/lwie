@@ -36,7 +36,7 @@ lead) times lead best,lead-8,lead-10 --cold-rows --tokens 4000 ;;
 experts) times experts "best,best-one_sum@pair-hold32-step32-once-bf16" --tokens "${TOKENS:-64,1000,4000}" ;;
 warm) times warm rows-late,best --tokens 1000,4000 ;;
 # The choice of blocks of QWEN4-75: sizes of its kernels with made inputs, and whole prompts.
-sizes) python3 -m tools.steady run "$OUT" sizes -- target/release/examples/prompt_attention_time 2 0.5 4,11,12,13,14,15,16 32000,100000 > "$OUT/sizes.csv" ;;
+sizes) python3 -m tools.steady run "$OUT" sizes -- target/release/examples/prompt_attention_time 2 0.5 4,11,12,13,14,15,16 32000 100000 > "$OUT/sizes.csv" ;;
 choice) times choice best,best+sifted_blocks --tokens 32000 ;;
 # Two processes, 40 s a prompt.
 deep)
