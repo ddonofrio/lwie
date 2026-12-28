@@ -8,7 +8,9 @@
 //! `turns MODEL.gguf SPLIT.json CELLS ROUNDS split [SETTINGS.json]` times a second turn whose
 //! text the engine read in other tokens. Each cell of SPLIT.json has a `text` and `ids`, the
 //! chat prompt of that text with one word near its end in other tokens. The second turn
-//! sends text only, once without a seed and once with one.
+//! sends text only, once without a seed and once with one. A third turn follows the first of
+//! these, and the reply before it comes back without its last characters. The copy then lies
+//! between that place and the word.
 //! `turns MODEL.gguf PROMPTS.json CELLS ROUNDS cut [SETTINGS.json]` times a second turn whose
 //! last reply was cut inside white space. A reply with a seed shows where that can happen,
 //! and the same reply then gets this limit.
@@ -25,6 +27,8 @@ use std::{env, fs, time::Instant};
 /// Tokens of the first reply, and of a reply whose rate counts.
 const REPLY: usize = 200;
 const LONG: usize = 1024;
+/// Characters that the client loses at the end of a reply.
+const MISSING: usize = 40;
 /// Seeds that `cut` tries until a reply has the white space that it needs.
 const SEEDS: usize = 8;
 /// It shares nothing past its first words with the cells, so the next prompt is whole.
@@ -136,6 +140,20 @@ fn split(engine: &mut Engine, texts: &Value, cells: &[&str], rounds: usize) -> R
                 let messages = [user(text), sent(&first.text), user(NEXT)];
                 let next = ask(engine, &messages, 8, seed)?;
                 print(next.line, name, round, json!(arm));
+                if seed.is_none() {
+                    // The message is long, so that its prompt makes a copy of its own.
+                    let long = user(&[NEXT; 16].join(" "));
+                    let [text, first, _] = messages;
+                    let mut messages = vec![text, first, long];
+                    let reply = ask(engine, &messages, REPLY, None)?;
+                    print(reply.line, name, round, json!("second turn"));
+                    // The engine has not read the last token, so more than that has to go.
+                    let left = reply.text.chars().count().saturating_sub(MISSING);
+                    let reply: String = reply.text.chars().take(left).collect();
+                    messages.extend([sent(&reply), user(NEXT)]);
+                    let next = ask(engine, &messages, 8, None)?;
+                    print(next.line, name, round, json!("another end"));
+                }
             }
         }
     }
