@@ -199,4 +199,5 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Read fewer scores to choose the blocks of a long Qwen4 prompt](2026-12-28-qwen4-sifted-blocks.md)
 - [Read a long Qwen3.5 prompt in stretches that fit the caches](2026-12-28-prompt-stretches.md)
 - [Go on from a Qwen4 reply that was cut inside white space](2026-12-28-qwen4-white-end.md)
+- [Give passes of five and six rows a width of their own](2026-12-28-exact-five-and-six-rows.md)
 - [Read a Qwen3.5 prompt at the unused end of the K/V caches, with less memory than llama.cpp](2026-12-28-prompt-space.md)

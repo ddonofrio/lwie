@@ -102,3 +102,40 @@ pub fn run(
     }
     Ok(steps)
 }
+
+/// Verifications of the fixed loop for each prompt mode and draft vocabulary,
+/// a count that needs no clock. `LWIE_MTP_INPUTS` lists JSON arrays of IDs,
+/// `LWIE_MTP_TOKENS` the output IDs (default 1024).
+#[cfg(test)]
+#[test]
+#[ignore = "loads OmniCoder and its head and requires exclusive GPU access"]
+fn accepted_drafts_by_prompt_mode_and_vocabulary() {
+    use super::{prefill_with_head_as, PrefillHead};
+    use std::{env, fs::File, io::BufReader};
+    let gguf = env::var_os("LWIE_TEST_GGUF").expect("point at OmniCoder Q8_0");
+    let max: usize = env::var("LWIE_MTP_TOKENS").map_or(1024, |v| v.parse().unwrap());
+    for path in env::var("LWIE_MTP_INPUTS").expect("point at JSON arrays of IDs").split(',') {
+        let text = std::fs::read_to_string(path).unwrap();
+        let prompt: Vec<u32> = text.trim().trim_matches(['[', ']']).split(',').map(|s| s.trim().parse().unwrap()).collect();
+        let file = File::open(&gguf).unwrap();
+        let size = file.metadata().unwrap().len();
+        let mut model = NativeModel::load(BufReader::new(file), size, prompt.len() + max + 16).unwrap();
+        model.enable_speculation().unwrap();
+        let mut head = MtpHead::load(&model, env::var_os("LWIE_MTP_GGUF").expect("point at the MTP GGUF")).unwrap();
+        model.set_fp16_prefill(true).unwrap();
+        let mut reference: Option<Vec<u32>> = None;
+        for vocab in ["context:16384", "high", "exact"] {
+            head.set_variants(&[vocab.parse().unwrap()]).unwrap();
+            for mode in [PrefillHead::Empty, PrefillHead::Feed] {
+                model.reset().unwrap();
+                let first = prefill_with_head_as(&mut model, &mut head, &prompt, mode).unwrap();
+                let mut output = vec![first];
+                let steps = run(&mut model, &mut head, &prompt, first, max - 1, |id| { output.push(id); Ok(true) }).unwrap();
+                let accepted: usize = steps.iter().map(|s| s.accepted).sum();
+                println!("MTP_COUNT input={path} vocab={vocab} prompt={} verifications={} accepted={accepted} per_pass={:.3}",
+                    if mode == PrefillHead::Feed { "feed" } else { "empty" }, steps.len(), accepted as f64 / steps.len() as f64);
+                assert_eq!(&output, reference.get_or_insert_with(|| output.clone()), "{vocab}: a draft changed the output");
+            }
+        }
+    }
+}
