@@ -196,5 +196,7 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Measure one, two and four Qwen3.5 requests again with the build that gave the points of eight, publish them and name the columns they leave empty](2026-12-28-qwen35-few-again.md)
 - [Read Qwen4's tables again when the file cache has lost them](2026-12-28-qwen4-lost-tables.md)
 - [The routed experts of a long Qwen4 prompt are added once](2026-12-28-qwen4-advancing-experts.md)
+- [Read fewer scores to choose the blocks of a long Qwen4 prompt](2026-12-28-qwen4-sifted-blocks.md)
+- [Read a long Qwen3.5 prompt in stretches that fit the caches](2026-12-28-prompt-stretches.md)
 - [Go on from a Qwen4 reply that was cut inside white space](2026-12-28-qwen4-white-end.md)
 - [Read a Qwen3.5 prompt at the unused end of the K/V caches, with less memory than llama.cpp](2026-12-28-prompt-space.md)
