@@ -9,6 +9,9 @@
 //! text the engine read in other tokens. Each cell of SPLIT.json has a `text` and `ids`, the
 //! chat prompt of that text with one word near its end in other tokens. The second turn
 //! sends text only, once without a seed and once with one.
+//! `turns MODEL.gguf PROMPTS.json CELLS ROUNDS cut [SETTINGS.json]` times a second turn whose
+//! last reply was cut inside white space. A reply with a seed shows where that can happen,
+//! and the same reply then gets this limit.
 //! In `generate`, the first line, `first visit`, belongs to no comparison. The prompts are long, because
 //! one of fewer than 256 tokens makes no copy.
 //!
@@ -28,6 +31,8 @@ const NEXT: &str = "Now say the same in one sentence.";
 
 struct Reply {
     text: String,
+    /// The bytes of the reply after each of its tokens.
+    ends: Vec<usize>,
     line: Value,
 }
 
@@ -55,18 +60,20 @@ fn ask(
 /// Runs `request`, or `ids` as its prompt when there are any.
 fn run(engine: &mut Engine, request: &Value, ids: &[u32]) -> Result<Reply> {
     let mut digest = DefaultHasher::new();
-    let (mut bytes, mut times) = (Vec::new(), Vec::new());
+    let (mut bytes, mut times, mut ends) = (Vec::new(), Vec::new(), Vec::new());
     let start = Instant::now();
     let stats = engine.run(request, ids, &mut |id, piece| {
         id.hash(&mut digest);
         times.push(start.elapsed().as_secs_f64());
         bytes.extend_from_slice(piece);
+        ends.push(bytes.len());
         true
     })?;
     let first = times.first().copied().unwrap_or_default();
     let last = times.last().copied().unwrap_or_default();
     Ok(Reply {
         text: String::from_utf8_lossy(&bytes).into_owned(),
+        ends,
         line: json!({"prompt_tokens":stats["prompt_tokens"],"cached_tokens":stats["cached_tokens"],"tokens":times.len(),"reply":format!("{:016x}", digest.finish()),
             "first_seconds":first,"seconds":last - first,"prepare_ms":stats["prepare_ms"],"session_ms":stats["session_ms"],"prompt_ms":stats["prompt_ms"],
             "slots":stats["experts"]["slots"],"speculation":stats["speculation"]}),
@@ -133,6 +140,32 @@ fn split(engine: &mut Engine, texts: &Value, cells: &[&str], rounds: usize) -> R
     Ok(())
 }
 
+/// The most tokens after which the reply has white space at its end that began before its
+/// last token. The engine reads all but that one.
+fn cut(reply: &Reply) -> Option<usize> {
+    let text = reply.text.as_bytes();
+    let white = |end: usize| end > 0 && text[end - 1].is_ascii_whitespace();
+    let mut pairs = reply.ends.windows(2).enumerate().rev();
+    pairs.find_map(|(at, pair)| (white(pair[0]) && white(pair[1])).then_some(at + 2))
+}
+
+fn cuts(engine: &mut Engine, cells: &[(String, String)], rounds: usize) -> Result<()> {
+    for round in 0..rounds {
+        for (name, text) in cells {
+            let prompt = [user(text)];
+            let whole = ask(engine, &prompt, LONG, Some(round))?;
+            let limit = cut(&whole).ok_or("The reply has no such white space")?;
+            ask(engine, &[user(OTHER)], 8, None)?;
+            let first = ask(engine, &prompt, limit, Some(round))?;
+            print(first.line, name, round, json!("first turn"));
+            let messages = [user(text), sent(&first.text), user(NEXT)];
+            let next = ask(engine, &messages, 8, None)?;
+            print(next.line, name, round, json!("cut in white space"));
+        }
+    }
+    Ok(())
+}
+
 /// The text as instructions, a query and the result of a call, so that a prompt has all
 /// three places for a copy.
 fn parts(text: &str) -> [Value; 4] {
@@ -174,7 +207,7 @@ fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let [model, prompts, cells, rounds, mode, rest @ ..] = args.as_slice() else {
         return Err(
-            "Use turns MODEL.gguf PROMPTS.json CELLS ROUNDS turn|generate|split [SETTINGS.json]"
+            "Use turns MODEL.gguf PROMPTS.json CELLS ROUNDS turn|generate|split|cut [SETTINGS.json]"
                 .into(),
         );
     };
@@ -215,7 +248,8 @@ fn main() -> Result<()> {
         "turn" => turns(&mut engine, &cells, rounds)?,
         "generate" => generate(&mut engine, &cells, rounds, &settings["prefix_snapshots"])?,
         "split" => split(&mut engine, &texts, &names, rounds)?,
-        _ => return Err("Use turn, generate or split".into()),
+        "cut" => cuts(&mut engine, &cells, rounds)?,
+        _ => return Err("Use turn, generate, split or cut".into()),
     }
     engine.eject();
     Ok(())
