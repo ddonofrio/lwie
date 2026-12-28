@@ -114,6 +114,7 @@ One request · [Report](benchmarks/results/omnicoder-m5-pro-v4/report.md#memory)
 - **Level:** the first token at 4,000 and 100,000 tokens, and generation at 100,000 and 129,000, where the processes of both engines overlap.
 - **Second turn of a conversation:** the first token takes 0.10 s in LWIE and 0.25 s in Splash after 32,000 tokens. After 4,000 it takes 0.10 and 0.21 s, but one of eight replies of LWIE took 0.49 s, so that point is level. [A later commit](benchmarks/results/qwen4-beside-splash/report.md#first-token) gave these two.
 - **A text written again with a change:** LWIE generates 418 to 479 tokens/s and Splash 194 to 224. [All points](benchmarks/results/qwen4-beside-splash/report.md#side-by-side).
+- **A short series, which decides no acceptance.** Fidelity was not scored on this build. [The build scored before](benchmarks/results/qwen4-m5-pro/README.md) reached the mark, 98% of Splash's agreement with itself, and by the code nothing turned on since changes the bits of the model.
 
 #### Generation
 
