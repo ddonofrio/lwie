@@ -1,6 +1,6 @@
 # QWEN4-92 · Does a cheap form of the model's own block pay as a second opinion?
 
-**Status.** Open · **Stage.** Step 1 done, step 2 to decide · **Scope.** Qwen4-35B-A3B UD-IQ4_XS with incoai's DFlash2, recorded replies of 1,024 tokens · **Opened.** 2026-12-24
+**Status.** Rejected · **Stage.** Device test · **Scope.** Qwen4-35B-A3B UD-IQ4_XS with incoai's DFlash2, recorded replies of 1,024 tokens · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -27,19 +27,25 @@
 - **No form passes when sampling.** The issue's stand-in for the time of the block is 0.40 ms at three rows and 0.29 at one. With it the whole block ends between 0.2% slower and 0.4% faster when sampling, and 0.8% to 1.5% faster at temperature 0. The next best form, one row a cycle with 128 experts, ends within 0.3% of nothing when sampling.
 - **Predictions.** 1 holds: +5.10 points against +5.1 with the 20 best tokens. 2 holds for four experts (0.2 points lost) and fails for none: 4.2 points lost, not 1 to 2. 3 fails: 64 experts take 59% of the routes when sampling and 46% at temperature 0, and holding only those loses 2.2 points. 4 fails: one row a cycle loses 2.0 points. 5 holds: 0.1 points. 6 holds: 0.03 points.
 - **What the block knows is in its experts and in a row for each token**, the two parts that cost the most.
-- **Missing.** The time of the block beside the draft. If its run hid in the draft's dependent steps at no cost, the whole block would leave 2.0% to 2.6% when sampling and 3.0% to 3.6% at temperature 0. The Q4_K encoder is written for this study and is not llama.cpp's.
+- **The block does not hide beside the draft.** On the Mac mini it adds 0.35 ms to the draft's command when sampling and 0.41 at temperature 0 in its best place ([table](../../benchmarks/results/qwen4-own-block/README.md#its-time-beside-the-draft), [program](https://github.com/ddonofrio/lwie/commit/c0808b2ec24790035af47ef61242fad1fc01c255)). With no cost it would have left 2.0% to 2.6% and 3.0% to 3.6%.
+- **Limits.** The stand-in is a block of the trunk with one more product and mix, not the model's own block. The Q4_K encoder is written for this study and is not llama.cpp's.
 
 ## History
 
 - 2026-12-24 · Opened before the first run.
 - 2026-12-25 · 34 forms scored on the Mac mini. Stop rule 1 is met when sampling.
 - 2026-12-28 · The rule for step 2 written, before its run on the Mac. The replay of `main`'s loop gives +3.3% when sampling and +3.4% at temperature 0, before cost.
+- 2026-12-28 · Step 2 run on the Mac mini. The block adds 0.39 ms a cycle when sampling and 0.44 at temperature 0, against limits of 0.20 and 0.23. Rejected.
 
-## Next step
+## Rule of step 2, written before its run
 
-Time the block's stand-in beside the draft in one command, 10 minutes on the Mac. It times commands and not replies, at 2.70 rows when sampling and 3.10 at temperature 0. The limits are modeled: they leave 1% of speed after the estimated cost of 348 expert slots.
+The run times the block's stand-in beside the draft in one command. It times commands and not replies, at 2.70 rows when sampling and 3.10 at temperature 0. The limits are modeled: they leave 1% of speed after the estimated cost of 348 expert slots.
 
 - **At most 0.20 ms more a cycle when sampling:** build the block. The measured speed of the built form then decides whether it goes in.
 - **More than that, and at most 0.23 ms at temperature 0:** build it for temperature 0 only, and judge it there on the same text in both arms, cycle by cycle.
-- **More in both:** close the issue with the figures.
+- **More in both:** close the issue with the figures. This is what came out.
 - **No answer** if the draft differs from itself by more than 0.05 ms, or if a text is refused twice.
+
+## Next step
+
+None for the block as a second opinion. Open it again if the draft's run gets heavy steps that wait for each other, where the block could hide, or if a form keeps the block's 5 points at half its time.

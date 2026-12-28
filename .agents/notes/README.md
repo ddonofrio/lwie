@@ -198,3 +198,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [The routed experts of a long Qwen4 prompt are added once](2026-12-28-qwen4-advancing-experts.md)
 - [Go on from a Qwen4 reply that was cut inside white space](2026-12-28-qwen4-white-end.md)
 - [Read a Qwen3.5 prompt at the unused end of the K/V caches, with less memory than llama.cpp](2026-12-28-prompt-space.md)
+- [Leave the model's own block out of Qwen4's guesses](2026-12-28-qwen4-own-block.md)

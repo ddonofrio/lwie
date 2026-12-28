@@ -4,7 +4,6 @@ use crate::attention::choice::{chooses, Choice, Seen};
 use crate::attention::{self, Cache, INDEX_QUERY_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH};
 use crate::decode::from_bf16;
 use crate::dense::Weights;
-use crate::draft;
 use crate::dense_product::{prepare, DenseProducts, Rows, Shape, MOST_ROWS};
 use crate::embedding::{Embedding, Table, ROW_BYTES};
 use crate::expert_step::{Chain, Conversion, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Output, Pass};
@@ -414,16 +413,6 @@ pub struct Session {
     broken: bool,
 }
 
-/// Where `Engine::beside` puts the block in the command of the draft.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Placing {
-    Before,
-    After,
-    /// After `from` levels of the draft, with each group of the block beside one
-    /// level, and `stride - 1` levels alone between two groups.
-    Spread { from: usize, stride: usize },
-}
-
 /// When the host did its parts of a pass, on the clock of `Stepped::times`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Clock {
@@ -752,7 +741,7 @@ impl Engine {
         if form.clocked {
             chain.note();
         }
-        let mut encoder = Encoder { chain: &mut chain, device, parts: Vec::new(), apart: form.apart, replay: None, guest: None };
+        let mut encoder = Encoder { chain: &mut chain, device, parts: Vec::new(), apart: form.apart, replay: None };
         // These commit commands on the way.
         let mut encoded_at = None;
         let fetched = if form.apart || mechanism == Mechanism::HostStep {
@@ -821,7 +810,7 @@ impl Engine {
         // expert passes find their groups in the scratches of `last`, and the route of
         // the replay writes to the others.
         unsafe { chain.command().hold() };
-        let mut encoder = Encoder { chain: &mut chain, device, parts: Vec::new(), apart: false, replay: Some(replay), guest: None };
+        let mut encoder = Encoder { chain: &mut chain, device, parts: Vec::new(), apart: false, replay: Some(replay) };
         if replay.rest {
             kernels.encode(&mut encoder, experts, store, &plan)?;
         } else {
@@ -837,58 +826,6 @@ impl Engine {
         spare.tape.keep(kept);
         spare.ngram.history.keep(kept.iter().copied());
         Ok((finished.times[0], ran))
-    }
-
-    /// Attention blocks, for `beside`.
-    pub fn attention_blocks(&self) -> Vec<usize> {
-        let blocks = self.kernels.blocks.iter().enumerate();
-        blocks.filter(|(_, block)| matches!(block.mixer, Mix::Attention { .. })).map(|(index, _)| index).collect()
-    }
-
-    /// Runs one attention block again as a stand-in for the model's prediction block,
-    /// which has its shapes: a projection, three mixes, the attention and the experts
-    /// that the last pass of `last` chose. `levels` is a run of the draft, in the same
-    /// command as `placing` says. The outputs of the block are of no use and go to
-    /// `spare`. As for `replay`, the pass must have missed no expert. For measurements.
-    pub fn beside(
-        &mut self, last: &Session, spare: &mut Session, block: Option<usize>, levels: &[Vec<draft::Dispatch<'_>>], placing: Placing,
-    ) -> io::Result<Times> {
-        let blocks = self.kernels.blocks.len();
-        let Some(open) = last.open.as_ref().filter(|_| !last.broken && self.experts.scratches() >= 2 * blocks) else {
-            return Err(invalid("The stand-in needs a pass of `verify` before it and two scratches for each block".into()));
-        };
-        let Self { form, settings, kernels, experts, store, device, .. } = self;
-        spare.tokens = last.tokens;
-        // No later step may read what this leaves.
-        spare.broken = true;
-        let rows = open.parents.len();
-        spare.cache.prepare(device, &open.attended)?;
-        let step = spare.tape.pass(&open.parents);
-        let arrived = AtomicBool::new(true);
-        let form = Form { early: false, apart: false, ..*form };
-        let plan = Plan { form, settings, session: spare, step: &step, attended: &open.attended, rows, keeps: false, arrived: &arrived };
-        // SAFETY: the chain before has finished.
-        let mut chain = unsafe { experts.begin(Pass { rows, session: 0, token: spare.tokens as usize }, experts.mechanism())? };
-        let mut encoder = Encoder { chain: &mut chain, device, parts: Vec::new(), apart: false, replay: Some(Replay::WHOLE), guest: None };
-        let mut guest = Guest { levels, stride: 0 };
-        match placing {
-            Placing::Before => {}
-            Placing::After => guest.encode(encoder.command(), usize::MAX),
-            Placing::Spread { from, stride } => {
-                guest.encode(encoder.command(), from);
-                guest.stride = stride;
-            }
-        }
-        encoder.guest = Some(guest);
-        if let Some(index) = block {
-            kernels.stand_in(&mut encoder, experts, store, &plan, index)?;
-        }
-        let mut guest = encoder.guest.take().expect("only `end` takes it, for a moment");
-        guest.encode(encoder.command(), usize::MAX);
-        // SAFETY: the chain only reads the store.
-        let finished = unsafe { experts.finish(chain, store)? };
-        spare.tape.keep(&[]);
-        Ok(finished.times[0])
     }
 
     /// Writes the recurrent state with every token of the session. A caller that
@@ -1163,28 +1100,6 @@ struct Encoder<'a> {
     apart: bool,
     /// Takes the experts of the step before.
     replay: Option<Replay>,
-    /// Levels of a draft's run that go into the groups of a block.
-    guest: Option<Guest<'a>>,
-}
-
-/// What of a draft's run is still to encode, and how many levels each group of the
-/// block takes: the first runs beside the group and the others after it.
-struct Guest<'a> {
-    levels: &'a [Vec<draft::Dispatch<'a>>],
-    stride: usize,
-}
-
-impl Guest<'_> {
-    /// Encodes the next `count` levels, each ending with a wait. The first may run
-    /// beside what stands before it.
-    fn encode(&mut self, command: &mut Command, count: usize) {
-        let (now, later) = self.levels.split_at(count.min(self.levels.len()));
-        for level in now {
-            level.iter().for_each(|dispatch| dispatch.encode(command));
-            command.barrier();
-        }
-        self.levels = later;
-    }
 }
 
 impl Encoder<'_> {
@@ -1196,15 +1111,6 @@ impl Encoder<'_> {
     fn end(&mut self, part: Part) -> io::Result<()> {
         if self.apart {
             return self.split(part);
-        }
-        if let Some(mut guest) = self.guest.take() {
-            let (stride, waits) = (guest.stride, guest.stride > 0 && !guest.levels.is_empty());
-            guest.encode(self.command(), stride);
-            self.guest = Some(guest);
-            // The wait after the first level is also the one of the group.
-            if waits {
-                return Ok(());
-            }
         }
         self.command().barrier();
         Ok(())
@@ -1406,27 +1312,6 @@ impl Kernels {
             encoder.parts.push(Part::Head);
         }
         Ok(())
-    }
-
-    /// The attention block `index` with one more product and mix, as the model's own
-    /// prediction block has them.
-    fn stand_in(&self, encoder: &mut Encoder<'_>, experts: &mut ExpertStep, store: &mut Slots, plan: &Plan<'_>, index: usize) -> io::Result<()> {
-        let (work, count, rounded) = (&self.work, plan.rows, plan.form.rounded);
-        let hidden = Rows { view: &work.mixed, stride: ROW };
-        let block = &self.blocks[index];
-        let Mix::Attention { output, .. } = &block.mixer else {
-            return Err(invalid(format!("Block {index} has no attention")));
-        };
-        // For the projection of a token and of the streams before it.
-        let input = Rows { view: &work.gated, stride: output.shape.inputs };
-        product(encoder, &self.exact.products, output, input, &work.projected, count);
-        encoder.end(Part::Head)?;
-        let before = self.pieces(rounded.mixed, count);
-        self.mix(encoder, &before.mixes, &block.mixer_mix, None, hidden, count)?;
-        self.mixer(encoder, plan, &block.mixer, &before.products, hidden, None)?;
-        self.mix(encoder, &self.exact.mixes, &block.expert_mix, None, hidden, count)?;
-        self.experts(encoder, experts, store, index, None)?;
-        self.mix(encoder, &self.exact.mixes, &self.output_mix, None, hidden, count)
     }
 
     /// The expert step of a block, added into the streams, or written to `branch`.

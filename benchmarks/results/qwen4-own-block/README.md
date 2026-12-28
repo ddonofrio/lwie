@@ -1,6 +1,6 @@
 # Cheap forms of the Qwen4 prediction block as a second opinion
 
-[Issue #144](https://github.com/ddonofrio/lwie/issues/144) asks whether the model's own block pays for a second opinion on the first guess of each cycle. **When sampling, no form leaves 1% of speed with the time that the issue assumes for its run.** At temperature 0 the whole block is modeled between 0.8% and 1.5% faster.
+[Issue #144](https://github.com/ddonofrio/lwie/issues/144) asks whether the model's own block pays for a second opinion on the first guess of each cycle. **When sampling, no form leaves 1% of speed with the time that the issue assumes for its run.** At temperature 0 the whole block was modeled between 0.8% and 1.5% faster. [The time measured since](#its-time-beside-the-draft) leaves nothing there either, so the block stays out.
 
 Points and routes are counted on the scalar reference. **Speeds and milliseconds are modeled, not measured.** Each kind of text has four replies of 1,024 tokens. The joined odds take weights fitted on the texts of other prompts. The draft alone keeps 70.6% of its first guesses when sampling and 68.4% at temperature 0. Speeds come from the [replay](../../qwen4-replay.md) with the [cycles of the paired run](../../replay/costs-paired.json).
 
@@ -51,3 +51,37 @@ The 128, 64, 32 and 16 most used experts take 87%, 59%, 38% and 23% of the route
 Small differences between forms are noise: at temperature 0 `present-64-drop` keeps fewer guesses than `present-64-next` and has more speed.
 
 The run took nine minutes on the CPU of the M5 Pro Mac mini on 2026-12-25, and the scoring four. `forms.tgz` holds the scores of every form (SHA-256 `b7d6e37662c64fd12947bfd48cd446f7ac027bf4b987571cf4a07aa06ab579c0`) and stays on that Mac. Method: [second_opinion.py](../../second_opinion.py) and [the forms](../../replay/forms-block.json).
+
+## Its time beside the draft
+
+**The block adds 0.39 ms to a cycle when sampling and 0.44 at temperature 0. It may add at most 0.20 and 0.23, so it is not built.** The times are measured on the M5 Pro Mac mini on 2026-12-28. The limits are modeled.
+
+A stand-in has the shapes of the block: an attention block of the trunk with one more product and mix. It ran in one command with the draft, before it, after it, and in groups shared with the draft's steps. Four texts gave 60 passes each, with every expert in memory, on the [steady testbed](../../steady.md): 1,620 MHz, 76.7 °C at most, no text refused. The figures are for 2.70 rows when sampling and 3.10 at temperature 0, on the line between the timed 1, 2, 3 and 5 rows. The block runs a row for each token of a cycle, and those are the replay's tokens.
+
+| More than the draft alone, ms | Sampled | At 0 |
+| --- | ---: | ---: |
+| The draft a second time | 0.000 ± 0.000 | -0.001 ± 0.001 |
+| Block, then draft | 0.387 ± 0.004 | 0.442 ± 0.012 |
+| Draft, then block | 0.386 ± 0.003 | 0.446 ± 0.011 |
+| Shared from the first step | **0.351 ± 0.003** | **0.412 ± 0.012** |
+| Shared from the fifth step | 0.355 ± 0.004 | 0.417 ± 0.011 |
+| Shared, every second step | 0.376 ± 0.004 | 0.436 ± 0.011 |
+| Shared, every fourth step | 0.369 ± 0.003 | 0.432 ± 0.012 |
+
+These are means over the four texts with a standard error. Two texts chose the place, and the other two gave the answer: 0.386 ms (95% interval 0.383 to 0.389) and 0.442 (0.426 to 0.458). Both have 0.04 ms in them that is assumed for the host to score the draft's 16 candidates. Without it both still pass their limits.
+
+What is left, in ms a cycle:
+
+| | Sampled | At 0 |
+| --- | ---: | ---: |
+| Cycle, modeled | 17.03 | 18.22 |
+| Worth of the block before its cost, modeled | 0.57 (0.43 to 0.70) | 0.61 (0.33 to 0.91) |
+| Its run | 0.39 | 0.44 |
+| 348 expert slots, estimated | 0.14 to 0.26 | 0.14 to 0.26 |
+| **Left** | **-0.08 to +0.04** | **-0.09 to +0.03** |
+
+- **The gain at temperature 0 is smaller than in the table above**, 3.4% and not 4.3%. The loop of version 0.58.7-alpha does better without the block than the one that the first table replayed.
+- **The cycles are modeled.** They are those of the paired run less two gains measured since, the head in two parts and the draft's list. The passes of this run agree with them: a pass and the draft take about 12.6 ms at one row and 15.2 at three, against modeled cycles of 12.8 and 15.4 with their misses.
+- **Not measured:** the block itself in a reply, and the cost of its memory.
+
+[The program and its rule](https://github.com/ddonofrio/lwie/commit/c0808b2ec24790035af47ef61242fad1fc01c255) are in the history of the pull request and not in `main`. The records stay on that Mac in `~/lwie-block-beside-results`.
