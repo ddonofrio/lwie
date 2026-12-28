@@ -2,7 +2,7 @@
 
 See the [development guide](DEVELOPMENT.md) for tests and open checks. [Issue #41](https://github.com/ddonofrio/lwie/issues/41) holds the goal, the verified facts and the order of the work.
 
-This module is in development. The SDK and the HTTP server generate text with it, and with `prefix_snapshots` at 3 a follow-up turn [reads only what is new](prefix-reuse.md). It checks every tensor of the file and reports a mismatch by name, and it reports its [memory plan](compute/README.md#memory-plan). The supported file is Unsloth's `UD-IQ4_XS` export in two GGUF parts, 912 tensors in total.
+This module is in development. The SDK and the HTTP server generate text with it, and a follow-up turn [reads only what is new](prefix-reuse.md). It checks every tensor of the file and reports a mismatch by name, and it reports its [memory plan](compute/README.md#memory-plan). The supported file is Unsloth's `UD-IQ4_XS` export in two GGUF parts, 912 tensors in total.
 
 - **[Get and use the model](guide.md)** · Files, build, first reply, memory, limits and known issues
 - [Compute library](compute/README.md) · Reader, binder, memory plan, device layer, scalar decoders and the [scalar reference](compute/REFERENCE.md) of the trunk and the prediction block

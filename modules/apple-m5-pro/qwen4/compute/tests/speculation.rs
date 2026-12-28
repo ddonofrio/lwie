@@ -515,6 +515,10 @@ impl<'a> Stage<'a> {
 }
 
 impl Engine for Stage<'_> {
+    fn begin(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+
     fn draft(&mut self, text: &[u32], kept: &[usize]) -> io::Result<()> {
         self.keep(kept);
         assert_eq!(self.read, text[..text.len() - 1]);

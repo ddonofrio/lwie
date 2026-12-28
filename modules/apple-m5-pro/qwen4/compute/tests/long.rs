@@ -50,7 +50,7 @@ fn keep(engine: &Engine, session: &mut Session, kept: &[usize]) {
 fn plan() -> Plan {
     let parts = Parts { dense: 0, draft: 0, state: 0, ngram_cache: 0, head: 0, choice: 0, process: 0 };
     let ceiling = MOST as u64 * EXPERT_BYTES + extent_bytes();
-    Plan::new(Limits { ceiling, image_reserve: 0, context: 8192, most_slots: MOST as u64 }, parts).unwrap()
+    Plan::new(Limits { ceiling, image_reserve: 0, context: 8192, most_slots: MOST as u64, ..Limits::default() }, parts).unwrap()
 }
 
 /// One test, because the model takes a while to write.

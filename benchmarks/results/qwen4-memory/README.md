@@ -1,0 +1,57 @@
+# Qwen4's memory beside Splash's
+
+[Back to the results](../README.md) · Journal entry [QWEN4-93](../../../.agents/investigations/qwen4-93.md) · [The memory plan](../../../modules/apple-m5-pro/qwen4/compute/README.md#memory-plan) · [Issue #241](https://github.com/ddonofrio/lwie/issues/241)
+
+**LWIE's peak is now 0.90 to 0.94 GB above Splash's up to 32,000 tokens, inside the 1 GB that the project allows.** It was 1.12 to 1.35 GB above. No loss of rate is shown.
+
+Measured on 27 December 2026 on a Mac mini with M5 Pro and 24 GiB through the SDK, with the DFlash2 draft and replies of up to 1,024 tokens. The testbed of [the steady rule](../../steady.md) accepted all 36 processes of the three runs. GB is 10⁹ bytes.
+
+## Peak of the process during a request
+
+| Prompt, tokens | Splash | LWIE before | LWIE now | Now, above Splash |
+| ---: | ---: | ---: | ---: | ---: |
+| 82 | 17.87 | 19.22 | **18.78** | 0.91 |
+| 4,037 | 17.89 | 19.23 | **18.79** | 0.90 |
+| 32,033 | 18.12 | 19.24 | **19.06** | 0.94 |
+
+Medians of eight requests in four processes. Splash's figures come from the comparison of [pull request 135](https://github.com/ddonofrio/lwie/pull/135), at the same lengths but for the shortest, which had 49 tokens there. Longer contexts were not measured with the change. The plan gives them as many bytes as before, which was 0.39 GB above Splash at 100,000 tokens and level at 129,000.
+
+The highest visits are 18.79, 18.83 and 19.06 GB. Over its whole life, the load included, a process reached 19.14 GB at most, against 19.41 before.
+
+## What changed
+
+1. The token embedding and the two tables that link the draft's guesses stay in their files. LWIE holds the rows it used last, 30 MB in place of 604. A pass needs few of them.
+2. 434 MB of the ceiling stay unused up to 12,288 tokens. Longer contexts take them for keys and values, so the expert store keeps its slots for longer.
+
+The store has 9,414 slots on the shortest prompt (9,332 before), 9,376 at 4,037 tokens (9,280) and 9,361 at 32,033 (9,088).
+
+## Rate
+
+Change against the form before in the same run, in percent. Each visit is paired with the mean of the other form for the same text and seed. The brackets hold the means of the lowest and the highest process.
+
+| Prompt, tokens | Time of a cycle, tables not yet in the file cache | Time of a cycle, tables read once after the load |
+| ---: | ---: | ---: |
+| 82 | +0.31 (+0.20 to +0.42) | -0.09 (-0.30 to +0.32) |
+| 4,037 | +0.23 (+0.06 to +0.44) | +0.02 (-0.30 to +0.75) |
+| 32,033 | -0.54 (-0.68 to -0.43) | Not run |
+
+- **The first form lost 0.2% to 0.3% on short contexts.** Two runs of 12 processes agree. The likely cause is that rows came from the SSD.
+- **The module now reads the tables once after a load.** Then the system's file cache has them, in memory that it can take back at any time. The loss is gone in the mean of four processes. Equal processes of the old form differ by up to 0.19%.
+- **One of these four processes was slower,** by 0.32% and 0.75%. It also had the most slow reads of the draft's rows, 195 of 6,766. The three others were 0.07% to 0.30% faster. When other programs need the memory, the cache can lose the rows.
+- **On the host** a guess takes 0.04 ms for its links when the cache has them.
+- **The first token** comes 12 to 19 ms earlier for 82 tokens in the medians of the three runs. The ranges overlap in the last one. At 4,037 tokens it is level. At 32,033 it takes 11.29 s against 11.35, and the ranges overlap.
+- All replies are equal in both forms.
+
+Two runs also had three [copies of the conversation](../qwen4-prefix-reuse/README.md), before the tables went into the file cache. A cycle then took 0.71% and 0.92% longer at 4,037 tokens than in the old form without copies. One copy, timed after that change, [shows no loss](../qwen4-prefix-reuse/README.md#one-copy). It is on by default and takes 50 of these 434 MB, so 384 MB stay unused now and the peaks above grow by 0.05 GB.
+
+## Swap
+
+In the 24 processes with one or all of the tables in their files, swap in use grew by 0.7 MB at most. In the 12 processes of the old form it grew by 1.4 MB at most. It started at 719 MB and ended at 707. These runs do not explain the growth of up to 4.4 MB that [issue #236](https://github.com/ddonofrio/lwie/issues/236) saw.
+
+## Limits
+
+One Mac, one short text and one code text at two lengths, two seeds each. The runs are of three commits: `cfe78480a` (374 MB unused), `080c521f1` (434 MB) and `78b1162d1` (434 MB, tables read after the load, and counters that the change does not keep).
+
+## Repeat it
+
+[steady_turns.py](../qwen4-prefix-reuse/steady_turns.py) times the arms `o`, the old form, and `m`, the new one. The top of the file says how to run it.

@@ -140,6 +140,10 @@ impl<E: Cycle> Recorded<E> {
 }
 
 impl<E: Cycle> Cycle for Recorded<E> {
+    fn begin(&mut self) -> io::Result<()> {
+        self.engine.begin()
+    }
+
     fn draft(&mut self, text: &[u32], kept: &[usize]) -> io::Result<()> {
         self.note(kept);
         self.engine.draft(text, kept)
@@ -254,9 +258,10 @@ pub fn main() -> Outcome<()> {
     let start = Instant::now();
     let folder = if folder == "none" { None } else { Some(Folder::open(Path::new(folder))?) };
     let directory = gguf::open(Path::new(path))?;
-    let mut parts = Parts::planned(Layout::new(&qwen4::bind(&directory)?.trunk).total());
-    parts.draft = folder.as_ref().map_or(0, |folder| Sizes::planned(folder).total() as u64);
-    let plan = plan(parts, options.number("--image-reserve")?, options.number("--slots")?)?;
+    let streams = ["--stream-embedding", "--stream-draft"].map(named);
+    let mut parts = Parts::planned(Layout::with(&qwen4::bind(&directory)?.trunk, streams[0]).total());
+    parts.draft = folder.as_ref().map_or(0, |folder| Sizes::of_plan(folder, streams[1]));
+    let plan = plan(parts, options.number("--image-reserve")?, options.number("--slots")?, streams)?;
     let mut model = Model::load(directory, plan)?;
     if let Some(folder) = &folder {
         model.add_draft(folder)?;
@@ -342,8 +347,8 @@ fn per(counts: &Counts, value: f64) -> f64 {
 }
 
 /// The plan, with the reserve for images moved until the store has `slots`.
-fn plan(parts: Parts, reserve: Option<u64>, slots: Option<u64>) -> Outcome<Plan> {
-    let mut limits = Limits::default();
+fn plan(parts: Parts, reserve: Option<u64>, slots: Option<u64>, [stream_embedding, stream_draft]: [bool; 2]) -> Outcome<Plan> {
+    let mut limits = Limits { stream_embedding, stream_draft, ..Limits::default() };
     limits.image_reserve = reserve.unwrap_or(limits.image_reserve);
     let first = Plan::new(limits, parts)?;
     let Some(slots) = slots else { return Ok(first) };

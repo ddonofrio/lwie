@@ -151,6 +151,7 @@ mod device {
             let places = context.next_multiple_of(EXTENT_TOKENS).min(MOST_TOKENS);
             let capacity = context.min(places - MOST_ROWS as u64);
             let draft = model.draft.take();
+            let table = model.embedding.clone();
             // The engine stores the head in the order that the draft reads, so it comes first.
             // The store starts with the slots of an empty context, and makes room for each text.
             let settings = Settings {
@@ -168,6 +169,11 @@ mod device {
             }
             if let Some(reason) = engine.experts().reason() {
                 eprintln!("expert_step: this load runs the slower host step: {reason}");
+            }
+            // The store has its memory now, so what the file cache takes can stay.
+            match &draft {
+                Some(draft) => draft.warm()?,
+                None => table.warm()?,
             }
             let mut loaded = Self {
                 engine,
@@ -309,8 +315,9 @@ mod device {
         let mut draws = Seeded::new(sampling.seed);
         let first = odds[draws.pick(&weights)].id;
         let session = conversation.session().expect("the prompt left it");
-        let joined = Joined::new(&device, engine, session, guesser, settings)?;
+        let joined = Joined::new(&device, engine, session, guesser, settings)?.after(read.unread);
         let (joined, text, counts) = reply(joined, prompt.tokens, first, asked, draws, deliver)?;
+        let window = joined.spent().window;
         drop(joined);
         conversation.end(text);
         let ms = |time: std::time::Duration| time.as_secs_f64() * 1e3;
@@ -318,6 +325,7 @@ mod device {
         Ok(
             json!({"cached_tokens":read.reused,"speculation":report(&counts),
             "session_ms":ms(read.before),"prompt_ms":ms(reading),
+            "pass_ms":ms(read.pass),"step_ms":ms(read.steps),"draft_window_ms":window * 1e3,
             "experts":{"slots":engine.slots(),"routed":now.routed - used.routed,
                 "read":now.read - used.read,"read_bytes":now.bytes - used.bytes,
                 "waits":now.waits - used.waits}}),
