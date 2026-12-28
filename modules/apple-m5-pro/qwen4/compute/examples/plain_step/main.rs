@@ -6,6 +6,7 @@
 //!     cargo run --release --example plain_step -- MODEL prompt SEQUENCES [--tokens 1000,8000] [--arms best,wide] [--visits 2] [--after 1024] [--cold-rows]
 //!     cargo run --release --example plain_step -- MODEL compare SEQUENCES [--tokens 4000] [--arms best-state_joined,best,steps] [--blocks]
 //!     cargo run --release --example plain_step -- MODEL trace SEQUENCES [--tokens 3999] [--arms best-attention_tiles-pair_lists,best]
+//!     cargo run --release --example plain_step -- MODEL peak SEQUENCES [--tokens 1000] [--arms best,grow-under]
 //!     cargo run --release --example plain_step -- MODEL prime SEQUENCES [--from 1000] [--steps 256] [--visits 2]
 //!     cargo run --release --example plain_step -- MODEL repeat SEQUENCES [--tokens 8192] [--visits 20]
 //!     cargo run --release --example plain_step -- MODEL resume SEQUENCES [--tokens 9000] [--cuts 2048,2112,8000]
@@ -86,7 +87,7 @@ mod run {
     pub fn main() -> Result<(), Box<dyn Error>> {
         let arguments: Vec<_> = std::env::args().skip(1).collect();
         let [path, mode, sequences, rest @ ..] = arguments.as_slice() else {
-            return Err("Pass the first file of the model, `score`, `generate`, `prompt`, `compare`, `trace`, `prime`, `repeat`, `resume`, `time`, `waits` or `handoffs`, and a file of sequences".into());
+            return Err("Pass the first file of the model, `score`, `generate`, `prompt`, `peak`, `compare`, `trace`, `prime`, `repeat`, `resume`, `time`, `waits` or `handoffs`, and a file of sequences".into());
         };
         let texts = fs::read_to_string(sequences)?.lines()
             .map(|line| line.split_whitespace().map(str::parse).collect())
@@ -121,6 +122,7 @@ mod run {
             "score" => score::run(&mut engine, &texts, rest)?,
             "generate" => generate(&mut engine, &texts, rest)?,
             "prompt" => prompt::run(&mut engine, &texts, rest)?,
+            "peak" => prompt::peak(&mut engine, &texts, rest)?,
             "compare" => prompt::compare(&mut engine, &texts, rest)?,
             "trace" => prompt::trace(&mut engine, &texts, rest)?,
             "prime" => prompt::prime(&mut engine, &texts, rest)?,
