@@ -9,7 +9,7 @@ This guide takes a Mac from the model files to a first reply. It is for people w
 | Need | Value |
 | --- | --- |
 | Chip | Apple M5 Pro. The service refuses any other one |
-| Memory | 24 GB. The module plans to keep the process under 19.80 GB, so close other large programs |
+| Memory | 24 GB. The module plans to keep the process under 20.03 GB, so close other large programs |
 | System | macOS 27, the version of every device run so far. The build also needs the macOS 27 SDK |
 | Disk | 32.83 GB for the files, plus room for the build. Keep them on the internal SSD, because replies read from them |
 
@@ -127,7 +127,7 @@ The defaults are the tested configuration. [The reference](plugin/README.md) has
 
 ## Memory and disk
 
-The [memory plan](compute/README.md#memory-plan) is a calculation from the sizes of the parts. The process stays under 19.80 GB by plan. This includes 0.90 GB that stays empty for a future image model, and 1.31 GB more that stays unused while the context holds up to 12,288 tokens. Longer ones fill it. During a request the process took [17.7 GB at 4,800 tokens, 18.0 GB at 32,000 and 19.0 GB at 129,000](../../../benchmarks/results/qwen4-memory/README.md) at its peak, measured through the SDK.
+The [memory plan](compute/README.md#memory-plan) is a calculation from the sizes of the parts. The process stays under 20.03 GB by plan. This includes 0.90 GB that stays empty for a future image model, and 0.38 GB more that stays unused while the context holds up to 12,288 tokens. During a request the process took [18.8 GB at 4,000 tokens and 19.1 GB at 32,000](../../../benchmarks/results/qwen4-memory/README.md) at its peak, measured through the SDK.
 
 The whole model does not fit, so the module keeps the recently used experts in memory, reads a missing one from the SSD, and reads the rows of the n-gram table from the second file. It also reads the rows of the token embedding and of two tables of the draft from their files, which saves 0.57 GB. **The files, the draft too, therefore have to stay in place while the model is loaded.**
 

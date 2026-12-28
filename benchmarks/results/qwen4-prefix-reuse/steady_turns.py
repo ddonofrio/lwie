@@ -5,7 +5,7 @@
 ARMS names the arm of each process in their order, 3003 0330 for ABBA BAAB: a digit is a value of
 `prefix_snapshots`, `r` takes three copies out of the image reserve, `s` has no copy and a store smaller by three.
 `o` keeps three tables in memory and leaves none unused, `m` reads them from their files and leaves 434 MB unused,
-`e` has the draft's two tables in memory, `M` is `m` with three copies, and `a` has one copy and 384 MB: the module's defaults before 0.58.20-alpha.
+`e` has the draft's two tables in memory, `M` is `m` with three copies, and `a` has one copy and 384 MB: the module's defaults.
 `b` is `a` with a process below Splash's at every length: its store keeps one size, and the process grows with keys and values only.
 `w` is `b` with 360 MB less, to hold less wired memory than Splash too.
 `i` lends keys and values 700 MB of the image model's room, so long contexts keep their slots.

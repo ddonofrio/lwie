@@ -42,7 +42,7 @@ The prompt pass then gives a row the bits that it has in a whole prompt. With a 
 
 ## Memory
 
-A copy counts in [the memory plan](compute/README.md#memory-plan). The expert store makes room for it as it does for keys and values, 32 to 39 slots a copy. A copy is allocated when a prompt first needs it and serves later prompts. When a prompt has no place for it, the memory of one stays for the next prompt, and that of the others goes back. If the full context would leave the store too few slots beside a copy, the prompt goes without.
+A copy counts in [the memory plan](compute/README.md#memory-plan). The expert store makes room for it as it does for keys and values, 32 to 39 slots a copy. Up to about 45,000 tokens the first one costs the store 10 slots or fewer, because `short_saving` leaves 50 MB less unused for it. A copy is allocated when a prompt first needs it and serves later prompts. When a prompt has no place for it, the memory of one stays for the next prompt, and that of the others goes back. If the full context would leave the store too few slots beside a copy, the prompt goes without.
 
 A session keeps the memory of its text between requests. A prompt that starts anew or goes back returns the extents past its own length.
 

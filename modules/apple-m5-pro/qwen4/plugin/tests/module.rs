@@ -32,8 +32,8 @@ fn the_module_describes_itself() {
     assert_eq!(context["maximum"], 1048576);
     assert_eq!(context["scope"], "load");
     let defaults = [
-        ("memory_ceiling", json!(19_800_000_000_u64)),
-        ("short_saving", json!(1_311_375_360)),
+        ("memory_ceiling", json!(20_030_000_000_u64)),
+        ("short_saving", json!(384_000_000)),
         ("stream_embedding", json!(true)),
         ("stream_draft", json!(true)),
         ("image_reserve", json!(901_939_200)),
