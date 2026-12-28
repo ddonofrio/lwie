@@ -4,7 +4,8 @@ Thread "Join the faster Qwen4 engine forms". Code: branch `claude/project-thread
 
 | Part | What it times | Minutes (*estimate*) |
 | --- | --- | ---: |
-| `tests` | Build, and the device tests of the forms | 3 |
+| `build` | Builds, without the GPU, before the turn | |
+| `tests` | The device tests of the forms | 2 |
 | `blocks` | Issue 258: four ways to choose the token blocks (exact, near, sifted, sifted with products of 4 rows) at 8,000, 32,000, 97,000 and 129,000 tokens, 1, 2, 4 and 8 rows, with the scores, the choice and the attention apart, and the blocks that rows share | 4 |
 | `prime` | 64 experts prepared after a prompt of 99,000 tokens, against none, each in a new process | 3 |
 | `passes` | Short recurrent step at 1, 4 and 16 rows, wide expert tiles at 16, three texts | 2 |
@@ -26,6 +27,7 @@ cd ~/lwie-joined && git fetch origin claude/project-thread-ncf72y && git checkou
 tools=~/lwie-joined-results/open-forms-tools && mkdir -p $tools/benchmarks && cp .mac-turn/* $tools/ && cp -R benchmarks/tools $tools/benchmarks/
 export OUT=~/lwie-joined-results/open-forms STEADY=$tools
 cd modules/apple-m5-pro/qwen4/compute
+bash $tools/turn.sh build # before the turn
 bash $tools/turn.sh tests && for part in blocks prime passes; do bash $tools/turn.sh $part; done
 ```
 

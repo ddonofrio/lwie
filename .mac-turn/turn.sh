@@ -1,6 +1,6 @@
 #!/bin/bash
 # The Qwen4 forms that are still off, on the Mac mini under benchmarks/steady.md. See README.md beside this file.
-# In modules/apple-m5-pro/qwen4/compute of a clean worktree: turn.sh tests | blocks | prime | passes
+# In modules/apple-m5-pro/qwen4/compute of a clean worktree: turn.sh build | tests | blocks | prime | passes
 # OUT is one new folder for all of them.
 set -uo pipefail
 : "${OUT:?}"; mkdir -p "$OUT"; here=$(cd "$(dirname "$0")" && pwd); began=$(date +%s)
@@ -29,6 +29,10 @@ marked() {
 }
 note "$1 $(git log -1 --format=%h)"
 case $1 in
+build)
+    # Uses no GPU.
+    cargo test --release --locked --no-run --lib --test recurrent --test expert_step --test verify --test choice && cargo build --release --locked --example verify_pass --example long_context --example plain_step; status=$?
+    df -h "$HOME" | tail -1; note build; exit $status ;;
 tests)
     # A failure ends the turn: no time counts before these pass.
     cargo test --release --locked --lib --test recurrent --test expert_step --test verify --test choice -- --nocapture --test-threads=1 > "$OUT/tests.log" 2>&1; status=$?
