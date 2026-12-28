@@ -172,7 +172,7 @@ So a block has one more wait than in a short context. The scores need no step be
 | 12 | Matrix units, 2 parts | 2.377 | 6.103 | 6.769 | 10.593 |
 | 16 | Matrix units, 2 parts | 2.704 | 7.966 | 8.620 | 13.841 |
 
-GPU time of the ten blocks in ms, store, choice and attention in a chain, on Apple M5 Pro with macOS 27.2.1 on 25 December 2026, 4 rounds on synthetic histories. Five rows were not timed and take 4 parts. The scores cost most of it at 32,000 tokens, and their time stands: without the attention it leaves 0.59 ms at 1 row, 1.73 at 4 and 3.35 at 8, store included.
+GPU time of the ten blocks in ms, store, choice and attention in a chain, on Apple M5 Pro with macOS 27.2.1 on 25 December 2026, 4 rounds on synthetic histories. Five rows were not timed and take 4 parts. The choice costs most of it at 32,000 tokens: without the attention it leaves 0.59 ms at 1 row, 1.73 at 4 and 3.35 at 8, store included.
 
 The figures hold the first form of the scores. The one of [QWEN4-64](../../../.agents/investigations/qwen4-64.md) takes 0.34, 1.29 and 2.50 ms off those three rows. The order of the attention's forms does not depend on it.
 

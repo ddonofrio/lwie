@@ -1,6 +1,7 @@
 """Check the schedule, the resumable execution and the reported values without a device."""
 
 import contextlib
+import csv
 import importlib.util
 import io
 import re
@@ -14,12 +15,14 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import run
-from analyze import Index, summarize_all, join, shared_prefix
+from analyze import described, renew, named, Index, summarize_all, join, shared_prefix
 from publish import acceptance, replace_section, staged
+from archive import unpack
 from rehearse import BROKEN, FASTER, build
-from study import (CANDIDATE, ROUNDS, SERVED, STOCK, STUDIES, Study, attempts, groups, process_count,
+from study import (CANDIDATE, ROUNDS, SERIES, SERVED, STOCK, STUDIES, Study, attempts, groups, process_count,
                    round_events)
 from tools.metrics import require
+from tools.validate import read
 
 SHORT = "code-10000-1024-x1"
 ROOT = Path(__file__).resolve().parents[4]
@@ -359,6 +362,44 @@ class Values(unittest.TestCase):
         joint[0]["visits"]["first"] = dict(visit, same=[True, False])
         with self.assertRaisesRegex(ValueError, "Outputs"):
             join(rows, joint)
+
+    def test_a_later_revision_replaces_its_points_and_keeps_the_old_values(self):
+        request = dict(arrival_ns=0, prefill_start_ns=0, prefill_end_ns=10**9, first_token_ns=10**9,
+                       last_token_ns=3 * 10**9, delivery_end_ns=4 * 10**9, actual_input=10_000, actual_output=1024)
+        visit = dict(same=[True, True], requests=[request, request])
+        case, old = "code-10000-1024-x8", {m: described([1.0]) for m in ("total_ns", "prefill_tps", "generation_tps")}
+        rows = [dict(study="scale", case_id=case, arm=arm, visit=v, stats=old, experiment_id="x", runs=["old"], issues=[])
+                for arm in (STOCK, CANDIDATE) for v in ("first", "reset")]
+        run = dict(study="scale", case_id=case, attempt=1, accepted=True, visits=dict(first=visit, reset=visit))
+        later = [dict(run, arm=CANDIDATE, round=n, version="9.0.0", commit="c", at="2026-12-27T10:00:00Z") for n in (2, 1)] + [dict(run, arm=STOCK, round=1)]
+        replaced, control = renew(rows, later)
+        self.assertEqual([(r["runs"], r["stats"]) for r in replaced], [(["old"], old)] * 2)
+        self.assertEqual((rows[2]["version"], rows[2]["rounds"], rows[2]["stats"]["generation_tps"]["median"]), ("9.0.0", [1, 2], 1023))
+        self.assertEqual((rows[0]["stats"], len(control)), (old, 2))
+        summary = dict(versions={STOCK: "v1", CANDIDATE: "1.0.0"})
+        self.assertEqual([named(summary, r) for r in (rows[0], rows[2])], ["llama.cpp", "LWIE 9.0.0"])
+
+    def test_published_points_name_the_build_that_measured_them(self):
+        data = SERIES / "data"
+        summary = read(data / "results/summary.json")
+        now, before = "006c8ea0858c443240ec6eb2ac01c260d9c38b89", summary["revisions"][CANDIDATE]
+        with tempfile.TemporaryDirectory() as tmp:
+            unpack(data / "evidence/again", Path(tmp))
+            built = read(Path(tmp) / "again-build.json")
+        self.assertEqual(built["commit"], now)
+        for path in sorted((data / "results/figures").glob("*/07-scalability-*.csv")):
+            with path.open() as f:
+                rows = [r for r in csv.DictReader(f) if r["arm"].startswith(CANDIDATE)]
+            for r in rows:
+                later = r["concurrency"] == "8"
+                self.assertEqual(r["revision"], now if later else before)
+                self.assertEqual(r["revision_utc"], "2026-12-26T15:39:13Z" if later else "2026-12-25T22:47:29Z")
+                self.assertEqual(r["build_sha256"] == built["binary"], later)
+        with (data / "results/cells.csv").open() as f:
+            for r in csv.DictReader(f):
+                later = r["runs"].startswith("again-")
+                self.assertEqual(r["revision"] == now, later)
+                self.assertEqual(r["version"] == built["version"], later)
 
     def test_excluded_process_is_shown_and_replaced(self):
         rows = self.summary["excluded"]

@@ -461,9 +461,8 @@ fn emulated_trees_equal_plain_steps() {
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
     use super::*;
-    use lwie_qwen4_metal::dense_product::Sizes;
     use lwie_qwen4_metal::decode::{from_bf16, to_bf16};
-    use lwie_qwen4_metal::metal::{Device, HARDWARE};
+    use lwie_qwen4_metal::metal::Device;
     use lwie_qwen4_metal::recurrent::{Memory, Recurrent, Weights};
 
     /// Random weights and rows of the sizes of the model.
@@ -553,13 +552,8 @@ mod device {
         let weights = weights(&device, &block);
         let tokens: Vec<_> = (0..24).collect();
         let (expected, expected_state) = plain(&block, &mut Emulation::new(&block), &inputs, &tokens);
-        for (simd_groups, sizes) in [(4, Sizes::Powers), (8, Sizes::Powers), (8, Sizes::Between), (16, Sizes::Powers)] {
-            // The virtual GPU of the CI has no groups of 512 threads.
-            if simd_groups == 16 && device.name() != HARDWARE {
-                println!("Skipped 16 SIMD groups on {}", device.name());
-                continue;
-            }
-            let kernel = Recurrent::compile(&device, simd_groups, sizes).unwrap();
+        for simd_groups in [4, 8] {
+            let kernel = Recurrent::compile(&device, simd_groups, &[]).unwrap();
             let machine = || {
                 let memory = Memory::new(&device, 1).unwrap();
                 Box::new(Kernel { device: &device, kernel: &kernel, weights: &weights, memory, rounded: false }) as Box<dyn Machine + '_>
@@ -581,7 +575,7 @@ mod device {
             plain(&block, &mut Kernel { device: &device, kernel: &kernel, weights: &weights, memory, rounded }, &inputs, &tokens)
         };
         let (exact, state) = run(Recurrent::new(&device).unwrap(), false);
-        let (stored, stored_state) = run(Recurrent::into_bf16(&device, 8, Sizes::default()).unwrap(), true);
+        let (stored, stored_state) = run(Recurrent::into_bf16(&device).unwrap(), true);
         assert!(exact.concat().into_iter().map(|value| from_bf16(to_bf16(value))).eq(stored.concat()));
         assert!(state == stored_state);
     }
@@ -615,19 +609,11 @@ mod device {
             }
             found
         };
-        for (simd_groups, sizes) in [(4, Sizes::Powers), (8, Sizes::Powers), (8, Sizes::Between), (16, Sizes::Powers)] {
-            // The virtual GPU of the CI has no groups of 512 threads.
-            if simd_groups == 16 && device.name() != HARDWARE {
-                println!("Skipped 16 SIMD groups on {}", device.name());
-                continue;
-            }
-            let usual = [Recurrent::compile(&device, simd_groups, sizes).unwrap(), Recurrent::into_bf16(&device, simd_groups, sizes).unwrap()];
-            let short = Recurrent::short(&device, simd_groups, sizes).unwrap();
-            for (index, (usual, short)) in usual.iter().zip(&short).enumerate() {
-                let (expected, found) = (run(usual, index == 1), run(short, index == 1));
-                let different = expected.iter().zip(&found).position(|(expected, found)| expected != found);
-                assert_eq!(different, None, "{simd_groups} SIMD groups, {sizes:?}, form {index}");
-            }
+        let usual = [Recurrent::new(&device).unwrap(), Recurrent::into_bf16(&device).unwrap()];
+        let short = Recurrent::short(&device).unwrap();
+        for (index, (usual, short)) in usual.iter().zip(&short).enumerate() {
+            let (expected, found) = (run(usual, index == 1), run(short, index == 1));
+            assert_eq!(expected.iter().zip(&found).position(|(expected, found)| expected != found), None, "form {index}");
         }
     }
 

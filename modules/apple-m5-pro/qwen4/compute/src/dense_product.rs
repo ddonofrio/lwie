@@ -423,43 +423,10 @@ impl Choice {
     }
 }
 
-/// The numbers of rows that have kernels of their own, for every piece of a pass.
-/// Another number runs the kernel for the next one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Sizes {
-    #[default]
-    Powers,
-    /// Sizes between them too, which leave less threadgroup memory unused and, in
-    /// the kernels that compute every row of their size, fewer absent rows.
-    Between,
-    /// The same, and the dense products and the mixes of a pass of three rows have the
-    /// form for two, which is mostly in registers.
-    BetweenAndThird,
-}
-
-impl Sizes {
-    pub const fn all(self) -> &'static [usize] {
-        match self {
-            Self::Powers => &[1, 2, 4, 8, 16],
-            Self::Between | Self::BetweenAndThird => &[1, 2, 3, 4, 5, 6, 8, 12, 16],
-        }
-    }
-
-    /// The rows whose form a kernel compiled for `rows` has.
-    pub fn form(self, rows: usize) -> usize {
-        if self == Self::BetweenAndThird && rows == 3 { 2 } else { row_class(rows) }
-    }
-
-    /// The rows that the kernel for a pass of `rows` is compiled for.
-    pub fn of(self, rows: usize) -> usize {
-        assert!((1..=MOST_ROWS).contains(&rows), "A pass has 1 to {MOST_ROWS} rows, and this one {rows}");
-        *self.all().iter().find(|&&size| size >= rows).expect("the last size is the most rows")
-    }
-}
-
-/// The rows of the choice for a pass of `rows`. The timing covers powers of two.
+/// The rows that the kernel for a pass of `rows` is compiled for.
 pub fn row_class(rows: usize) -> usize {
-    Sizes::Powers.of(rows)
+    assert!((1..=MOST_ROWS).contains(&rows), "A pass has 1 to {MOST_ROWS} rows, and this one {rows}");
+    rows.next_power_of_two()
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -467,7 +434,7 @@ pub use device::{prepare, DenseProducts, Kernel, Rows};
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
-    use super::{arrange, row_class, Bits, Choice, Shape, Sizes, MOST_ROWS, SOURCE};
+    use super::{arrange, row_class, Bits, Choice, Shape, MOST_ROWS, SOURCE};
     use crate::dense::Weights;
     use crate::gguf::Tensor;
     use crate::metal::{Command, Device, ByteOrder, Pipeline, View, HARDWARE};
@@ -591,17 +558,12 @@ mod device {
         /// Compiles for matrices that `prepare` has arranged. `add` marks those
         /// whose outputs go into the streams.
         pub fn new(device: &Device, matrices: &[(Shape, bool)]) -> io::Result<Self> {
-            Self::with_sizes(device, matrices, Sizes::default())
-        }
-
-        /// The same with kernels for these numbers of rows.
-        pub fn with_sizes(device: &Device, matrices: &[(Shape, bool)], sizes: Sizes) -> io::Result<Self> {
-            Self::build(device, matrices, Kind::fastest(device, sizes, false), Bits::Together)
+            Self::build(device, matrices, Kind::fastest(device, false), Bits::Together)
         }
 
         /// The same for rows stored in BF16.
-        pub fn over_bf16(device: &Device, matrices: &[(Shape, bool)], sizes: Sizes) -> io::Result<Self> {
-            Self::build(device, matrices, Kind::fastest(device, sizes, true), Bits::Together)
+        pub fn over_bf16(device: &Device, matrices: &[(Shape, bool)]) -> io::Result<Self> {
+            Self::build(device, matrices, Kind::fastest(device, true), Bits::Together)
         }
 
         /// The same with `Choice::alike`, and one kernel for passes of every size.
@@ -609,17 +571,18 @@ mod device {
             Self::build(device, matrices, Kind::Alike, Bits::Together)
         }
 
-        /// For a matrix in two parts, over rows of f32 or of BF16. Without `sizes`, as `alike`.
-        pub(crate) fn of_parts(device: &Device, shape: Shape, bits: Bits, sizes: Option<Sizes>, rounded: bool) -> io::Result<Self> {
-            let kind = sizes.map_or(Kind::Alike, |sizes| Kind::fastest(device, sizes, rounded));
+        /// For a matrix in two parts, over rows of f32 or of BF16. `alike` is as in the function above.
+        pub(crate) fn of_parts(device: &Device, shape: Shape, bits: Bits, alike: bool, rounded: bool) -> io::Result<Self> {
+            let kind = if alike { Kind::Alike } else { Kind::fastest(device, rounded) };
             Self::build(device, &[(shape, false)], kind, bits)
         }
 
         fn build(device: &Device, matrices: &[(Shape, bool)], kind: Kind, bits: Bits) -> io::Result<Self> {
             let mut wanted = HashSet::new();
             for &(shape, add) in matrices {
-                for rows in (1..=MOST_ROWS).map(|rows| kind.class(rows)) {
+                for rows in [1, 2, 4, 8, 16].map(|rows| kind.class(rows)) {
                     wanted.insert((kind.choice(shape, rows, bits), shape.format, rows, add));
+                    // Three rows share the kernel class of four, whose choice is the same.
                 }
             }
             let kernels = std::thread::scope(|scope| {
@@ -661,50 +624,46 @@ mod device {
     /// What decides the choice of each kernel.
     #[derive(Debug, Clone, Copy)]
     enum Kind {
-        Fastest(Sizes),
+        Fastest,
         /// For devices that lack the matrix units.
-        Registers(Sizes),
+        Registers,
         /// Over rows stored in BF16.
-        Rounded(Sizes),
-        RoundedRegisters(Sizes),
+        Rounded,
+        RoundedRegisters,
         Alike,
     }
 
     impl Kind {
-        fn fastest(device: &Device, sizes: Sizes, rounded: bool) -> Self {
+        fn fastest(device: &Device, rounded: bool) -> Self {
             match (device.name() == HARDWARE, rounded) {
-                (true, false) => Self::Fastest(sizes),
-                (false, false) => Self::Registers(sizes),
-                (true, true) => Self::Rounded(sizes),
-                (false, true) => Self::RoundedRegisters(sizes),
+                (true, false) => Self::Fastest,
+                (false, false) => Self::Registers,
+                (true, true) => Self::Rounded,
+                (false, true) => Self::RoundedRegisters,
             }
         }
 
         /// The rows that the kernel of a pass is compiled for. One kernel for every
         /// size: fast math can order the same sums in another way in each of several.
         fn class(self, rows: usize) -> usize {
-            match self {
-                Self::Fastest(sizes) | Self::Registers(sizes) | Self::Rounded(sizes) | Self::RoundedRegisters(sizes) => sizes.of(rows),
-                Self::Alike => MOST_ROWS,
-            }
+            if matches!(self, Self::Alike) { MOST_ROWS } else { row_class(rows) }
         }
 
         fn choice(self, shape: Shape, rows: usize, bits: Bits) -> Choice {
             if bits == Bits::High {
                 return match self {
-                    Self::Fastest(sizes) => Choice::estimating(shape, sizes.form(rows), false),
-                    Self::Registers(sizes) => Choice::estimating(shape, sizes.form(rows), false).in_registers(),
-                    Self::Rounded(_) => Choice::estimating(shape, rows, true),
-                    Self::RoundedRegisters(_) => Choice::estimating(shape, rows, true).in_registers(),
+                    Self::Fastest => Choice::estimating(shape, rows, false),
+                    Self::Registers => Choice::estimating(shape, rows, false).in_registers(),
+                    Self::Rounded => Choice::estimating(shape, rows, true),
+                    Self::RoundedRegisters => Choice::estimating(shape, rows, true).in_registers(),
                     Self::Alike => Choice::estimating(shape, 1, false).in_registers(),
                 };
             }
             match self {
-                Self::Fastest(sizes) => Choice::new(shape, sizes.form(rows)),
-                Self::Registers(sizes) => Choice::new(shape, sizes.form(rows)).in_registers(),
-                // Three rows keep the matrix units here, whatever `Sizes` says of f32.
-                Self::Rounded(_) => Choice::over_bf16(shape, row_class(rows)),
-                Self::RoundedRegisters(_) => Choice::over_bf16(shape, row_class(rows)).in_registers(),
+                Self::Fastest => Choice::new(shape, rows),
+                Self::Registers => Choice::new(shape, rows).in_registers(),
+                Self::Rounded => Choice::over_bf16(shape, rows),
+                Self::RoundedRegisters => Choice::over_bf16(shape, rows).in_registers(),
                 Self::Alike => Choice::alike(shape),
             }.bits(bits)
         }

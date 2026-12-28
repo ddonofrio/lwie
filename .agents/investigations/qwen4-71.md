@@ -47,6 +47,7 @@ Passes of 16 rows were not scored.
 - 2026-12-25 · Opened before any run on a device.
 - 2026-12-25 · Before the run, added mixes in short code at 1 and 2 rows, because issue #160 had measured that a change of kernel costs time in a pass.
 - 2026-12-25 · Two rounds on the Mac mini. The grids lost, and the short mixes won at every size.
+- 2026-12-25 · Shared kernels for the mixes (`cd7f231c`: one copy of the product of down, or one of each) timed at 1, 2, 4 and 8 rows on two texts. None beats the usual short code in both texts. Device ms less than the longer code, usual against one of each: 0.15/0.46/0.65/0.72 against 0.17/0.42/0.75/0.72 on one text, 0.13/0.48/0.68/0.70 against 0.07/0.36/0.58/0.72 on the other. Equal arms differ by up to 0.07. They stay out. Tables in `~/lwie-grids-results/shared-0.tsv` and `shared-2.tsv` on the Mac mini.
 
 ## Next step
 

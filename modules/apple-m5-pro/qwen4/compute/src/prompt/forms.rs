@@ -17,15 +17,19 @@ impl Forms {
     /// The routed experts run over the rows of a whole group and not of one chunk,
     /// where a group has up to 8,192 rows.
     pub const GROUPED: Self = Self(1 << 6);
+    /// A block adds its routed experts once, after the last part, and not after each one.
+    /// It needs the outputs of all of them at once, so it works with
+    /// `GROUPED`, or in a group whose rows fit those of one chunk.
+    pub const ONE_SUM: Self = Self(1 << 26);
     /// The attention takes tiles of neighboring rows in one kernel that stores no scores
     /// (`attention_tile.metal`), over the whole history and over lists of blocks.
     pub const ATTENTION_TILES: Self = Self(1 << 7);
     /// Those that won on whole prompts.
     pub const BEST: Self = Self(
-        Self::SORT.0 | Self::ROUTER.0 | Self::ROUTER_TWO.0 | Self::ROUTER_SHARED.0 | Self::ROUTER_NEAR.0
-            | Self::ROUTER_DIRECT.0 | Self::EXPERTS.0 | Self::GROUPED.0 | Self::STATE_SUMS.0
-            | Self::STATE_JOINED.0 | Self::NEAR_BLOCKS.0 | Self::MIXES.0 | Self::MIX_ONCE.0
-            | Self::MIX_INJECT.0 | Self::ATTENTION_TILES.0 | Self::PAIR_LISTS.0,
+        Self::SORT.0 | Self::ROUTER.0 | Self::ROUTER_TWO.0 | Self::ROUTER_SHARED.0 | Self::EXPERTS.0
+            | Self::GROUPED.0 | Self::STATE_SUMS.0 | Self::STATE_JOINED.0 | Self::NEAR_BLOCKS.0 | Self::SIFTED_BLOCKS.0
+            | Self::MIXES.0 | Self::MIX_ONCE.0 | Self::MIX_INJECT.0
+            | Self::ATTENTION_TILES.0 | Self::PAIR_LISTS.0 | Self::ONE_SUM.0,
     );
     /// A mix takes three dispatches: the small step after each product runs in its
     /// kernel, `staged.metal` with `MIX`.
@@ -39,19 +43,21 @@ impl Forms {
     /// Every form with the name that `plain_step prompt --arms` takes. A name says
     /// what the form changes.
     pub const NAMES: &'static [(&'static str, Self)] = &[
-        ("experts", Self::EXPERTS), ("grouped", Self::GROUPED),
-        ("sort", Self::SORT), ("router", Self::ROUTER), ("router_two", Self::ROUTER_TWO), ("router_staged", Self::ROUTER_STAGED),
-        ("router_shared", Self::ROUTER_SHARED), ("router_near", Self::ROUTER_NEAR), ("router_direct", Self::ROUTER_DIRECT),
-        ("router_joined", Self::ROUTER_JOINED), ("router_rounded", Self::ROUTER_ROUNDED),
+        ("experts", Self::EXPERTS), ("grouped", Self::GROUPED), ("one_sum", Self::ONE_SUM),
+        ("sort", Self::SORT), ("router", Self::ROUTER), ("router_two", Self::ROUTER_TWO),
+        ("router_shared", Self::ROUTER_SHARED),
         ("state_sums", Self::STATE_SUMS), ("state_pairs", Self::STATE_PAIRS), ("state_blocks", Self::STATE_BLOCKS),
         ("state_rounded", Self::STATE_ROUNDED), ("state_joined", Self::STATE_JOINED),
-        ("near_blocks", Self::NEAR_BLOCKS), ("pair_lists", Self::PAIR_LISTS), ("four_lists", Self::FOUR_LISTS),
+        ("near_blocks", Self::NEAR_BLOCKS), ("sifted_blocks", Self::SIFTED_BLOCKS), ("pair_lists", Self::PAIR_LISTS), ("four_lists", Self::FOUR_LISTS),
         ("attention_tiles", Self::ATTENTION_TILES),
         ("mixes", Self::MIXES), ("mixonce", Self::MIX_ONCE), ("mixinject", Self::MIX_INJECT),
     ];
 
     /// Scores the blocks of tokens in the matrix units first, where rows choose among them.
     pub const NEAR_BLOCKS: Self = Self(1 << 10);
+    /// The same choice with finer near scores, which reads only the blocks that can be
+    /// among the best (`choice_sift.metal`). It goes before `NEAR_BLOCKS`.
+    pub const SIFTED_BLOCKS: Self = Self(1 << 27);
     /// Two neighboring rows attend over one joined list of blocks. This form and the next
     /// need `ATTENTION_TILES`.
     pub const PAIR_LISTS: Self = Self(1 << 11);
@@ -80,22 +86,9 @@ impl Forms {
     /// The weights of the router wait in the operands of the matrix units for two sets of
     /// 16 rows. It needs `ROUTER`.
     pub const ROUTER_TWO: Self = Self(1 << 20);
-    /// They go through threadgroup memory for 48 rows, and the units read the rows from
-    /// buffers. It goes before `ROUTER_TWO` and needs `ROUTER` too.
-    pub const ROUTER_STAGED: Self = Self(1 << 21);
-    /// The same for four SIMD groups with 16 rows each, which share the weights. It goes
-    /// before `ROUTER_STAGED` and needs `ROUTER` too.
+    /// They go through threadgroup memory, where four SIMD groups with 16 rows each share
+    /// them, and each tile splits its rows. It goes before `ROUTER_TWO` and needs `ROUTER` too.
     pub const ROUTER_SHARED: Self = Self(1 << 22);
-    /// The tiles of the same rows run side by side, so they can find the rows in the cache.
-    /// This form and the next three need `ROUTER_SHARED`. This one and the next keep its bits.
-    pub const ROUTER_NEAR: Self = Self(1 << 28);
-    /// A tile splits its rows into FP16 values itself, and no kernel writes them before.
-    pub const ROUTER_DIRECT: Self = Self(1 << 29);
-    /// Both products with a small part take one run of the matrix units.
-    pub const ROUTER_JOINED: Self = Self(1 << 30);
-    /// The rows are one FP16 value, and two products remain of three. It rounds the rows, as
-    /// Splash's router does, and goes before `ROUTER_JOINED`.
-    pub const ROUTER_ROUNDED: Self = Self(1 << 31);
 
     /// Whether every form of `other` is in this set.
     pub const fn has(self, other: Self) -> bool {

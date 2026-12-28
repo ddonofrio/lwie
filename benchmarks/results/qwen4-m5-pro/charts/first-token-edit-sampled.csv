@@ -1,0 +1,10 @@
+prompt,engine,median,lowest_process,highest_process,processes,visits
+edit,Splash 1.9.1,0.8523,0.8346,0.8693,8,16
+edit,"Splash 1.9.1, all rows verified",0.8447,0.8245,0.8645,8,16
+edit,LWIE,0.3883,0.3802,0.3924,8,16
+edit-long,Splash 1.9.1,0.9914,0.9880,0.9976,8,16
+edit-long,"Splash 1.9.1, all rows verified",1.0006,0.9937,1.0076,8,16
+edit-long,LWIE,0.4898,0.4869,0.4930,8,16
+edit-prose,Splash 1.9.1,0.8305,0.8008,0.8432,8,16
+edit-prose,"Splash 1.9.1, all rows verified",0.8449,0.8187,0.8582,8,16
+edit-prose,LWIE,0.3324,0.3284,0.3521,8,16

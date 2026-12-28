@@ -36,9 +36,10 @@
 //! so small that their squares become zero: 256 of them have a norm under 2e-18.
 
 use super::parts::{Norms, HIGH_BYTES, MOST_INPUTS, NORMS};
+use super::penalties::{Penalize, Stored};
 use super::{Selection, BLOCK, MOST_KEPT};
 use crate::decode::Format;
-use crate::dense_product::{Bits, DenseProducts, Rows, Shape, Sizes, MOST_ROWS};
+use crate::dense_product::{Bits, DenseProducts, Rows, Shape, MOST_ROWS};
 use crate::metal::{ByteOrder, Command, Device, Pipeline, View, HARDWARE};
 use std::io;
 
@@ -79,11 +80,11 @@ struct Kernels {
 }
 
 impl Kernels {
-    fn new(device: &Device, shape: Shape, sizes: Option<Sizes>, rounded: bool) -> io::Result<Self> {
+    fn new(device: &Device, shape: Shape, alike: bool, rounded: bool) -> io::Result<Self> {
         let library = device.safe_library(SOURCE, &[("SIMDS", SIMDS as i64), ("ROUNDED", rounded.into())])?;
         Ok(Self {
-            estimates: DenseProducts::of_parts(device, shape, Bits::High, sizes, rounded)?,
-            whole: DenseProducts::of_parts(device, shape, Bits::Apart, sizes, rounded)?,
+            estimates: DenseProducts::of_parts(device, shape, Bits::High, alike, rounded)?,
+            whole: DenseProducts::of_parts(device, shape, Bits::Apart, alike, rounded)?,
             norms: library.pipeline("lwie_skip_norms", NORMS * BLOCK)?,
             cutoff: library.pipeline("lwie_skip_cutoff", 8 * BLOCK)?,
             exact: library.pipeline("lwie_skip_scores", SIMDS * BLOCK)?,
@@ -106,7 +107,10 @@ pub struct Head {
     /// Whether the size of a pass chooses its formula.
     by_size: bool,
     selection: Selection,
+    penalize: Penalize,
     scores: View,
+    /// The weight of the vocabulary in each row.
+    weights: View,
     row_norms: View,
     cutoffs: View,
     seeds: View,
@@ -115,12 +119,12 @@ pub struct Head {
 
 impl Head {
     /// For passes of up to `rows` rows over `output.weight`, which `parts::prepare` has
-    /// split. Without `sizes`, passes of every size run the same kernels and formula, in
+    /// split. With `alike`, passes of every size run the same kernels and formula, in
     /// registers. That is slower, and checks for equal results need it.
     ///
     /// # Safety
     /// No command and no other thread uses the matrix during the call.
-    pub unsafe fn new(device: &Device, matrix: &View, shape: Shape, rows: usize, sizes: Option<Sizes>) -> io::Result<Self> {
+    pub unsafe fn new(device: &Device, matrix: &View, shape: Shape, rows: usize, alike: bool) -> io::Result<Self> {
         if shape.format != Format::Q6_K || shape.inputs > MOST_INPUTS || matrix.length() != shape.bytes() || !(1..=MOST_ROWS).contains(&rows) {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("No head of {rows} rows of {shape:?}")));
         }
@@ -132,17 +136,19 @@ impl Head {
         // SAFETY: the caller leaves the matrix alone.
         let norms = Norms::new(unsafe { matrix.bytes_mut() }, shape.inputs, threads)?;
         let high = shape.outputs * (shape.inputs / 256) * HIGH_BYTES;
-        let rounded = sizes.filter(|_| device.name() == HARDWARE);
+        let rounded = !alike && device.name() == HARDWARE;
         Ok(Self {
             matrix: matrix.clone(),
             low: matrix.part(high, shape.bytes() - high)?,
             token_norms: device.buffer_of(&norms.tokens)?.whole(),
             block_norms: device.buffer_of(&norms.blocks)?.whole(),
-            exact: Kernels::new(device, shape, sizes, false)?,
-            rounded: rounded.map(|sizes| Kernels::new(device, shape, Some(sizes), true)).transpose()?,
-            by_size: sizes.is_some(),
+            exact: Kernels::new(device, shape, alike, false)?,
+            rounded: rounded.then(|| Kernels::new(device, shape, false, true)).transpose()?,
+            by_size: !alike,
             selection: Selection::new(device, shape.outputs, rows)?,
+            penalize: Penalize::new(device)?,
             scores: device.buffer(rows * shape.outputs * WORD)?.whole(),
+            weights: device.buffer(rows * WORD)?.whole(),
             row_norms: device.buffer(rows * NORMS * WORD)?.whole(),
             cutoffs: device.buffer(rows * WORD)?.whole(),
             seeds: device.buffer(Selection::bytes(MOST_KEPT, rows))?.whole(),
@@ -194,6 +200,37 @@ impl Head {
         );
         command.barrier();
         self.selection.encode_tokens(command, scores, admitted, keep, best, rows);
+    }
+
+    /// The same for a request that needs the score of every token: one with `penalties`,
+    /// which can lift a token that `encode` would skip, or one that can draw tokens after
+    /// the best `keep`. For that one, `temperature` asks for the weight of the vocabulary,
+    /// which `whole` then reads.
+    #[allow(clippy::too_many_arguments)] // The operands of one step.
+    pub fn encode_all(
+        &self, command: &mut Command, hidden: Rows<'_>, rounded: bool, penalties: Option<&Stored>, temperature: Option<f32>, keep: usize,
+        best: &View, rows: usize,
+    ) {
+        self.encode_scores(command, hidden, rounded, rows);
+        command.barrier();
+        if let Some(stored) = penalties {
+            self.penalize.encode(command, self.stored(), stored, rows);
+            command.barrier();
+        }
+        self.selection.encode(command, self.stored(), None, keep, best, rows);
+        if let Some(temperature) = temperature {
+            // Beside the last kernel of the selection.
+            self.selection.encode_whole(command, self.stored(), None, temperature, &self.weights, rows);
+        }
+    }
+
+    /// The weight of the vocabulary for a row of the last pass, relative to its best token.
+    ///
+    /// # Safety
+    /// No command uses the head during the call.
+    pub unsafe fn whole(&self, row: usize) -> f32 {
+        // SAFETY: the caller leaves the weights alone.
+        unsafe { self.weights.read(row, 1)[0] }
     }
 
     /// Only the scores, for a request that the device does not select for.

@@ -51,18 +51,26 @@ alone "$BENCHPY" -B "$PROTO/memory.py" "$WORK" measure --round 1
 alone "$BENCHPY" -B "$PROTO/memory.py" "$WORK" measure --round 2
 ```
 
+The points of eight requests come from a later revision:
+
+```sh
+"$BENCHPY" -B "$PROTO/again.py" "$WORK" build --revision 006c8ea0
+alone "$BENCHPY" -B "$PROTO/again.py" "$WORK" measure
+```
+
 ## Publish
 
 ```sh
 "$BENCHPY" -B "$PROTO/publish.py" package "$WORK" "$SERIES/data"
 "$BENCHPY" -B "$PROTO/joint.py" "$WORK" export --to "$WORK/joint-evidence"
 "$BENCHPY" -B "$PROTO/memory.py" "$WORK" export --to "$WORK/memory-evidence"
-"$BENCHPY" -B "$PROTO/publish.py" refresh "$SERIES/data" --joint "$WORK/joint-evidence" --memory "$WORK/memory-evidence"
+"$BENCHPY" -B "$PROTO/again.py" "$WORK" export --to "$WORK/again-evidence"
+"$BENCHPY" -B "$PROTO/publish.py" refresh "$SERIES/data" --joint "$WORK/joint-evidence" --memory "$WORK/memory-evidence" --again "$WORK/again-evidence"
 "$BENCHPY" -B "$PROTO/publish.py" report "$SERIES" "$SERIES/report.md"
 "$BENCHPY" -B "$PROTO/publish.py" readme "$SERIES" README.md
 ```
 
-The last command replaces the Performance section of the repository README, with charts. The charts of the earlier studies were withdrawn at the maintainer's request, so run it only when the maintainer asks for new ones.
+The last command replaces the Performance section of the repository README, with its tables and charts.
 
 ## Rebuild the figures offline
 

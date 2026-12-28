@@ -1,5 +1,4 @@
 use lwie_qwen4_metal::metal::{Buffer, Device, Pipeline};
-use lwie_qwen4_metal::dense_product::Sizes;
 use lwie_qwen4_metal::recurrent::{Memory, Recurrent, Tape, Weights, ROWS};
 use std::{error::Error, io};
 
@@ -143,7 +142,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     let arms: Vec<_> = ARMS.iter().filter(|arm| named.is_empty() || named.iter().any(|name| name == arm.name)).collect();
     let bench = Bench::new()?;
     println!("state and tape of {BLOCKS} blocks: {} bytes", bench.memory.bytes());
-    let kernels = [Recurrent::new(&bench.device)?, Recurrent::into_bf16(&bench.device, 8, Sizes::default())?];
+    let kernels = [Recurrent::new(&bench.device)?, Recurrent::into_bf16(&bench.device)?];
 
     println!("{:<8} {:<14} {:>8} {:>8} {:>8} {:>10} {:>8}", "rows", "arm", "median", "lowest", "mean", "- first", "spread");
     for shape in shapes() {

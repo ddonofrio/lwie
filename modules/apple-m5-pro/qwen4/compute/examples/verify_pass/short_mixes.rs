@@ -2,7 +2,7 @@
 
 use super::compare::{compare, sizes};
 use super::time::Text;
-use lwie_qwen4_metal::dense_product::{Choice, Sizes};
+use lwie_qwen4_metal::dense_product::{row_class, Choice};
 use lwie_qwen4_metal::engine::Engine;
 use lwie_qwen4_metal::metal::Device;
 use lwie_qwen4_metal::stream_mix::{Half, Norm, StreamMixes};
@@ -10,7 +10,7 @@ use std::{error::Error, io};
 
 /// The kernels of the engine before the short code.
 fn longer(half: Half, rows: usize) -> Choice {
-    match (half, Sizes::default().form(rows)) {
+    match (half, row_class(rows)) {
         (Half::Down, 1 | 2) => Choice::lanes(4, 8).spread(),
         (Half::Down, _) => Choice::units(8, 8).spread(),
         (Half::Up, 1) => Choice::lanes(4, 1),
@@ -26,7 +26,7 @@ fn mixes(device: &Device, long: bool, up: Option<(usize, usize)>) -> io::Result<
             let choice = match up {
                 _ if long => longer(half, rows),
                 Some((simds, parts)) if half == Half::Up && (3..=8).contains(&rows) => half.slim(simds, parts, norm, rows),
-                _ => half.choice(norm, Sizes::default().form(rows)),
+                _ => half.choice(norm, row_class(rows)),
             };
             Choice { rounded: rounded && half == Half::Up, ..choice }
         };
@@ -43,8 +43,9 @@ pub fn run(engine: &mut Engine, text: &Text, arguments: &[String]) -> Result<(),
         ("up 8", mixes(device, false, Some((8, 2)))?), ("up 16", mixes(device, false, Some((16, 4)))?),
     ];
     compare(engine, text, &sizes(arguments)?, &mut arms, |engine, mixes, _| {
-        if let Some(mixes) = mixes {
-            engine.exchange_mixes(mixes);
+        if mixes.is_some() {
+            let own = mixes.take().expect("an arm keeps the mixes that it replaced");
+            *mixes = Some(engine.replace_mixes(own));
         }
     })
 }

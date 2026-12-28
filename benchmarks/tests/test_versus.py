@@ -1,3 +1,4 @@
+import argparse
 import contextlib
 import copy
 import hashlib
@@ -287,7 +288,10 @@ class Acceptance(unittest.TestCase):
         self.assertIsNone(judge(rows)["goals"]["Memory"][0])
         rows += deep({"splash": 100, "lwie": 100})
         self.assertTrue(judge(rows)["goals"]["Memory"][0])
-        self.assertIs(judge(rows, growth=1)["goals"]["Memory"][0], False)
+        passes, notes = judge(rows, growth=1 << 20)["goals"]["Memory"]
+        self.assertIs(passes, False)
+        for name in ("LWIE", "Splash"):  # The growth of both is shown, and LWIE's decides
+            self.assertRegex("\n".join(notes), rf"swap, {name}: grew in (\d+) of \1 processes, at most \+1\.0 MiB")
         high = copy.deepcopy(rows)
         high[-1]["peak_footprint_bytes"] = PLAN["memory_ceiling_bytes"]
         self.assertIs(judge(high)["goals"]["Memory"][0], False)
@@ -513,6 +517,105 @@ class Trial(unittest.TestCase):
             self.assertIn("| 60 | 1620 (1620) of 1620 | 0 |", text)
 
 
+class Defaults(unittest.TestCase):
+    """The series of LWIE with its default settings, whole, with stand-ins."""
+
+    PLAN = json.loads((ROOT / "results/qwen4-beside-splash/plan.json").read_text()) | {"tokens": 16, "turn_tokens": 4, "free_disk_gib": 0}
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.out = Path(folder.name) / "run"
+        self.prompts = {name: name for name in (*versus_report.SHORT, *versus_report.EDITS)}
+
+    def run_it(self, plan, **more):
+        return steadily(self.out, plan, self.prompts, {"splash": 4000, "lwie": 8000}, **more)
+
+    def test_the_whole_series_gives_every_chart(self):
+        self.assertEqual(self.run_it(self.PLAN, chosen=("draft=x",)), 0)
+        visits = versus.lines(self.out / "visits.jsonl")
+        self.assertFalse(any("lwie_details" in row["request_body"] for row in visits))
+        ours = [row for row in versus.lines(self.out / "processes.jsonl") if row["event"] == "end" and row["engine"] == "lwie"]
+        self.assertTrue(all(row["started"]["status"]["model"]["device"]["settings"] == {"draft": "x"} for row in ours))
+        self.assertEqual({row["round"] for row in visits if row["process"].startswith("depth-discarded")}, {"check", "discarded"})
+        discarded = {row["process"] for row in visits if "discarded" in row["process"]}
+        self.assertEqual(len(discarded), 1)  # Each stage ends with the engine that the next one starts behind
+        for first, second in itertools.pairwise(visits):
+            if second["series"] == "T":
+                one, other = (json.loads(row["request_body"]) for row in (first, second))
+                self.assertEqual((first["series"], first["prompt"], other["max_tokens"]), ("D", second["prompt"], 4))
+                self.assertEqual((other["messages"][0], other["cache_salt"]), (one["messages"][0], one["cache_salt"]))
+                self.assertEqual([row["role"] for row in other["messages"]], ["user", "assistant", "user"])
+                self.assertEqual(other["messages"][1]["reasoning_content"] + other["messages"][1]["content"], first["reasoning"] + first["text"])
+            elif first["process"] == second["process"] and second["round"] != "check" and first["round"] != "check":
+                if second["stage"] != "depth":  # There every text is new
+                    self.assertNotEqual(first["prompt"], second["prompt"])  # Or LWIE could start from what it kept
+        rows, own = versus_report.read(self.out)
+        found = versus_report.reduce(rows, own, self.PLAN, None, BETS)
+        with tempfile.TemporaryDirectory() as folder:
+            gaps, _ = versus_charts.make(found, "T", Path(folder))
+            self.assertEqual(gaps, [])
+            self.assertEqual(len(list(Path(folder).glob("charts/*.png"))), 3 * 6 + 2 * 2 + 1)
+            lines = (Path(folder) / "charts/first-token-second-turn.csv").read_text().splitlines()
+            self.assertEqual([line.split(",")[-2] for line in lines[1:]], ["8", "8", "4", "4"])
+            self.assertIn("| `code-4k`, second turn, temperature 0 |", (Path(folder) / "report.md").read_text())
+        text = versus_report.write(found, "T")
+        self.assertIn("**The second turn (T)**", text)
+        self.assertIn("**This short series decides no acceptance.**", text)
+        self.assertNotIn("**passes**", text)
+        load = {"engine": "lwie", "finished": True, "copies": 1}
+        self.assertIn("LWIE ran with `prefix_snapshots` 1,", versus_report.short_series([load]))
+        for absent in ("## Cycles", "## The bets", "copied tokens in the median", "without prefix reuse", "--verify-rows"):
+            self.assertNotIn(absent, text)
+
+    def test_a_second_turn_is_made_again_after_a_new_first_one(self):
+        cells = {"cells": ["G:code", "D:code-4k", "T:code-4k"], "processes": ["splash", "lwie"]}
+        plan = self.PLAN | {"stages": {"depth": self.PLAN["stages"]["depth"] | cells}}
+        self.assertEqual(self.run_it(plan, chosen=("draft=x",), slow={3}), 0)  # After the warm-up, the short prompt and the first turn
+        rows = [row for row in versus.lines(self.out / "visits.jsonl") if row["process"] == "depth-splash-1" and row["round"] not in ("check", "warm-up") and row["series"] != "G"]
+        self.assertEqual([(row["series"], row["round"]) for row in rows], [("D", 0), ("T", 0), ("D", "again"), ("T", 0)])
+        texts = [json.loads(row["request_body"])["messages"][0]["content"] for row in rows]
+        self.assertEqual((texts[0], texts[2]), (texts[1], texts[3]))
+        self.assertNotEqual(texts[0], texts[2])
+        counted = [row for row in versus_report.read(self.out)[0] if versus_report.counts(row) and row["process"] == "depth-splash-1"]
+        self.assertEqual([row["series"] for row in counted], ["G", "D", "T"])
+
+    def test_a_repeat_of_the_second_turns_takes_their_place(self):
+        small = {"cells": ["G:code", "D:code-4k", "T:code-4k", "D:code-32k", "T:code-32k"]}
+        self.assertEqual(self.run_it(self.PLAN | {"stages": {"depth": self.PLAN["stages"]["depth"] | small}}, chosen=("draft=x",)), 0)
+        series, self.out = self.out, self.out.parent / "turns"
+        turns = json.loads((ROOT / "results/qwen4-beside-splash/turns.json").read_text()) | {"tokens": 16, "turn_tokens": 4, "free_disk_gib": 0}
+        self.assertEqual(self.run_it(turns, chosen=("draft=x",)), 0)
+        rows, processes = versus_report.joined_turns(argparse.Namespace(turns=self.out), *versus_report.read(series))
+        found = versus_report.reduce(rows, processes, self.PLAN, None, BETS)
+        gaps = {group: versus_charts.points(found["counted"], "first-token", group)[1] for group in ("second-turn", "length-long")}
+        self.assertEqual(gaps["second-turn"], [])
+        turn = versus_charts.points(found["counted"], "first-token", "second-turn")[0]
+        self.assertEqual([side["visits"] for prompt in turn.values() for side in prompt.values()], [8, 8, 4, 4])
+        long = versus_charts.points(found["counted"], "first-token", "length-long")[0]
+        self.assertEqual([long["code-4k"][arm]["visits"] for arm in ("splash", "lwie")], [4, 4])  # Those of the series alone
+        text = "\n".join(versus_report.second_turns(found))
+        self.assertIn("before the repeat", text)
+
+    def test_a_text_to_rewrite_is_made_again_after_another_prompt(self):
+        plan = self.PLAN | {"stages": {"repeat": self.PLAN["stages"]["repeat"] | {"processes": ["splash", "lwie"]}}}
+        self.assertEqual(self.run_it(plan, chosen=("draft=x",), slow={2}), 0)  # After the warm-up and the first text
+        rows = [row for row in versus.lines(self.out / "visits.jsonl") if row["process"] == "repeat-splash-1" and row["round"] not in ("check", "warm-up")]
+        self.assertEqual([(row["series"], row["prompt"], row["round"]) for row in rows[2:5]], [("E", "edit-prose", 0), ("G", "code", "again"), ("E", "edit-prose", 0)])
+
+    def test_a_whole_prompt_with_cached_tokens_stops_the_run(self):
+        self.assertEqual(self.run_it(self.PLAN, chosen=("draft=x",), STUB_CACHED="600"), 2)
+
+    def test_a_request_is_timed_for_the_same_tokens_in_both_engines(self):
+        row = {"short": True, "tok_s": 100.0, "ttft_s": 0.5, "request_s": 5.0, "series": "D"}
+        self.assertEqual(versus_report.as_whole(row, 1024), row | {"request_s": 0.5 + 10.23, "computed": True})
+        for other in ({"short": False}, {"series": "E"}, {"series": "T"}):
+            self.assertEqual(versus_report.as_whole(row | other, 1024), row | other)
+
+    def test_no_setting_but_the_draft_is_changed(self):
+        self.assertEqual(self.run_it(self.PLAN), 2)
+
+
 class Runs(unittest.TestCase):
     """The runner against stand-ins that listen on real sockets."""
 
@@ -540,11 +643,19 @@ class Runs(unittest.TestCase):
         self.assertEqual(len(self.rows("visits.jsonl")), len(visits))
         to = self.out.parent / "report"
         plan = self.out / "plan.json"
-        code = versus.main(["report", str(self.out), "--plan", str(plan), "--bets", str(FOLDER / "bets.json"), "--to", str(to)])
+        about = self.out.parent / "about.md"
+        about.write_text("What this run measured.\n")
+        code = versus.main(["report", str(self.out), "--plan", str(plan), "--bets", str(FOLDER / "bets.json"), "--to", str(to), "--about", str(about)])
         self.assertEqual(code, 1)  # The stand-in for LWIE is the slower one
         self.assertIn("| depth-lwie-1 | LWIE | 281 | 281 | 281 |", (to / "report.md").read_text())
         self.assertTrue(all(row["wired_peak_bytes"] == 0 for row in versus_report.read(self.out)[0]))
         text = (to / "README.md").read_text()
+        for name in ("README.md", "report.md"):
+            self.assertIn("\n\nWhat this run measured.\n\n", (to / name).read_text())
+        published = (to / "processes.jsonl").read_text()
+        self.assertEqual(len(published.splitlines()), len(self.rows("processes.jsonl")))
+        for private in ("busiest", "disturbing", "engines", "vm_stat", "/Users/", str(self.out)):
+            self.assertNotIn(private, published)
         self.assertIn("| depth-lwie-1 | LWIE |", text)
         self.assertIn("| 8265 |", text)
         self.assertEqual(len((to / "visits.tsv").read_text().splitlines()), len(visits) + 1)
@@ -604,6 +715,9 @@ class Runs(unittest.TestCase):
         self.assertEqual({arm: len(values) for arm, values in found["start"]["first_tok_s"].items()}, {"splash": 2, "lwie": 2, "lwie-uses": 2})
         text = versus_report.write(found, "T")
         self.assertIn("**LWIE has two figures.**", text)
+        nothing = copy.deepcopy(found)
+        nothing["start"] = versus_report.starts([], [])
+        self.assertIn("was planned and has not run", versus_report.write(nothing, "T"))
         self.assertIn("| Figure | With the file less without |", text)
 
     def test_requests_that_repeat_their_text_stay_apart(self):

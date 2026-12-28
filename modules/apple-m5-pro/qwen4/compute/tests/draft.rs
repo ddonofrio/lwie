@@ -6,6 +6,7 @@ mod fixture;
 use fixture::draft;
 use lwie_qwen4_metal::draft::pack::{pack_tile, packed_bytes, round_bf16, widen, Rounded, GROUP, GROUP_BYTES, TILE};
 use lwie_qwen4_metal::draft::list::{List, Span, LISTED, NOBODY};
+use lwie_qwen4_metal::draft::links::Links;
 use lwie_qwen4_metal::draft::{Folder, Sizes, Vocabulary, Window};
 use serde_json::{json, Value};
 use std::fs;
@@ -247,12 +248,11 @@ fn a_span_has_room_for_one_more_cycle() {
     let span = list.span();
     assert_eq!(span, Span { range: Vocabulary::Listed, tiles: 16 });
     list.offer(40_000..40_328);
-    assert!(list.fits(span));
+    assert!(listed(&list).len() <= span.tiles * 32);
     list.offer(50_000..50_300);
-    assert!(!list.fits(span) && list.fits(list.span()));
+    assert!(listed(&list).len() > span.tiles * 32 && listed(&list).len() <= list.span().tiles * 32);
     list.offer(50_000..56_000);
     assert_eq!(list.span().tiles * 32, LISTED);
-    assert!(list.fits(list.span()));
 }
 
 #[test]
@@ -292,4 +292,37 @@ fn the_memory_of_a_draft_is_known_from_its_folder() {
     assert_eq!(wide.listed, 4096 * 1680);
     assert_eq!(wide.total(), 439_400_192 + 4096 * 1680 + 2 * 16_384);
     assert_eq!(Sizes::planned(&folder).total(), wide.total() - wide.cache / 2);
+}
+
+#[test]
+fn links_are_those_of_the_two_tables() {
+    use lwie_qwen4_metal::draft::{CANDIDATES, LEVELS};
+    const RANK: usize = 256;
+    let folder = open(&draft(2)).unwrap();
+    let book = |name: &str| -> Vec<f32> {
+        let bytes = folder.bytes(&format!("candidate_selector.{name}")).unwrap();
+        bytes.as_chunks::<2>().0.iter().map(|&value| widen(u16::from_le_bytes(value))).collect()
+    };
+    let (before, after) = (book("predecessor_codebook"), book("successor_codebook"));
+    // Tokens of all the vocabulary, so most rows come from the file.
+    let id = |level: usize, place: usize| ((level * CANDIDATES + place) * 104_729 % 248_320) as u32;
+    let ids: [[u32; CANDIDATES]; LEVELS] = std::array::from_fn(|level| std::array::from_fn(|place| id(level, place)));
+    let scores: [[f32; CANDIDATES]; LEVELS] = std::array::from_fn(|level| std::array::from_fn(|place| (level + place) as f32));
+    let keys: [[f32; RANK]; LEVELS] = std::array::from_fn(|level| std::array::from_fn(|at| (level * 7 + at) as f32 / 256.0 - 0.5));
+    let mut links = Links::open(&folder).unwrap();
+    for anchor in [3, 248_319] {
+        let table = links.table(anchor, &ids, &scores, &keys).unwrap();
+        for level in 0..LEVELS {
+            for place in 0..if level == 0 { 1 } else { CANDIDATES } {
+                let token = if level == 0 { anchor } else { ids[level - 1][place] } as usize;
+                for candidate in 0..CANDIDATES {
+                    let next = ids[level][candidate] as usize;
+                    let edge: f32 = (0..RANK).map(|at| before[token * RANK + at] * keys[level][at] * after[next * RANK + at]).sum();
+                    let found = table[(level * CANDIDATES + place) * CANDIDATES + candidate];
+                    let expected = scores[level][candidate] + edge;
+                    assert!((found - expected).abs() <= 1e-4 * (1.0 + expected.abs()), "{found} and {expected}");
+                }
+            }
+        }
+    }
 }

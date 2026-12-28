@@ -8,7 +8,7 @@ mod small;
 
 use lwie_qwen4_metal::engine::{Engine, Session, Settings};
 use lwie_qwen4_metal::metal::{Device, HARDWARE};
-use lwie_qwen4_metal::output::sampler;
+use lwie_qwen4_metal::output::{penalties::Penalties, sampler};
 use lwie_qwen4_metal::prompt::{product::{Selection, Staged}, ExpertForm, Few, Forms, Options, Probe, ROOM};
 use lwie_qwen4_metal::speculation::conversation::{Conversation, Prompt};
 use lwie_qwen4_metal::speculation::{Costs, Generation, Joined, Nothing, Reply, Seeded, Shape};
@@ -17,7 +17,8 @@ use small::{engine, Small, VOCABULARY};
 /// Chunks of 64 rows in groups of two. The state goes row by row, so that a copy can
 /// stand at any multiple of four. `BLOCKS` has the default forms.
 const OPTIONS: Options = Options {
-    width: 64, group: 2, products: Selection::ByMatrix, rooms: 2, ahead_from: 100, probe: Probe::NONE, borrow: false, window: 100, prime: 0, hand_over: true,
+    width: 64, group: 2, products: Selection::ByMatrix, rooms: 2, ahead_from: 100, probe: Probe::NONE, lead: 2, rows_first: true,
+    rows_early: true, row_readers: 8, borrow: false, grow_later: false, window: 100, prime: 0, hand_over: true,
     experts: ExpertForm::COPIED, apart: false, forms: Forms::BEST.without(Forms::STATE_JOINED), checks: false, mixes: Staged::BEST, room: ROOM,
     few: Few::NONE,
 };
@@ -267,7 +268,7 @@ impl Bench {
         let text = [prompt.tokens, &[read.best[0].id]].concat();
         let settings = sampler::Settings { temperature: 0.0, ..sampler::Settings::LAUNCH };
         let session = conversation.session().unwrap();
-        let joined = Joined::new(&self.device, &mut self.engine, session, Nothing, settings).unwrap();
+        let joined = Joined::new(&self.device, &mut self.engine, session, Nothing, settings).unwrap().after(read.unread);
         let asked = Reply {
             shape: Shape::new(0.0), costs: Costs::line(1.0, 0.1), repeatable: true,
             tokens: reply - 1, stops: Vec::new(),
@@ -290,7 +291,7 @@ fn bench() -> Option<(Bench, Vec<u32>)> {
 }
 
 fn ask(tokens: &[u32], exact: bool) -> Prompt<'_> {
-    Prompt { tokens, stable: &[300], exact }
+    Prompt { tokens, stable: &[300], exact, penalties: Penalties::NONE }
 }
 
 #[test]
@@ -353,6 +354,47 @@ fn a_conversation_goes_back_to_a_copy_or_starts_anew() {
     let (reused, found, _) = bench.turn(&mut own, ask(&text[..310], false), 2);
     assert_eq!(reused, 0);
     assert_same("after an error", &first, &found);
+}
+
+/// A prompt without a copy leaves the memory of one for the next prompt, and what an
+/// earlier text left in it does not show.
+#[test]
+fn a_short_prompt_keeps_the_memory_of_one_copy() {
+    let Some((mut bench, text)) = bench() else { return };
+    let mut own = Conversation::new(1);
+    bench.turn(&mut own, ask(&text[..310], false), 2);
+    assert_eq!((own.copies().count(), own.held()), (1, 1));
+    bench.turn(&mut own, ask(&text[500..600], false), 2);
+    assert_eq!((own.copies().count(), own.held()), (0, 1));
+
+    let first = [&text[100..400], &text[..10]].concat();
+    let next = [&first[..305], &text[400..460]].concat();
+    bench.turn(&mut own, ask(&first, false), 2);
+    assert_eq!((own.copies().count(), own.held()), (1, 1));
+    let (reused, found, _) = bench.turn(&mut own, ask(&next, false), 2);
+    let (none, expected, _) = bench.turn(&mut Conversation::new(0), ask(&next, false), 2);
+    assert_eq!((reused, none), (256, 0));
+    assert_same("a copy in used memory", &expected, &found);
+}
+
+#[test]
+fn penalties_count_the_text_that_was_there_already_and_end_with_the_request() {
+    let Some((mut bench, text)) = bench() else { return };
+    let some = Penalties { presence: 0.5, frequency: 0.25, repetition: 1.5 };
+    let next = [&text[..305], &text[400..460]].concat();
+    let with = Prompt { penalties: some, ..ask(&next, true) };
+    let (_, plain, _) = bench.turn(&mut Conversation::new(3), ask(&next, true), 4);
+    let (_, cold, replied) = bench.turn(&mut Conversation::new(3), with, 4);
+    assert!(cold != plain, "the penalties change no score, so this test shows nothing");
+
+    let mut own = Conversation::new(3);
+    bench.turn(&mut own, Prompt { penalties: some, ..ask(&text[..310], false) }, 6);
+    let (reused, warm, again) = bench.turn(&mut own, with, 4);
+    assert_eq!((reused, &again), (256, &replied));
+    assert_same("with penalties", &cold, &warm);
+    let (reused, after, _) = bench.turn(&mut own, ask(&next, true), 4);
+    assert_eq!(reused, 256);
+    assert_same("without them again", &plain, &after);
 }
 
 /// The first mix product of a prompt of few tokens adds in another order. An exact

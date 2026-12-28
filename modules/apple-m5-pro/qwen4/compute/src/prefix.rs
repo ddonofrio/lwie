@@ -8,9 +8,11 @@
 
 use std::ops::Range;
 
-/// Copies that a conversation keeps unless told otherwise: at the end of the
-/// prompt, of the last user query and of the system instructions.
-pub const COPIES: usize = 3;
+/// Copies that a conversation keeps unless told otherwise. One has the end of the prompt,
+/// or the end of the last user query if that is close to it, and shows no loss of rate.
+/// Three also have the system instructions and a query far from the end, and cost 0.5%
+/// of the generation rate at 32,000 tokens. None reuses nothing.
+pub const COPIES: usize = 1;
 pub const MOST_COPIES: usize = 8;
 
 /// Tokens that share an index key of the attention. A text goes back only to a
@@ -76,6 +78,59 @@ pub struct Plan {
     /// `Held::whole` and `Held::few` after the prompt.
     pub whole: usize,
     pub few: bool,
+}
+
+/// Gives `prompt` the tokens of `held` where both spell the same text, and tells whether it
+/// did. A reply that comes back as text can split into other tokens than the model wrote,
+/// and only the tokens that the engine read let the prompt go on from the end of the text.
+///
+/// `held` has to end between two tokens of the prompt and leave one to read, or nothing
+/// changes. `text` gives the bytes of a token that text can spell. For any other, such as a
+/// control token, it gives `None`, and only the same ID equals it. Each `stable` position
+/// moves with its text, back to the last place where a token starts on both sides.
+pub fn take_tokens<'a>(held: &[u32], prompt: &mut Vec<u32>, stable: &mut [usize], text: impl Fn(u32) -> Option<&'a [u8]>) -> bool {
+    let mut moved = stable.to_vec();
+    // The next token of each side, and the bytes left of the one before it.
+    let (mut old, mut new) = (0, 0);
+    let (mut old_left, mut new_left): (&[u8], &[u8]) = (&[], &[]);
+    loop {
+        if old_left.is_empty() && new_left.is_empty() {
+            for (moved, _) in moved.iter_mut().zip(&*stable).filter(|(_, &position)| position >= new) {
+                *moved = old;
+            }
+            if new == prompt.len() {
+                return false;
+            }
+            if old == held.len() {
+                break;
+            }
+            if held[old] == prompt[new] {
+                (old, new) = (old + 1, new + 1);
+                continue;
+            }
+        }
+        for (left, at, tokens) in [(&mut old_left, &mut old, held), (&mut new_left, &mut new, &prompt[..])] {
+            if left.is_empty() {
+                let Some(bytes) = tokens.get(*at).and_then(|&id| text(id)) else {
+                    return false;
+                };
+                (*left, *at) = (bytes, *at + 1);
+            }
+        }
+        let same = old_left.len().min(new_left.len());
+        if old_left[..same] != new_left[..same] {
+            return false;
+        }
+        (old_left, new_left) = (&old_left[same..], &new_left[same..]);
+    }
+    if prompt[..new] == *held {
+        return false;
+    }
+    for (position, moved) in stable.iter_mut().zip(moved) {
+        *position = if *position >= new { *position - new + old } else { moved };
+    }
+    prompt.splice(..new, held.iter().copied());
+    true
 }
 
 /// The last place for a copy at or before `position` of a prompt of `tokens`
@@ -166,7 +221,50 @@ mod tests {
     }
 
     fn request<'a>(prompt: &'a [u32], stable: &'a [usize]) -> Request<'a> {
-        Request { prompt, stable, exact: false, window: WINDOW, step: BLOCK, few: 0, limit: COPIES }
+        Request { prompt, stable, exact: false, window: WINDOW, step: BLOCK, few: 0, limit: 3 }
+    }
+
+    /// Tokens from 100 on are control tokens, and the others spell these texts.
+    fn spelled(id: u32) -> Option<&'static [u8]> {
+        [&b"a"[..], b"b", b"ab", b"c", b"bc", b"abc", b"\xc3", b"\xa9", b"\xc3\xa9"].get(id as usize).copied()
+    }
+
+    fn taken(held: &[u32], prompt: &[u32], stable: &[usize]) -> Option<(Vec<u32>, Vec<usize>)> {
+        let (mut tokens, mut places) = (prompt.to_vec(), stable.to_vec());
+        let took = take_tokens(held, &mut tokens, &mut places, spelled);
+        assert!(took || (tokens == prompt && places == stable));
+        took.then_some((tokens, places))
+    }
+
+    #[test]
+    fn a_prompt_takes_the_tokens_of_the_same_text() {
+        // a|b|c against abc, between control tokens, and a character in two tokens.
+        assert_eq!(taken(&[100, 0, 1, 3], &[100, 5, 101, 2], &[]), Some((vec![100, 0, 1, 3, 101, 2], vec![])));
+        assert_eq!(taken(&[2, 3, 100, 6, 7], &[0, 4, 100, 8, 3], &[]), Some((vec![2, 3, 100, 6, 7, 3], vec![])));
+        // Positions move with their text. One inside a changed part goes back to its start.
+        let places = [0, 1, 2, 3, 4, 5];
+        assert_eq!(taken(&[100, 0, 1, 3, 101], &[100, 0, 4, 101, 2], &places).unwrap().1, [0, 1, 2, 4, 5, 6]);
+        assert_eq!(taken(&[100, 5, 101], &[100, 0, 1, 3, 101, 2], &places).unwrap().1, [0, 1, 1, 1, 2, 3]);
+    }
+
+    #[test]
+    fn a_prompt_with_another_text_keeps_its_tokens() {
+        // Nothing held, the same tokens, or no token left to read.
+        assert_eq!(taken(&[], &[0, 1], &[1]), None);
+        assert_eq!(taken(&[0, 1], &[0, 1, 3], &[1]), None);
+        assert_eq!(taken(&[0, 1], &[2], &[1]), None);
+        // Another byte, before, inside or after the tokens that differ.
+        assert_eq!(taken(&[3, 0, 1], &[0, 2, 3], &[]), None);
+        assert_eq!(taken(&[0, 1, 3], &[2, 0, 3], &[]), None);
+        assert_eq!(taken(&[0, 1, 3, 3], &[5, 0, 3], &[]), None);
+        // The held text ends inside a token of the prompt, or goes on after its end.
+        assert_eq!(taken(&[0, 1], &[5, 3], &[]), None);
+        assert_eq!(taken(&[6], &[8, 3], &[]), None);
+        assert_eq!(taken(&[0, 1, 3], &[2], &[]), None);
+        // A control token equals its own ID only.
+        assert_eq!(taken(&[0, 1, 100, 3], &[2, 101, 3], &[]), None);
+        assert_eq!(taken(&[0, 1, 100], &[2, 3, 3], &[]), None);
+        assert_eq!(taken(&[0, 1, 3], &[2, 100, 3], &[]), None);
     }
 
     const NOTHING: Held<'_> = Held { text: &[], whole: 0, few: false, copies: &[], window: 0..0 };

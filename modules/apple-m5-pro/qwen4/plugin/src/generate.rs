@@ -102,12 +102,10 @@ mod device {
     use compute::gguf::Directory;
     use compute::memory::{Plan, EXTENT_TOKENS};
     use compute::model::Model;
-    use compute::output::{sampler, MOST_KEPT};
+    use compute::output::sampler;
     use compute::prompt::Options;
     use compute::speculation::conversation::{Conversation, Prompt};
-    use compute::speculation::{
-        DFlash, Draws, Guesser, Joined, Nothing, Pass, Recorded, Reply, Seeded,
-    };
+    use compute::speculation::{DFlash, Draws, Guesser, Joined, Nothing, Reply, Seeded};
     use lwie_module_api::Result;
     use serde_json::{json, Value};
     use std::{io, path::PathBuf, time::Instant};
@@ -153,6 +151,7 @@ mod device {
             let places = context.next_multiple_of(EXTENT_TOKENS).min(MOST_TOKENS);
             let capacity = context.min(places - MOST_ROWS as u64);
             let draft = model.draft.take();
+            let table = model.embedding.clone();
             // The engine stores the head in the order that the draft reads, so it comes first.
             // The store starts with the slots of an empty context, and makes room for each text.
             let settings = Settings {
@@ -160,6 +159,7 @@ mod device {
                 ..Settings::default()
             };
             let mut engine = engine::Engine::load(model, 0, settings)?;
+            engine.prepare_prompt(&Options::default())?;
             // A load without the file only costs reads.
             let refused = engine
                 .uses_at_start()
@@ -170,7 +170,11 @@ mod device {
             if let Some(reason) = engine.experts().reason() {
                 eprintln!("expert_step: this load runs the slower host step: {reason}");
             }
-            engine.prepare_prompt(&Options::default())?;
+            // The store has its memory now, so what the file cache takes can stay.
+            match &draft {
+                Some(draft) => draft.warm()?,
+                None => table.warm()?,
+            }
             let mut loaded = Self {
                 engine,
                 draft,
@@ -222,6 +226,10 @@ mod device {
             self.capacity
         }
 
+        fn text(&self) -> &[u32] {
+            self.conversation.text()
+        }
+
         fn generate(
             &mut self,
             prompt: &[u32],
@@ -230,6 +238,7 @@ mod device {
             budget: usize,
             deliver: &mut dyn FnMut(u32) -> bool,
         ) -> Result<Value> {
+            let asked = asked(sampling, self.lookup, budget);
             // A probe that still runs gives way to the request.
             let ended = self.engine.experts_mut().end_probe();
             self.note(ended);
@@ -237,8 +246,8 @@ mod device {
                 tokens: prompt,
                 stable,
                 exact: sampling.repeatable,
+                penalties: sampling.penalties,
             };
-            let asked = asked(sampling, self.lookup, budget);
             let Self {
                 engine,
                 conversation,
@@ -298,42 +307,33 @@ mod device {
             min_p: sampling.min_p,
         };
         settings.validate()?;
-        let keep = settings.kept().ok_or_else(|| {
-            let message = format!("Set top_k between 1 and {MOST_KEPT}");
-            io::Error::new(io::ErrorKind::InvalidInput, message)
-        })?;
-        engine.set_keep(keep)?;
+        engine.serve(&settings, sampling.seed)?;
         let device = engine.device().clone();
-        let (used, prompt_used) = (engine.counters(), engine.prompt_reads());
+        let used = engine.counters();
         let start = Instant::now();
         let options = Options::default();
         let read = conversation.read(&device, engine, &mut guesser, prompt, &options)?;
         let reading = start.elapsed() - read.before;
-        let odds = settings.odds(&read.best)?;
+        let odds = engine.odds(&settings, 0, prompt.tokens.len() as u32, &read.best)?;
         let weights: Vec<_> = odds.iter().map(|share| share.odds).collect();
         let mut draws = Seeded::new(sampling.seed);
         let first = odds[draws.pick(&weights)].id;
         let session = conversation.session().expect("the prompt left it");
-        let joined = Joined::new(&device, engine, session, guesser, settings)?;
-        let joined = Recorded::new(joined, sampling.passes);
+        let joined = Joined::new(&device, engine, session, guesser, settings)?.after(read.unread);
         let (joined, text, counts) = reply(joined, prompt.tokens, first, asked, draws, deliver)?;
-        let passes = joined
-            .passes
-            .as_ref()
-            .map(|passes| passes.iter().map(Pass::json).collect::<Value>());
+        let window = joined.spent().window;
         drop(joined);
         conversation.end(text);
         let ms = |time: std::time::Duration| time.as_secs_f64() * 1e3;
         let now = engine.counters();
-        let mut result = json!({"cached_tokens":read.reused,"speculation":report(&counts),
+        Ok(
+            json!({"cached_tokens":read.reused,"speculation":report(&counts),
             "session_ms":ms(read.before),"prompt_ms":ms(reading),
+            "pass_ms":ms(read.pass),"step_ms":ms(read.steps),"draft_window_ms":window * 1e3,
             "experts":{"slots":engine.slots(),"routed":now.routed - used.routed,
                 "read":now.read - used.read,"read_bytes":now.bytes - used.bytes,
-                "waits":now.waits - used.waits,"prompt_read":engine.prompt_reads() - prompt_used}});
-        if let Some(passes) = passes {
-            result["passes"] = passes;
-        }
-        Ok(result)
+                "waits":now.waits - used.waits}}),
+        )
     }
 }
 
@@ -344,6 +344,9 @@ pub enum Loaded {}
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 impl crate::serve::Engine for Loaded {
     fn capacity(&self) -> usize {
+        match *self {}
+    }
+    fn text(&self) -> &[u32] {
         match *self {}
     }
     fn generate(

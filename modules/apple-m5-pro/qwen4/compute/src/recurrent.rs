@@ -91,18 +91,6 @@ impl Tape {
     /// Plans a pass. `parents` gives for each row the row before it in its own
     /// branch, or none after the last kept token. A parent has a lower index.
     pub fn pass(&mut self, parents: &[Option<usize>]) -> Step {
-        let mut depths = [0; ROWS];
-        for (row, parent) in parents.iter().enumerate().take(ROWS) {
-            depths[row] = 1 + parent.map_or(0, |parent| depths.get(parent).copied().unwrap_or(0));
-        }
-        self.pass_within(parents, depths.into_iter().max().unwrap_or(0))
-    }
-
-    /// The same for a tree whose longest path has at most `longest` rows. The tree
-    /// changes only what the step does with its rows: the kept rows that it applies,
-    /// and whether it stores the state, follow from `longest`. So a pass whose tree
-    /// is not known yet leaves the same state as the one with it.
-    pub fn pass_within(&mut self, parents: &[Option<usize>], longest: usize) -> Step {
         assert!(self.pass.is_empty(), "The pass before has to say which rows it keeps");
         assert!((1..=ROWS).contains(&parents.len()), "A pass has 1 to {ROWS} rows");
         assert!(parents.iter().enumerate().all(|(row, parent)| parent.is_none_or(|parent| parent < row)));
@@ -111,6 +99,11 @@ impl Tape {
             parent, place: free.next().expect("the waiting rows leave enough places"),
         }).collect();
 
+        let mut depths = [0; ROWS];
+        for (row, parent) in parents.iter().enumerate() {
+            depths[row] = 1 + parent.map_or(0, |parent| depths[parent]);
+        }
+        let longest = depths.into_iter().max().unwrap_or(0);
         let mut step = self.step(self.waiting.len() > self.patience || self.waiting.len() + longest > ROWS);
         step.rows = parents.len() as u8;
         for (row, own) in self.pass.iter().enumerate() {
@@ -214,7 +207,6 @@ mod device {
     use crate::metal::{Buffer, Command, Device, Pipeline, View};
     use crate::qwen4::{self, RECURRENT_HEAD, RECURRENT_QKV, RECURRENT_RANK, RECURRENT_VALUES};
     use crate::dense;
-    use crate::dense_product::Sizes;
     use std::io;
 
     pub const SOURCE: &str = include_str!("recurrent.metal");
@@ -229,14 +221,8 @@ mod device {
     const RAW: usize = RECURRENT_QKV as usize * VALUE;
     const TAPE: usize = PLACES * PLACE * VALUE;
     const STATE: usize = (RECURRENT_VALUES * RECURRENT_HEAD) as usize * VALUE;
-    /// The rows that kernels are compiled for, multiples of four. The loops of a
-    /// kernel end at the rows of the pass, so its size only sets its memory.
-    const fn compiled(sizes: Sizes) -> &'static [usize] {
-        match sizes {
-            Sizes::Powers => &[8, ROWS],
-            Sizes::Between | Sizes::BetweenAndThird => &[4, 8, 12, ROWS],
-        }
-    }
+    /// Rows that the smaller of the two kernels takes.
+    const FEW: usize = ROWS / 2;
 
     /// The state and the tape of each recurrent block for one sequence.
     #[derive(Debug)]
@@ -287,9 +273,9 @@ mod device {
         }
     }
 
-    /// Kernels, each with the most rows that it takes.
+    /// Kernels for up to `FEW` and up to `ROWS` rows.
     #[derive(Debug)]
-    pub struct Recurrent(Vec<(usize, Pipeline)>);
+    pub struct Recurrent([Pipeline; 2]);
 
     impl Recurrent {
         /// The bytes of the rows of the products of `attn_qkv_gate` and `ssm_beta_alpha`,
@@ -300,32 +286,28 @@ mod device {
         pub const STATE_BYTES: usize = STATE;
 
         pub fn new(device: &Device) -> io::Result<Self> {
-            Self::compile(device, 8, Sizes::default())
-        }
-
-        /// With `simd_groups` in each group, 4, 8 or 16, and kernels for these numbers of rows.
-        pub fn compile(device: &Device, simd_groups: usize, sizes: Sizes) -> io::Result<Self> {
-            Self::storing(device, simd_groups, sizes, false, false)
+            Self::compile(device, 8, &[])
         }
 
         /// The same with the output rows stored in BF16.
-        pub fn into_bf16(device: &Device, simd_groups: usize, sizes: Sizes) -> io::Result<Self> {
-            Self::storing(device, simd_groups, sizes, true, false)
+        pub fn into_bf16(device: &Device) -> io::Result<Self> {
+            Self::compile(device, 8, &[("ROUNDED", 1)])
         }
 
-        /// Both forms, in less code: for f32 rows and for BF16. The outputs and the state
+        /// Both forms, for f32 rows and for BF16, in less code. The outputs and the state
         /// have the same bits. No timing has chosen it yet.
-        pub fn short(device: &Device, simd_groups: usize, sizes: Sizes) -> io::Result<[Self; 2]> {
-            Ok([Self::storing(device, simd_groups, sizes, false, true)?, Self::storing(device, simd_groups, sizes, true, true)?])
+        pub fn short(device: &Device) -> io::Result<[Self; 2]> {
+            Ok([Self::compile(device, 8, &[("SHORT_CODE", 1)])?, Self::compile(device, 8, &[("ROUNDED", 1), ("SHORT_CODE", 1)])?])
         }
 
-        fn storing(device: &Device, simd_groups: usize, sizes: Sizes, rounded: bool, short: bool) -> io::Result<Self> {
-            compiled(sizes).iter().map(|&rows| {
-                let macros = [
-                    ("ROWS", rows as i64), ("SIMD_GROUPS", simd_groups as i64), ("ROUNDED", rounded.into()), ("SHORT_CODE", short.into()),
-                ];
-                Ok((rows, device.safe_library(super::SOURCE, &macros)?.pipeline("lwie_recurrent_step", 32 * simd_groups)?))
-            }).collect::<io::Result<_>>().map(Self)
+        /// With `simd_groups` in each group, 4 or 8, and the macros that the source lists.
+        pub fn compile(device: &Device, simd_groups: usize, macros: &[(&str, i64)]) -> io::Result<Self> {
+            let build = |rows: usize| {
+                let mut all = vec![("ROWS", rows as i64), ("SIMD_GROUPS", simd_groups as i64)];
+                all.extend_from_slice(macros);
+                device.safe_library(super::SOURCE, &all)?.pipeline("lwie_recurrent_step", 32 * simd_groups)
+            };
+            Ok(Self([build(FEW)?, build(ROWS)?]))
         }
 
         /// Runs `step` in the recurrent block `index` of `memory`. `projected` and
@@ -336,36 +318,17 @@ mod device {
             &self, command: &mut Command, step: &Step, memory: &Memory, index: usize, weights: &Weights,
             projected: &View, gates: &View, output: &View,
         ) {
-            self.dispatch(command, step.rows.into(), memory, index, weights, [projected, gates, output], None, step.bytes());
-        }
-
-        /// As `encode`, for `rows` rows of a step whose bytes `step` holds when the
-        /// device comes to it.
-        #[allow(clippy::too_many_arguments)]
-        pub fn encode_later(
-            &self, command: &mut Command, rows: usize, step: &View, memory: &Memory, index: usize, weights: &Weights,
-            projected: &View, gates: &View, output: &View,
-        ) {
-            assert!(size_of::<Step>() <= step.length());
-            self.dispatch(command, rows, memory, index, weights, [projected, gates, output], Some(step), &[]);
-        }
-
-        #[allow(clippy::too_many_arguments)]
-        fn dispatch(
-            &self, command: &mut Command, rows: usize, memory: &Memory, index: usize, weights: &Weights,
-            [projected, gates, output]: [&View; 3], later: Option<&View>, constants: &[u8],
-        ) {
+            let rows = usize::from(step.rows);
             assert!(
                 rows * Self::PROJECTED_BYTES <= projected.length() && rows * Self::GATE_BYTES <= gates.length()
                     && rows * Self::OUTPUT_BYTES <= output.length()
             );
-            let (_, pipeline) = self.0.iter().find(|(size, _)| *size >= rows).expect("the last one takes every pass");
+            let pipeline = &self.0[usize::from(rows > FEW)];
             let (state, tape) = (memory.state(index), memory.tape(index));
             let views = [
                 &state, &tape, projected, gates, &weights.convolution, &weights.a, &weights.bias, &weights.norm, output,
             ];
-            let views: Vec<_> = views.into_iter().chain(later).collect();
-            command.dispatch(pipeline, &views, constants, RECURRENT_RANK as usize);
+            command.dispatch(pipeline, &views, step.bytes(), RECURRENT_RANK as usize);
         }
     }
 }

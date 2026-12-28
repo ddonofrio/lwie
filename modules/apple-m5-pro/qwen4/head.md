@@ -1,6 +1,6 @@
 # The output head
 
-> **Speeds on this page are provisional.** [Why](../../../benchmarks/results/README.md#speed-is-being-measured-again)
+> **Speeds on this page are provisional**, except those of [whole passes](#whole-passes-with-one-copy). [Why](../../../benchmarks/results/README.md#speed-is-being-measured-again)
 
 The head of Qwen4-35B-A3B is `output.weight`, a Q6_K matrix of 248,320 rows of 1,680 bytes, 417,177,600 bytes in all. The sampler of the [fixed launch](https://github.com/ddonofrio/lwie/issues/41) needs only the 20 best tokens. This note records how Splash selects them, what an exact selection has to keep, and the bounds that could avoid reading every row. [QWEN4-17](../../../.agents/investigations/qwen4-17.md) holds the question. The engine skips tokens by such a bound in passes of up to 8 rows ([below](#skipping-tokens)).
 
@@ -161,30 +161,35 @@ Milliseconds that the head and its selection add behind 90 other products of a p
 - **The kernels stay.** No other one was faster at 16 rows. The best product over both parts takes 1.55 ms there and the selection about 0.09, which is what the head takes now. At 1 to 8 rows the estimate takes 0.98 to 1.03 ms, against 0.97 for reading its bytes.
 - **Many tokens cost more.** With the best 128 in place of 20, skipping gains 0.10 ms at one row and loses 0.02 at 2, 0.28 at 4 and 0.81 at 8. So a pass skips only while its rows times its tokens stay within 240, for example 30 tokens at 8 rows. That limit is interpolated between the two sizes, not timed.
 
-**Whole passes with one copy.** Milliseconds from the call to the result in the order of trees, medians on the Mac mini on 2026-12-25, fb58b260 against its base 6b7d04f6 with the arranged head. Each is the mean of a sweep up and one down:
+#### Whole passes with one copy
 
-| Rows | Arranged head | Two parts | Change |
-| ---: | ---: | ---: | ---: |
-| 1 | 12.07 | 11.66 | -0.41 |
-| 2 | 13.71 | 13.37 | -0.34 |
-| 3 | 15.03 | 14.71 | -0.32 |
-| 4 | 15.88 | 15.55 | -0.33 |
-| 5 | 16.73 | 16.41 | -0.32 |
-| 6 | 17.58 | 17.26 | -0.32 |
-| 7 | 18.05 | 17.80 | -0.24 |
-| 8 | 18.55 | 18.27 | -0.28 |
-| 9 | 19.84 | 19.89 | +0.06 |
-| 10 | 20.27 | 20.44 | +0.18 |
-| 11 | 20.73 | 20.77 | +0.04 |
-| 12 | 21.16 | 21.38 | +0.22 |
-| 13 | 21.75 | 21.79 | +0.04 |
-| 14 | 22.21 | 22.25 | +0.04 |
-| 15 | 22.61 | 22.69 | +0.08 |
-| 16 | 23.02 | 23.11 | +0.09 |
+Milliseconds from the call to the result, for the rows of a tree. Mac mini with M5 Pro on 2026-12-26, [steady testbed](../../../benchmarks/steady.md), fan at its maximum, High Power. Main at 467d973e with the arranged head against ddfe27da with the two parts. Each figure is the mean of four processes, and a process gives the median of 64 passes on a sweep up and one down. The order was `ABBA BAAB`, and all eight runs were accepted:
 
-The runs went base, new, new, base. The first run of the base was slower as the machine warmed up, so the table takes the second, which gives the smaller gain. The draft's run takes 0.02 to 0.04 ms longer with two parts. In the replay of the loop over recorded texts ([issue #121](https://github.com/ddonofrio/lwie/issues/121)) these times give 1.7% to 1.8% less time a token. That is modeled, not a measured rate.
+| Rows | Arranged head | Two parts | Change | Range of equal runs, arranged | Two parts |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 11.812 | 11.457 | -0.355 | 0.035 | 0.069 |
+| 2 | 13.440 | 13.130 | -0.311 | 0.044 | 0.044 |
+| 3 | 14.732 | 14.476 | -0.256 | 0.034 | 0.078 |
+| 4 | 15.607 | 15.329 | -0.277 | 0.042 | 0.033 |
+| 5 | 16.429 | 16.207 | -0.222 | 0.024 | 0.137 |
+| 6 | 17.214 | 17.002 | -0.212 | 0.041 | 0.026 |
+| 7 | 17.714 | 17.514 | -0.200 | 0.052 | 0.066 |
+| 8 | 18.180 | 18.026 | -0.153 | 0.023 | 0.077 |
+| 9 | 19.513 | 19.572 | +0.059 | 0.043 | 0.040 |
+| 10 | 19.975 | 20.040 | +0.065 | 0.040 | 0.039 |
+| 11 | 20.401 | 20.444 | +0.043 | 0.029 | 0.055 |
+| 12 | 20.852 | 20.860 | +0.008 | 0.152 | 0.048 |
+| 13 | 21.369 | 21.413 | +0.044 | 0.019 | 0.042 |
+| 14 | 21.834 | 21.903 | +0.069 | 0.032 | 0.138 |
+| 15 | 22.217 | 22.266 | +0.049 | 0.110 | 0.091 |
+| 16 | 22.684 | 22.732 | +0.048 | 0.041 | 0.040 |
 
-**Passes of 9 to 16 rows keep the small loss.** They already skip nothing. Their older form is a product over tiles that hold the four high bits and the two low ones of 32 tokens side by side, and the parts hold them up to 290 MB apart. One copy has one of the two orders. Both would take 417 MB more, about 190 expert slots, and moving 127 MB between passes would take longer than the 0.04 to 0.22 ms that a pass loses. Low bits in tiles would not serve the smaller passes, which read them for single tokens. Such passes are rare: 66 of 17,659 cycles, 0.4%, in [the replies of the comparison with Splash](../../../benchmarks/results/qwen4-speculation/README.md#a-cycle). A reply that repeats its prompt makes more of them, because copied guesses fill them. [Issue #220](https://github.com/ddonofrio/lwie/issues/220) counts them again on the loop of today. The loss is 0.4% of a pass at 16 rows and 1% at 12, the worst size.
+- **Up to 8 rows** every change is larger than the range of equal runs. Passes that hold copies of one token gain 0.37 to 0.23 ms.
+- **From 9 rows on** the loss is at most 0.07 ms. It is resolved at 9, 10, 13 and 16 rows of a tree, and nowhere with copies of one token.
+- The store was filled before and the text had been read, so few experts were missing.
+- Not repeated on the testbed: the draft's run, which took 0.02 to 0.04 ms longer with two parts in the earlier runs.
+
+**Passes of 9 to 16 rows keep the small loss.** They already skip nothing. Their older form is a product over tiles that hold the four high bits and the two low ones of 32 tokens side by side, and the parts hold them up to 290 MB apart. One copy has one of the two orders. Both would take 417 MB more, about 190 expert slots, and moving 127 MB between passes would take longer than a pass loses. Low bits in tiles would not serve the smaller passes, which read them for single tokens. In sampled replies on three texts such passes were 1.1% to 1.6% of the cycles at 4,000 to 97,000 tokens, and 6.0% at 1,000 tokens with 6,614 expert slots ([issue #220](https://github.com/ddonofrio/lwie/issues/220)). At 0.07 ms each that is less than 0.005 ms a cycle, against a gain of 0.15 to 0.36 ms in the others.
 
 Splitting the head takes 150 MB for a moment while the engine loads, in a Metal buffer that goes back at once. When it was memory of the process, the allocator kept it, and the engine ended with 18.88 GB against 18.73. With the buffer it ends with 18.68 GB, with 9,349 expert slots.
 
@@ -254,4 +259,22 @@ The device selects up to 128 tokens, the most that the [SDK](../../../sdk/README
 
 The two runs differ by at most 0.001 ms. So a request with the largest top_k costs 0.11 ms a pass more than one with 20, and the best 20 keep the time they had before the change.
 
-`Settings::kept` returns `None` for top_k 0, which means the whole vocabulary, and above 128. No request reaches either. For them `encode_scores` and `best_of` on the CPU are exact and take 15 ms a row. Splash takes any top_k on the device, and 0, -1 or a number past the vocabulary as no limit (`docs/api.md:364-369` and `runtime/ops/Sampling.cpp:21-26` at `4250b866`). In LWIE that needs a wider limit in the SDK and a selection of its own.
+**top_k 0, or above 128** ([issue #147](https://github.com/ddonofrio/lwie/issues/147)). The device selects the best 128 tokens, and a third kernel, `lwie_whole_weight`, adds the weights of the whole vocabulary relative to the best token. `Settings::odds_within` then knows between which two values the sum lies that top_p measures. If top_p cuts at the same token for both, the 128 hold every token that can be drawn, and their odds are those of a full sort. Otherwise the host reads the scores of that row and sorts only as many as it needs (`Settings::odds_of`). A pass of a request with top_k 1 to 128 runs the same kernels as before.
+
+**Nothing cut**, which is top_k 0 with top_p 1. Every token can be drawn, and listing them all takes about 27 ms a row on the CPU of a Linux machine. `Settings::odds_with_one_other` gives the best 128 and one other token instead, drawn by its share among the others and with the odds of all of them. The draw, and the test of a guess, then give every token its true odds on average over that draw. It adds no error but rounding, and takes 0.8 ms on the same machine. Splash selects on the device here too (`runtime/ops/Sampling.cpp:21-26` at `4250b866`).
+
+**Not measured yet:** the time of the third kernel and of the host on the M5 Pro (`head_time`, arm `Whole`), and in how many rows of real text the 128 are not enough.
+
+### Penalties
+
+A request with a penalty changes the scores of the tokens that its text already has, before the selection and at temperature 0 too. The rule is that of Splash (`runtime/metal/kernels/decode/sampling.metal:603-668` and `runtime/ops/Sampling.cpp:113-134` at `4250b866`):
+
+- The repetition penalty divides a positive score and multiplies a negative one, for each token of the prompt or the reply.
+- Then the frequency penalty times the number of times that the reply has the token, and the presence penalty once, are taken away.
+- There is no window. The prompt counts only as a mark, and every token of the reply is counted (`Sampling::rebuildPenaltyWords`, `runtime/ops/Sampling.cpp:113-135`, and `countPenaltyTokens`, 138-143). So the profile has no `penalty_last_n`.
+
+[`History`](compute/src/output/penalties.rs) lists each token of the text once, with its count. A row that tests a guess has a text of its own, so the tokens of its path have entries of their own, and those of its siblings do not count. The kernel [`lwie_penalize`](compute/src/output/penalties.metal) changes the scores in place, one thread for each entry and row. The selection, the weight of the vocabulary and the host then all read the changed scores, so a token that a penalty lifts into the best ones is found.
+
+**These passes read the whole head.** A bound on the scores before a penalty says nothing about those after it, and a request that can draw any token needs all of them. So with a penalty, or with a wider top_k, `Head::encode_all` takes the product with both parts and skips no token.
+
+A request without penalties encodes the same commands as before. One with them holds 2 MB more and waits twice more in the head. The draft does not know the penalties, so a strong one makes more of its guesses fail. That costs speed and changes no reply. **Not measured yet:** the time on the M5 Pro (`Penalize` in the example `head_time`), and the tokens that a pass gives with common values (`--repeat 1.1` in the example `speculate`).

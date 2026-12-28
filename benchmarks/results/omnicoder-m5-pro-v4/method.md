@@ -18,9 +18,11 @@ LWIE finds a prediction head beside the model and behind links. Its MTP-off and 
 
 ## Several requests at once
 
-llama.cpp puts all requests in one batch. LWIE runs one joint pass too: with MTP off in the main schedule, and with MTP on in the [joint passes](protocol/joint.py), which ran after it on the same day. That program uses the [engine's own loop](parallel/install.py) and compares every token with the stock reference. The loop holds eight rows per pass, shared by the last token and the drafts of every request, and chooses how many drafts each one gets from the head and from repeated text. With eight requests it has no room for drafts. llama.cpp proposes four per request.
+llama.cpp puts all requests in one batch. LWIE runs one joint pass too: with MTP off in the main schedule, and with MTP on in the [joint passes](protocol/joint.py), which ran after it on the same day. That program uses the [engine's own loop](parallel/install.py) and compares every token with the stock reference. The loop of 0.41.0-alpha holds eight rows per pass, shared by the last token and the drafts of every request, and chooses how many drafts each one gets from the head and from repeated text. With eight requests it has no room for drafts. llama.cpp proposes four per request.
 
 Each round of the joint passes includes one llama.cpp process, which ties them to the main schedule. The main schedule also ran the LWIE arm with MTP in turns, one request per pass. Those values stay in the evidence and out of the report.
+
+A [later program](protocol/again.py) measured eight requests again with LWIE 0.49.0-alpha, whose passes hold sixteen rows for them, with MTP off and on. Two processes gave each point, in mirrored order, and one llama.cpp process for each MTP setting ties them to the main schedule. The charts and tables name that version, and the report keeps the values that it replaced.
 
 All of this happens in the benchmark driver. The LWIE service answers one request at a time.
 

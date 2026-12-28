@@ -17,15 +17,14 @@ See [development](DEVELOPMENT.md) for the checks. This private Rust package hold
 - [The speculation loop](src/speculation.rs) chooses the guesses that a pass checks and tests them. The [note](../speculation.md) states its rules.
 - [The expert store](src/expert_store/mod.rs) keeps the account of the resident experts and reads the missing ones. Its device part needs Apple silicon. [Its guide](../expert-store.md) explains both.
 - [The n-gram rows](src/ngram/store.rs) come from the second file through a cache, and [their history](src/ngram/history.rs) places the rows that the convolution reads. The [n-gram note](../ngram.md) explains both.
-- [The expert step](src/expert_step/device.rs) routes the rows of a block on the device and runs their experts, with [a wait](../expert-store.md#the-expert-step) for those that are not in memory.
 - [The draft's folder and weights](src/draft/mod.rs) read a DFlash2 draft and round its matrices to 4 bits. The [draft note](../draft.md) explains it.
+- [The expert step](src/expert_step/device.rs) routes the rows of a block on the device and runs their experts, with [a wait](../expert-store.md#the-expert-step) for those that are not in memory.
 - [The head bounds](src/head.rs) are an offline study of [the output head](../head.md): which rows can be among the 20 best tokens.
 - [The sampler](src/output/sampler.rs) draws a token from the best scores of a row, and [the scalar selection](src/output.rs) finds them in the scores of the whole vocabulary.
 
 ## On Apple silicon
 
 - [The device layer](src/metal/mod.rs) owns the device, its buffers, the compiled kernels and the commands. [The bridge](src/metal/bridge.m) holds its Metal calls.
-- [The gates and bells](src/handoff.rs) let the host and a running command hear each other, so that a command can be committed [before its turn](../speculation.md#commands-before-their-turn).
 - [The model](src/model.rs) loads the dense weights and keeps them with their plan.
 - [The draft](src/draft/run.rs) guesses the next seven tokens and gives the odds of 16 candidates for each.
 - [The engine](src/engine/device.rs) runs one token through every block and gives the best ones to follow. [The note](../plain-step.md) explains its chain.
@@ -54,6 +53,8 @@ The plan is a pure function of the ceiling, the reserve for an image model, the 
 | Room of the image model, left empty | 901,939,200 | [The decision](https://github.com/ddonofrio/lwie/issues/78) |
 
 Under the ceiling of 20,030,000,000 bytes this leaves room for 9,376 expert slots at an empty context and 8,526 at 131,072 tokens. Stores with the same bytes held on the Mac mini for ten minutes with swap level. The store has to be filled by the device: when the processor wrote it, the system compressed what the device had not used yet, and swap grew. The store never has fewer than 256 slots, the experts of one block, because a prompt goes through all of them.
+
+**What the module changes.** Two settings of `Limits` keep [tables with a row for each token](src/token_rows.rs) in their files, and the rows used last in memory. `stream_embedding` takes 337,562,624 bytes off the dense weights and `stream_draft` 236,345,344 off the draft. `short_saving` leaves 384,000,000 bytes under the ceiling unused up to 12,288 tokens. Keys and values past them take these bytes first, so the store keeps its slots until the process reaches the ceiling at about 50,000 tokens. Together they keep the process [within 1 GB of Splash's](../../../../benchmarks/results/qwen4-memory/README.md), with 9,376 slots at 4,037 tokens and 9,351 at 32,033 beside [one copy of a prompt's state](../prefix-reuse.md). All three are off in `Limits::default()`, which the examples use, and on in [the module](../plugin/README.md).
 
 The copies of [a reused prompt](../prefix-reuse.md#memory) take 66 MB each from the same room, when a prompt first needs one.
 

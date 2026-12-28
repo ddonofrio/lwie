@@ -1,5 +1,6 @@
 //! The device memory of a draft, known before any of it is allocated.
 
+use super::links;
 use super::list::LISTED;
 use super::pack::packed_bytes;
 use super::{
@@ -142,7 +143,8 @@ pub struct Sizes {
     pub matrices: usize,
     /// Norms and taps in FP32.
     pub vectors: usize,
-    /// The two tables that link a guess with the one before it, in BF16.
+    /// The two tables that link a guess with the one before it, in BF16, or what stays
+    /// in memory of them.
     pub books: usize,
     /// Keys and values of the window.
     pub cache: usize,
@@ -168,6 +170,17 @@ impl Sizes {
     /// With the kernels of a load.
     pub fn planned(folder: &Folder) -> Self {
         Self::new(folder, Window::default())
+    }
+
+    /// The bytes that a plan holds for a draft, with its two tables in their file or not.
+    pub fn of_plan(folder: &Folder, streams: bool) -> u64 {
+        let sizes = Self::planned(folder);
+        (if streams { sizes.streaming() } else { sizes }).total() as u64
+    }
+
+    /// With the two tables in their file.
+    pub fn streaming(self) -> Self {
+        Self { books: links::BYTES, ..self }
     }
 
     pub fn total(&self) -> usize {

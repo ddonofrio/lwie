@@ -16,18 +16,17 @@ mod device;
 pub mod conversation;
 mod lookup;
 mod pace;
-mod passes;
 mod record;
+pub mod replay;
 mod tree;
 
 pub use chances::{Chances, Label};
 pub use copies::{Agreement, Copied, Copier, Copies};
 pub use cycle::{Engine, Generation, Guesses, Reply};
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub use device::{read_prompt, DFlash, Guesser, Joined, Later, Nothing, Spent};
+pub use device::{read_prompt, start_prompt, Begun, DFlash, Guesser, Joined, Nothing, Spent, Unread};
 pub use lookup::{Lookup, Match, LONGEST, SHORTEST};
 pub use pace::{Costs, Pace, SIZES};
-pub use passes::{Pass, Recorded};
 pub use record::{Cycle, Doing, Recorder, Span};
 pub use tree::{accept, Child, Kept, Lattice, Node, Shape, Start, Tree};
 
@@ -44,11 +43,20 @@ pub type Share = (u32, f64);
 pub trait Draws {
     /// An index, with odds in proportion to `weights`. Their sum is above zero.
     fn pick(&mut self, weights: &[f64]) -> usize;
+
+    /// Comes before the draws of a row's children, when it has only a copied one.
+    /// `nodes` are the rows taken so far. Only a replay of a recorded text looks at
+    /// them.
+    fn enter(&mut self, _nodes: &[Node], _node: &Node) {}
 }
 
 impl<D: Draws + ?Sized> Draws for &mut D {
     fn pick(&mut self, weights: &[f64]) -> usize {
         (**self).pick(weights)
+    }
+
+    fn enter(&mut self, nodes: &[Node], node: &Node) {
+        (**self).enter(nodes, node);
     }
 }
 
@@ -129,12 +137,6 @@ impl<D: Draws> Speculation<D> {
             shape, chances, copier: Copier::default(), copied: Copied::default(), copies,
             pace: Pace::new(costs, repeatable), draws, counts: Counts::default(),
         }
-    }
-
-    /// For a target whose passes run all the rows of their size, used or not.
-    pub fn whole(mut self, whole: bool) -> Self {
-        self.pace = self.pace.whole(whole);
-        self
     }
 
     /// Goes on from what the copied guesses of earlier replies showed. Replies at

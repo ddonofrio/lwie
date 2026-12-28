@@ -1,6 +1,6 @@
 # Compare LWIE with Splash on Qwen4
 
-This protocol decides whether the first version meets its goal: faster than Splash on the maintainer's Mac mini, with 98% fidelity and inside the memory ceiling. It comes from [issue #95](https://github.com/ddonofrio/lwie/issues/95) and repeats the [Splash baseline](results/qwen4-splash-baseline/README.md) with both engines in one session. The investigation is [QWEN4-47](../.agents/investigations/qwen4-47.md). **No engine has run under it yet.**
+This protocol decides whether the first version meets its goal: faster than Splash on the maintainer's Mac mini, with 98% fidelity and inside the memory ceiling. It comes from [issue #95](https://github.com/ddonofrio/lwie/issues/95) and repeats the [Splash baseline](results/qwen4-splash-baseline/README.md) with both engines in one session. The investigation is [QWEN4-47](../.agents/investigations/qwen4-47.md). A first series ran on 26 and 27 December 2026 ([its report](results/qwen4-m5-pro/report.md)).
 
 ## The plan
 
@@ -57,6 +57,23 @@ A reply has 1,024 tokens. Every process starts with a warm-up visit, which is ke
 - **`off` hides one cost.** The engine counts the uses in every case, also without a file, so `off` leaves out only the write, which comes after the last token. Issue [#131](https://github.com/ddonofrio/lwie/issues/131) measured it on eight replies: 0.33 to 0.63 ms, and 5.2 ms once. The five replies with the same text took the same time with and without it, within 0.3%. A reply takes about nine seconds, so the main figure can use `off`.
 
 **Time on the Mac, an estimate: about eight hours, and about six without added visits.** The waits until the GPU has cooled come on top and are not known yet. It comes from the times of single visits and loads in the trial of 25 December 2026, which count for nothing else. `main` takes about 2 hours and 50 minutes, `depth` 1 hour and 15 minutes, `start` 10 minutes, `repeat` 26, `shipped` 1 hour, and the six fidelity dumps about 25 minutes, which the trial did not run. Reading the prompts of 100,000 and 129,000 tokens is most of `depth` and `shipped`. A block takes about 20 minutes for each of its prompts, and the simulation needs about two hours of them, most on `code` and `code-new`. With all four prompts at the limit the whole takes about eleven and a half hours.
+
+## The short plan, with the default settings
+
+[This plan](results/qwen4-beside-splash/plan.json) compares `main` as a user gets it, in about 70 minutes on the Mac, an estimate from the times of the first series. It gives every chart of the report and no more. Each stage has the processes Splash, LWIE, LWIE, Splash, Splash, LWIE, LWIE, Splash.
+
+| Stage | Visits in each process | Replies for each point and engine |
+| --- | --- | --- |
+| `depth` | Two rounds of new texts up to 4,000 tokens. One new text of 32,000, 100,000 and 129,000. A second turn after 4,000, twice, and after 32,000, once | 8 up to 4,000 tokens, 4 at each longer length. Second turn: 8 and 4 |
+| `main` | Two to each short prompt in series L and in series G | 8 |
+| `repeat` | Two to each text to rewrite in series E and in series EG | 8 |
+
+- **`"defaults": true` loads LWIE without a setting but the place of its draft**, and the runner refuses another `--set`. The build has to keep a copy of a prompt's state by default ([issue #238](https://github.com/ddonofrio/lwie/issues/238)), and the report gives the number that the service answers. Each process has a folder of its own, so it starts without a file of expert uses. The requests do not ask for `lwie_details`, so the report has no cycles and no seeds.
+- **Series T is the second turn.** It sends the first request again with the engine's own reply and one more question, and asks for 256 tokens. Both engines can start from what they kept, and the report gives the tokens that each found. If the Mac was not steady, a new first turn comes before the new second one. That first turn does not count.
+- **No whole prompt starts from a cache.** LWIE keeps the end of the last prompt, and Splash gets a new `cache_salt` each time. So no prompt of 256 tokens or more comes twice in a row, and `code` comes between if one is made again. If a visit of a series other than T still finds cached tokens in either engine, the run stops.
+- **[turns.json](results/qwen4-beside-splash/turns.json) repeats the second turns alone**, in both engines and as many processes. `report --turns RUN` puts them in the place of those of the series, which stay in a table. `--turns-about` names the text beside them, which says why they were repeated.
+- **The whole request is timed for the same tokens.** If the reply to a new text ends before 1,024 tokens, its time is computed: the first token, and the rest at the measured rate. An asterisk marks such a point.
+- **It decides no acceptance.** Two rounds in four processes show large differences only, and fidelity is not scored again. That holds only while nothing that `main` turned on since the scored commit changes the bits of the target model, so check that first.
 
 ## Checks before a series
 
@@ -130,10 +147,11 @@ It makes six dumps of about 4 GB, one at a time, compares each and deletes it: f
 
 ```sh
 PYTHONPATH=benchmarks python3 -B -m tools.versus report $OUT --plan benchmarks/results/qwen4-m5-pro/plan.json \
-  --bets benchmarks/results/qwen4-m5-pro/bets.json --to benchmarks/results/qwen4-m5-pro
+  --bets benchmarks/results/qwen4-m5-pro/bets.json --to benchmarks/results/qwen4-m5-pro \
+  --title "LWIE and Splash on Qwen4-35B-A3B" --about benchmarks/results/qwen4-m5-pro/about.md
 ```
 
-[The program](tools/versus_report.py) writes `README.md` with all tables, `visits.tsv`, which has a line for every visit with its seed, and `report.md` with [the charts](tools/versus_charts.py). It returns 0 if the version passes, 1 if it fails and 2 if something is not measured.
+[The program](tools/versus_report.py) writes `README.md` with all tables, `visits.tsv`, which has a line for every visit with its seed, and `report.md` with [the charts](tools/versus_charts.py). `--about` names the text that opens both: the commits measured, and each rule that is not met. It also writes `processes.jsonl` without the names of the Mac's programs and folders. The raw records have them, so do not publish those. It returns 0 if the version passes, 1 if it fails and 2 if something is not measured.
 
 **The charts keep the measures apart.** Generation, first token, whole request and memory have charts of their own. A chart is drawn only if every engine has the same number of visits at each of its points, in at least two processes. The report names each point that is missing. It calls a point level if the medians of the processes of both engines overlap, and lists the points where Splash is ahead in a section of their own. If one of them is measured again, every point of its stage is, in both engines, and the report gives both series. To repeat only the lost points until they win would choose by the result. Memory is read in two ways, both alike for the two engines: the peak footprint of the process, which the ceiling uses, and the peak of the wired memory of the whole Mac above what was wired before the process started. The second is read once a second, so a shorter peak can be missed, and what the rest of the Mac wires meanwhile counts as the engine's. Both limits are the same for the two engines.
 

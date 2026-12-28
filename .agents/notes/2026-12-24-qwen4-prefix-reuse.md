@@ -7,6 +7,7 @@
 - **A copy stands at a multiple of 64 tokens.** The issue moves it back to the end of a full chunk, as Qwen3.5 does. Here the bits of a row do not depend on the chunk, so the copy can stand closer to the wanted place and fewer tokens are read again. The default form of the recurrent state sets its scales anew every 64 rows. A state that goes row by row would allow a multiple of four.
 - **Generated state serves a prompt without a seed.** The issue excludes it. Such a request makes no promise about its bits, and the next turn then reads only what is new. A request with a seed never starts from it.
 - **The draft has to agree too.** Its window decides the guesses, and the guesses decide which draws a reply uses. So a request with a seed compares the window with the one that its prompt would leave.
+- **The draft's window forgets eight tokens more than it holds places for.** In the matrix units the block writes its own eight rows over the oldest places, so a text that goes back does not find those tokens again. `held` starts after them, and the kernel sees no place outside `held`.
 - **A chunk with copies runs the recurrent step once for each part.** Each part takes its first three taps from the raw rows of the copy before it. So no kernel knows of copies, and a prompt that starts between two blocks of 16 rows can still make them at any place that `Options::copy_step` allows. Only a request with a seed needs equal bits, and it starts at a multiple of that step.
 - **A request with a seed takes the form of its whole prompt.** `Options::few` gives a prompt pass of up to 511 tokens another first mix product. `Options::as_whole` fixes the choice by the tokens of the whole prompt, over the same compiled kernels, and `prefix::Held::few` says which form the reusable tokens have.
 - **An error drops the session**, so a state in doubt never serves the next request.
@@ -16,4 +17,4 @@
 
 [The tests of the plan](../../modules/apple-m5-pro/qwen4/compute/src/prefix.rs), of the memory account, of the positions that the template gives and of the setting ran on Linux. [The device tests](../../modules/apple-m5-pro/qwen4/compute/tests/prefix.rs) ran on Linux in the emulator of [the prompt pass](2026-12-24-qwen4-prompt-pass.md), on a small made model.
 
-Open: everything on the Mac, in [QWEN4-46](../investigations/qwen4-46.md).
+On the Mac mini the device tests, the bits of resumed prompts on the real model and the check of seeds pass. [The report](../../benchmarks/results/qwen4-prefix-reuse/README.md) has the times, and [QWEN4-46](../investigations/qwen4-46.md) the decision.

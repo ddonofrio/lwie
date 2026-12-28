@@ -1,6 +1,6 @@
 # QWEN4-91 · What keeps the router of a Qwen4 prompt from the rate of the matrix units?
 
-**Status.** Open · **Stage.** Prototype · **Scope.** Prompt pass of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows · **Opened.** 2026-12-25
+**Status.** Confirmed · **Stage.** Prototype · **Scope.** Prompt pass of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows · **Opened.** 2026-12-25
 
 ## Reason
 
@@ -55,12 +55,21 @@ In the emulation of the device, against sums in f64 over made weights with one l
 
 - The test asks for equal bits with every mix of `router_near` and `router_direct`, and has them.
 - On the small model every form takes experts that are among the best of the reference, and its rows stay within the limit of the other forms.
-- **Missing.** Every time, and the bits and errors on the device.
+
+On the Mac mini at `0cdc4cdc`, 2026-12-26, with the fan at its maximum and every run accepted ([the report](../../benchmarks/results/qwen4-prompt-products/README.md#rows-that-stay-near-the-matrix-units) has every table):
+
+- **The way of the rows was the cause of a part.** `router_near` alone takes the stage from 294 to 257 ms at 32,000 tokens, `router_direct` alone to 250 and both to 237. At 99,000 tokens it goes from 0.91 to 0.73 s. That is 0.17 s, inside the prediction.
+- **Whole prompts follow.** The first token comes 2.1 ms earlier at 1,025 tokens, 8.9 at 4,000 and 49 at 32,000, medians of the pairs.
+- **A run has no price of its own that `router_joined` could save.** With it the stage goes back to 290 ms. Why a run over 64 inputs costs more than two over 32 is not known.
+- **Bits and errors on the device.** `router_near` and `router_direct` give equal bits. Every form that keeps the rows has a mean error of 9.27e-9 and a largest one of 1.93e-7. `router_rounded` has 1.25e-5 and 1.71e-4, and 11 of 4,992 rows of a real prompt take other experts.
+- **The rest.** 0.73 s against 0.5 at the peak of the units. Without the small part of the rows the stage is 12% shorter, so a third of the products costs less than its share.
 
 ## History
 
 - 2026-12-25 · Opened with the count and the four forms, all off, before any run on the Mac.
+- 2026-12-26 · Timed. `router_near` and `router_direct` win and are now a part of `router_shared`. `router_joined` lost, and `router_staged` of [QWEN4-77](qwen4-77.md) wins at no length, so both left the code, and `router_rounded` did too, because it has not run the fidelity gates. Commit `0cdc4cdc` has them.
+- 2026-12-27 · The reduced kernel passes the device tests and keeps its stage of 239 ms. 257 and 449 tokens are level over 24 pairs in four processes, so it runs at every length.
 
 ## Next step
 
-Time the stage at 32,000 tokens with each form and whole prompts with the winner, on the Mac mini.
+`router_rounded` is in no pull request. It could save about 0.2% of a long prompt, and it needs the fidelity gates first.

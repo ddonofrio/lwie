@@ -3,6 +3,8 @@
 use crate::calls::Schema;
 use crate::delivery::Delivery;
 use crate::prompt::{Effort, Prompt};
+use compute::output::penalties::Penalties;
+use compute::prefix::take_tokens;
 use compute::tokenizer::Tokenizer;
 use lwie_module_api::{output_budget, Result};
 use serde_json::{json, Value};
@@ -17,20 +19,18 @@ pub struct Sampling {
     pub top_k: usize,
     pub top_p: f64,
     pub min_p: f64,
+    /// Over the prompt and the whole reply. They change the scores before the rest.
+    pub penalties: Penalties,
     /// Seeds the draws of the reply. A request without a seed gets a random one.
     pub seed: u64,
     /// Someone chose the seed, so the same request has to give the same reply. Without
     /// that the engine may follow its own timings.
     pub repeatable: bool,
-    /// Adds every pass of the reply to the result, for a replay over another text.
-    pub passes: bool,
 }
 
 impl Sampling {
     /// Reads the generation settings. The host has checked their ranges.
     ///
-    /// The head has no penalties, and the launch uses none. A request with one is
-    /// refused, because ignoring it would change the reply without a word.
     pub fn read(request: &Value) -> Result<Self> {
         let settings = &request["generation"];
         let number = |name: &str| {
@@ -43,28 +43,23 @@ impl Sampling {
                 .as_u64()
                 .ok_or_else(|| format!("Set {name} to a whole number"))
         };
-        for (name, neutral) in [
-            ("presence_penalty", 0.0),
-            ("frequency_penalty", 0.0),
-            ("repeat_penalty", 1.0),
-        ] {
-            if !settings[name].is_null() && number(name)? != neutral {
-                return Err(format!(
-                    "The Qwen4 module has no penalties. Set {name} to {neutral}"
-                ));
-            }
-        }
+        let penalties = Penalties {
+            presence: number("presence_penalty")?,
+            frequency: number("frequency_penalty")?,
+            repetition: number("repeat_penalty")?,
+        };
+        penalties.validate().map_err(|e| e.to_string())?;
         Ok(Self {
             temperature: number("temperature")?,
             top_k: count("top_k")? as usize,
             top_p: number("top_p")?,
             min_p: number("min_p")?,
+            penalties,
             seed: match &settings["seed"] {
                 Value::Null => fresh_seed()?,
                 _ => count("seed")?,
             },
             repeatable: request["seeded"] == true,
-            passes: request["details"] == true,
         })
     }
 }
@@ -86,6 +81,10 @@ fn fresh_seed() -> Result<u64> {
 pub trait Engine {
     /// Tokens that the context can reach.
     fn capacity(&self) -> usize;
+
+    /// The tokens that a prompt without a seed can go on from: the last prompt and what the
+    /// engine read of its reply. None if it reuses nothing.
+    fn text(&self) -> &[u32];
 
     /// Reads `prompt` and gives the tokens of the reply to `deliver` in order, the first
     /// one as soon as it is known, until `deliver` returns false. That happens at `budget`
@@ -138,11 +137,32 @@ pub fn run(
             tokenizer.count()
         ));
     }
+    // A client sends the last reply back as text. With the tokens that the model wrote, the
+    // prompt goes on from it. A request with a seed keeps its own, and so does one that
+    // would outgrow the context.
+    if !sampling.repeatable {
+        let (own, places) = (encoded.clone(), stable.clone());
+        let text = |id| tokenizer.text(id);
+        if take_tokens(engine.text(), &mut encoded, &mut stable, text)
+            && encoded.len() > engine.capacity()
+        {
+            (encoded, stable) = (own, places);
+        }
+    }
     let prompt = if ids.is_empty() { &encoded } else { ids };
     let prepared = start.elapsed();
 
     let budget = output_budget(engine.capacity(), prompt.len(), requested as usize)?;
-    let mut delivery = Delivery::new(tokenizer, budget, schema, thinking, sink);
+    // The host tells the reasoning from the answer by this mark.
+    let mut mark = thinking && request["mark_reasoning"] == true;
+    let mut marked = |id: u32, bytes: &[u8]| {
+        if std::mem::take(&mut mark) {
+            sink(id, &[b"<think>", bytes].concat())
+        } else {
+            sink(id, bytes)
+        }
+    };
+    let mut delivery = Delivery::new(tokenizer, budget, schema, thinking, &mut marked);
     let report = engine.generate(prompt, &stable, &sampling, budget, &mut |id| {
         delivery.token(id)
     })?;

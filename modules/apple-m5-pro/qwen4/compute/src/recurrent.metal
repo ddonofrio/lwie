@@ -11,8 +11,8 @@ using namespace metal;
 // are fused. The host compiles this source with `safe_library`.
 #pragma METAL fp contract(off)
 
-//   ROWS         the most rows of a pass, a multiple of 4 up to 16
-//   SIMD_GROUPS  of a group, 4, 8 or 16. Not every Mac allows groups of 16
+//   ROWS         the most rows of a pass, 8 or 16
+//   SIMD_GROUPS  of a group, 4 or 8. More need groups that not every Mac allows
 //   ROUNDED      1 stores the output rows in BF16. Everything else stays in f32
 //   SHORT_CODE   1 takes the same steps, with the same bits, in less code: loops where
 //                the usual code writes a step out several times

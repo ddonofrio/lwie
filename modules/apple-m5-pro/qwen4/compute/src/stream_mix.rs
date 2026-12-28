@@ -146,7 +146,7 @@ mod device {
     use super::{source, Half, Norm};
     use crate::decode::Format;
     use crate::dense::Weights;
-    use crate::dense_product::{Choice, Rows, Shape, Sizes, MOST_ROWS};
+    use crate::dense_product::{row_class, Choice, Rows, Shape, MOST_ROWS};
     use crate::metal::{ByteOrder, Command, Device, Pipeline, View, HARDWARE};
     use crate::qwen4::{Mix, MIX_RANK, STREAMS, STREAM_WIDTH, WIDTH};
     use std::collections::HashMap;
@@ -282,8 +282,8 @@ mod device {
     #[derive(Debug)]
     pub struct StreamMixes {
         kernels: HashMap<(Half, Format, usize), Kernel>,
-        /// None has one kernel for passes of every size.
-        sizes: Option<Sizes>,
+        /// One kernel for passes of every size.
+        alike: bool,
         /// The dispatches of `Norm::Given` and `Norm::Before`, without and with the add.
         scales: [Pipeline; 2],
         norms: [Pipeline; 2],
@@ -291,41 +291,36 @@ mod device {
 
     impl StreamMixes {
         pub fn new(device: &Device) -> io::Result<Self> {
-            Self::with_sizes(device, Sizes::default())
-        }
-
-        /// The same with kernels for these numbers of rows.
-        pub fn with_sizes(device: &Device, sizes: Sizes) -> io::Result<Self> {
-            Self::storing(device, sizes, false)
+            Self::storing(device, false)
         }
 
         /// The same with the mixed rows stored in BF16.
-        pub fn into_bf16(device: &Device, sizes: Sizes) -> io::Result<Self> {
-            Self::storing(device, sizes, true)
+        pub fn into_bf16(device: &Device) -> io::Result<Self> {
+            Self::storing(device, true)
         }
 
-        fn storing(device: &Device, sizes: Sizes, rounded: bool) -> io::Result<Self> {
+        fn storing(device: &Device, rounded: bool) -> io::Result<Self> {
             let units = device.name() == HARDWARE;
             let choose = |half: Half, norm, rows| {
-                let choice = if units { half.choice(norm, sizes.form(rows)) } else { half.in_registers() };
+                let choice = if units { half.choice(norm, rows) } else { half.in_registers() };
                 Choice { rounded: rounded && half == Half::Up, ..choice }
             };
-            Self::build(device, choose, |_| Norm::DEFAULT, Some(sizes))
+            Self::with(device, choose, |_| Norm::DEFAULT)
         }
 
         /// With a choice for each half and class of rows, and a norm for each class.
         pub fn with(device: &Device, choose: impl Fn(Half, Norm, usize) -> Choice, norm: impl Fn(usize) -> Norm) -> io::Result<Self> {
-            Self::build(device, choose, norm, Some(Sizes::default()))
+            Self::build(device, choose, norm, false)
         }
 
         /// In registers with one kernel for passes of every size, which then have the
         /// same bits.
         pub fn alike(device: &Device) -> io::Result<Self> {
-            Self::build(device, |half, _, _| half.in_registers(), |_| Norm::DEFAULT, None)
+            Self::build(device, |half, _, _| half.in_registers(), |_| Norm::DEFAULT, true)
         }
 
-        fn build(device: &Device, choose: impl Fn(Half, Norm, usize) -> Choice, norm: impl Fn(usize) -> Norm, sizes: Option<Sizes>) -> io::Result<Self> {
-            let classes = sizes.map_or(&[MOST_ROWS][..], Sizes::all);
+        fn build(device: &Device, choose: impl Fn(Half, Norm, usize) -> Choice, norm: impl Fn(usize) -> Norm, alike: bool) -> io::Result<Self> {
+            let classes: &[usize] = if alike { &[MOST_ROWS] } else { &[1, 2, 4, 8, 16] };
             let (rank, wide) = (MIX_RANK as usize, STREAM_WIDTH as usize);
             // The output mix has another format in its second half.
             let halves = [(Half::Down, Format::Q8_0, wide, rank), (Half::Up, Format::Q6_K, rank, wide), (Half::Up, Format::Q8_0, rank, wide)];
@@ -348,7 +343,7 @@ mod device {
             };
             let (plain, adding) = (library(0)?, library(1)?);
             let both = |name| io::Result::Ok([plain.pipeline(name, SCALES.simds * 32)?, adding.pipeline(name, SCALES.simds * 32)?]);
-            Ok(Self { kernels, sizes, scales: both("lwie_mix_scale")?, norms: both("lwie_mix_norm")? })
+            Ok(Self { kernels, alike, scales: both("lwie_mix_scale")?, norms: both("lwie_mix_norm")? })
         }
 
         /// Whether `encode_down` takes the output of the block before in a pass of
@@ -385,13 +380,13 @@ mod device {
             kernel.encode_up(command, mix, Self::read(kernel, streams, scratch), scratch, mixed, rows);
         }
 
+        fn class(&self, rows: usize) -> usize {
+            if self.alike { MOST_ROWS } else { row_class(rows) }
+        }
+
         /// The streams that a kernel reads.
         fn read<'a>(kernel: &Kernel, streams: &'a View, scratch: &'a Scratch) -> &'a View {
             if kernel.norm == Norm::Before { &scratch.normed } else { streams }
-        }
-
-        fn class(&self, rows: usize) -> usize {
-            self.sizes.map_or(MOST_ROWS, |sizes| sizes.of(rows))
         }
 
         /// The kernel for matrices of a shape in passes of `rows` rows.

@@ -37,6 +37,15 @@ fn arms() -> Vec<(String, Options)> {
         ("again", best),
         ("width-1024", Options { width: 1024, group: 8, ..best }),
         ("width-4096", Options { width: 4096, group: 2, ..best }),
+        // Nothing hides the wait for the n-gram rows.
+        ("rows-late", Options { lead: 0, rows_first: false, rows_early: false, row_readers: 0, grow_later: false, ..best }),
+        ("grow-first", Options { grow_later: false, ..best }),
+        // The blocks that the first half of a prompt's first group runs alone.
+        ("lead-0", Options { lead: 0, ..best }),
+        ("lead-3", Options { lead: 3, ..best }),
+        ("lead-8", Options { lead: 8, ..best }),
+        ("lead-10", Options { lead: 10, ..best }),
+        ("readers-48", Options { row_readers: 48, ..best }),
         ("group-1", Options { group: 1, ..best }),
         ("group-2", Options { group: 2, ..best }),
         // Before the forms of issues 169 to 175 were the default.
@@ -160,8 +169,10 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
             Some(other.ok_or_else(|| format!("Pass another text of at least {tokens} tokens"))?)
         }
     };
+    // Each visit then reads its n-gram rows from the SSD, as the first one of a text does.
+    let cold = arguments.iter().any(|argument| argument == "--cold-rows");
     println!(
-        "tokens\tvisit\tarm\tfirst token ms\tprompt ms\ttokens/s\tspan ms\tbusy ms\twaiting ms\texperts read\treading ms\tn-gram groups\t\
+        "tokens\tvisit\tarm\tfirst token ms\tprompt ms\ttokens/s\tspan ms\tbusy ms\twaiting ms\tfor rows ms\texperts read\treading ms\tn-gram groups\t\
          fetching ms\tGB read\twork MB\tfootprint GB\tblocks a list\ttoken\tnext\tmargin"
     );
     for length in lengths {
@@ -177,6 +188,9 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
                     engine.prompt(&mut session, other, &primed)?;
                 }
                 engine.prepare_prompt(&options)?;
+                if cold {
+                    engine.forget_rows();
+                }
                 let before = engine.counters().bytes;
                 let mut session = engine.session()?;
                 let start = Instant::now();
@@ -190,6 +204,7 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
                 };
                 let best = engine.step(&mut session, text[length - 1])?.best;
                 let first = start.elapsed().as_secs_f64();
+                let next = engine.step(&mut session, best[0].id)?.total;
                 // The first round leaves the store as every later one finds it.
                 if visit == 0 {
                     continue;
@@ -198,8 +213,8 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
                 let bytes = engine.counters().bytes - before + read.reads as u64 * EXPERT_BYTES
                     + (read.ngram_reads * GROUP_ROWS * ROW_READ.max(ROW_BYTES)) as u64;
                 println!(
-                    "{length}\t{visit}\t{name}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{}\t{:.1}\t{}\t{:.1}\t{:.2}\t{:.0}\t{:.3}\t{:.0}\t{}\t{}\t{:.3}",
-                    first * 1e3, ms(read.total), length as f64 / first, ms(read.span), ms(read.busy), ms(read.waiting), read.reads,
+                    "{length}\t{visit}\t{name}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{}\t{:.1}\t{}\t{:.1}\t{:.2}\t{:.0}\t{:.3}\t{:.0}\t{}\t{}\t{:.3}",
+                    first * 1e3, ms(read.total), length as f64 / first, ms(read.span), ms(read.busy), ms(read.waiting), ms(read.rows_waiting), read.reads,
                     ms(read.reading), read.ngram_reads, ms(read.fetching), bytes as f64 / 1e9, read.memory as f64 / 1e6,
                     footprint()? as f64 / 1e9, read.joined[1] as f64 / read.joined[0].max(1) as f64,
                     best[0].id, best[1].id, best[0].score - best[1].score,
@@ -207,7 +222,10 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
                 if options.checks {
                     println!("# {} of {} rows have other experts than sums in f64", read.strays, read.checked);
                 }
-                println!("# before {:.1} ms, memory {:.1} ms, after {:.1} ms, {} blocks read ahead", ms(read.before), ms(read.made), ms(read.after), read.ahead);
+                println!(
+                    "# before {:.1} ms, memory {:.1} ms, after {:.1} ms, the step after the first token {:.1} ms, {} blocks read ahead",
+                    ms(read.before), ms(read.made), ms(read.after), ms(next), read.ahead
+                );
                 for (stage, time, commands) in &read.stages {
                     println!("# {stage}\t{:.1} ms\t{commands} commands", ms(*time));
                 }
@@ -222,16 +240,22 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
 /// one, as in a new conversation.
 pub fn prime(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
     let (from, steps, visits) = (number(arguments, "--from", 800)?, number(arguments, "--steps", 256)?, number(arguments, "--visits", 2)?);
-    if texts.len() < 2 || from < 2 || steps < 2 || texts.iter().any(|text| text.len() < from + steps) {
-        return Err(format!("Pass two texts of at least {} tokens", from + steps).into());
+    // The store of a new process, for one arm alone. Every other visit finds the experts of the one before.
+    let cold = arguments.iter().any(|argument| argument == "--cold");
+    let texts = if cold { &texts[..1] } else { texts };
+    if !cold && texts.len() < 2 || from < 2 || steps < 2 || texts.iter().any(|text| text.len() < from + steps) {
+        return Err(format!("Pass two texts, or one with --cold, of at least {} tokens", from + steps).into());
     }
     // `64-apart` reads the experts of 64 tokens after the prompt, and `64` takes them from the pass.
     let arms = list(arguments, "--prime", "0,16,64,64-apart,256")?.iter().map(|arm| {
         let count = arm.strip_suffix("-apart");
         Ok(Options { prime: count.unwrap_or(arm).parse()?, hand_over: count.is_none(), ..Options::default() })
     }).collect::<Result<Vec<_>, std::num::ParseIntError>>()?;
+    if cold && arms.len() != 1 {
+        return Err("Only the first arm of a process has a cold store".into());
+    }
     println!("text\tvisit\tprimed tokens\thanded over\tfirst token ms\tpriming ms\texperts primed\tread apart\tms a step\treads a step\tfirst 64: ms a step\treads a step");
-    for visit in 0..=visits {
+    for visit in 0..=if cold { 0 } else { visits } {
         let mut order = arms.clone();
         if visit % 2 == 1 {
             order.reverse();
@@ -243,11 +267,17 @@ pub fn prime(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> R
                 let read = engine.prompt(&mut session, &text[..from - 1], &options)?;
                 engine.step(&mut session, text[from - 1])?;
                 let first = start.elapsed().as_secs_f64() * 1e3;
+                if cold {
+                    println!("begin\tsteps");
+                }
                 let stepped = text[from..from + steps].iter().map(|&token| {
                     let stepped = engine.step(&mut session, token)?;
                     Ok((stepped.total.as_secs_f64() * 1e3, stepped.reads as f64))
                 }).collect::<std::io::Result<Vec<_>>>()?;
-                if visit == 0 {
+                if cold {
+                    println!("end\tsteps");
+                }
+                if visit == 0 && !cold {
                     continue;
                 }
                 let mean = |part: &[(f64, f64)]| {
@@ -313,6 +343,7 @@ pub fn resume(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> 
     let (last, before) = text.split_last().expect("a text with a token more");
     let cuts = list(arguments, "--cuts", "1024,2048,2112,2176,2560,4160,6208,8000,8960")?;
     let cuts = cuts.iter().map(|cut| cut.parse()).collect::<Result<Vec<usize>, _>>()?;
+    // The comparison takes every score, where a reply leaves most of them as estimates.
     engine.form.scored = Scored::All;
     let options = Options::default();
     let left = |engine: &mut Engine, session: &mut Session| -> Result<[Vec<f32>; 3], Box<dyn Error>> {

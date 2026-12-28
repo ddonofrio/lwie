@@ -1,6 +1,6 @@
 # QWEN4-46 · What does reusing the start of a Qwen4 prompt save, and what do its copies cost?
 
-**Status.** Open · **Stage.** Prototype · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro with 24 GiB, one conversation · **Opened.** 2026-12-24
+**Status.** Confirmed for the first token, with a cost in the rate · **Stage.** Validation · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro with 24 GiB, one conversation · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -12,7 +12,7 @@
 | --- | --- |
 | Observation | A second turn repeats the first prompt and mostly its reply. Reading a prompt whole costs time for each of its tokens |
 | Mechanism | Keys and values stay in place. A copy of the recurrent state, or the state itself, stands at the end of the shared part, so only the new tokens are read. Competing effect: each copy takes 66 MB, up to 39 expert slots, and a smaller store misses more experts |
-| Prediction | The first token of a second turn takes the time of a prompt with the new tokens only, whatever the shared part is. At contexts under about 24,000 tokens three copies take no slot, because the plan has room beyond the 8,866 slots at which the store stops. Past that they take 116 to 117 slots, and the rate changes by less than the noise |
+| Prediction | The first token of a second turn takes the time of a prompt with the new tokens only, whatever the shared part is. Three copies take 116 to 117 of about 9,355 slots at an empty context and of about 8,506 at the full one, and the rate changes by less than the noise |
 | Limit of the gain | The time of the shared tokens in a whole prompt |
 | Control | The same second turn after an unrelated request, which reads it whole, and replies with `prefix_snapshots` at 0 |
 | Inputs | The prompt of 32,000 tokens of [issue #42](https://github.com/ddonofrio/lwie/issues/42) and its first part of about 8,000 tokens. Its short prompts make no copy |
@@ -27,13 +27,27 @@
 - Runs: [the program](../../sdk/examples/turns.rs)
 - On Linux, on a small made model in an emulator of the device, a resumed prompt leaves the bits of a whole one. The emulator serves missing experts through the host step, computes the matrix units in scalar code, and says nothing about time.
 - The first such run found a fault outside this change: a routed expert that had just arrived from the SSD was multiplied in another order than a resident one, so a plain step gave other bits on a store that lacked it. The expert step of [issue #84](https://github.com/ddonofrio/lwie/issues/84) had already removed that difference, and this branch now holds it.
-- **Missing.** Every measurement on the Mac mini, and the bit comparison on its GPU.
+- **On the Mac mini**, at `fe5e96c21`, all runs accepted by the testbed ([report](../../benchmarks/results/qwen4-prefix-reuse/README.md)):
+  - A second turn of 32,220 tokens gives its first token after 0.259 s, against 11.296 s read whole. One of 4,994 tokens takes 0.211 s against 1.757
+  - Three copies cost 0.5% of the generation rate at 32,033 tokens: 181.4 to 181.5 tokens/s in four processes, against 182.2 to 182.5. This **contradicts the prediction** of a change below the noise. At 4,805 tokens the ranges overlap
+  - They take 96 and 116 slots, where the arithmetic gave 116 to 117
+  - No bit of the real model differs in prompts of 9,000 and 32,000 tokens resumed at 14 places, 20 of 20 replies with a seed repeat, and all 34 device tests pass
+- **Not measured.** Two copies, one copy past 32,033 tokens, other texts, and the distance of 256 tokens between copies.
 
 ## History
 
 - 2026-12-24 · Opened before the first run on the device.
-- 2026-12-26 · The measurement follows the rule for a steady Mac, still before the first run. Copies stand at multiples of 64 tokens, with the new default form of the recurrent state.
+- 2026-12-26 · The measurement follows the rule for a steady Mac, still before the first run. Copies stand at multiples of 64 tokens, with the new default form of the recurrent state. The run now also reads `prepare_ms` of a prompt of 100,000 tokens for [QWEN4-45](qwen4-45.md).
+- 2026-12-27 · Ran on the Mac mini. The reuse saves 11 s of a second turn at 32,000 tokens, and three copies cost 0.5% of the rate there.
+- 2026-12-27 · One copy against none, on the smaller memory of [QWEN4-93](qwen4-93.md), with 50 of its 66 MB from what that form leaves unused: +0.12% and +0.16% of the rate at 4,037 and 32,033 tokens, inside the spread of equal processes. A run of 28 processes with zero to three copies on the memory before was stopped after five, one an arm, and decides nothing.
+- 2026-12-28 · A second turn after a prompt of 4,000 tokens read the reply again in one of two visits: 0.49 s to the first token in place of 0.11. The reply had come back as text with one token fewer than the model wrote, so the prompt went back to the copy. Of 971 recorded replies of 1,024 tokens, 86 have a delivered piece that ends inside a token of their text, and 65 of those also give another number of tokens. The prompt now takes the held tokens where the text is the same. On the Mac mini, with the case forced, the second turn went from 0.487 to 0.105 s at 4,000 tokens and from 0.495 to 0.090 s at 32,000, one visit each ([figures](../../benchmarks/results/qwen4-prefix-reuse/README.md#a-reply-that-comes-back-as-other-tokens)).
+
+## Decision
+
+**One copy is on by default** (`prefix_snapshots` 1), the largest number that shows no loss of rate. It serves the two second turns that were timed. The falsifier holds for three copies at 32,000 tokens, so three stay a setting for conversations with tool calls or shared instructions.
+
+To allocate a copy only at the second prompt, as the rule above says, would make that prompt read everything, which is the case that the reuse is for. A prompt makes only the copies that it has places for, and none under 256 tokens. The memory of one copy stays between prompts, because new memory took 4 to 6 ms before the first token.
 
 ## Next step
 
-Run the device tests, the bits of a resumed prompt on the real model past 2,051 tokens (`plain_step … resume`), the check of seeds and the two series on the Mac mini.
+Keep the copies at the end of the instructions and of a far query in a file, so that they take no memory from the experts. Then time contexts of 100,000 tokens with one copy.

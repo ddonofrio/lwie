@@ -1,5 +1,5 @@
 use lwie_qwen4_metal::attention;
-use lwie_qwen4_metal::dense_product::{DenseProducts, Shape, Sizes};
+use lwie_qwen4_metal::dense_product::{DenseProducts, Shape};
 use lwie_qwen4_metal::metal::{footprint, Device};
 use lwie_qwen4_metal::qwen4::{bind, Mixer};
 use lwie_qwen4_metal::recurrent::Recurrent;
@@ -29,15 +29,15 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         shapes.push((Shape::of(added), true));
     }
     let head = [(Shape::of(trunk.output), false)];
-    let (device, sizes) = (Device::open()?, Sizes::default());
+    let device = Device::open()?;
     println!("kernels\tbytes\tseconds");
     let exact = count("rows of f32", || Ok((
         DenseProducts::new(&device, &shapes)?, DenseProducts::new(&device, &head)?, StreamMixes::new(&device)?,
         Recurrent::new(&device)?, attention::Kernels::new(&device)?,
     )))?;
     let _rounded = count("rows of BF16", || Ok((
-        DenseProducts::over_bf16(&device, &shapes, sizes)?, DenseProducts::over_bf16(&device, &head, sizes)?, StreamMixes::into_bf16(&device, sizes)?,
-        Recurrent::into_bf16(&device, 8, sizes)?, attention::Kernels::compile(&device, &[("ROUNDED", 1)])?.sharing(&exact.4),
+        DenseProducts::over_bf16(&device, &shapes)?, DenseProducts::over_bf16(&device, &head)?, StreamMixes::into_bf16(&device)?,
+        Recurrent::into_bf16(&device)?, attention::Kernels::compile(&device, &[("ROUNDED", 1)])?.sharing(&exact.4),
     )))?;
     Ok(())
 }

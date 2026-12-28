@@ -4,7 +4,7 @@ use super::shared::{Arrival, Guess, Guesses, Product, Record, Step, Tiles, MOST_
 use super::{probe, Mechanism, SOURCE};
 use crate::decode::IQ4_VALUES;
 use crate::dense::Weights;
-use crate::dense_product::{Sizes, MOST_ROWS};
+use crate::dense_product::{row_class, MOST_ROWS};
 use crate::expert_store::{Placed, Slots, SLOTS_SOURCE, STAGED, STAGE_BYTES};
 use crate::metal::{now, Buffer, Command, Device, Event, Library, ByteOrder, Pipeline, Running, Times, View, HARDWARE};
 use crate::qwen4::{Experts, EXPERT_WIDTH, STREAMS, WIDTH};
@@ -25,6 +25,9 @@ const SLICE: usize = 4;
 const ROUTE_GROUPS: usize = 16;
 const SPREAD_GROUPS: usize = 64;
 const SUM_GROUPS: usize = 16;
+/// The kernels of the router are compiled for these rows, and those of the
+/// passes for the first three, of which the last serves all others.
+const CLASSES: [usize; 5] = [1, 2, 4, 8, 16];
 /// How often a threadgroup looks for its expert before the pass gives up. A look
 /// takes about 0.23 µs on this chip (Splash, `runtime/metal/MetalBackend.mm:165`),
 /// so this is about a quarter of a second.
@@ -100,12 +103,9 @@ pub struct Options {
     /// Leaves out the matrix units and takes the same kernels for passes of every
     /// size, which then have the same bits.
     pub registers: bool,
-    /// The numbers of rows that have a router kernel. The passes have one for one
-    /// row and one for more.
-    pub sizes: Sizes,
     /// Lets a tile hold up to 16 rows in passes of more than 8, so that the shared
     /// expert is read once there. It needs the matrix units and kernels that round
-    /// alike, and has no effect without them.
+    /// alike, and has no effect without them. No timing has chosen it yet.
     pub wide_tiles: bool,
     /// Blocks that keep their routes apart. More than one serves measurements only.
     pub scratches: usize,
@@ -147,10 +147,9 @@ impl Sharing {
         if self.sliced { class.div_ceil(SLICE) } else { 1 }
     }
 
-    /// The threadgroups that share the experts of a router, for each slice. They are a
-    /// power of two, because each takes as many of the 256 experts.
+    /// The threadgroups that share the experts of a router, for each slice.
     fn route_groups(self, class: usize) -> usize {
-        if self.spread { 1 << (SPREAD_GROUPS / self.slices(class)).ilog2() } else { ROUTE_GROUPS }
+        if self.spread { SPREAD_GROUPS / self.slices(class) } else { ROUTE_GROUPS }
     }
 
     /// One threadgroup scores all rows, and one adds them all. For comparisons.
@@ -170,7 +169,8 @@ impl Options {
         self.chaining == Chaining::Resident && self.conversion == Conversion::First
     }
 
-    /// The rows that the kernels for passes of `class` rows are compiled for.
+    /// The rows that the kernels for passes of `class` rows are compiled for. With
+    /// `registers` all have one form, so that a row has the same bits in every pass.
     fn compiled(&self, class: usize) -> usize {
         if self.registers { MOST_ROWS } else { class }
     }
@@ -184,8 +184,8 @@ impl Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            mechanism: None, joined: true, registers: false, sizes: Sizes::default(), wide_tiles: false, scratches: 1, loses_at: None, fails_probe: false,
-            guesses: Guesses::Off, conversion: Conversion::First, chaining: Chaining::Resident, sharing: Sharing::default(), one_buffer: None,
+            mechanism: None, joined: true, registers: false, wide_tiles: false, scratches: 1, loses_at: None, fails_probe: false, guesses: Guesses::Off, conversion: Conversion::First,
+            chaining: Chaining::Resident, sharing: Sharing::default(), one_buffer: None,
             form: Form::default(),
         }
     }
@@ -286,31 +286,6 @@ impl Chain {
         let command = std::mem::replace(&mut self.command, device.command()?);
         self.running.push(command.commit());
         Ok(())
-    }
-
-    /// Commits the last command.
-    pub fn commit(self) -> Committed {
-        let Self { command, mut running, pass, mechanism, steps, reads, waits, served } = self;
-        running.push(command.commit());
-        Committed { running, pass, mechanism, steps, reads, waits, served }
-    }
-}
-
-/// A chain that the device has. With `Mechanism::Spin` it needs `ExpertStep::finish_when`
-/// to go on.
-pub struct Committed {
-    running: Vec<Running>,
-    pass: Pass,
-    mechanism: Mechanism,
-    steps: Vec<(usize, u32)>,
-    reads: usize,
-    waits: usize,
-    served: Option<Vec<(f64, f64)>>,
-}
-
-impl Committed {
-    pub fn last(&self) -> &Running {
-        self.running.last().expect("the last command is there")
     }
 }
 
@@ -433,9 +408,8 @@ pub struct ExpertStep {
     trial: Option<Trial>,
     chaining: Chaining,
     sharing: Sharing,
-    sizes: Sizes,
-    /// The threadgroups for a slice of the router, for each size of a pass.
-    route_groups: Vec<usize>,
+    /// The threadgroups for a slice of the router, for each of `CLASSES`.
+    route_groups: [usize; CLASSES.len()],
     wide_tiles: bool,
     one_buffer: Option<View>,
     form: Form,
@@ -493,8 +467,6 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize, chaine
 impl Kernels {
     /// Also gives the library for the probe.
     fn new(device: &Device, system: bool, options: &Options) -> io::Result<(Self, Library)> {
-        // One form for passes of every size, which then have the same bits.
-        let size = |rows| options.compiled(rows);
         let wide = options.wide(device, MOST_ROWS);
         let (libraries, chained) = std::thread::scope(|scope| {
             let forms: &[(usize, bool)] = match options.chaining {
@@ -502,10 +474,10 @@ impl Kernels {
                 _ if wide => &[(2, false), (MOST_ROWS, false), (MOST_ROWS, true)],
                 _ => &[(2, false), (MOST_ROWS, false)],
             };
-            let start = |rows, chained, wide| scope.spawn(move || compile(device, system, options, size(rows), chained, wide));
+            let start = |rows, chained, wide| scope.spawn(move || compile(device, system, options, options.compiled(rows), chained, wide));
             let chained: Vec<_> = forms.iter().map(|&(rows, wide)| start(rows, true, wide)).collect();
-            let libraries: Vec<_> = options.sizes.all().iter().map(|&rows| start(rows, false, options.wide(device, rows))).collect();
-            let [libraries, chained] = [libraries, chained].map(|all| {
+            let libraries = CLASSES.map(|rows| start(rows, false, options.wide(device, rows))).into();
+            let [libraries, chained] = [libraries, chained].map(|all: Vec<_>| {
                 all.into_iter().map(|one| one.join().expect("compilation does not panic")).collect::<io::Result<Vec<_>>>()
             });
             io::Result::Ok((libraries?, chained?))
@@ -528,7 +500,7 @@ impl Kernels {
         };
         let own = libraries[..3].iter().chain(libraries.last().filter(|_| wide));
         let kernels = Self { route, passes: own.map(passes).collect::<io::Result<_>>()?, chained, apart };
-        Ok((kernels, libraries.into_iter().next().expect("one row has a kernel")))
+        Ok((kernels, libraries.into_iter().next().expect("there are five")))
     }
 
 }
@@ -641,8 +613,7 @@ impl ExpertStep {
             kernels, mechanism, reason, unproven, trial: None,
             chaining: options.chaining,
             sharing: options.sharing,
-            sizes: options.sizes,
-            route_groups: options.sizes.all().iter().map(|&class| options.sharing.route_groups(options.compiled(class))).collect(),
+            route_groups: CLASSES.map(|class| options.sharing.route_groups(options.compiled(class))),
             wide_tiles: options.wide(device, MOST_ROWS),
             one_buffer: options.one_buffer.clone(),
             form: options.form,
@@ -761,7 +732,7 @@ impl ExpertStep {
 
     fn encode_route(&self, command: &mut Command, store: &Slots, at: At<'_>) {
         let scratch = self.scratch(at.scratch);
-        let class = self.sizes.all().iter().position(|&size| size >= at.rows).expect("the last size is the most rows");
+        let class = CLASSES.iter().position(|&class| class == row_class(at.rows)).expect("every class has a kernel");
         let table = store.table().part(at.block * EXPERTS * 4, EXPERTS * 4).expect("the table has every block");
         let constants = at.constants(Tiles::All);
         let groups = self.sharing.slices(at.rows) * self.route_groups[class];
@@ -981,32 +952,15 @@ impl ExpertStep {
     /// # Safety
     /// As for `encode`.
     pub unsafe fn finish(&mut self, chain: Chain, store: &mut Slots) -> io::Result<Finished> {
-        // SAFETY: the caller's promise.
-        unsafe { self.finish_when(chain.commit(), store, || false, |_| false) }.map(|(finished, _)| finished)
-    }
-
-    /// As `finish`, for a chain that is committed. `done` tells that the device has
-    /// run every kernel of the pass, or false if it never will. If it does, this
-    /// returns without waiting for the commands and gives them back. Their times
-    /// are then missing, and they have to end before the next chain begins.
-    ///
-    /// Once `lost` holds, the device computes for nothing. It gets no more experts,
-    /// and the store does not count the ones that it asks for. The chain then ends
-    /// like one that has stalled.
-    ///
-    /// # Safety
-    /// As for `encode`.
-    pub unsafe fn finish_when(
-        &mut self, chain: Committed, store: &mut Slots, lost: impl Fn() -> bool, done: impl FnOnce(&Running) -> bool,
-    ) -> io::Result<(Finished, Vec<Running>)> {
-        let Committed { running, pass, mechanism, steps, mut reads, mut waits, mut served } = chain;
-        let last = running.last().expect("the last command is there");
+        let Chain { command, mut running, pass, mechanism, steps, mut reads, mut waits, mut served } = chain;
+        running.push(command.commit());
         let mut pending = None;
         let mut stalled = false;
         let mut outcome = Ok(());
         if mechanism == Mechanism::Spin {
             let mut steps = steps.into_iter().peekable();
             while let Some((block, ticket)) = steps.next() {
+                let last = running.last().expect("the last command is there");
                 let record = self.record(block);
                 let Some(record) = until(last, || Record::read(record.words(), ticket)) else {
                     outcome = Err(io::Error::other(format!("The device did not route block {block}")));
@@ -1019,12 +973,6 @@ impl ExpertStep {
                 if stalled {
                     self.refuse(&record, ticket);
                     break;
-                }
-                if lost() {
-                    // Kernels that miss nothing go on to the next route.
-                    stalled = record.missing > 0;
-                    self.refuse(&record, ticket);
-                    if stalled { break } else { continue }
                 }
                 reads += record.missing;
                 waits += usize::from(record.missing > 0);
@@ -1042,19 +990,15 @@ impl ExpertStep {
             // would look for their experts until they give up. A slow device ends a
             // command that takes so long.
             for (block, ticket) in steps {
+                let last = running.last().expect("the last command is there");
                 let record = self.record(block);
                 let Some(record) = until(last, || Record::read(record.words(), ticket)) else { break };
                 self.refuse(&record, ticket);
             }
         }
         // Every command ends, because a kernel that waits gives up at last.
-        let (left, times) = if outcome.is_ok() && !stalled && done(last) {
-            (running, Ok(Vec::new()))
-        } else {
-            let times: Vec<_> = running.into_iter().map(Running::wait).collect();
-            (Vec::new(), times.into_iter().collect::<io::Result<_>>())
-        };
-        // SAFETY: as above, and no kernel of the pass runs.
+        let times: Vec<_> = running.into_iter().map(Running::wait).collect();
+        // SAFETY: as above, and no command runs.
         unsafe {
             if let Some(lost) = self.settle(store, pending) {
                 store.withdraw(&lost.experts());
@@ -1062,21 +1006,20 @@ impl ExpertStep {
             }
         }
         // An error of the device explains one of the wait.
-        let times = times?;
+        let times = times.into_iter().collect::<io::Result<_>>()?;
         outcome?;
-        // SAFETY: every kernel of the pass has run.
+        // SAFETY: no command runs.
         let gave_up = |scratch: &Scratch| unsafe { scratch.step.whole().read::<u32>(Step::STALLED / 4, 1) }[0] != 0;
         if !stalled && self.scratches.iter().any(gave_up) {
             return Err(io::Error::other("A kernel of the expert step did not find an expert that the host had read"));
         }
-        // Before a command has ended, the host may still see an old count.
         // SAFETY: no command runs.
-        let unadded = |scratch: &Scratch| unsafe { scratch.step.whole().read::<u32>(Step::COUNTS.start / 4, Step::COUNTS.len() / 4) }.iter().any(|&count| count != 0);
-        if !stalled && left.is_empty() && self.scratches.iter().any(unadded) {
+        let left = |scratch: &Scratch| unsafe { scratch.step.whole().read::<u32>(Step::COUNTS.start / 4, Step::COUNTS.len() / 4) }.iter().any(|&count| count != 0);
+        if !stalled && self.scratches.iter().any(left) {
             return Err(io::Error::other("The expert step did not add every row"));
         }
         self.unfinished = stalled;
-        Ok((Finished { times, reads, waits, served: served.unwrap_or_default(), stalled }, left))
+        Ok(Finished { times, reads, waits, served: served.unwrap_or_default(), stalled })
     }
 
     /// Counts the experts that the device has converted as stored, and returns
