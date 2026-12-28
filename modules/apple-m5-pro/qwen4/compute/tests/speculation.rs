@@ -614,6 +614,35 @@ fn a_reply_ends_at_a_stop_or_when_the_caller_leaves() {
     }
 }
 
+/// The next prompt can lack the end of a reply. Its last cycle can still leave that out.
+#[test]
+fn a_reply_ends_earlier_where_its_last_cycle_allows_it() {
+    let models = Models::new(2);
+    let mut reached = [0, 0];
+    for seed in 0..200 {
+        let run = |lasts: usize| {
+            let mut own = Generation::start(Stage::new(&models), vec![0], reply(9, &[]), Seeded::new(seed)).unwrap();
+            let mut cycle = 0;
+            while let Some(tokens) = own.next_tokens().unwrap() {
+                cycle = tokens.len();
+            }
+            let (stage, text, _) = own.end_at(|text| text.len() - lasts).unwrap();
+            (stage.read, text, cycle)
+        };
+        let (read, text, cycle) = run(0);
+        assert_eq!((text.len(), read.as_slice()), (10, &text[..9]));
+        for back in 1..6 {
+            let (read, same, _) = run(back);
+            assert_eq!(same, text);
+            // The last token was not read. The cycle read as many as it gave.
+            let within = back - 1 <= cycle;
+            reached[usize::from(within)] += 1;
+            assert_eq!(read, text[..if within { 10 - back } else { 9 }]);
+        }
+    }
+    assert!(reached.iter().all(|&count| count > 100), "{reached:?}");
+}
+
 #[test]
 fn a_slow_caller_does_not_count_as_the_time_of_a_cycle() {
     let models = Models::new(2);

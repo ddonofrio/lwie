@@ -6,7 +6,9 @@
 //! request join into one run, which the tokenizer reads whole. A control token that a
 //! message spells stays text.
 
-use compute::tokenizer::{Tokenizer, IM_END, IM_START, THINK, THINK_END, TOOL_CALL, TOOL_CALL_END};
+use compute::tokenizer::{
+    ends_reply, Tokenizer, IM_END, IM_START, THINK, THINK_END, TOOL_CALL, TOOL_CALL_END,
+};
 use lwie_module_api::Result;
 use serde_json::{json, Map, Value};
 
@@ -73,6 +75,31 @@ fn python_space(c: char) -> bool {
 
 fn trim(text: &str) -> &str {
     text.trim_matches(python_space)
+}
+
+/// How many tokens of `text`, a prompt of `prompt` tokens with its reply, the next prompt can
+/// repeat, without the one that ended the reply. The template trims the reply, so the prompt has no token that
+/// holds a part of the white space at its end.
+pub fn repeated(tokenizer: &Tokenizer, text: &[u32], prompt: usize) -> usize {
+    let mut count = text.len();
+    if text.last().is_some_and(|&id| ends_reply(id)) {
+        count -= 1;
+    }
+    while count > prompt {
+        // The white space ends at a control token, and at a part of a character.
+        let bytes = tokenizer.text(text[count - 1]).unwrap_or_default();
+        let Ok(own) = std::str::from_utf8(bytes) else {
+            break;
+        };
+        if !own.ends_with(python_space) {
+            break;
+        }
+        count -= 1;
+        if !trim(own).is_empty() {
+            break;
+        }
+    }
+    count
 }
 
 /// A number as Python's `json` writes it.
