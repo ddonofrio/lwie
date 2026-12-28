@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 import run
 from analyze import described, renew, named, Index, summarize_all, join, shared_prefix
-from publish import acceptance, replace_section, staged
+from publish import SECTION, acceptance, front, replace_section, staged
 from archive import unpack
 from rehearse import BROKEN, FASTER, build
 from study import (CANDIDATE, ROUNDS, SERIES, SERVED, STOCK, STUDIES, Study, attempts, groups, process_count,
@@ -387,11 +387,11 @@ class Values(unittest.TestCase):
             unpack(data / "evidence/again", Path(tmp))
             built = read(Path(tmp) / "again-build.json")
         self.assertEqual(built["commit"], now)
-        for path in sorted((data / "results/figures").glob("*/07-scalability-*.csv")):
+        for path in sorted((data / "results/figures").glob("*/0[257]-*-mtp-*.csv")):
             with path.open() as f:
                 rows = [r for r in csv.DictReader(f) if r["arm"].startswith(CANDIDATE)]
             for r in rows:
-                later = r["concurrency"] == "8"
+                later = "scalability" in path.name
                 self.assertEqual(r["revision"], now if later else before)
                 self.assertEqual(r["revision_utc"], "2026-12-26T15:39:13Z" if later else "2026-12-25T22:47:29Z")
                 self.assertEqual(r["build_sha256"] == built["binary"], later)
@@ -444,12 +444,17 @@ class ParallelDriver(unittest.TestCase):
 
 
 class Readme(unittest.TestCase):
-    def test_only_the_performance_section_changes(self):
+    def test_only_the_section_of_this_model_changes(self):
         text = (ROOT / "README.md").read_text(encoding="utf-8")
-        new = replace_section(text, "## Performance\n\nNew.\n")
-        self.assertEqual(new.split("## Performance\n")[0], text.split("## Performance\n")[0])
-        self.assertTrue(new.endswith(text[text.index("\n## Try a local model\n"):]))
-        self.assertIn("\nNew.\n\n## Try a local model\n", new)
+        first, last = SECTION
+        new = replace_section(text, f"{first}\n\nNew.\n")
+        self.assertEqual(new.split(f"{first}\n")[0], text.split(f"{first}\n")[0])
+        self.assertTrue(new.endswith(text[text.index(f"\n{last}\n"):]))
+        self.assertIn(f"\nNew.\n\n{last}\n", new)
+
+    def test_the_readme_holds_the_section_as_written(self):
+        text = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertEqual(replace_section(text, front(Path(__file__).resolve().parents[1])), text)
 
 
 if __name__ == "__main__":
