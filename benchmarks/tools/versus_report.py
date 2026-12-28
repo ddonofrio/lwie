@@ -369,6 +369,7 @@ def read(out, adopted=()):
             "process": name, "engine": start["engine"], "stage": start["stage"], "finished": bool(end),
             "failure": events.get("failed", {}).get("reason"), "identity": start["identity"], "checked": (end or {}).get("checked"),
             "free_disk_bytes": start["before"]["free_disk_bytes"], "load_s": (end or {}).get("load_s"), "slots": slots(end),
+            "copies": (((end or {}).get("started") or {}).get("loaded") or {}).get("settings", {}).get("prefix_snapshots"),
             "after": start.get("after"), "started_c": (start.get("testbed") or {}).get("gpu_c"), "steady": [one for one in judged if one["process"] == name],
             "swap_growth_bytes": max(seen) - base if seen and base is not None else None,
             "swap_before_bytes": base, "swap_highest_bytes": max(seen, default=None), "swap_after_bytes": (end or {}).get("swap_after_bytes"),
@@ -784,9 +785,19 @@ def paired_note(found):
     return "The processes are not paired, or not all of them. " if pairs else ""
 
 
-def second_turns(found):
+FIRST_TURNS = "T, first"  # The second turns that a repeat replaces
+
+
+def joined_turns(args, rows, processes):
+    """The second turns of the run in `args.turns` in the place of those of the series, which stay in a table."""
+    own, others = read(args.turns)
+    rows = [row | {"series": FIRST_TURNS} if row["series"] == "T" else row for row in rows]
+    return rows + [row for row in own if row["series"] == "T"], processes + others
+
+
+def second_turns(found, series="T"):
     """The first token of a follow-up, which either engine can start from what it kept of the first turn."""
-    own, body = [row for row in found["counted"] if row["series"] == "T"], []
+    own, body = [row for row in found["counted"] if row["series"] == series], []
     for prompt in DEPTH:
         for engine, name in NAMES.items():
             side = [row for row in own if (row["prompt"], row["engine"]) == (prompt, engine)]
@@ -795,8 +806,11 @@ def second_turns(found):
                 body.append([f"`{prompt}`", name, *(ranged({"median": statistics.median(values), "low": min(values), "high": max(values), "visits": len(values)}, digits) for values, digits in columns)])
     if not body:
         return []
-    return ["**The second turn (T)**", "", "It sends the first turn again with its whole reply and a short request. An engine reads what it did not keep.", "",
-            *table(["First turn", "Engine", "Tokens of the prompt", "Not read again", "First token, s"], body), ""]
+    text = ["**The second turn (T)**" if series == "T" else "**The second turn in the series itself, before the repeat**", ""]
+    if series == "T":
+        text += ["It sends the first turn again with its whole reply and a short request. An engine reads what it did not keep.", "", *([found["turns"], ""] if found.get("turns") else [])]
+    text += [*table(["First turn", "Engine", "Tokens of the prompt", "Not read again", "First token, s"], body), ""]
+    return text + (second_turns(found, FIRST_TURNS) if series == "T" else [])
 
 
 def visits_part(found):
@@ -982,8 +996,7 @@ def equal_length(tokens):
 
 def short_series(processes):
     """What opens the report of LWIE's default settings. The settings come from the service's own answer."""
-    loads = [((row.get("started") or {}).get("loaded") or {}).get("settings") or {} for row in processes if row["engine"] == "lwie" and row.get("finished")]
-    kept = sorted({load.get("prefix_snapshots") for load in loads} - {None})
+    kept = sorted({row.get("copies") for row in processes if row["engine"] == "lwie" and row.get("finished")} - {None})
     copies = f" By its own answer LWIE ran with `prefix_snapshots` {' and '.join(map(str, kept))}, the copies that it keeps of a prompt's state." if kept else ""
     return ("**This short series decides no acceptance.** It has 4 to 8 replies for each point, and the fidelity of this build was not scored." + copies
             + " Every process of LWIE starts without a file of expert uses, as for a new user.")
@@ -1065,21 +1078,26 @@ def options(parser):
     parser.add_argument("--to", type=Path, required=True, help="folder that receives report.md with the charts, README.md with all tables, and visits.tsv")
     parser.add_argument("--splash-visits", type=Path, nargs="+", default=[], help="records of Splash from another session, for a dry run")
     parser.add_argument("--about", type=Path, help="Markdown that opens both reports: what was measured, and what a reader has to know first")
+    parser.add_argument("--turns", type=Path, help="a run of the second turns alone, which takes the place of those in OUT")
     parser.add_argument("--title", default="LWIE and Splash on Qwen4-35B-A3B, Apple M5 Pro")
     parser.set_defaults(action=report)
 
 
 def report(args):
     rows, processes = read(args.out, args.splash_visits)
+    if args.turns:
+        rows, processes = joined_turns(args, rows, processes)
     record = args.out / "fidelity.json"
     found = reduce(rows, processes, json.loads(args.plan.read_text()), json.loads(record.read_text()) if record.exists() else None, json.loads(args.bets.read_text()), extension(args.out))
+    if args.turns:
+        found["turns"] = "**These visits were repeated in a run of their own**, in both engines, on a later commit of LWIE. The visits of the series itself follow them."
     warning = "Dry run. Splash's visits come from another session, so no figure here is a result." if args.splash_visits else None
     about = args.about.read_text(encoding="utf-8").strip() if args.about else None
     args.to.mkdir(parents=True, exist_ok=True)
     (args.to / "README.md").write_text(write(found, args.title, warning, about), encoding="utf-8")
     (args.to / "visits.tsv").write_text(tabulated(rows), encoding="utf-8")
     if (args.out / "processes.jsonl").exists():
-        (args.to / "processes.jsonl").write_text("".join(f"{line}\n" for line in published(lines(args.out / "processes.jsonl"))), encoding="utf-8")
+        (args.to / "processes.jsonl").write_text("".join(f"{line}\n" for out in (args.out, args.turns) if out for line in published(lines(out / "processes.jsonl"))), encoding="utf-8")
     for goal, (mark, notes) in found["goals"].items():
         print(f"{goal}: {MARK[mark]}. {'; '.join(notes)}")
     print(f"The version: {MARK[found['result']]}")

@@ -1,3 +1,4 @@
+import argparse
 import contextlib
 import copy
 import hashlib
@@ -562,7 +563,7 @@ class Defaults(unittest.TestCase):
         self.assertIn("**The second turn (T)**", text)
         self.assertIn("**This short series decides no acceptance.**", text)
         self.assertNotIn("**passes**", text)
-        load = {"engine": "lwie", "finished": True, "started": {"loaded": {"settings": {"prefix_snapshots": 1}}}}
+        load = {"engine": "lwie", "finished": True, "copies": 1}
         self.assertIn("LWIE ran with `prefix_snapshots` 1,", versus_report.short_series([load]))
         for absent in ("## Cycles", "## The bets", "copied tokens in the median", "without prefix reuse", "--verify-rows"):
             self.assertNotIn(absent, text)
@@ -578,6 +579,23 @@ class Defaults(unittest.TestCase):
         self.assertNotEqual(texts[0], texts[2])
         counted = [row for row in versus_report.read(self.out)[0] if versus_report.counts(row) and row["process"] == "depth-splash-1"]
         self.assertEqual([row["series"] for row in counted], ["G", "D", "T"])
+
+    def test_a_repeat_of_the_second_turns_takes_their_place(self):
+        small = {"cells": ["G:code", "D:code-4k", "T:code-4k", "D:code-32k", "T:code-32k"]}
+        self.assertEqual(self.run_it(self.PLAN | {"stages": {"depth": self.PLAN["stages"]["depth"] | small}}, chosen=("draft=x",)), 0)
+        series, self.out = self.out, self.out.parent / "turns"
+        turns = json.loads((ROOT / "results/qwen4-beside-splash/turns.json").read_text()) | {"tokens": 16, "turn_tokens": 4, "free_disk_gib": 0}
+        self.assertEqual(self.run_it(turns, chosen=("draft=x",)), 0)
+        rows, processes = versus_report.joined_turns(argparse.Namespace(turns=self.out), *versus_report.read(series))
+        found = versus_report.reduce(rows, processes, self.PLAN, None, BETS)
+        gaps = {group: versus_charts.points(found["counted"], "first-token", group)[1] for group in ("second-turn", "length-long")}
+        self.assertEqual(gaps["second-turn"], [])
+        turn = versus_charts.points(found["counted"], "first-token", "second-turn")[0]
+        self.assertEqual([side["visits"] for prompt in turn.values() for side in prompt.values()], [8, 8, 4, 4])
+        long = versus_charts.points(found["counted"], "first-token", "length-long")[0]
+        self.assertEqual([long["code-4k"][arm]["visits"] for arm in ("splash", "lwie")], [4, 4])  # Those of the series alone
+        text = "\n".join(versus_report.second_turns(found))
+        self.assertIn("before the repeat", text)
 
     def test_a_text_to_rewrite_is_made_again_after_another_prompt(self):
         plan = self.PLAN | {"stages": {"repeat": self.PLAN["stages"]["repeat"] | {"processes": ["splash", "lwie"]}}}
