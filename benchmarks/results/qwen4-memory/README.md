@@ -77,10 +77,26 @@ Two runs also had three [copies of the conversation](../qwen4-prefix-reuse/READM
 
 The store then keeps one size, and the process grows with keys and values alone. The peaks are those of the plan plus the 0.09 to 0.11 GB that the process holds beyond it.
 
-- **Rate.** On short prompts a store of 8,788 slots was measured against one of 9,331: 1.7% to 3.2% slower on three texts and 3.0% faster on one, unresolved. For longer contexts the estimate takes the missing experts of [issue #190](https://github.com/ddonofrio/lwie/issues/190) in passes of eight rows and 0.32 to 0.40 ms for each. It gives 4% to 8% at 5,000 tokens, 7% to 11% at 33,000, 4% to 10% at 101,000 and 3% to 5% at 130,000. Those counts come from code, the kind of text that misses most.
+- **Rate, short prompts.** A store of 8,788 slots was measured against one of 9,331: 1.7% to 3.2% slower on three texts and 3.0% faster on one, unresolved.
+- **Rate, longer contexts.** The table below counts the experts missed, and the price of one is 0.32 to 0.40 ms ([issue #190](https://github.com/ddonofrio/lwie/issues/190)). With cycles of 5.5 rows that makes 6% to 9% on code and 1% to 4% on the other texts.
 - **Splash stays behind.** LWIE's lead in rate is 25% to 59% on short prompts, 45% at 4,000 tokens, 31% at 32,000, 15% at 100,000 and 22% at 129,000. At the two longest the ranges already overlap, and the lead gets thinner.
 - **First token.** A prompt reads up to 679 experts more for each group of chunks, 0.17 s if nothing hides them. Long prompts hide them behind the device's work. At 4,000 tokens they nearly do, and there LWIE is only level with Splash, so a run has to decide.
-- **Wired memory** would still be 0.3 to 0.5 GB above Splash's, because Splash's prompt memory and image model are not wired. Below it too, the store has about 8,300 slots, and the estimate loses 14% to 28% at 100,000 tokens. LWIE could then fall behind.
+- **Wired memory** would still be 0.3 to 0.5 GB above Splash's, because Splash's prompt memory and image model are not wired. Below it too, the store has about 8,300 slots. On code that costs 13% to 16%. At 100,000 tokens LWIE would then give 109 to 112 tokens per second against Splash's 112.
+
+Experts missed for each row that a reply reads, in the 1,024 tokens after the prompt. An earlier reply comes before it, and 576 slots come back empty from the prompt. Counted on 28 December 2026 with [store_sizes](../../../modules/apple-m5-pro/qwen4/compute/examples/store_sizes.rs) over recorded routes, without a device:
+
+| Text | Tokens before | Slots of today | 8,704 slots | 8,320 slots |
+| --- | ---: | ---: | ---: | ---: |
+| Code | 4,000 | 0.53 | 1.32 | 2.09 |
+| | 32,000 | 0.65 | 1.54 | 2.45 |
+| | 96,000 | 1.43 | 2.21 | 3.37 |
+| Three others | 4,000 | 0.15 to 0.38 | 0.26 to 0.73 | 0.34 to 1.01 |
+| | 32,000 | 0.21 to 0.30 | 0.36 to 0.53 | 0.45 to 0.75 |
+
+- **Another rule for which expert leaves gives nothing.** Two kinds of use counts miss as many as the expert used longest ago, within 4%. A rule that knows the future would miss 5% to 28% fewer at 8,704 slots, so no rule wins back the lost slots.
+- **`Options::prime`** saves 5% to 22% of the misses of a new process at 8,704 slots, and little or nothing after an earlier reply.
+- **A prompt of 4,000 tokens** finds 27 absent experts a block in place of 12 on code. Their reads fit beside the block's work by arithmetic.
+- **Limits.** The records have no dropped rows and no text of 129,000 tokens, and only the code text is longer than 33,024.
 
 **Without fewer slots little is left to take,** under 0.1 GB by the sizes of the parts. One peak can go: after a prompt of 100,000 tokens the process stands 0.15 GB higher for a moment, and 0.04 to 0.10 GB after others. The likely cause is that the store grows back before the system has taken the prompt's working memory. `Options::grow_under` lets the thread that allocates wait for that. It is off until a run on the Mac shows the lower peak.
 

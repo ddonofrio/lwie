@@ -34,7 +34,8 @@
 
 - 2026-12-27 · Opened, measured in three runs of 12 processes and turned on by default.
 - 2026-12-28 · The cost of a lost file cache measured in 18 processes, and lost tables read again.
-- 2026-12-28 · [The price of a peak below Splash's](../../benchmarks/results/qwen4-memory/README.md#below-splashs-at-every-length) worked out from recorded runs: 135 to 679 slots by the length of the context. `Options::grow_under` written against the short peak at the end of a prompt. Nothing of this has run on the Mac.
+- 2026-12-28 · [The price of a peak below Splash's](../../benchmarks/results/qwen4-memory/README.md#below-splashs-at-every-length) worked out from recorded runs: 135 to 679 slots by the length of the context. `Options::grow_under` written against the short peak at the end of a prompt. The Mac has not run either.
+- 2026-12-28 · Misses of seven sizes counted over recorded routes. About 8,700 slots cost an estimated 6% to 9% on code and 1% to 4% on other texts. About 8,300 would lose the lead over Splash on code at 100,000 tokens, so that size is not timed. No other rule of replacement wins the slots back.
 
 ## Next step
 
