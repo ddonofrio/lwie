@@ -104,7 +104,8 @@ pub struct Prompt {
     /// The captured rows of the last `Options::window` tokens, in f32. The rows
     /// of a token lie together, at its position modulo the window. The draft reads
     /// them and drops the view before the next pass, because that pass gives their
-    /// memory back to the expert store.
+    /// memory back to the expert store. A caller that keeps the view through a pass calls
+    /// `Engine::lend` before, or experts can take its bytes.
     pub window: Option<View>,
     /// Sets of rows that shared a list of blocks, and the blocks of all those lists.
     pub joined: [usize; 2],
@@ -980,6 +981,8 @@ impl Engine {
         });
         let ended = start.elapsed();
         self.kernels.choice.set_scoring(None);
+        // Also after an error, because its scores can lie in slots that the store gets back.
+        self.kernels.choice.release();
         // The caller has the window until the next pass, whose `make_room` takes
         // these slots back. A store without a plan does not wait for that.
         let held = if read.is_ok() { window } else { 0 };
@@ -1142,7 +1145,6 @@ impl Engine {
         } else {
             store.give_up(converted.len());
         }
-        own.choice.release();
         // An error of a thread is the cause of the one that the pass saw.
         let (prepared, loaded) = (prepared?, loaded?);
         let mut times = outcome?;

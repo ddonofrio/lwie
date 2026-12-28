@@ -546,6 +546,40 @@ fn a_store_that_grows_later_changes_no_bit() {
     }
 }
 
+/// Past 2,051 tokens the scores of the blocks lie in the lent slots too.
+#[test]
+fn a_prompt_that_chooses_blocks_inside_the_store_keeps_its_bits() {
+    const MOST: usize = SLOTS + 10 * CHUNK;
+    const TOKENS: usize = 2100;
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        println!("{} has no matrix units, so no prompt pass", device.name());
+        return;
+    }
+    let text: Vec<u32> = (0..TOKENS as u32 + 2).map(|i| if i % 5 == 0 { 11 } else { (i * i + i / 200) * 37 % VOCABULARY }).collect();
+    let small = Small::new(&text);
+    let parts = Parts { dense: 0, draft: 0, state: 0, ngram_cache: 0, head: 0, choice: 0, process: 0 };
+    let ceiling = MOST as u64 * EXPERT_BYTES + extent_bytes();
+    let plan = Plan::new(Limits { ceiling, image_reserve: 0, context: 4096, most_slots: MOST as u64, short_saving: 0, stream_draft: false, stream_embedding: false }, parts).unwrap();
+    let mut own = lending(&device, &small, Settings::default(), 8).with_plan(plan);
+    let mut first = own.session().unwrap();
+    // The store gets the size of its plan.
+    own.step(&mut first, text[0]).unwrap();
+    drop(first);
+    let mut read = |inside: bool| {
+        let options = Options { width: 1024, borrow: true, inside, ..OPTIONS };
+        let mut session = own.session().unwrap();
+        let best = own.prompt_with_answer(&mut session, &text[..TOKENS], &options, &[]).unwrap().best;
+        assert!(!inside || own.slots() == MOST, "{} slots", own.slots());
+        let left = go_on(&mut own, &mut session, &text[TOKENS..]);
+        let rows = [left.hidden, left.captures, left.state].concat().into_iter().map(f32::to_bits).collect::<Vec<_>>();
+        (best.iter().map(|one| (one.id, one.score.to_bits())).collect::<Vec<_>>(), rows)
+    };
+    let usual = read(false);
+    // The second time the memory has what the first one left.
+    assert!(usual == read(true) && usual == read(true), "the rows differ inside the store");
+}
+
 /// The experts of the last rows come from the rooms of the pass. The steps after the
 /// prompt find them in the store, and give the same bits as if they had read them.
 #[test]
