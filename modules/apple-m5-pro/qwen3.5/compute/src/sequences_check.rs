@@ -45,6 +45,8 @@ pub(super) fn load(capacity: usize) -> NativeModel {
     let len = file.metadata().unwrap().len();
     let mut model = NativeModel::load_sequences(BufReader::new(file), len, capacity, 2).unwrap();
     model.enable_speculation().unwrap();
+    // The passes of this check have to keep the bits of plain steps.
+    model.set_matrix_products(false).unwrap();
     match env::var("LWIE_PREFILL").as_deref() {
         Ok("serial") => {}
         Ok("blocked") => model.set_blocked_prefill(true).unwrap(),

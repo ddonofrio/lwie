@@ -374,7 +374,7 @@ fn pipeline_index(kernel: Kernel) -> usize {
         #[cfg(feature = "speculative")]
         Kernel::Spec(layout, width) => SPEC_PIPELINE_BASE + layout.index() * 4 + width.index(),
         #[cfg(feature = "sequences")]
-        Kernel::SpecMatrix(..) => unreachable!("the matrix products live in their own library"),
+        Kernel::SpecMatrix(..) | Kernel::SpecStored(..) | Kernel::SpecRoundHalf => unreachable!("the matrix products live in their own library"),
         #[cfg(all(test, feature = "sequences"))]
         Kernel::SpecPeak => unreachable!("a check compiles it"),
         #[cfg(feature = "speculative")]
@@ -587,6 +587,11 @@ pub(crate) fn entry(kernel: Kernel) -> &'static str {
         Kernel::Spec(layout, width) => metal::SPEC_ENTRIES[layout.index()][width.index()],
         #[cfg(feature = "sequences")]
         Kernel::SpecMatrix(layout, width) => crate::spec_matrix::kernels(width).expect("a wide pass")[layout.index()].0,
+        #[cfg(feature = "sequences")]
+        Kernel::SpecStored(layout, width) =>
+            crate::spec_matrix::STORED[crate::spec_matrix::table(width).expect("a wide pass")][layout.index()].0,
+        #[cfg(feature = "sequences")]
+        Kernel::SpecRoundHalf => crate::spec_matrix::ROUND_HALF_ENTRY,
         #[cfg(all(test, feature = "sequences"))]
         Kernel::SpecPeak => crate::spec_matrix::PEAK_ENTRY,
         #[cfg(feature = "speculative")]
@@ -728,9 +733,10 @@ pub(crate) struct Pipelines {
     /// library of its own so that the baseline library does not depend on them.
     #[cfg(feature = "attention-matrix")]
     matrix: [OwnedMetal; 4],
-    /// The matrix products of joint passes, by layout, once a caller asks for them.
+    /// The matrix products of joint passes, by layout, once a caller asks for them:
+    /// the kernels of `spec_matrix::TABLES`, then those of `STORED`, and the rounding.
     #[cfg(feature = "sequences")]
-    spec_matrix: Option<[[OwnedMetal; 4]; 2]>,
+    spec_matrix: Option<([[OwnedMetal; 4]; 6], OwnedMetal)>,
     #[cfg(all(test, feature = "sequences"))]
     spec_peak: Option<OwnedMetal>,
     #[cfg(feature="prefill-fp16")]
@@ -1260,15 +1266,16 @@ impl Pipelines {
             });
             if state.0.is_null() { Err(setup_error(name, &error)) } else { Ok(state) }
         };
-        let probe = pipeline(crate::spec_matrix::PROBE_ENTRY, 32)?;
-        if unsafe { lwie_metal_probe_lanes(queue, probe.0, 32) } != 1 {
+        use crate::spec_matrix::{PROBE_ENTRY, PROBE_STORED_ENTRY, PROBE_STORED_THREADS, ROUND_HALF_ENTRY};
+        let probes = [(pipeline(PROBE_ENTRY, 32)?, 32), (pipeline(PROBE_STORED_ENTRY, PROBE_STORED_THREADS)?, PROBE_STORED_THREADS)];
+        if probes.iter().any(|(probe, threads)| unsafe { lwie_metal_probe_lanes(queue, probe.0, *threads) } != 1) {
             return Err(io::Error::new(io::ErrorKind::Unsupported, "The matrix units place their operands in another way"));
         }
         let mut states = std::array::from_fn(|_| std::array::from_fn(|_| OwnedMetal(ptr::null())));
-        for (states, kernels) in states.iter_mut().zip([crate::spec_matrix::EIGHT, crate::spec_matrix::SIXTEEN]) {
+        for (states, kernels) in states.iter_mut().zip(crate::spec_matrix::TABLES.into_iter().chain(&crate::spec_matrix::STORED)) {
             for (state, (name, shape)) in states.iter_mut().zip(kernels) { *state = pipeline(name, shape.threads())?; }
         }
-        self.spec_matrix = Some(states);
+        self.spec_matrix = Some((states, pipeline(ROUND_HALF_ENTRY, 128)?));
         Ok(())
     }
 
@@ -1333,8 +1340,17 @@ impl Pipelines {
         if let Some(i) = matrix_index(kernel) { return self.matrix[i].0; }
         #[cfg(feature = "sequences")]
         if let Kernel::SpecMatrix(layout, width) = kernel {
-            let wide = usize::from(width == crate::metal::SpecWidth::Sixteen);
-            return self.spec_matrix.as_ref().map_or(ptr::null(), |p| p[wide][layout.index()].0);
+            return self.spec_matrix.as_ref().zip(crate::spec_matrix::table(width))
+                .map_or(ptr::null(), |((p, _), wide)| p[wide][layout.index()].0);
+        }
+        #[cfg(feature = "sequences")]
+        if let Kernel::SpecStored(layout, width) = kernel {
+            return self.spec_matrix.as_ref().zip(crate::spec_matrix::table(width))
+                .map_or(ptr::null(), |((p, _), wide)| p[crate::spec_matrix::TABLES.len() + wide][layout.index()].0);
+        }
+        #[cfg(feature = "sequences")]
+        if kernel == Kernel::SpecRoundHalf {
+            return self.spec_matrix.as_ref().map_or(ptr::null(), |(_, round)| round.0);
         }
         #[cfg(all(test, feature = "sequences"))]
         if kernel == Kernel::SpecPeak { return self.spec_peak.as_ref().map_or(ptr::null(), |p| p.0); }

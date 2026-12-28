@@ -6,7 +6,7 @@ using namespace mpp::tensor_ops;
 
 // Q8_0 projections of several positions in the matrix units of the M5:
 // Y = W X, in the weight layouts of spec_q8.metal. One read of the weights
-// serves up to 16 positions, so 8 cost about what 4 do.
+// serves up to 32 positions, so 8 cost about what 4 do.
 //
 // Unlike those kernels, these round. The units take positions in BF16 or FP16
 // and weights in FP16 (code times scale, rounded once), and add in FP32. The
@@ -23,6 +23,7 @@ using namespace mpp::tensor_ops;
 //      becomes 65,504 and not infinity
 //   4: the units read stored BF16 values from memory (lwie_matrix_round writes
 //      them). They read whole tiles of 8 or 16 positions, so that memory must exist
+//   7: as 4 with FP16 values, which lwie_matrix_round_half writes with the same cut
 //   5: free. The units take FP32 values and place them in another way (SPEC-03)
 //   6: SIMD-group matrices of 8 by 8 in place of the units, as llama.cpp
 //      multiplies: FP32 values and FP16 weights
@@ -127,6 +128,7 @@ struct LwieMatrixVocab {
 template<uint HOLD> struct LwieMatrixValue { typedef bfloat type; };
 template<> struct LwieMatrixValue<3> { typedef half type; };
 template<> struct LwieMatrixValue<5> { typedef float type; };
+template<> struct LwieMatrixValue<7> { typedef half type; };
 
 constant constexpr auto LWIE_MATRIX_TILE_8 =
     matmul2d_descriptor(8, 32, 16, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
@@ -196,21 +198,22 @@ inline void lwie_matrix_held(L layout, device const float *x, threadgroup float 
     }
 }
 
-// The same over positions stored in BF16, which the units read by themselves.
-template<uint POSITIONS, uint PLANES, uint PARTS, typename L>
+// The same over positions stored in BF16 or FP16, which the units read by themselves.
+template<uint POSITIONS, uint PLANES, uint PARTS, uint HOLD, typename L>
 inline void lwie_matrix_stored(L layout, device const ushort *x, threadgroup float *partial,
     constant LwieMatrixParams &p, uint first, uint part, uint lane) {
     constexpr uint TILE = POSITIONS <= 8 ? 8 : 16;
-    typedef tensor<device bfloat, extents<int, 16, TILE>, tensor_inline> Left;
+    typedef typename LwieMatrixValue<HOLD>::type Value;
+    typedef tensor<device Value, extents<int, 16, TILE>, tensor_inline> Left;
     const uint2 at = lwie_matrix_place(lane);
     matmul2d<TILE == 8 ? LWIE_MATRIX_TILE_8 : LWIE_MATRIX_TILE_16, execution_simdgroup> op;
-    auto right = op.template get_right_input_cooperative_tensor<bfloat, half, float>();
+    auto right = op.template get_right_input_cooperative_tensor<Value, half, float>();
     auto sums = op.template get_destination_cooperative_tensor<Left, remove_addrspace_t<decltype(right)>, float>();
     auto more = op.template get_destination_cooperative_tensor<Left, remove_addrspace_t<decltype(right)>, float>();
     #pragma unroll
     for (uint e = 0; e < HELD; ++e) { sums[ushort(e)] = 0.0f; more[ushort(e)] = 0.0f; }
 
-    device bfloat *values = (device bfloat *)const_cast<device ushort *>(x);
+    device Value *values = (device Value *)const_cast<device ushort *>(x);
     LwieMatrixLine lines[PLANES][4];
     #pragma unroll
     for (uint v = 0; v < PLANES; ++v)
@@ -334,7 +337,7 @@ kernel void NAME(ARGS, constant LwieMatrixParams &p [[buffer(B)]], uint group [[
 #define LWIE_MATRIX_HELD(LAYOUT, POSITIONS, PLANES, PARTS, HOLD) \
     lwie_matrix_held<POSITIONS, PLANES, PARTS, HOLD>(LAYOUT, x + ulong(own) * p.x_stride, sums + part * SHARE, p, first, part, lane)
 #define LWIE_MATRIX_STORED(LAYOUT, POSITIONS, PLANES, PARTS, HOLD) \
-    lwie_matrix_stored<POSITIONS, PLANES, PARTS>(LAYOUT, x + ulong(own) * p.x_stride, sums + part * SHARE, p, first, part, lane)
+    lwie_matrix_stored<POSITIONS, PLANES, PARTS, HOLD>(LAYOUT, x + ulong(own) * p.x_stride, sums + part * SHARE, p, first, part, lane)
 
 #define LWIE_MATRIX_SIMD(LAYOUT, POSITIONS, PLANES, PARTS, HOLD) \
     lwie_matrix_simd<POSITIONS, PLANES, PARTS>(LAYOUT, x + ulong(own) * p.x_stride, sums + part * SHARE, held_weights + sg * 1024, \
@@ -379,6 +382,14 @@ kernel void lwie_matrix_round(device const float4 *x [[buffer(0)]], device ushor
     out[position * (p.y_stride / 4) + at] = stored;
 }
 
+// The same to the FP16 that HOLD 7 reads, where a value past 65,504 becomes 65,504.
+kernel void lwie_matrix_round_half(device const float4 *x [[buffer(0)]], device half4 *out [[buffer(1)]],
+    constant LwieMatrixParams &p [[buffer(2)]], uint i [[thread_position_in_grid]]) {
+    const uint width = p.blocks * 8, position = i / width, at = i % width;
+    if (position >= p.rows) return;
+    out[position * (p.y_stride / 4) + at] = half4(clamp(x[position * (p.x_stride / 4) + at], float4(-65504.0f), float4(65504.0f)));
+}
+
 // ---- the places of the operands ----
 
 inline float lwie_matrix_probe_x(uint position, uint input) { return float((position * 5 + input * 3) % 7) - 3.0f; }
@@ -408,10 +419,38 @@ inline bool lwie_matrix_places_hold(uint2 at) {
     return same;
 }
 
-// Writes 1 for each lane whose sums are right. The kernels with HOLD 4 take the
-// left operand from memory and are not probed here.
+// Writes 1 for each lane whose sums are right. lwie_matrix_probe_stored does the
+// same for a left operand in memory. HOLD 4 is for the checks and is not probed.
 kernel void lwie_matrix_probe(device uint *valid [[buffer(0)]], uint lane [[thread_index_in_simdgroup]]) {
     const uint2 at = lwie_matrix_place(lane);
     const bool rounded = lwie_matrix_places_hold<bfloat>(at), halves = lwie_matrix_places_hold<half>(at);
     valid[lane] = uint(rounded && halves);
+}
+
+// Five SIMD groups: the first 256 halves of the buffer hold a tile of 16
+// positions until every group has its sums.
+kernel void lwie_matrix_probe_stored(device uint *valid [[buffer(0)]], uint lane [[thread_index_in_simdgroup]],
+    uint thread_index [[thread_index_in_threadgroup]]) {
+    typedef tensor<device half, extents<int, 16, 16>, tensor_inline> Left;
+    device half *values = (device half *)valid;
+    for (uint i = thread_index; i < 256; i += 160) values[i] = half(lwie_matrix_probe_x(i / 16, i % 16));
+    threadgroup_barrier(mem_flags::mem_device);
+    const uint2 at = lwie_matrix_place(lane);
+    matmul2d<LWIE_MATRIX_TILE_16, execution_simdgroup> op;
+    auto right = op.template get_right_input_cooperative_tensor<half, half, float>();
+    auto sums = op.template get_destination_cooperative_tensor<Left, remove_addrspace_t<decltype(right)>, float>();
+    for (uint e = 0; e < HELD; ++e) sums[ushort(e)] = 0.0f;
+    for (uint j = 0; j < 4; ++j)
+        for (uint i = 0; i < 4; ++i) right[ushort(4 * j + i)] = half(lwie_matrix_probe_w(at.y + 8 * j, at.x + i));
+    Left left(values, extents<int, 16, 16>(), array<int, 2>{1, 16});
+    op.run(left, right, sums);
+    bool same = true;
+    for (uint e = 0; e < HELD; ++e) {
+        float expected = 0.0f;
+        for (uint k = 0; k < STEP; ++k)
+            expected += lwie_matrix_probe_x(at.y + e / 4 % 2 * 8, k) * lwie_matrix_probe_w(at.x + e / 8 * 16 + e % 4, k);
+        same = same && float(sums[ushort(e)]) == expected;
+    }
+    threadgroup_barrier(mem_flags::mem_device);
+    valid[thread_index] = uint(same);
 }

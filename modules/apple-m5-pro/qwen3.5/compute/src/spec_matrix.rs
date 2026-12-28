@@ -2,7 +2,7 @@
 //!
 //! `spec_q8` keeps the bits of the single-position kernel and reads the
 //! weights once for every four positions. These kernels read them once for up
-//! to 16, but round positions to BF16 or FP16 and weights to FP16 inside the
+//! to 32, but round positions to BF16 or FP16 and weights to FP16 inside the
 //! units. A joint pass over several sequences can use them; a pass that
 //! promises the bits of plain steps can't. See `spec_matrix.metal`.
 use crate::metal::{SpecLayout, SpecWidth};
@@ -16,7 +16,10 @@ pub(crate) enum Hold {
     /// past 65,504 becomes 65,504.
     Fp16,
     /// The units read BF16 values that `ROUND_ENTRY` stored.
+    #[cfg(test)]
     Stored,
+    /// The units read FP16 values that `ROUND_HALF_ENTRY` stored, with the same cut.
+    StoredFp16,
     /// SIMD-group matrices of 8 by 8 take FP32 values, in place of the units.
     #[cfg(test)]
     Simd,
@@ -77,7 +80,9 @@ pub(crate) fn instance(name: &str, layout: SpecLayout, shape: Shape) -> String {
     let form = match hold {
         Hold::Bf16 => "float, HELD, 2",
         Hold::Fp16 => "float, HELD, 3",
+        #[cfg(test)]
         Hold::Stored => "ushort, STORED, 4",
+        Hold::StoredFp16 => "ushort, STORED, 7",
         #[cfg(test)]
         Hold::Simd => "float, SIMD, 6",
     };
@@ -87,6 +92,11 @@ pub(crate) fn instance(name: &str, layout: SpecLayout, shape: Shape) -> String {
 pub(crate) const SOURCE: &str = include_str!("spec_matrix.metal");
 /// Checks that the units keep the operands where the kernels put them.
 pub(crate) const PROBE_ENTRY: &str = "lwie_matrix_probe";
+/// The same for positions in memory, in one group of `PROBE_STORED_THREADS`.
+pub(crate) const PROBE_STORED_ENTRY: &str = "lwie_matrix_probe_stored";
+pub(crate) const PROBE_STORED_THREADS: u32 = 160;
+/// Writes the FP16 values that `Hold::StoredFp16` reads.
+pub(crate) const ROUND_HALF_ENTRY: &str = "lwie_matrix_round_half";
 /// Writes the BF16 values that `Hold::Stored` reads.
 #[cfg(test)]
 pub(crate) const ROUND_ENTRY: &str = "lwie_matrix_round";
@@ -125,14 +135,50 @@ pub(crate) const SIXTEEN: [(&str, Shape); 4] = {
         ("lwie_matrix_vocab_16", SHAPE)]
 };
 
+/// The kernels of a joint pass thirty-two columns wide: two groups of sixteen
+/// share a threadgroup, and so its read of the weights. Eight parts fill its
+/// memory, and gate and up, with twice the sums, have four.
+pub(crate) const THIRTY_TWO: [(&str, Shape); 4] = {
+    const fn shape(parts: u32) -> Shape { Shape::new(16, Hold::Fp16, parts, 2) }
+    [("lwie_matrix_rows_32", shape(8)), ("lwie_matrix_gate_up_32", shape(4)), ("lwie_matrix_down_32", shape(8)),
+        ("lwie_matrix_vocab_32", shape(8))]
+};
+
+/// The same three tables over positions that a rounding dispatch stored in FP16.
+/// The trunk runs these (SPEC-05). The head's few products keep the others, which
+/// need no dispatch before them.
+const fn stored(table: [(&'static str, Shape); 4], names: [&'static str; 4], parts: [u32; 4]) -> [(&'static str, Shape); 4] {
+    let mut out = table;
+    let mut i = 0;
+    while i < 4 {
+        out[i] = (names[i], Shape { hold: Hold::StoredFp16, parts: parts[i], ..table[i].1 });
+        i += 1;
+    }
+    out
+}
+pub(crate) const STORED: [[(&str, Shape); 4]; 3] = [
+    stored(EIGHT, ["lwie_stored_rows_8", "lwie_stored_gate_up_8", "lwie_stored_down_8", "lwie_stored_vocab_8"], [16; 4]),
+    stored(SIXTEEN, ["lwie_stored_rows_16", "lwie_stored_gate_up_16", "lwie_stored_down_16", "lwie_stored_vocab_16"], [8; 4]),
+    stored(THIRTY_TWO, ["lwie_stored_rows_32", "lwie_stored_gate_up_32", "lwie_stored_down_32", "lwie_stored_vocab_32"], [8, 4, 8, 8]),
+];
+
+/// The tables of the library, narrowest first. `table` finds a width's.
+pub(crate) const TABLES: [&[(&str, Shape); 4]; 3] = [&EIGHT, &SIXTEEN, &THIRTY_TWO];
+
+/// The place of `width` in `TABLES`.
+pub(crate) const fn table(width: SpecWidth) -> Option<usize> {
+    match width {
+        SpecWidth::Two | SpecWidth::Four => None,
+        SpecWidth::Eight => Some(0),
+        SpecWidth::Sixteen => Some(1),
+        SpecWidth::ThirtyTwo => Some(2),
+    }
+}
+
 /// The kernels of a pass `width` columns wide, by layout. Narrower passes have
 /// none: there the exact products read the weights once too.
 pub(crate) const fn kernels(width: SpecWidth) -> Option<&'static [(&'static str, Shape); 4]> {
-    match width {
-        SpecWidth::Two | SpecWidth::Four => None,
-        SpecWidth::Eight => Some(&EIGHT),
-        SpecWidth::Sixteen => Some(&SIXTEEN),
-    }
+    match table(width) { Some(i) => Some(TABLES[i]), None => None }
 }
 
 /// The source of the engine's library.
@@ -141,10 +187,10 @@ pub(crate) fn library() -> String { library_with(None) }
 /// The same with the positions of every kernel in the form `hold`.
 pub(crate) fn library_with(hold: Option<Hold>) -> String {
     let mut source = String::from(SOURCE);
-    for kernels in [EIGHT, SIXTEEN] {
-        for (layout, (name, shape)) in SpecLayout::ALL.into_iter().zip(kernels) {
+    for kernels in TABLES.into_iter().chain(&STORED) {
+        for (layout, &(name, shape)) in SpecLayout::ALL.into_iter().zip(kernels) {
             // SIMD-group matrices need more memory, so some wide shapes keep their form.
-            let other = Shape { hold: hold.unwrap_or(shape.hold), ..shape };
+            let other = Shape { hold: if matches!(shape.hold, Hold::StoredFp16) { shape.hold } else { hold.unwrap_or(shape.hold) }, ..shape };
             source.push_str(&instance(name, layout, if other.fits(layout) { other } else { shape }));
         }
     }
@@ -158,14 +204,17 @@ mod tests {
     #[test]
     fn the_library_holds_one_fitting_kernel_for_each_layout() {
         let source = library();
-        for width in [SpecWidth::Eight, SpecWidth::Sixteen] {
+        for width in [SpecWidth::Eight, SpecWidth::Sixteen, SpecWidth::ThirtyTwo] {
             for (layout, &(name, shape)) in SpecLayout::ALL.into_iter().zip(kernels(width).unwrap()) {
                 assert_eq!(source.matches(&format!("({name}, ")).count(), 1, "{name}");
                 assert!(shape.fits(layout) && shape.total() as usize == width.positions(), "{name}");
+                let (name, stored) = STORED[table(width).unwrap()][layout.index()];
+                assert_eq!(source.matches(&format!("({name}, ")).count(), 1, "{name}");
+                assert!(stored.fits(layout) && stored.total() == shape.total() && stored.hold == Hold::StoredFp16, "{name}");
             }
         }
         assert!(source.contains(&format!("kernel void {PROBE_ENTRY}(")));
-        assert!(source.contains(&format!("kernel void {ROUND_ENTRY}(")));
+        for entry in [ROUND_ENTRY, ROUND_HALF_ENTRY, PROBE_STORED_ENTRY] { assert!(source.contains(&format!("kernel void {entry}("))); }
     }
 
     #[test]

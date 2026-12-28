@@ -63,7 +63,7 @@ extern "C" {
                                   weights: *const *const c_void, count: usize) -> *const c_void;
     fn lwie_metal_shared_buffer(device: *const c_void, len: usize) -> *const c_void;
     fn lwie_metal_buffer_range(buffer: *const c_void, offset: usize, len: usize) -> *mut u8;
-    fn lwie_metal_begin(queue: *const c_void, cb: *mut *const c_void, ce: *mut *const c_void) -> i32;
+    fn lwie_metal_begin(queue: *const c_void, concurrent: i32, cb: *mut *const c_void, ce: *mut *const c_void) -> i32;
     fn lwie_metal_end(encoder: *const c_void);
     fn lwie_metal_submit(command: *const c_void, error: *mut u8, capacity: usize) -> i32;
 }
@@ -398,13 +398,20 @@ impl NativeModel {
             match std::env::var("LWIE_SPEC_MATRIX").as_deref() {
                 Ok("1") => self.set_matrix_products(true)?,
                 Ok("0") => {}
-                // Measured on the M5 Pro (SPEC-03). Only a pass of five sequences or
-                // more takes them. If they don't compile, the exact kernels serve and
-                // `matrix_products` says so.
-                Err(std::env::VarError::NotPresent) => if self.sequences() > 4 && unsafe { lwie_metal_is_m5_pro(self.device.0) } {
+                // Measured on the M5 Pro (SPEC-03 to SPEC-05). Joint passes of five
+                // rows or more take them. If they don't compile, the exact kernels
+                // serve and `matrix_products` says so.
+                Err(std::env::VarError::NotPresent) => if unsafe { lwie_metal_is_m5_pro(self.device.0) } {
                     let _ = self.set_matrix_products(true);
                 },
                 _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "Set LWIE_SPEC_MATRIX to 0 or 1")),
+            }
+            match std::env::var("LWIE_SPEC_COLUMNS").as_deref() {
+                Err(std::env::VarError::NotPresent) => {}
+                Ok("8") => self.set_joint_columns(8),
+                Ok("16") => self.set_joint_columns(16),
+                Ok("32") => self.set_joint_columns(32),
+                _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "Set LWIE_SPEC_COLUMNS to 8, 16 or 32")),
             }
         }
         #[cfg(all(feature = "sequences", feature = "sampling"))]
@@ -1034,10 +1041,13 @@ struct Pending {
 }
 
 impl Pending {
-    fn begin(queue: &OwnedMetal) -> io::Result<Self> {
+    fn begin(queue: &OwnedMetal) -> io::Result<Self> { Self::begin_as(queue, false) }
+
+    /// With `concurrent`, only a barrier orders the dispatches.
+    fn begin_as(queue: &OwnedMetal, concurrent: bool) -> io::Result<Self> {
         let mut buffer = OwnedMetal(ptr::null());
         let mut encoder = OwnedMetal(ptr::null());
-        if unsafe { lwie_metal_begin(queue.0, &mut buffer.0, &mut encoder.0) } != 0 {
+        if unsafe { lwie_metal_begin(queue.0, i32::from(concurrent), &mut buffer.0, &mut encoder.0) } != 0 {
             return Err(io::Error::other("Couldn't begin the Metal command"));
         }
         Ok(Self { buffer, encoder, ended: false })

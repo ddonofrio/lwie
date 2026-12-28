@@ -193,3 +193,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Go on from a Qwen4 reply that comes back as other tokens](2026-12-28-qwen4-same-text.md)
 - [Keep the price of a Qwen4 row equal at every length](2026-12-28-qwen4-row-by-length.md)
 - [Read Qwen4's tables again when the file cache has lost them](2026-12-28-qwen4-lost-tables.md)
+- [Fill passes of up to thirty-two rows with the drafts of two to eight requests of Qwen3.5](2026-12-28-qwen35-wider-joint-passes.md)

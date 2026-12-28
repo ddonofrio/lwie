@@ -56,22 +56,30 @@ const EPSILON: f32 = 1e-6;
 /// place the pass size policy reads.
 pub const PASS_COST: [(usize, f64); 4] = [(1, 1.0), (2, 1.09), (4, 1.13), (8, 1.60)];
 
-/// The widest joint pass, in the matrix units only (`Scratch::matrix`).
+/// The widest joint pass, in the matrix units only (`Scratch::matrix`). Each
+/// request takes at most `MAX_WIDTH` of its columns, so two requests fill sixteen.
 #[cfg(feature = "sequences")]
-pub(crate) const JOINT_WIDTH: usize = 16;
-/// Sessions of at least this many sequences run passes of `JOINT_WIDTH` and
-/// draft for all sequences together, also once some requests have ended. The
-/// gate counts sequences and not live requests: with seven live and no wide
-/// passes, the measured run fell from 235.6 to 143.1 tokens/s (SPEC-04).
-#[cfg(feature = "sequences")]
-const WIDE_SEQUENCES: usize = 8;
+pub(crate) const JOINT_WIDTH: usize = 32;
 
-/// `PASS_COST` of joint passes whose wide forms run in the matrix units.
-/// Eight and sixteen columns are the prediction that the measured runs of
-/// eight requests used. Whole steps at 10,000 tokens ask for 1.31 and 1.42,
-/// which nobody has timed as a policy (SPEC-04).
+/// The most columns of a joint pass in a session of `sequences`, about 2 MB
+/// each. It counts the session's sequences and not the live requests: with
+/// seven of eight live and no wide passes, a run fell from 235.6 to 143.1
+/// tokens/s (SPEC-04).
 #[cfg(feature = "sequences")]
-pub(crate) const MATRIX_PASS_COST: [(usize, f64); 5] = [(1, 1.0), (2, 1.09), (4, 1.13), (8, 1.18), (JOINT_WIDTH, 1.35)];
+const fn session_columns(sequences: usize) -> usize {
+    match sequences { 0 | 1 => MAX_WIDTH, 2 => 2 * MAX_WIDTH, _ => JOINT_WIDTH }
+}
+
+/// Cost of a joint pass of each width in plain steps, beside `MATRIX_LANE_COST`
+/// for each lane and `lane_cost` for its context. From whole steps of 1 to 8
+/// requests at 10,000 tokens (SPEC-03, SPEC-04). Thirty-two columns are
+/// predicted (SPEC-05).
+#[cfg(feature = "sequences")]
+pub(crate) const MATRIX_PASS_COST: [(usize, f64); 6] =
+    [(1, 1.0), (2, 0.96), (4, 1.06), (8, 1.15), (16, 1.27), (JOINT_WIDTH, 1.48)];
+/// What the recurrent layers of one more request add to a joint pass.
+#[cfg(feature = "sequences")]
+const MATRIX_LANE_COST: f64 = 0.016;
 
 /// Expected tokens a pass emits when it carries `carried` proposals, each
 /// accepted with probability `p` once the ones before it were: the model's
@@ -204,36 +212,49 @@ pub fn plan_lanes(lanes: &[LaneDraft]) -> Vec<usize> {
     best.0
 }
 
-/// `plan_lanes` for joint passes of up to `most` columns in the matrix units.
-/// Sixteen columns shared by eight lanes have too many plans to weigh each, so
-/// this one adds the proposal worth most again and again, and keeps the best
-/// plan on the way.
+/// Predicted cost of a joint pass in the matrix units with `carried` proposals
+/// for each lane, and of making them. The head drafts one token for every lane
+/// at a time, so the longest chain of a lane that pays for its proposals says
+/// how many `round`s the pass waits for.
 #[cfg(feature = "sequences")]
-pub(crate) fn plan_wide(lanes: &[LaneDraft], most: usize) -> Vec<usize> {
-    let mut carried = vec![0; lanes.len()];
-    if lanes.is_empty() || lanes.len() > most.min(MAX_WIDTH) { return carried; }
-    let rate = |carried: &[usize]| {
-        let shape: Vec<(usize, usize)> = lanes.iter().zip(carried).map(|(l, &c)| (l.context, c + 1)).collect();
-        let made: f64 = lanes.iter().zip(carried).map(|(l, &c)| c as f64 * l.per_proposal).sum();
-        let tokens: f64 = lanes.iter().zip(carried).map(|(l, &c)| expected_tokens(c, l.p)).sum();
-        tokens / (pass_cost_by(&MATRIX_PASS_COST, &shape) + made)
-    };
-    let mut best = (carried.clone(), rate(&carried));
-    for _ in lanes.len()..most {
-        // What a further proposal of a lane brings, less what its row and its
-        // making cost at the best rate so far.
-        let gain = |s: usize| {
-            let (lane, c) = (&lanes[s], carried[s]);
-            lane.p.powi(c as i32 + 1)
-                - best.1 * (lane_cost(lane.context, c + 2) - lane_cost(lane.context, c + 1) + lane.per_proposal)
-        };
-        let Some(next) = (0..lanes.len()).filter(|&s| carried[s] < lanes[s].available.min(MAX_WIDTH - 1))
-            .max_by(|&a, &b| gain(a).total_cmp(&gain(b))) else { break };
-        carried[next] += 1;
-        let found = rate(&carried);
-        if found > best.1 { best = (carried.clone(), found); }
+fn wide_cost(lanes: &[LaneDraft], carried: &[usize], round: f64) -> f64 {
+    let shape: Vec<(usize, usize)> = lanes.iter().zip(carried).map(|(l, &c)| (l.context, c + 1)).collect();
+    let made: f64 = lanes.iter().zip(carried).map(|(l, &c)| c as f64 * l.per_proposal).sum();
+    let rounds = lanes.iter().zip(carried).filter(|(l, _)| l.per_proposal > 0.0).map(|(_, &c)| c).max().unwrap_or(0);
+    pass_cost_by(&MATRIX_PASS_COST, &shape) + lanes.len() as f64 * MATRIX_LANE_COST + made + rounds as f64 * round
+}
+
+/// `plan_lanes` for joint passes of up to `most` columns in the matrix units,
+/// where `round` is the cost that the drafts of one round share. These passes
+/// have too many plans to weigh each. For every number of rounds, this one adds
+/// the proposal worth most again and again and keeps the best plan on the way.
+#[cfg(feature = "sequences")]
+pub(crate) fn plan_wide(lanes: &[LaneDraft], most: usize, round: f64) -> Vec<usize> {
+    let none = vec![0; lanes.len()];
+    if lanes.is_empty() || lanes.len() > most.min(MAX_WIDTH) { return none; }
+    let rate = |carried: &[usize]| lanes.iter().zip(carried).map(|(l, &c)| expected_tokens(c, l.p)).sum::<f64>()
+        / wide_cost(lanes, carried, round);
+    let mut best = (rate(&none), none.clone());
+    for rounds in 1..MAX_WIDTH {
+        let mut carried = none.clone();
+        for _ in lanes.len()..most {
+            // What a further proposal of a lane brings, less what its row and
+            // its making cost at the best rate so far.
+            let gain = |s: usize| {
+                let (lane, c) = (&lanes[s], carried[s]);
+                lane.p.powi(c as i32 + 1)
+                    - best.0 * (lane_cost(lane.context, c + 2) - lane_cost(lane.context, c + 1) + lane.per_proposal)
+            };
+            let limit = |lane: &LaneDraft| lane.available.min(if lane.per_proposal > 0.0 { rounds } else { MAX_WIDTH - 1 });
+            // The first of equal lanes, so that the plan does not depend on the search.
+            let Some(next) = (0..lanes.len()).rev().filter(|&s| carried[s] < limit(&lanes[s]))
+                .max_by(|&a, &b| gain(a).total_cmp(&gain(b))) else { break };
+            carried[next] += 1;
+            let found = rate(&carried);
+            if found > best.0 { best = (found, carried.clone()); }
+        }
     }
-    best.0
+    best.1
 }
 
 /// How many tokens the MTP head should draft, and the loop carry, when each
@@ -477,10 +498,25 @@ pub(crate) struct Scratch {
     snapshot: Slice,
     /// Columns of each plane.
     rows: usize,
-    /// Run the projections of joint passes eight and sixteen columns wide in
+    /// Run the projections of joint passes of five to thirty-two columns in
     /// the matrix units. The caller has compiled those kernels.
     #[cfg(feature = "sequences")]
     pub(crate) matrix: bool,
+    /// The most columns that a joint pass may use of those it has.
+    #[cfg(feature = "sequences")]
+    pub(crate) widest: usize,
+    /// The FP16 positions that `round` writes for the matrix products.
+    #[cfg(feature = "sequences")]
+    stored: Slice,
+    /// Without it the matrix products round the positions in registers.
+    #[cfg(all(test, feature = "sequences"))]
+    pub(crate) stores_positions: bool,
+    /// Run the dispatches of joint passes one by one.
+    #[cfg(all(test, feature = "sequences"))]
+    pub(crate) one_by_one: bool,
+    /// Choose the tokens of plain joint steps as a verdict does, from half of the vocabulary's bits first.
+    #[cfg(all(test, feature = "sequences"))]
+    pub(crate) screens_tokens: bool,
     /// With `record_peaks`, joint passes keep here the largest input of each layout.
     #[cfg(all(test, feature = "sequences"))]
     peaks: Slice,
@@ -491,11 +527,10 @@ pub(crate) struct Scratch {
 
 impl Scratch {
     /// Scratch for a workspace of `sequences` sequences: the planes are
-    /// shared, the snapshot is kept once per sequence. `WIDE_SEQUENCES` get
-    /// the columns of a pass of `JOINT_WIDTH`, about 2 MB each.
+    /// shared, the snapshot is kept once per sequence.
     pub(crate) fn new(buffer: usize, sequences: usize) -> Self {
         #[cfg(feature = "sequences")]
-        let rows = if sequences >= WIDE_SEQUENCES { JOINT_WIDTH } else { MAX_WIDTH };
+        let rows = session_columns(sequences);
         #[cfg(not(feature = "sequences"))]
         let rows = MAX_WIDTH;
         Self::layout(buffer, rows, Some(sequences.max(1)))
@@ -538,6 +573,9 @@ impl Scratch {
         let archive_bytes = hidden.slice.byte_offset - qkv.slice.byte_offset;
         let archive = place(full * archive_bytes * RECURRENT_LAYERS);
         let snapshot = place((STATE_BYTES + HISTORY_BYTES) * RECURRENT_LAYERS * sequences.unwrap_or(0));
+        // The FP16 positions of one group of matrix products, as wide as the widest input.
+        #[cfg(feature = "sequences")]
+        let stored = place(if sequences.is_some_and(|n| n > 1) { INTERMEDIATE * 2 * positions } else { 0 });
         #[cfg(all(test, feature = "sequences"))]
         let peaks = place(full * 16);
         Self { hidden, norm, qkv, alpha, beta, z, gates, mixed, projected, activated, key, value, logits, tiles,
@@ -548,6 +586,16 @@ impl Scratch {
             tokens, archive, archive_bytes, snapshot, rows: positions,
             #[cfg(feature = "sequences")]
             matrix: false,
+            #[cfg(feature = "sequences")]
+            widest: JOINT_WIDTH,
+            #[cfg(feature = "sequences")]
+            stored,
+            #[cfg(all(test, feature = "sequences"))]
+            stores_positions: true,
+            #[cfg(all(test, feature = "sequences"))]
+            one_by_one: false,
+            #[cfg(all(test, feature = "sequences"))]
+            screens_tokens: false,
             #[cfg(all(test, feature = "sequences"))]
             peaks,
             #[cfg(all(test, feature = "sequences"))]
@@ -561,7 +609,7 @@ impl Scratch {
 
     /// The most columns of a joint pass that keeps no journal.
     #[cfg(feature = "sequences")]
-    pub(crate) fn joint_width(&self) -> usize { if self.matrix { self.rows } else { MAX_WIDTH } }
+    pub(crate) fn joint_width(&self) -> usize { if self.matrix { self.rows.min(self.widest) } else { MAX_WIDTH } }
 
     /// Reuse these lanes only after both MTP catch-ups have consumed the trunk's final rows.
     #[cfg(all(feature = "mtp", feature = "sequences"))]
@@ -799,6 +847,25 @@ impl Scratch {
         e.buffer_barrier()
     }
 
+    /// Store the first `columns` values of each position of `input` in FP16, for
+    /// the matrix products that follow and read them. The exact ones need nothing.
+    fn round(&self, e: &mut impl Encoder, products: Products, input: Plane, columns: usize) -> io::Result<()> {
+        #[cfg(feature = "sequences")]
+        if products.matrix {
+            #[cfg(test)]
+            if !self.stores_positions { return Ok(()); }
+            // The units read whole tiles, so the padding columns are stored too.
+            let positions = products.width.positions();
+            let p = params([positions as u32, (columns / 32) as u32, input.stride as u32, input.stride as u32]);
+            e.dispatch(Kernel::SpecRoundHalf, (positions * columns / 4).div_ceil(128) as u32, 128,
+                &[input.slice, self.stored], Some((2, &p[..16])))?;
+            e.buffer_barrier()?;
+        }
+        #[cfg(not(feature = "sequences"))]
+        let _ = (e, products, input, columns);
+        Ok(())
+    }
+
     fn project(&self, e: &mut impl Encoder, products: Products, layout: SpecLayout, weights: &[Slice],
         input: Plane, output: Plane, rows: usize, columns: usize) -> io::Result<()>
     {
@@ -811,7 +878,11 @@ impl Scratch {
             e.dispatch(Kernel::SpecPeak, (columns as u32 * positions).div_ceil(128), 128, &[input.slice, self.peaks], Some((2, &p[..16])))?;
         }
         #[cfg(feature = "sequences")]
-        if products.matrix { return projection.encode_matrix(e, weights, input.slice, output.slice); }
+        if products.matrix {
+            #[cfg(test)]
+            if !self.stores_positions { return projection.encode_matrix(e, weights, input.slice, output.slice); }
+            return projection.encode_stored(e, weights, self.stored, output.slice);
+        }
         projection.encode(e, weights, input.slice, output.slice)
     }
 
@@ -822,34 +893,18 @@ impl Scratch {
         e.buffer_barrier()
     }
 
-    /// The attention reader of the pass: the `n` query rows at positions
-    /// `start..start + n`, each reading its causal prefix, with the arithmetic
-    /// of the reader every plain step of the run uses (see
-    /// `NativeModel::enable_speculation`): the chunked reader's n-row launch
-    /// in a build with `attention-chunked`, the legacy reader's otherwise.
-    /// The rows are columns `column..column + n`; each lane calls it once.
+    /// The attention of `n` query rows at positions `start..start + n`, in columns
+    /// `column..column + n`, in a build without the chunked reader. It ends with a barrier.
+    #[cfg(not(feature = "attention-chunked"))]
     fn attention(&self, e: &mut impl Encoder, plan: &AttentionDispatch, work: &attention_dispatch::Workspace,
         column: usize, start: usize, n: usize) -> io::Result<()>
     {
-        #[cfg(feature = "attention-chunked")]
-        {
-            let _ = KV_FP16_ENABLED;
-            // A launch reads at most this many rows. Each ends with a barrier.
-            for row in (0..n).step_by(attention_dispatch::ATTENTION_MAX_ROWS) {
-                let rows = (n - row).min(attention_dispatch::ATTENTION_MAX_ROWS);
-                plan.encode_chunked_rows(e, work, self.qkv.at(column + row), self.mixed.at(column + row), start + row, rows)?;
-            }
-            Ok(())
-        }
-        #[cfg(not(feature = "attention-chunked"))]
-        {
-            let _ = plan;
-            let kernel = if KV_FP16_ENABLED { Kernel::PrefillAttentionHalf } else { Kernel::PrefillAttention };
-            e.dispatch(kernel, (n * 4) as u32, 128,
-                &[self.qkv.at(column), work.key_cache, work.value_cache, self.mixed.at(column)],
-                Some((4, &(start as u32).to_le_bytes())))?;
-            e.buffer_barrier()
-        }
+        let _ = plan;
+        let kernel = if KV_FP16_ENABLED { Kernel::PrefillAttentionHalf } else { Kernel::PrefillAttention };
+        e.dispatch(kernel, (n * 4) as u32, 128,
+            &[self.qkv.at(column), work.key_cache, work.value_cache, self.mixed.at(column)],
+            Some((4, &(start as u32).to_le_bytes())))?;
+        e.buffer_barrier()
     }
 
     /// Encode a pass over `ids` at positions `start..start + ids.len()`, with
@@ -904,6 +959,9 @@ impl Scratch {
             if let Some(weights) = norm { self.normalize(e, n, None, weights)?; }
             return Ok(());
         }
+        #[cfg(feature = "sequences")]
+        let mut ids = [0; JOINT_WIDTH];
+        #[cfg(not(feature = "sequences"))]
         let mut ids = [0; PROMPT_WIDTH];
         for (dst, id) in ids[..n].iter_mut().zip(lanes.iter().flat_map(|lane| lane.ids)) {
             *dst = *id;
@@ -947,7 +1005,7 @@ impl Scratch {
         #[cfg(not(all(feature = "sequences", feature = "attention-chunked", feature = "kv-fp16")))]
         let short_pair: Option<[u32; 2]> = None;
         // One sequence's pass keeps the bits of its plain steps, and so does a
-        // pass that verifies drafts, except in a session of wide passes.
+        // pass that verifies drafts, except where wide passes run.
         let products = Products { width,
             #[cfg(feature = "sequences")]
             matrix: self.matrix && lanes.len() > 1 && width.positions() >= MAX_WIDTH
@@ -963,6 +1021,7 @@ impl Scratch {
                 BoundMixer::Recurrent { weights: w, .. } => {
                     let cached = cached_first.filter(|_| index == 0);
                     if !cached.is_some_and(first_projection::Pair::restores) {
+                        self.round(e, products, self.norm, HIDDEN)?;
                         for (tensor, plane, rows) in [(w.qkv, self.qkv, QKV), (w.z, self.z, HIDDEN)] {
                             self.project(e, products, SpecLayout::RowBlocks, &[tensor], self.norm, plane, rows, HIDDEN)?;
                         }
@@ -1003,10 +1062,12 @@ impl Scratch {
                     e.dispatch(Kernel::PrefillDeltaOutput, (n * 32) as u32, 32,
                         &[self.mixed.slice, self.z.slice, w.norm], Some((3, &eps)))?;
                     e.buffer_barrier()?;
+                    self.round(e, products, self.mixed, HIDDEN)?;
                     self.project(e, products, SpecLayout::RowBlocks, &[w.output], self.mixed, self.projected, HIDDEN, HIDDEN)?;
                     r += 1;
                 }
                 BoundMixer::Attention { weights: w, work } => {
+                    self.round(e, products, self.norm, HIDDEN)?;
                     self.project(e, products, SpecLayout::RowBlocks, &[w.query_gate], self.norm, self.qkv, 2 * HIDDEN, HIDDEN)?;
                     self.project(e, products, SpecLayout::RowBlocks, &[w.key], self.norm, self.key, KEY_VALUE, HIDDEN)?;
                     self.project(e, products, SpecLayout::RowBlocks, &[w.value], self.norm, self.value, KEY_VALUE, HIDDEN)?;
@@ -1037,19 +1098,31 @@ impl Scratch {
                             AttentionDispatch::encode_short_pair(e, [&own[0], &own[1]], self.qkv.slice, self.mixed.slice, _lengths)?;
                         }
                     } else {
-                        // Each call ends with a barrier: the lanes share the partials.
+                        #[cfg(feature = "attention-chunked")]
+                        {
+                            let rows: Vec<_> = lanes.iter().zip(&columns).zip(&own).map(|((lane, &column), work)| {
+                                attention_dispatch::LaneRows { work, queries: self.qkv.at(column), outputs: self.mixed.at(column),
+                                    start: lane.start, rows: lane.ids.len() }
+                            }).collect();
+                            plan.encode_lane_rows(e, &rows)?;
+                        }
+                        // Each call ends with a barrier.
+                        #[cfg(not(feature = "attention-chunked"))]
                         for ((lane, &column), cache) in lanes.iter().zip(&columns).zip(&own) {
                             self.attention(e, plan, cache, column, lane.start, lane.ids.len())?;
                         }
                     }
+                    self.round(e, products, self.mixed, HIDDEN)?;
                     self.project(e, products, SpecLayout::RowBlocks, &[w.output], self.mixed, self.projected, HIDDEN, HIDDEN)?;
                 }
             }
             e.buffer_barrier()?;
             self.normalize(e, n, Some(self.projected), layer.post_attention_norm)?;
+            self.round(e, products, self.norm, HIDDEN)?;
             self.project(e, products, SpecLayout::GateUp, &[layer.ffn_gate, layer.ffn_up], self.norm, self.activated,
                 INTERMEDIATE, HIDDEN)?;
             e.buffer_barrier()?;
+            self.round(e, products, self.activated, INTERMEDIATE)?;
             self.project(e, products, SpecLayout::DownTile, &[layer.ffn_down], self.activated, self.projected,
                 HIDDEN, INTERMEDIATE)?;
             e.buffer_barrier()?;
@@ -1062,7 +1135,11 @@ impl Scratch {
         #[cfg(not(feature = "sampling"))]
         let greedy = true;
         #[cfg(feature = "sequences")]
-        if greedy && purpose == Pass::Verdict && n >= 3 && width_for(n) == Some(width) {
+        let screened = purpose == Pass::Verdict;
+        #[cfg(all(test, feature = "sequences"))]
+        let screened = screened || (self.screens_tokens && purpose == Pass::Tokens && lanes.len() > 2);
+        #[cfg(feature = "sequences")]
+        if greedy && screened && n >= 3 && width_for(n) == Some(width) {
             if let Some(norms) = b.vocab_prune {
                 debug_assert_eq!((self.norm.stride, self.logits.stride), (HIDDEN, VOCAB));
                 return greedy_verdict(e, b.output, norms, self.norm.slice, self.logits.slice, self.tiles.slice,
@@ -1082,6 +1159,7 @@ impl Scratch {
             return crate::native_model::paired_sampling::encode(e, b, self, side);
         }
         let low = at(b.output, HIGH_BYTES);
+        self.round(e, products, self.norm, HIDDEN)?;
         self.project(e, products, SpecLayout::Vocab, &[b.output, low], self.norm, self.logits, VOCAB, HIDDEN)?;
         e.buffer_barrier()?;
         #[cfg(feature = "sampling")]
@@ -1091,11 +1169,10 @@ impl Scratch {
             }
             return Ok(());
         }
-        for i in 0..n {
-            output::OutputDispatch::select(e, &output::Workspace {
-                normalized: self.norm.at(i), logits: self.logits.at(i), tiles: self.tiles.at(i), token: self.token(i),
-            })?;
-        }
+        let row = |i| output::Workspace {
+            normalized: self.norm.at(i), logits: self.logits.at(i), tiles: self.tiles.at(i), token: self.token(i),
+        };
+        output::OutputDispatch::select_rows(e, n, row)?;
         e.buffer_barrier()
     }
 }
@@ -1115,12 +1192,10 @@ pub(crate) fn greedy_verdict<E: Encoder>(e: &mut E, weights: Slice, norms: Slice
         (Kernel::EightHigh, Kernel::EightExact, 8, 128)
     };
     let select = |e: &mut E| -> io::Result<()> {
-        for i in 0..live {
-            output::OutputDispatch::select(e, &output::Workspace {
-                normalized: at(x, i * HIDDEN * 4), logits: at(logits, i * VOCAB * 4),
-                tiles: at(tiles, i * (2 * output::TILES).next_multiple_of(64) * 4), token: at(ids, i * 4),
-            })?;
-        }
+        output::OutputDispatch::select_rows(e, live, |i| output::Workspace {
+            normalized: at(x, i * HIDDEN * 4), logits: at(logits, i * VOCAB * 4),
+            tiles: at(tiles, i * (2 * output::TILES).next_multiple_of(64) * 4), token: at(ids, i * 4),
+        })?;
         e.buffer_barrier()
     };
     for i in 0..live {
@@ -1332,27 +1407,86 @@ mod tests {
         assert!(plan_lanes(&[lane(10, 7, 0.9); 9]).iter().all(|&c| c == 0));
     }
 
+    /// The dispatches since the last barrier, for the check below.
+    #[cfg(all(feature = "sequences", feature = "attention-chunked"))]
+    #[derive(Default)]
+    struct Overlaps { waiting: Vec<(Kernel, Slice, bool)>, dispatches: usize, together: usize }
+
+    #[cfg(all(feature = "sequences", feature = "attention-chunked"))]
+    impl Encoder for Overlaps {
+        fn dispatch(&mut self, kernel: Kernel, _: u32, _: u32, bindings: &[Slice], _: Option<(usize, &[u8])>) -> io::Result<()> {
+            let last = bindings.len() - 1;
+            // The bindings that a kernel writes.
+            let written: &[usize] = match kernel {
+                Kernel::Spec(..) | Kernel::SpecMatrix(..) | Kernel::SpecStored(..) | Kernel::SpecRoundHalf
+                | Kernel::SpecCopy | Kernel::PrefillRms | Kernel::PrefillEmbed | Kernel::PrefillDeltaInputs
+                | Kernel::AttentionMerge | Kernel::AttentionMergeSplit | Kernel::AttentionMatrixMerge
+                | Kernel::ArgmaxTiles | Kernel::ArgmaxFinal | Kernel::VocabNorm | Kernel::FourHigh | Kernel::EightHigh
+                | Kernel::FourExact | Kernel::EightExact | Kernel::VerdictSeed => &[last],
+                Kernel::PrefillEmbedNorm => &[1, 3],
+                Kernel::PrefillConv | Kernel::PrefillPrepare => &[0, 1],
+                Kernel::PrefillDeltaStep | Kernel::PackKvF16 | Kernel::PrefillCacheLive => &[2, 3],
+                Kernel::PrefillDeltaOutput => &[0],
+                Kernel::AttentionChunks | Kernel::AttentionChunksF16 | Kernel::AttentionChunksSplit
+                | Kernel::AttentionChunksSplitF16 | Kernel::AttentionMatrix8 | Kernel::AttentionMatrix16
+                | Kernel::AttentionMatrix32 => &[3, 4],
+                other => panic!("{other:?} runs in a concurrent pass: say here what it writes"),
+            };
+            for (i, slice) in bindings.iter().enumerate() {
+                let writes = written.contains(&i);
+                for (before, other, wrote) in &self.waiting {
+                    assert!(slice != other || !(writes || *wrote), "{kernel:?} binding {i} meets {before:?} with no barrier");
+                }
+            }
+            self.dispatches += 1;
+            self.together += usize::from(!self.waiting.is_empty());
+            self.waiting.extend(bindings.iter().enumerate().map(|(i, &slice)| (kernel, slice, written.contains(&i))));
+            Ok(())
+        }
+        fn buffer_barrier(&mut self) -> io::Result<()> { self.waiting.clear(); Ok(()) }
+    }
+
+    /// `pass_lanes_mode` runs joint passes in a concurrent encoder, where only a
+    /// barrier orders two dispatches.
+    #[cfg(all(feature = "sequences", feature = "attention-chunked"))]
+    #[test]
+    fn a_barrier_divides_every_two_dispatches_of_a_joint_pass_that_share_what_one_writes() {
+        let directory = crate::test_directory::directory();
+        let plan = AttentionDispatch::new(8192, EPSILON).unwrap();
+        for (sequences, rows, matrix) in [(2, 8, true), (4, 1, false), (4, 8, true), (8, 1, false), (8, 1, true), (8, 3, true)] {
+            let b = Bindings::with_sequences(&directory, 8192, 4 << 30, sequences).unwrap();
+            let mut scratch = Scratch::new(9, sequences);
+            scratch.matrix = matrix;
+            let ids = vec![1; rows];
+            // Short, long and unequal contexts reach every reader of the caches.
+            let lanes: Vec<_> = (0..sequences).map(|sequence| Lane { sequence, start: [40, 700, 3000, 8000][sequence % 4], ids: &ids }).collect();
+            let width = SpecWidth::JOINT.into_iter().find(|w| w.positions() >= rows * sequences).unwrap();
+            for purpose in [Pass::Tokens, Pass::Verdict, Pass::Full] {
+                let mut e = Overlaps::default();
+                for lane in &lanes { scratch.encode_snapshot_of(&mut e, &b, lane.sequence).unwrap(); }
+                scratch.encode_lanes(&mut e, &b, &plan, &lanes, width, purpose, None).unwrap();
+                assert!(e.waiting.is_empty() && e.together * 3 > e.dispatches, "{} of {}", e.together, e.dispatches);
+            }
+        }
+    }
+
     #[cfg(feature = "sequences")]
     #[test]
     fn the_wide_plan_is_near_the_best_of_all_plans() {
-        let rate = |lanes: &[LaneDraft], carried: &[usize]| {
-            let shape: Vec<_> = lanes.iter().zip(carried).map(|(l, &c)| (l.context, c + 1)).collect();
-            let made: f64 = lanes.iter().zip(carried).map(|(l, &c)| c as f64 * l.per_proposal).sum();
-            lanes.iter().zip(carried).map(|(l, &c)| expected_tokens(c, l.p)).sum::<f64>()
-                / (pass_cost_by(&MATRIX_PASS_COST, &shape) + made)
-        };
+        let rate = |lanes: &[LaneDraft], carried: &[usize]| lanes.iter().zip(carried)
+            .map(|(l, &c)| expected_tokens(c, l.p)).sum::<f64>() / wide_cost(lanes, carried, 0.04);
         for contexts in [[13, 13, 13], [10_000, 10_000, 10_000], [100, 3000, 50_000]] {
             for odds in [[0.1, 0.1, 0.1], [0.5, 0.7, 0.9], [0.95, 0.95, 0.95], [0.0, 1.0, 0.5]] {
-                for per_proposal in [0.0, 0.08] {
+                for (per_proposal, most) in [(0.0, 16), (0.02, 16), (0.02, 32), (0.08, 32)] {
                     let lanes: Vec<_> = contexts.iter().zip(odds)
                         .map(|(&context, p)| LaneDraft { context, available: 7, p, per_proposal }).collect();
                     let mut best = 0.0_f64;
                     for code in 0..512 {
                         let plan = [code & 7, code >> 3 & 7, code >> 6];
-                        if plan.iter().sum::<usize>() + 3 <= JOINT_WIDTH { best = best.max(rate(&lanes, &plan)); }
+                        if plan.iter().sum::<usize>() + 3 <= most { best = best.max(rate(&lanes, &plan)); }
                     }
-                    let plan = plan_wide(&lanes, JOINT_WIDTH);
-                    assert!(plan.iter().sum::<usize>() + 3 <= JOINT_WIDTH);
+                    let plan = plan_wide(&lanes, most, 0.04);
+                    assert!(plan.iter().sum::<usize>() + 3 <= most);
                     assert!(rate(&lanes, &plan) >= 0.99 * best, "{contexts:?} {odds:?} {per_proposal} {plan:?}");
                 }
             }
@@ -1361,28 +1495,41 @@ mod tests {
 
     #[cfg(feature = "sequences")]
     #[test]
-    fn eight_lanes_draft_in_a_wide_pass_only_where_it_repays() {
-        let plan = |p, available, most| {
-            plan_wide(&[LaneDraft { context: 10_000, available, p, per_proposal: 0.075 }; 8], most)
+    fn lanes_draft_in_a_wide_pass_only_where_it_repays() {
+        let plan = |lanes: usize, p, available, most| {
+            plan_wide(&vec![LaneDraft { context: 10_000, available, p, per_proposal: 0.015 }; lanes], most, 0.04)
         };
-        assert_eq!(plan(0.99, 4, JOINT_WIDTH), [1; 8]);
-        assert_eq!(plan(0.99, 0, JOINT_WIDTH), [0; 8]);
-        assert_eq!(plan(0.99, 4, MAX_WIDTH), [0; 8]);
-        assert_eq!(plan(0.05, 4, JOINT_WIDTH), [0; 8]);
+        // Equal requests draft equally deep, so that few rounds make the drafts.
+        assert_eq!(plan(8, 0.99, 7, 16), [1; 8]);
+        assert_eq!(plan(8, 0.99, 7, 32), [3; 8]);
+        assert_eq!(plan(4, 0.99, 7, 16), [3; 4]);
+        assert_eq!(plan(4, 0.99, 7, 32), [7; 4]);
+        assert_eq!(plan(2, 0.99, 7, 16), [7; 2]);
+        assert_eq!(plan(8, 0.99, 0, 32), [0; 8]);
+        assert_eq!(plan(8, 0.99, 7, 8), [0; 8]);
+        assert_eq!(plan(8, 0.05, 7, 32), [0; 8]);
+        assert_eq!(plan(2, 0.05, 7, 16), [0; 2]);
+        // One slightly better lane does not take the drafts of the others.
+        let mut lanes = [LaneDraft { context: 10_000, available: 7, p: 0.95, per_proposal: 0.015 }; 8];
+        lanes[3].p = 0.999;
+        assert!(plan_wide(&lanes, 16, 0.04).iter().all(|&c| c <= 2));
+        // Proposals from the text cost no round.
+        lanes[3].per_proposal = 0.0;
+        assert_eq!(plan_wide(&lanes, 32, 0.04)[3], 7);
         // More lanes than a pass serves carry nothing.
-        assert_eq!(plan_wide(&[LaneDraft { context: 10, available: 7, p: 0.9, per_proposal: 0.0 }; 9], JOINT_WIDTH), [0; 9]);
+        assert_eq!(plan_wide(&[LaneDraft { context: 10, available: 7, p: 0.9, per_proposal: 0.0 }; 9], 16, 0.0), [0; 9]);
     }
 
+    #[cfg(feature = "sequences")]
     #[test]
-    fn eight_sequences_get_the_columns_of_a_wide_pass() {
-        let (seven, eight) = (Scratch::new(3, 7), Scratch::new(3, 8));
-        assert_eq!((seven.rows, eight.rows), (MAX_WIDTH, 16));
-        assert_eq!((seven.joint_width(), eight.joint_width()), (MAX_WIDTH, MAX_WIDTH));
-        assert_eq!(Scratch { matrix: true, ..seven }.joint_width(), MAX_WIDTH);
-        assert_eq!(Scratch { matrix: true, ..eight }.joint_width(), 16);
+    fn a_session_gets_the_columns_that_its_requests_can_fill() {
+        let rows = [1, 2, 3, 8].map(|n| Scratch::new(3, n).rows);
+        assert_eq!(rows, [8, 16, 32, 32]);
+        let of = |n, matrix, widest| Scratch { matrix, widest, ..Scratch::new(3, n) }.joint_width();
+        assert_eq!([of(8, false, 32), of(8, true, 32), of(8, true, 16), of(2, true, 32), of(1, true, 32)], [8, 32, 16, 16, 8]);
         let snapshots = 6 * (STATE_BYTES + HISTORY_BYTES) * RECURRENT_LAYERS;
         let columns = Scratch::new(3, 8).len - Scratch::new(3, 2).len - snapshots;
-        assert!(columns < 24 << 20, "{columns}");
+        assert!(columns < 48 << 20, "{columns}");
     }
 
     #[test]
@@ -1400,7 +1547,7 @@ mod tests {
         assert!(s.snapshot.byte_offset + (STATE_BYTES + HISTORY_BYTES) * RECURRENT_LAYERS <= s.len);
         // Each sequence has its own snapshot, after the one before it.
         let two = Scratch::new(3, 2);
-        assert_eq!(two.len - s.len, (STATE_BYTES + HISTORY_BYTES) * RECURRENT_LAYERS);
+        assert_eq!(two.snapshot_of(1, 0).0.byte_offset - two.snapshot.byte_offset, (STATE_BYTES + HISTORY_BYTES) * RECURRENT_LAYERS);
         assert_eq!(two.snapshot_of(1, 0).0.byte_offset,
             two.snapshot_of(0, RECURRENT_LAYERS - 1).1.byte_offset + HISTORY_BYTES);
         // Strides the prefill kernels assume for each position.

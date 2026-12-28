@@ -442,6 +442,8 @@ fn sampling_pair_returns_each_sequence_alone() {
     let pair = {
         let mut model = NativeModel::load_sequences(BufReader::new(File::open(&path).unwrap()), len, capacity, 2).unwrap();
         prefill(&mut model);
+        // The passes of this check have to keep the bits of plain steps.
+        model.set_matrix_products(false).unwrap();
         model.set_sampling(Some(Params::recommended(seed))).unwrap();
         let refs: Vec<&[u32]> = prompts.iter().map(Vec::as_slice).collect();
         // `LWIE_PAIR_MODE=plain|lookup|mtp`: the plain joint loop or the speculative one.

@@ -213,11 +213,13 @@ uint8_t *lwie_metal_buffer_range(const void *raw_buffer, size_t offset, size_t l
     return contents ? contents + offset : NULL;
 }
 
-int lwie_metal_begin(const void *raw_queue, const void **command, const void **encoder) {
+// With `concurrent`, dispatches with no barrier between them may overlap.
+int lwie_metal_begin(const void *raw_queue, int concurrent, const void **command, const void **encoder) {
     @autoreleasepool {
         id<MTLCommandQueue> queue = (__bridge id<MTLCommandQueue>)raw_queue;
         id<MTLCommandBuffer> cb = [queue commandBuffer];
-        id<MTLComputeCommandEncoder> ce = [cb computeCommandEncoderWithDispatchType:MTLDispatchTypeSerial];
+        id<MTLComputeCommandEncoder> ce = [cb computeCommandEncoderWithDispatchType:
+            concurrent ? MTLDispatchTypeConcurrent : MTLDispatchTypeSerial];
         if (!cb || !ce) return 1;
         *command = (__bridge_retained const void *)cb;
         *encoder = (__bridge_retained const void *)ce;
