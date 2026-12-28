@@ -47,14 +47,29 @@ Apple M5 Pro on the steady testbed, revision `7224ce1a`, 2026-12-28. Every proce
 | Prose | 8 | 156.2 | 211.3 | 207.3 |
 
 - **Two requests of prose lost 4%**, and one of their two replies left the one of the request alone. Two changes answer it, at `ffe04a35`. Two live requests keep the exact passes until the drafts of one are accepted seven times in ten. The plan takes the costs of the whole steps above, where thirty-two columns cost more than predicted and sixteen less, and an estimate of the head's acceptance that chance hits move less.
+- **After the two changes**, at `e6e1569a`, all accepted. Two requests of prose are level with the exact passes and both replies are those of each request alone. With 32 columns, before and after:
+
+| Text | Requests | 8 (exact), after | 32, before | 32, after |
+| --- | ---: | ---: | ---: | ---: |
+| Code | 2 | 107.9 | 183.8 | 177.8 |
+| Code | 4 | 126.4 | 316.2 | 321.2 |
+| Code | 8 | 156.1 | 328.8 | 369.1 |
+| Prose | 2 | 67.4 | 64.8 | 67.9 |
+| Prose | 4 | 105.8 | 119.0 | 120.9 |
+| Prose | 8 | 156.0 | 207.3 | 215.8 |
+
+  Requests of 10,000 tokens with MTP, one run each, every token equal to the reference: 229.5 tokens/s with two, 354.0 with four and 353.3 with eight.
+- **The switch of a pair.** On code of 10,000 tokens each request ran four passes of three rows and then nearly all with eight. In prose no request ever had more than four rows in a pass, which fits eight columns.
+- **A reply can change.** With four requests of prose, one of the four replies differs from the one of the request alone in all four wide runs. The exact passes keep all of them.
 - **On Linux.** The kernels, run on a CPU, stay within 6e-4 of the products in FP64 in every layout. A unit test of the macOS module, which also runs on Linux in a build without its Metal calls, encodes joint passes of two to eight sequences and finds a barrier between every two dispatches that share a buffer position one of them writes.
 - **Limits.** The long runs are code, where nearly every draft is right. The service answers one request at a time, so these figures are those of the native session.
 
 ## History
 
 - 2026-12-28 · **Confirmed.** Two and four requests with MTP generate at 2.0 and 2.9 times the rate of llama.cpp, and eight without it 7% faster.
+- 2026-12-28 · Two live requests keep the exact passes while their drafts are often wrong, and prose no longer loses.
 - 2026-12-28 · Opened with the three changes, untimed.
 
 ## Next step
 
-Measure the repair for two requests of prose, and repeat the runs with MTP under the new plan.
+Put the rates of several requests in the report and the README of Qwen3.5.
