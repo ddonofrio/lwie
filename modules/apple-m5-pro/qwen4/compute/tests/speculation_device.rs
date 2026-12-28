@@ -468,3 +468,26 @@ fn a_reply_goes_on_from_the_prompt_pass() {
         assert!(counts.tokens >= 3 * counts.cycles, "right guesses stay: {counts:?}");
     }
 }
+
+/// With an answer in the prompt pass, the window of the draft has the last token too, and no
+/// row of a step is left.
+#[test]
+fn the_draft_reads_the_last_row_of_an_answer_from_the_window() {
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        println!("{} has no matrix units, so no prompt pass", device.name());
+        return;
+    }
+    let small = Small::new(&PROMPT);
+    let mut engine = small::engine(&device, &small, engine::Settings::default());
+    for window in [2048, 7] {
+        let options = Options { width: 64, group: 1, rooms: 2, borrow: false, window, ..Options::default() };
+        assert!(engine.answers(&options));
+        let mut session = engine.session().unwrap();
+        let mut guesser = Told { read: PROMPT.len().saturating_sub(window), ..Told::new(&PROMPT) };
+        let begun = start_prompt(&device, &mut engine, &mut session, &mut guesser, &PROMPT, Some(&options), &[]).unwrap();
+        assert!(!begun.best.is_empty());
+        begun.unread.read(&device, &mut engine, &session, &mut guesser).unwrap();
+        assert_eq!((guesser.read, session.tokens() as usize), (PROMPT.len(), PROMPT.len()));
+    }
+}

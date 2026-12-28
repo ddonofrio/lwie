@@ -8,7 +8,7 @@ The prompt pass reads many tokens of a prompt at once and leaves a session as if
 
 A prompt is cut into chunks of up to 2,048 rows, and up to four chunks form a group. Each block runs over all the chunks of a group before the next block starts. So the SSD brings an absent expert once for the group, and a matrix is decoded once for up to 64 rows.
 
-The caller reads all but the last token this way. The last one goes through a step, which gives the first token of the reply.
+The caller reads a whole prompt this way, and `Engine::prompt_with_answer` gives the best tokens after it. The last block stores the keys and values of every row, and then only the last row goes on through it to the head ([QWEN4-97](../../../.agents/investigations/qwen4-97.md)). Its bits are those that it has when the pass scores every row. A text of one token takes a step.
 
 ## A block
 
@@ -69,9 +69,13 @@ Together, and with `Options::grow_later` below, they take 40 ms (9.1%) off the f
 
 ## Memory
 
-The working memory of a pass with four chunks of 2,048 rows takes the place of expert slots. `Options::borrow` makes the store shrink for the time of the prompt and grow back after it. The slots come back empty, and the experts that miss next take them. With `Options::grow_later` another thread allocates them while the first pass after the prompt runs, and the pass after that has them. So the first token does not wait about 9 ms for them at 1,000 tokens and 12 to 15 at 4,000. If macOS refuses that memory, the pass that would add it fails, and not the prompt. `Prompt::memory` reports the bytes.
+The working memory of a pass with four chunks of 2,048 rows takes the place of expert slots, with `Options::borrow`. The slots come back empty, and the experts that miss next take them.
 
-The captured rows for the draft leave with `Prompt::window`, 84 MB for 2,048 tokens. The store stays smaller by that much until the next pass, so the draft reads the window and drops it before.
+With `Options::inside` the pass works in the bytes of those slots. The first 20 chunks of the store are one buffer, which holds what the default options take for any prompt. `Slots::lend` empties as many of them as the prompt needs, and `Slots::take_back` returns them. So no memory comes from the system or goes to it, which costs time for every page ([the measurement](../../../.agents/investigations/qwen4-100.md)). The kernels cannot count on zeros there. The store never gets smaller than these chunks. A plan whose store could come near that size gets none, and neither does a store from `Slots::new`.
+
+Memory past those chunks, or all of it without `inside`, goes back to the system and comes from it again: the store shrinks for the time of the prompt and grows after it. With `Options::grow_later` another thread allocates them while the first pass after the prompt runs, and the pass after that has them. So the first token does not wait about 9 ms for them at 1,000 tokens and 12 to 15 at 4,000. If macOS refuses that memory, the pass that would add it fails, and not the prompt. `Prompt::memory` reports the bytes.
+
+The captured rows for the draft leave with `Prompt::window`, 84 MB for 2,048 tokens. It is at the start of the lent memory. The store goes without those slots until the next pass, so the draft reads the window and drops it before. `Engine::lend` tells that it still has it.
 
 After an error the two helper threads still wait for every command that the pass sent them. Only then does the store grow back.
 
@@ -89,7 +93,7 @@ The first tokens of a reply use many of the experts that the end of the prompt u
 
 Most of them are in a room anyway while the last group runs. Before the experts of each block of that group, the caller waits for the routes and gives slots to the absent experts that the last tokens use. The command that runs a room then also converts those into their slots, so they cost no second read. Only experts of earlier blocks leave, because no command needs them any more, the one used longest ago first. An expert that finds no slot, mostly in the first blocks, is read after the prompt.
 
-This is off until it is measured. `Options::hand_over` off reads all of them after the prompt, as the control.
+This is off: the step after a prompt is no shorter with it, and the first token comes 2 to 4 ms later ([the measurement](../../../.agents/investigations/qwen4-99.md)). `Options::hand_over` off reads all of them after the prompt, as the control.
 
 ## Numbers
 
@@ -105,7 +109,7 @@ cargo run --release --example plain_step -- MODEL prompt TEXT --tokens 4000,3200
 
 `+sort` is the default with that form, `-sort` without it, and `+all` and `-all` have every form or none. The forms can follow any other arm. The arm `stages` ends a command after each stage and prints the time of the device in each, which costs 2% of the whole. So `best` decides, and `stages` shows where the time went.
 
-The rows past 2,051 tokens have more forms. `near_blocks`, on by default, scores the blocks of tokens in the matrix units, and computes the exact score only where the rounding could change the choice ([QWEN4-75](../../../.agents/investigations/qwen4-75.md)). `attention_tiles`, on by default, is the kernel in tiles, and without it three kernels store the scores and the weights ([QWEN4-84](../../../.agents/investigations/qwen4-84.md)). With it `pair_lists`, on by default, and `four_lists` say how many rows share a list. No form changes the blocks that a row chooses. The column `blocks a list` has the length of a joined list. `margin` is how far the first token's score is above that of the `next` one, so a small one says that rounding can swap them. This times each step of a chunk alone, without a model:
+The rows past 2,051 tokens have more forms. `near_blocks`, on by default, scores the blocks of tokens in the matrix units, and computes the exact score only where the rounding could change the choice ([QWEN4-75](../../../.agents/investigations/qwen4-75.md)). `sifted_blocks`, also on, takes its place with finer scores, and reads only the groups of eight blocks that can hold a chosen one ([QWEN4-95](../../../.agents/investigations/qwen4-95.md)). Without it `near_blocks` runs, with the same bits. `attention_tiles`, on by default, is the kernel in tiles, and without it three kernels store the scores and the weights ([QWEN4-84](../../../.agents/investigations/qwen4-84.md)). With it `pair_lists`, on by default, and `four_lists` say how many rows share a list. No form changes the blocks that a row chooses. The column `blocks a list` has the length of a joined list. `margin` is how far the first token's score is above that of the `next` one, so a small one says that rounding can swap them. This times each step of a chunk alone, without a model:
 
 ```sh
 cargo run --release --example prompt_attention_time -- 2 0.5 4098 32000 100000 129000
@@ -123,7 +127,7 @@ Another program times the state alone, stage by stage, beside Splash's own kerne
 cargo run --release --example prompt_state -- --splash SPLASH/src/build/splash.metallib
 ```
 
-The routed experts have a set of forms with names of their own (`ExpertForm`), which follow an arm after `@`: `best@pair-4` is the default with that one. `-experts` goes back to the first form, and `-grouped` runs any of them over one chunk and not over a whole group. The default is the fastest from 32 to 2,048 rows ([QWEN4-81](../../../.agents/investigations/qwen4-81.md)). With `one_sum`, on by default, the experts of a block that runs in several parts are added once, after the last one ([QWEN4-90](../../../.agents/investigations/qwen4-90.md)). It needs `grouped` or a group whose rows fit those of one chunk. [QWEN4-79](../../../.agents/investigations/qwen4-79.md) lists the names, and a program times the kernels alone beside those of Splash:
+The routed experts have a set of forms with names of their own (`ExpertForm`), which follow an arm after `@`: `best@pair-4` is the default with that one. `-experts` goes back to the first form, and `-grouped` runs any of them over one chunk and not over a whole group. The default is the fastest from 32 to 2,048 rows ([QWEN4-81](../../../.agents/investigations/qwen4-81.md)). With `one_sum`, on by default, the experts of a block that runs in several parts are added once, after the last one ([QWEN4-90](../../../.agents/investigations/qwen4-90.md)). It needs `grouped` or a group whose rows fit those of one chunk. Otherwise the outputs of all the parts have no memory, and each part adds its own. [QWEN4-79](../../../.agents/investigations/qwen4-79.md) lists the names, and a program times the kernels alone beside those of Splash:
 
 ```sh
 cargo run --release --example prompt_experts -- MODEL ROUTES --forms copied,pair,pair-hold32-step32-once-bf16-advance

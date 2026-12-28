@@ -29,6 +29,8 @@ mod prompt_space_check;
 #[path="native_hybrid.rs"]
 mod hybrid;
 #[cfg(feature = "prefill-fp16")]
+pub(crate) use hybrid::staging_pieces;
+#[cfg(feature = "prefill-fp16")]
 #[path = "prefill_shared.rs"]
 mod prefill_shared;
 
@@ -76,7 +78,7 @@ extern "C" {
     fn lwie_metal_shared_buffer(device: *const c_void, len: usize) -> *const c_void;
     fn lwie_metal_mapped_buffer(device: *const c_void, bytes: *const c_void, len: usize) -> *const c_void;
     fn lwie_metal_buffer_range(buffer: *const c_void, offset: usize, len: usize) -> *mut u8;
-    fn lwie_metal_begin(queue: *const c_void, cb: *mut *const c_void, ce: *mut *const c_void) -> i32;
+    fn lwie_metal_begin(queue: *const c_void, concurrent: i32, cb: *mut *const c_void, ce: *mut *const c_void) -> i32;
     fn lwie_metal_end(encoder: *const c_void);
     fn lwie_metal_submit(command: *const c_void, error: *mut u8, capacity: usize) -> i32;
 }
@@ -437,13 +439,20 @@ impl NativeModel {
             match std::env::var("LWIE_SPEC_MATRIX").as_deref() {
                 Ok("1") => self.set_matrix_products(true)?,
                 Ok("0") => {}
-                // Measured on the M5 Pro (SPEC-03). Only a pass of five sequences or
-                // more takes them. If they don't compile, the exact kernels serve and
-                // `matrix_products` says so.
-                Err(std::env::VarError::NotPresent) => if self.sequences() > 4 && unsafe { lwie_metal_is_m5_pro(self.device.0) } {
+                // Measured on the M5 Pro (SPEC-03 to SPEC-05). Joint passes of five
+                // rows or more take them. If they don't compile, the exact kernels
+                // serve and `matrix_products` says so.
+                Err(std::env::VarError::NotPresent) => if unsafe { lwie_metal_is_m5_pro(self.device.0) } {
                     let _ = self.set_matrix_products(true);
                 },
                 _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "Set LWIE_SPEC_MATRIX to 0 or 1")),
+            }
+            match std::env::var("LWIE_SPEC_COLUMNS").as_deref() {
+                Err(std::env::VarError::NotPresent) => {}
+                Ok("8") => self.set_joint_columns(8),
+                Ok("16") => self.set_joint_columns(16),
+                Ok("32") => self.set_joint_columns(32),
+                _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "Set LWIE_SPEC_COLUMNS to 8, 16 or 32")),
             }
         }
         #[cfg(all(feature = "sequences", feature = "sampling"))]
@@ -766,6 +775,67 @@ impl NativeModel {
         Ok((places, ends))
     }
 
+    /// The stretches of a prompt that ends at `end`, or none when it runs whole.
+    #[cfg(feature = "prefill-fp16")]
+    fn stretches(&self, prompt: usize, end: usize) -> Vec<crate::prefill::Stretch> {
+        let workspace = &self.bindings.workspace;
+        let Some(blocked) = self.blocked_prefill.as_ref() else { return Vec::new() };
+        #[cfg(test)]
+        if std::env::var_os("LWIE_TEST_SEPARATE_PREFILL").is_some() { return Vec::new(); }
+        #[cfg(feature = "sequences")]
+        if self.prepared_pair.is_some() { return Vec::new(); }
+        if !self.half_prefill || workspace.sequences() != 1 || !blocked.plan.has_wide_hybrid(crate::prefill::HALF_FULL_WIDTH) {
+            return Vec::new();
+        }
+        let most = match self.shared_blocks { 0 => crate::prefill::auto_shared_blocks(prompt, self.is_tight()), count => count };
+        crate::prompt_space::stretches(workspace.persistent(), workspace.capacity(), end - prompt, prompt, most, &blocked.plan)
+    }
+
+    /// Whether the session also holds a prediction head and every prefix copy.
+    #[cfg(feature = "prefill-fp16")]
+    fn is_tight(&self) -> bool {
+        #[cfg(feature = "speculative")]
+        return self.speculation.is_some() && self.prefix.held() >= crate::prefix::DEFAULT_SNAPSHOTS;
+        #[cfg(not(feature = "speculative"))]
+        false
+    }
+
+    /// Run a prompt as `stretches`, one command each. A resumed prompt starts
+    /// inside the stretch that holds its first position.
+    #[cfg(feature = "prefill-fp16")]
+    #[allow(clippy::too_many_arguments)]
+    fn advance_in_stretches(&mut self, tokens: &[u32], end: usize, skip: usize, head: Option<&FedHead>, plain_prefill: bool,
+        select: bool, stretches: &[crate::prefill::Stretch]) -> io::Result<usize>
+    {
+        use crate::prefill::HALF_FULL_WIDTH;
+        self.poisoned = true;
+        let origin = end - tokens.len();
+        let mut dense = std::mem::take(&mut self.hybrid_dense);
+        dense.resize(self.hybrid_dense_words(), 0.0);
+        let mut from = skip;
+        let mut result = Ok(());
+        for &stretch in stretches.iter().filter(|stretch| stretch.end > skip) {
+            result = self.run_stretch(tokens, origin, from, stretch, &mut dense, head, plain_prefill, select);
+            if result.is_err() { break; }
+            from = stretch.end;
+        }
+        // The next prompt plans from the usual blocks.
+        if let Some(blocked) = self.blocked_prefill.as_mut() { blocked.plan.set_stretch(None, HALF_FULL_WIDTH); }
+        self.hybrid_dense = dense;
+        self.half_skipped_host_workspace = true;
+        result.map(|()| end)
+    }
+
+    #[cfg(feature = "prefill-fp16")]
+    #[allow(clippy::too_many_arguments)]
+    fn run_stretch(&mut self, tokens: &[u32], origin: usize, from: usize, stretch: crate::prefill::Stretch, dense: &mut [f32],
+        head: Option<&FedHead>, plain_prefill: bool, select: bool) -> io::Result<()>
+    {
+        if let Some(blocked) = self.blocked_prefill.as_mut() { blocked.plan.set_stretch(Some(stretch), stretch.width); }
+        let (places, ends) = self.seat_prompt(tokens.len(), origin + stretch.end, true)?;
+        hybrid::execute(self, tokens, origin + tokens.len(), dense, head, plain_prefill, from, select, hybrid::Seats { places, ends })
+    }
+
     /// Choose the blocks of a prompt. Only `reserve` allocates their memory
     /// here, for a session that cannot place it at the ends of its caches.
     #[cfg(feature = "prefill-blocked")]
@@ -987,6 +1057,11 @@ impl NativeModel {
         let hybrid_route=self.hybrid_enabled && tokens.len()>=hybrid::min_prompt(!select && self.uses_half_operands());
         #[cfg(all(feature = "prefill-blocked", not(feature = "prefill-hybrid")))]
         let hybrid_route=false;
+        #[cfg(feature = "prefill-fp16")]
+        if use_blocked && hybrid_route {
+            let stretches = self.stretches(tokens.len(), end);
+            if !stretches.is_empty() { return self.advance_in_stretches(tokens, end, skip, head, _plain_prefill, select, &stretches); }
+        }
         #[cfg(feature = "prefill-blocked")]
         let (places, _ends) = if use_blocked { self.seat_prompt(tokens.len(), end, hybrid_route)? } else { Default::default() };
         #[cfg(feature="prefill-hybrid")]
@@ -1153,10 +1228,13 @@ struct Pending {
 }
 
 impl Pending {
-    fn begin(queue: &OwnedMetal) -> io::Result<Self> {
+    fn begin(queue: &OwnedMetal) -> io::Result<Self> { Self::begin_as(queue, false) }
+
+    /// With `concurrent`, only a barrier orders the dispatches.
+    fn begin_as(queue: &OwnedMetal, concurrent: bool) -> io::Result<Self> {
         let mut buffer = OwnedMetal(ptr::null());
         let mut encoder = OwnedMetal(ptr::null());
-        if unsafe { lwie_metal_begin(queue.0, &mut buffer.0, &mut encoder.0) } != 0 {
+        if unsafe { lwie_metal_begin(queue.0, i32::from(concurrent), &mut buffer.0, &mut encoder.0) } != 0 {
             return Err(io::Error::other("Couldn't begin the Metal command"));
         }
         Ok(Self { buffer, encoder, ended: false })

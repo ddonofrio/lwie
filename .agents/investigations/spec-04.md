@@ -47,4 +47,4 @@ Revision `25737f4b`, steady testbed, every process accepted, 2026-12-26.
 
 ## Next step
 
-[Issue #232](https://github.com/ddonofrio/lwie/issues/232) times fewer requests and prose, and the plan with the costs that whole steps give: 1.31 and 1.42 plain steps for eight and sixteen columns, where the plan uses 1.18 and 1.35. [Issue #233](https://github.com/ddonofrio/lwie/issues/233) asks for passes past sixteen rows, which hold more drafts for each request.
+[SPEC-05](spec-05.md) has fewer requests, prose, wider passes and the plan with the costs that whole steps give.

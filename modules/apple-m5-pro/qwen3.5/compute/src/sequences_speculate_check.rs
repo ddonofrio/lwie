@@ -39,9 +39,10 @@ fn sequences_speculative_lanes_roll_back_each_sequence_to_its_plain_steps() {
     // rejected at its first proposal next to one accepted whole, the other
     // way round, both rejected in part, both accepted, a lone anchor next to
     // a full lane, and the lanes in both orders.
-    let schedule: [((usize, usize), (usize, usize), bool); 8] = [
+    let schedule: [((usize, usize), (usize, usize), bool); 9] = [
         ((4, 1), (4, 4), false), ((4, 4), (4, 1), false), ((3, 2), (5, 3), true), ((2, 2), (2, 2), false),
         ((1, 1), (7, 7), true), ((7, 3), (1, 1), false), ((4, 1), (4, 4), true), ((2, 1), (3, 1), false),
+        ((3, 1), (3, 3), true),
     ];
     let mut done = [0_usize; 2];
     for (pass, &(l0, l1, swapped)) in schedule.iter().enumerate() {
@@ -174,6 +175,51 @@ fn eight_requests_that_end_at_different_times_keep_their_replies() {
     println!("SEQ_STAGGERED whole={whole} steps_by_live={:?}", run.joint.steps_by_live);
     assert!(run.joint.steps_by_live[8] > 0 && run.joint.steps_by_live[1..8].iter().any(|&steps| steps > 0));
     assert!(whole >= 6, "{whole} of 8 replies are those of the request alone");
+}
+
+/// Two, four and eight requests of code and of prose with the head, by the most
+/// columns of a joint pass: 8 is the exact products, 16 and 32 the matrix units.
+/// Prints the rate, the shape of the work and how many replies are those of the request alone.
+#[cfg(feature = "mtp")]
+#[test]
+#[ignore = "loads OmniCoder and its head and generates on the GPU; requires exclusive machine access"]
+fn wide_passes_pay_for_two_and_four_requests_of_code_and_prose() {
+    let tokens = 160;
+    let texts = [PYTHON, QUIJOTE_TEXT].map(|text| crate::text::encode(&tokenizer(), text).unwrap());
+    let file = fs::File::open(env::var_os("LWIE_TEST_GGUF").expect("point at OmniCoder Q8_0")).unwrap();
+    let len = file.metadata().unwrap().len();
+    let mut model = NativeModel::load_sequences(io::BufReader::new(file), len, 400 + tokens + 2 * MAX_WIDTH, 8).unwrap();
+    model.enable_speculation().unwrap();
+    model.set_fp16_prefill(true).unwrap();
+    let mut head = load_head(&model).expect("point LWIE_MTP_GGUF at the head");
+    let mut widths = Vec::new();
+    for (name, text) in ["code", "prose"].into_iter().zip(&texts) {
+        let prompts: Vec<&[u32]> = (0..8).map(|s| &text[s * 200..][..400]).collect();
+        let own: Vec<Vec<u32>> = (0..8).map(|s| plain_alone(&mut model, s, prompts[s], tokens)).collect();
+        for requests in [2, 4, 8] {
+            let mut rates = [0.0; 3];
+            for arm in [0, 1, 2, 2, 1, 0] {
+                let columns = [8, 16, 32][arm];
+                model.set_matrix_products(columns > 8).unwrap();
+                model.set_joint_columns(columns);
+                let run = generate_speculative(&mut model, &prompts[..requests], &vec![tokens; requests], u32::MAX, Some(&mut head)).unwrap();
+                let whole = run.joint.sequences.iter().zip(&own).filter(|(got, own)| got.output == **own).count();
+                let rate = (requests * (tokens - 1)) as f64 / run.joint.joint.as_secs_f64();
+                rates[arm] += rate / 2.0;
+                widths.push((columns, whole, requests));
+                println!("SEQ_WIDTH text={name} requests={requests} columns={columns} tokens_s={rate:.1} whole={whole} rows={:?} head={:?}",
+                    run.rows, run.head);
+            }
+            println!("SEQ_WIDTH_MEAN text={name} requests={requests} tokens_s_8_16_32={rates:.1?}");
+        }
+    }
+    let share = |least: usize| {
+        let rounded = widths.iter().filter(|w| w.0 >= least);
+        let (whole, all) = rounded.fold((0, 0), |(a, b), w| (a + w.1, b + w.2));
+        whole as f64 / all as f64
+    };
+    println!("SEQ_WIDTH_WHOLE rounded={:.3}", share(16));
+    assert!(widths.iter().filter(|w| w.0 == 8).all(|w| w.1 == w.2), "the exact products keep every reply");
 }
 
 /// IDs of a prompt named in `LWIE_SEQ_PROMPTS`: `python` (the 3,000-ID

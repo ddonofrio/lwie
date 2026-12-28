@@ -132,7 +132,7 @@ fn speculative_pass_leaves_the_tokens_logits_and_state_of_plain_steps() {
             let saved = save(&mut model);
             let own = continuation(&mut model, &saved, start, first, 8);
             let foreign: Vec<u32> = std::iter::once(first).chain((1..8).map(|i| 1000 + 7919 * i)).collect();
-            for n in [2, 3, 4, 5, 8] {
+            for n in [2, 3, 4, 5, 6, 7, 8] {
                 for (kind, ids) in [("own", &own[..n]), ("foreign", &foreign[..n])] {
                     let case = format!("prompt {} start {start} n {n} {kind}", prompt.len());
                     restore(&mut model, &saved, start);
@@ -205,7 +205,7 @@ fn speculative_measure_against_plain_on_the_dumps() {
             step.push(t.elapsed().as_secs_f64() * 1e3);
         }
         let (plain_ms, ..) = median(&mut step);
-        for width in [2, 4, 8] {
+        for width in [2, 4, 5, 6, 8] {
             let ids: Vec<u32> = std::iter::once(first).chain((1..width as u32).map(|i| 1000 + 7919 * i)).collect();
             let (mut pass, mut back) = (Vec::new(), Vec::new());
             for _ in 0..12 {
@@ -259,8 +259,8 @@ fn speculative_measure_against_plain_on_the_dumps() {
             let ((pm, p0, p1), (sm, s0, s1), (gm, g0, g1)) = (median(&mut plain_rates), median(&mut spec_rates), median(&mut gains));
             let stats = last_stats.unwrap();
             println!("SPEC_RATE {case} tokens={tokens} plain_tok_s={pm:.2} [{p0:.2},{p1:.2}] spec_tok_s={sm:.2} [{s0:.2},{s1:.2}] \
-                gain={:.1}% [{:.1},{:.1}] passes={} by_width=1:{},2:{},4:{},8:{} proposed={} accepted={} tokens_per_pass={:.3}",
-                gm * 100.0, g0 * 100.0, g1 * 100.0, stats.total(), stats.passes[1], stats.passes[2], stats.passes[4],
+                gain={:.1}% [{:.1},{:.1}] passes={} by_width=1:{},2:{},4:{},5:{},6:{},8:{} proposed={} accepted={} tokens_per_pass={:.3}",
+                gm * 100.0, g0 * 100.0, g1 * 100.0, stats.total(), stats.passes[1], stats.passes[2], stats.passes[4], stats.passes[5], stats.passes[6],
                 stats.passes[8], stats.proposed, stats.accepted, (tokens - 1) as f64 / stats.total() as f64);
         }
     }
@@ -279,7 +279,7 @@ fn speculative_rollback_leaves_the_state_of_the_kept_plain_steps() {
         let start = model.position;
         let saved = save(&mut model);
         let own = continuation(&mut model, &saved, start, first, 9);
-        for n in [2, 3, 4, 5, 8] {
+        for n in [2, 3, 4, 5, 6, 7, 8] {
             for keep in 1..=n {
                 let case = format!("prompt {} n {n} keep {keep}", prompt.len());
                 // Proposals agree up to `keep`; the one after is wrong.
@@ -310,4 +310,43 @@ fn speculative_rollback_leaves_the_state_of_the_kept_plain_steps() {
     }
     println!("SPEC_ROLLBACK cases={checked} failures={}", failures.len());
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// What `PASS_COST` holds: a pass of each number of rows with its rollback,
+/// over a plain step, in mirrored order. `LWIE_SPEC_PROMPT` is a JSON array of
+/// IDs, `LWIE_SPEC_CONTEXTS` the lengths of it to read (default 64,2000,10000)
+/// and `LWIE_SPEC_ROUNDS` the rounds (default 24).
+#[cfg(feature = "prefill-fp16")]
+#[test]
+#[ignore = "loads OmniCoder and times whole passes; requires exclusive machine access"]
+fn measure_whole_passes_by_rows() {
+    let text = fs::read_to_string(env::var_os("LWIE_SPEC_PROMPT").expect("point at a JSON array of IDs")).unwrap();
+    let prompt: Vec<u32> = text.trim().trim_matches(['[', ']']).split(',').map(|s| s.trim().parse().unwrap()).collect();
+    let contexts = env::var("LWIE_SPEC_CONTEXTS").unwrap_or_else(|_| "64,2000,10000".into());
+    let rounds: usize = env::var("LWIE_SPEC_ROUNDS").map_or(24, |v| v.parse().unwrap());
+    const ROWS: [usize; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
+    for context in contexts.split(',').map(|c| c.parse::<usize>().unwrap()) {
+        let mut model = load(context + (rounds + 2) * ROWS.len() + MAX_WIDTH);
+        model.set_fp16_prefill(true).unwrap();
+        let mut id = model.greedy(&prompt[..context]).unwrap();
+        let mut times = vec![Vec::new(); ROWS.len()];
+        for round in 0..rounds + 2 {
+            let mut order: Vec<usize> = (0..ROWS.len()).collect();
+            if round % 2 == 1 { order.reverse(); }
+            for i in order {
+                let pass: Vec<u32> = std::iter::once(id).chain((1..ROWS[i] as u32).map(|j| 1000 + 7919 * j)).collect();
+                let started = std::time::Instant::now();
+                let verdict = model.speculate(&pass).unwrap();
+                let ms = started.elapsed().as_secs_f64() * 1e3;
+                if round >= 2 && verdict.keep == 1 { times[i].push(ms); }
+                id = verdict.next;
+            }
+        }
+        let (plain, ..) = median(&mut times[0]);
+        for (rows, times) in ROWS.iter().zip(&mut times) {
+            let (ms, least, most) = median(times);
+            println!("SPEC_WHOLE context={context} rows={rows} ms={ms:.3} [{least:.3},{most:.3}] over_plain={:.3} n={}",
+                ms / plain, times.len());
+        }
+    }
 }

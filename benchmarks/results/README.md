@@ -14,6 +14,7 @@ The speed reports and charts of Qwen3.5 were withdrawn that day, because their r
 - [Paired generation qualification](paired-0.0.1/README.md) records output verification and the decision about the two defaults.
 - [Splash with Qwen4-35B-A3B on Apple M5 Pro](qwen4-splash-baseline/README.md) gives the speed and memory that LWIE is compared with, and the precision of the figures.
 - [LWIE with its default settings and Splash on Qwen4-35B-A3B](qwen4-beside-splash/report.md) is the short final series of 28 December, with the second turn of a conversation and [all tables](qwen4-beside-splash/README.md).
+- [Long conversations in LWIE and Splash on Qwen4-35B-A3B](qwen4-long-conversation/README.md) has their generation at 100,000 and 129,000 tokens with more replies, on 28 December.
 - [LWIE and Splash on Qwen4-35B-A3B](qwen4-m5-pro/report.md) compares both on the steady testbed: generation, first token, whole request and memory from 64 to 129,000 tokens, with [all tables](qwen4-m5-pro/README.md). It measures a commit that joins pull requests, not `main`.
 - [The Qwen4 scalar reference against Splash](qwen4-reference/README.md) gives the agreement of LWIE's exact calculation with Splash, and what rounding alone changes.
 - [The first plain step of Qwen4 in LWIE](qwen4-plain-step/README.md) gives its agreement with Splash, the time of a step by parts and what the waits between dispatches cost.

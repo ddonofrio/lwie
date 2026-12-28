@@ -10,7 +10,7 @@
 
 ## Why this is first
 
-The [baseline](baseline.md#generation) shows plain decode at about 84% of the memory limit. One pass over the weights can verify several positions for little more than one: the [pass costs](../apple-m5-pro/qwen3.5/compute/src/speculate.rs) are 1.00, 1.09, 1.13 and 1.60 plain steps for 1, 2, 4 and 8 positions.
+The [baseline](baseline.md#generation) shows plain decode at about 84% of the memory limit. One pass over the weights can verify several positions for little more than one: the [pass costs](../apple-m5-pro/qwen3.5/compute/src/speculate.rs) are 1.00, 1.09, 1.13, 1.18, 1.27 and 1.60 plain steps for 1, 2, 4, 5, 6 and 8 positions.
 
 The [v0.0.1 study](../../benchmarks/results/omnicoder-m5-pro-v2/README.md) measured this with the model's own prediction head at a fixed depth of four:
 
@@ -30,7 +30,7 @@ At that revision the compute library already held the whole mechanism. The plugi
 
 | Piece | State | Where |
 | --- | --- | --- |
-| Exact multi-row verification, widths 1, 2, 4, 8 | Built by default (`mtp`, `sequences`) | [`spec_q8.metal`](../apple-m5-pro/qwen3.5/compute/src/spec_q8.metal), [`speculate.rs`](../apple-m5-pro/qwen3.5/compute/src/speculate.rs) |
+| Exact multi-row verification, widths 1, 2, 4, 5, 6, 8 | Built by default (`mtp`, `sequences`) | [`spec_q8.metal`](../apple-m5-pro/qwen3.5/compute/src/spec_q8.metal), [`speculate.rs`](../apple-m5-pro/qwen3.5/compute/src/speculate.rs) |
 | Prediction head `blk.32`, 15 tensors | Built by default | [`mtp.rs`](../apple-m5-pro/qwen3.5/compute/src/mtp.rs), [`mtp_session.rs`](../apple-m5-pro/qwen3.5/compute/src/mtp_session.rs) |
 | Adaptive loop: suffix lookup, head drafts, acceptance estimates, lazy catch-up | Built by default, called from checks and console helpers | `generate_mtp` in `mtp_session.rs` |
 | Fixed depth of four with a token callback | Feature `bench-mtp` | [`fixed_mtp.rs`](../apple-m5-pro/qwen3.5/compute/src/fixed_mtp.rs) |
@@ -66,7 +66,7 @@ Each step is one reviewable change. Steps 1 and 2 compile and unit-test on any h
 4. **Serve every request.** Remove the greedy and `native_timing` requirement. Call `prefill_with_head_as(.., PrefillHead::Auto)`, deliver the first token, then the streaming loop. Sampling: `set_sampling` already runs before the loop. Confirm that `generate_mtp` verifies with the sampler when one is set, as `sampling_check.rs` does, and extend it if the loop assumes greedy agreement.
 5. **Reset and capacity.** Call `head.reset(0)` with `model.reset()`. The benchmark build requires `input + max ≤ capacity`. The loop's `room` computation already limits a pass to the remaining capacity, so replace the rejection with the standard `output_budget` result and test the last positions of a full context.
 6. **Default.** AGENTS.md rule 1 asks that module defaults reproduce the fastest verified configuration. Once the invariants hold, the [model profile](../../docs/architecture/selection.md) names the head file and the module loads it by default. Decide with the maintainer how the head ships: the [benchmark guide](../../benchmarks/omnicoder-mtp.md) builds `nextn-only.gguf` from `unsloth/Qwen3.5-9B-MTP-GGUF`. The install path must fetch or derive it and pin its digest.
-7. **Measured pass costs.** `PASS_COST` and `PLAIN_MS` are constants from one measurement. Time the four widths at load, as Splash does for its step classes ([drafts][drafts]), and feed the policy with them. Give this its own hypothesis record. It matters at long context, where the cost ratios differ from 10K.
+7. **Measured pass costs.** `PASS_COST` and `PLAIN_MS` are constants from one measurement. Time the widths at load, as Splash does for its step classes ([drafts][drafts]), and feed the policy with them. Give this its own hypothesis record. It matters at long context, where the cost ratios differ from 10K.
 
 Tests to write first: a plugin test that the MTP path and the plain path deliver the same bytes and finish reason from a scripted token source, and device checks that compare `generate_mtp` with plain steps for greedy and for a seeded sampler over at least 1,024 tokens.
 

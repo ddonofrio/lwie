@@ -1,3 +1,4 @@
+use super::scorings;
 use lwie_qwen4_metal::dense::Layout;
 use lwie_qwen4_metal::engine::{Engine, Form, Part, Session, Settings, Stepped};
 use lwie_qwen4_metal::memory::{Limits, Parts, Plan};
@@ -15,21 +16,21 @@ const VISITS: [usize; 4] = [1, 8, 8, 1];
 /// Tokens whose passes are counted on both sides of a change of the store.
 const NEAR: usize = 256;
 
-type Verified = Stepped<Vec<Vec<Candidate>>>;
+pub type Verified = Stepped<Vec<Vec<Candidate>>>;
 
-fn median(mut values: Vec<f64>) -> f64 {
+pub fn median(mut values: Vec<f64>) -> f64 {
     values.sort_unstable_by(f64::total_cmp);
     values[values.len() / 2]
 }
 
 /// Reads tokens as a chain and keeps them all, so that every pass goes on from a
 /// text of this length.
-fn pass(engine: &mut Engine, session: &mut Session, tokens: &[u32]) -> io::Result<Verified> {
+pub fn pass(engine: &mut Engine, session: &mut Session, tokens: &[u32]) -> io::Result<Verified> {
     pass_keeping(engine, session, tokens, tokens.len())
 }
 
 /// Reads tokens as a chain and keeps the first `kept` of them.
-fn pass_keeping(engine: &mut Engine, session: &mut Session, tokens: &[u32], kept: usize) -> io::Result<Verified> {
+pub fn pass_keeping(engine: &mut Engine, session: &mut Session, tokens: &[u32], kept: usize) -> io::Result<Verified> {
     let parents: Vec<_> = (0..tokens.len()).map(|row| row.checked_sub(1)).collect();
     let stepped = engine.verify(session, tokens, &parents)?;
     let mut command = engine.device().command()?;
@@ -190,6 +191,18 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     println!("# row\ttokens\trows\treading\tmedian\tmean\tmissing\twaits\tpasses without missing\ttheir median");
     println!("# memory\ttokens\tslots\tfootprint");
     let mut session = engine.session()?;
+    if rest.iter().any(|argument| argument == "--scorings") {
+        println!("# scoring\ttokens\trows\tarm\tms\tless than exact\tlower quarter\tupper quarter\tless than near\tlower quarter\tupper quarter\tplaces\tscores alone ms\tchoice alone ms\tattention alone ms");
+        println!("# shared\ttokens\trows\tblocks that a row has in common with the row before");
+        let mut arms = scorings::arms(engine.device())?;
+        for &stop in &stops {
+            let from = session.tokens() as usize;
+            engine.prompt(&mut session, &text[from..stop], &Default::default())?;
+            std::thread::sleep(std::time::Duration::from_secs(stop.saturating_sub(from) as u64 / 5000));
+            scorings::compare(&mut engine, &mut session, &text, &sizes, passes, &mut arms)?;
+        }
+        return memory(&engine, &session).map_err(Into::into);
+    }
     for &stop in &stops {
         read(&mut engine, &mut session, &text, stop)?;
         if sizes.is_empty() {

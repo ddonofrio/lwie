@@ -33,7 +33,7 @@ pub struct Read {
     /// The time until the first token was read: to make or take back a session, and to
     /// make room for the copies.
     pub before: Duration,
-    /// The prompt pass, and the step of the last token after it.
+    /// The prompt pass, and the step of the last token if the pass has not read it.
     pub pass: Duration,
     pub steps: Duration,
     /// For `Joined::after`, before the first pass of the reply.
@@ -109,7 +109,7 @@ impl Conversation {
         let positions = &plan.make[plan.make.len() - free.len()..];
         free.iter_mut().zip(positions).for_each(|(copy, &position)| copy.position = position);
 
-        // The last token takes a step of its own.
+        // The form of the kernels does not count the last token, which can take a step.
         let last = tokens.len() - 1;
         let options = if exact { options.as_whole(last, last - plan.reused) } else { *options };
         let before = start.elapsed();

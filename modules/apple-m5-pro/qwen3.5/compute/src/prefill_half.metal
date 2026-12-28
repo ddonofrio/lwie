@@ -6,7 +6,8 @@ using namespace mpp::tensor_ops;
 
 kernel void lwie_prefill_half_weight(device const uchar *src [[buffer(0)]],device half4 *dst [[buffer(1)]],
  constant uint4 &p [[buffer(2)]],uint i [[thread_position_in_grid]]) {
-    const uint rows=p.x,blocks=p.y,layout=p.z,block=i/8,row=block/blocks,b=block%blocks,sub=i%8;
+    // `p.w` is the first row that this part of the tensor holds.
+    const uint rows=p.x,blocks=p.y,layout=p.z,block=i/8+p.w*blocks,row=block/blocks,b=block%blocks,sub=i%8;
     const uint index=layout==2 ? (row/4*blocks+b)*4+row%4 : row*blocks+b;
     const device uchar *q=layout==0 ? src+index*34+2 : src+index*32;
     const device uchar *s=layout==0 ? src+index*34 : src+rows*blocks*32+index*2;
