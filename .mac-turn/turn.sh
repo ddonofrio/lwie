@@ -11,9 +11,9 @@ CRATE=$ROOT/modules/apple-m5-pro/qwen3.5/compute
 case $STAGE in
 build)
     cd "$CRATE"; cargo test --release --lib --no-run 2>&1 | tee "$OUT/build.log"
-    T=$(sed -n 's/.*(\([^)]*deps[^)]*\)).*/\1/p' "$OUT/build.log" | tail -1)
+    T=$(sed -n 's/^ *Executable .*(\(.*\)).*/\1/p' "$OUT/build.log" | tail -1)
     case $T in /*) ;; *) T=$CRATE/$T;; esac
-    test -x "$T"; echo "$T" > "$OUT/test-binary"
+    test -f "$T" && test -x "$T"; echo "$T" > "$OUT/test-binary"
     cd "$ROOT"; "$BENCHPY" -B "$HERE/beside.py" build "$OUT/driver";;
 check)
     cd "$CRATE"; TEST=$(cat "$OUT/test-binary")
@@ -45,4 +45,5 @@ beside)
     done;;
 *) echo "build, check or beside" >&2; exit 2;;
 esac
-python3 -m tools.steady release || true
+# Gives the fan back for the whole Mac. A build must not do that to another thread's timing.
+test "$STAGE" = build || python3 -m tools.steady release || true
