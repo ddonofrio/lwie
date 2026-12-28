@@ -18,11 +18,16 @@ struct Script {
     seen: Vec<(Vec<u32>, Sampling, usize)>,
     /// What the last one said about the next prompts.
     stable: Vec<usize>,
+    /// The prompt and the reply, but for its last token, which no pass has read.
+    text: Vec<u32>,
 }
 
 impl Engine for Script {
     fn capacity(&self) -> usize {
         self.capacity
+    }
+    fn text(&self) -> &[u32] {
+        &self.text
     }
     fn generate(
         &mut self,
@@ -35,9 +40,12 @@ impl Engine for Script {
         self.stable = stable.to_vec();
         self.seen.push((prompt.to_vec(), *sampling, budget));
         let mut passes = 0;
+        self.text = prompt.to_vec();
+        let mut last = None;
         'reply: for pass in self.script.chunks(self.width) {
             passes += 1;
             for &id in pass {
+                self.text.extend(last.replace(id));
                 if !deliver(id) {
                     break 'reply;
                 }
@@ -90,6 +98,7 @@ impl Bench {
             capacity: 4096,
             seen: Vec::new(),
             stable: Vec::new(),
+            text: Vec::new(),
         };
         Self { tokenizer, engine }
     }
@@ -212,6 +221,114 @@ fn a_request_without_a_seed_draws_one_and_reports_it() {
     // A profile's own seed starts the draws, and does not make the reply repeat.
     chosen["seeded"] = json!(false);
     assert_eq!(seed(&chosen), (u64::MAX, false));
+}
+
+/// The second turn of a conversation whose first reply is `script`, one token for each byte.
+/// Gives the text that the engine held before it, the prompt and the stable positions that
+/// reached the engine, and those of an engine that held nothing.
+fn second_turn(
+    script: &str,
+    changes: Value,
+    reply: Value,
+    capacity: usize,
+) -> [(Vec<u32>, Vec<usize>); 3] {
+    let mut bench = Bench::new(script);
+    bench.engine.capacity = capacity;
+    bench.run(&chat(json!({})));
+    let held = std::mem::take(&mut bench.engine.text);
+    let mut next = chat(changes);
+    next["seeded"] = json!(next["generation"]["seed"].is_u64());
+    let messages = next["messages"].as_array_mut().unwrap();
+    messages.extend([reply, json!({"role":"user","content":"Hi."})]);
+    let mut turn = |text: &[u32]| {
+        bench.engine.text = text.to_vec();
+        bench.run(&next);
+        let prompt = bench.engine.seen.last().unwrap().0.clone();
+        (prompt, bench.engine.stable.clone())
+    };
+    let own = turn(&[]);
+    let sent = turn(&held);
+    [(held, Vec::new()), sent, own]
+}
+
+fn said(thought: &str, content: &str) -> Value {
+    json!({"role":"assistant","reasoning_content":thought,"content":content})
+}
+
+#[test]
+fn a_reply_that_comes_back_as_text_keeps_the_tokens_that_the_model_wrote() {
+    let script = "The user.</think>The user — é.<|im_end|>";
+    let reply = said("The user.", "The user — é.");
+    let [(held, _), (sent, stable), (own, places)] =
+        second_turn(script, json!({}), reply.clone(), 4096);
+    assert!(!own.starts_with(&held) && sent.starts_with(&held));
+    let new = sent.len() - held.len();
+    assert_eq!(sent[held.len()..], own[own.len() - new..]);
+    // The end of the last query is behind the reply, and moves with it.
+    assert_eq!(stable.len(), places.len());
+    assert_eq!(sent.len() - stable[0], own.len() - places[0]);
+
+    // With a seed, or without room for the longer prompt, the text gives its own tokens.
+    let seeded = second_turn(script, json!({"seed":3}), reply.clone(), 4096);
+    assert_eq!(seeded[1], seeded[2]);
+    let full = second_turn(script, json!({}), reply.clone(), sent.len() - 1);
+    assert_eq!(full[1], full[2]);
+    let fits = second_turn(script, json!({}), reply, sent.len());
+    assert_eq!(fits[1], (sent, stable));
+}
+
+#[test]
+fn a_text_that_differs_in_a_byte_keeps_its_own_tokens() {
+    let same = |script: &str, thought: &str, content: &str| {
+        let [(held, _), sent, own] = second_turn(script, json!({}), said(thought, content), 4096);
+        assert_eq!(sent.0.starts_with(&held), sent != own);
+        sent == own
+    };
+    let script = "Why.</think>The user.<|im_end|>";
+    assert!(!same(script, "Why.", "The user."));
+    assert!(same(script, "Why.", "The user!"));
+    assert!(same(script, "why.", "The user."));
+    assert!(same(script, "", "The user."));
+    assert!(same(script, "Why.", "The user"));
+    // The template trims both parts, so the prompt lacks what the model wrote around them.
+    assert!(same(
+        "Why.</think>\n\nThe user.<|im_end|>",
+        "Why.",
+        "\n\nThe user."
+    ));
+    // A control token is not the text that spells it.
+    let quoted = "Why.</think>The <tool_call> user.<|im_end|>";
+    assert!(same(quoted, "Why.", "The <tool_call> user."));
+}
+
+/// A limit can end a reply between the two bytes of a character. The client then has a
+/// replacement character, or nothing, where the engine has the first byte.
+#[test]
+fn a_reply_that_ends_inside_a_character_is_not_the_text_that_comes_back() {
+    let script = "Why.</think>The user é";
+    let mut bench = Bench::new(script);
+    let whole = bench.engine.script.clone();
+    // The last token is never read, so the engine holds the first byte of the last character.
+    let request = |reply: Value| {
+        let mut next = chat(json!({}));
+        next["messages"]
+            .as_array_mut()
+            .unwrap()
+            .extend([reply, json!({"role":"user","content":"Hi."})]);
+        next
+    };
+    bench.run(&chat(json!({"max_tokens":whole.len()})));
+    let held = bench.engine.text.clone();
+    assert_eq!(held.last(), Some(&whole[whole.len() - 2]));
+    let mut sent = |content: &str| {
+        bench.engine.text = held.clone();
+        let _ = bench.run_until(&request(said("Why.", content)), &[], 1);
+        bench.engine.seen.last().unwrap().0.starts_with(&held)
+    };
+    assert!(!sent("The user \u{fffd}"));
+    assert!(!sent("The user "));
+    // The whole character is one token of the prompt, and the engine is inside it.
+    assert!(!sent("The user é"));
 }
 
 #[test]

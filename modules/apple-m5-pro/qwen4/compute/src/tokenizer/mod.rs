@@ -299,6 +299,12 @@ impl Tokenizer {
         Some(&self.bytes[start as usize..end as usize])
     }
 
+    /// The bytes of a token that ordinary text can become, and `None` for any other, such as
+    /// a control token.
+    pub fn text(&self, id: u32) -> Option<&[u8]> {
+        self.bytes(id).filter(|bytes| self.ordinary(bytes) == Some(id))
+    }
+
     fn word(&self, text: &[u8]) -> usize {
         self.words.place(hash(text.iter().copied()), |id| self.bytes(id) == Some(text))
     }

@@ -187,3 +187,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Bring Qwen4's memory within 1 GB of Splash's](2026-12-27-qwen4-memory-allowance.md)
 - [Reuse the start of a Qwen4 prompt by default, with one copy](2026-12-27-qwen4-one-copy.md)
 - [Send the first token of Qwen4 before the draft reads the prompt](2026-12-27-qwen4-first-token-before-draft.md)
+- [Go on from a Qwen4 reply that comes back as other tokens](2026-12-28-qwen4-same-text.md)
