@@ -59,6 +59,16 @@ Kernels alone at `9dc8d9f0`, two blocks and four chunks, medians of eight rounds
 
 The first token, the next one and the margin between them are the same in every arm. The largest footprint is 18.99 GB, and swap stayed at 580 MB.
 
+The form that became the default, `advance` with `one_sum`, against the one before, in the same way:
+
+| Tokens | Before | Default | Same visit | Faster in |
+| ---: | ---: | ---: | ---: | ---: |
+| 64 | 189.7 (180.1 to 196.2) | 187.9 (180.4 to 194.5) | -0.3 | 5 of 8 |
+| 1,000 | 359.0 (357.7 to 360.2) | 357.1 (356.0 to 358.8) | -2.1 | 8 of 8 |
+| 4,000 | 1,327.5 (1,323.4 to 1,331.5) | 1,314.4 (1,311.5 to 1,321.2) | -13.1 | 8 of 8 |
+
+At 64 tokens single pairs differ by up to 10 ms in both directions, so nothing shows there. The tokens and the margins are the same at every length.
+
 ## Reading before the rule
 
 - **`advance` takes 1.0% to 1.5% off both products** at 2,048 rows, in both runs. That is a fifth of Splash's lead on gate and up. The rest is not explained.
@@ -67,7 +77,7 @@ The first token, the next one and the margin between them are the same in every 
 
 ## Conclusion
 
-- **`one_sum` gives most of the gain**, 0.7% of the first token at 16,000 tokens, and `advance` 0.2%. Both are on by default. A block whose experts are all in the store runs in one part, so its sum stays in that part's command.
+- **`one_sum` gives most of the gain**, 0.7% of the first token at 16,000 tokens, and `advance` 0.2%. Both are on by default. Together they give 0.6% at 1,000 tokens and 1.0% at 4,000. A block whose experts are all in the store runs in one part, so its sum stays in that part's command.
 - **`eights` shows no gain on whole prompts** and is out of the code. The sum is too short a part of a prompt for its 1% to 3%.
 
 ## Next step
