@@ -24,6 +24,7 @@ The speed reports and charts of Qwen3.5 were withdrawn that day, because their r
 - [Cheap forms of the Qwen4 prediction block](qwen4-own-block/README.md) gives what the model's own block adds to the draft's first guess, and what it may cost.
 - [Qwen4 with speculation, LWIE beside Splash](qwen4-speculation/README.md) gives the speed of both in alternating runs, the fidelity of the same passes, and the choices of the loop side by side.
 - [Prompts of Qwen4 in LWIE](qwen4-prompt/README.md) gives the first token from 40 to 99,000 tokens, before and after the faster kernels, the time of each stage, and the agreement with Splash by the prompt route.
+- [New prompts of Qwen4 and their rows on the SSD](qwen4-prompt-rows/README.md) gives the first token of a text that was not read before, with and without what hides the wait for its n-gram rows.
 - [Qwen4 after prompts of 8,000 and 32,000 tokens](qwen4-long-context/README.md) gives the agreement with Splash there, of replies and of the prompt's own rows, and the time and memory of passes up to 97,000 tokens.
 - [Dense products of a Qwen4 prompt](qwen4-prompt-products/README.md) gives the time of each form beside Splash's kernels, and what the fastest saves in whole prompts.
 - [The reused start of a Qwen4 prompt](qwen4-prefix-reuse/README.md) gives the first token of a second turn beside a whole prompt, what the copies of the state cost generation, and the check of their bits.

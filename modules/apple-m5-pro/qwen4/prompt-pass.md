@@ -52,7 +52,16 @@ A room or a set is filled again once the commands that read it have ended. A gro
 
 A pass that reads up to `Few::tokens` tokens takes rooms of 8 experts and not 32, so its experts run after fewer arrivals and less memory leaves the store. Two SIMD groups also share the inputs of the first product of a mix, because its few tiles leave GPU cores idle. The limit counts the tokens that the pass reads, not those of the conversation. The shared product adds in another order, so a row can have other bits than in a longer pass ([QWEN4-82](../../../.agents/investigations/qwen4-82.md)).
 
-A fetch takes its [n-gram rows](ngram.md) in the order of the file, and rows in the same 4,096 bytes cost one read. The cache of the plan holds 57,056 groups of rows and a token uses two, so after a longer prompt it has the rows of its last 28,528 new tokens. Filling it from the last tokens only would leave the same rows and save no read. The Mac mini reads a chunk of 2,048 tokens with every row absent in 36 to 40 ms, on a thread beside the pass ([the measurement](../../../.agents/investigations/qwen4-37.md)).
+A fetch takes its [n-gram rows](ngram.md) in the order of the file, and rows in the same 4,096 bytes cost one read. The cache of the plan holds 57,056 groups of rows and a token uses two, so after a longer prompt it has the rows of its last 28,528 new tokens. Filling it from the last tokens only would leave the same rows and save no read. A chunk of 2,048 random tokens with every row absent takes 143 to 154 ms, because the SSD of the Mac mini gives about 220,000 small reads a second ([the measurement](../../../.agents/investigations/qwen4-88.md)). A thread beside the pass reads them.
+
+**The first group waits for its rows.** Block 1 adds the n-gram rows of every token, and a text that was not read before has them all on the SSD. At 4,000 tokens that costs 0.2 s. Four options hide a part of it, and change no bit:
+
+- `Options::rows_early` starts to read the rows before the pass takes its working memory.
+- With `Options::rows_first` a prompt of `ahead_from` tokens or more reads the experts of the later blocks only once the rows are there.
+- `Options::row_readers` lets 96 threads read the rows of such a prompt, and not the 48 of a decode step.
+- With `Options::lead` the first half of the first group runs six more blocks alone while the rows of the other half arrive, if the group has two chunks.
+
+Together, and with `Options::grow_later` below, they take 40 ms (9.1%) off the first token of a new text of 1,000 tokens and 88 ms (6.0%) off one of 4,000 ([the measurement](../../../.agents/investigations/qwen4-88.md)). `plain_step prompt --cold-rows` drops the cached rows before each visit. Without it the rows of a repeated text are in the cache, and its times leave the wait out.
 
 ## Copies of the state
 
@@ -60,7 +69,7 @@ A fetch takes its [n-gram rows](ngram.md) in the order of the file, and rows in 
 
 ## Memory
 
-The working memory of a pass with four chunks of 2,048 rows takes the place of expert slots. `Options::borrow` makes the store shrink for the time of the prompt and grow back after it. The slots come back empty, and the experts that miss next take them. `Prompt::memory` reports the bytes.
+The working memory of a pass with four chunks of 2,048 rows takes the place of expert slots. `Options::borrow` makes the store shrink for the time of the prompt and grow back after it. The slots come back empty, and the experts that miss next take them. With `Options::grow_later` another thread allocates them while the first pass after the prompt runs, and the pass after that has them. So the first token does not wait about 9 ms for them at 1,000 tokens and 12 to 15 at 4,000. If macOS refuses that memory, the pass that would add it fails, and not the prompt. `Prompt::memory` reports the bytes.
 
 The captured rows for the draft leave with `Prompt::window`, 84 MB for 2,048 tokens. The store stays smaller by that much until the next pass, so the draft reads the window and drops it before.
 

@@ -7,7 +7,7 @@ use crate::dense::Weights;
 use crate::dense_product::{prepare, DenseProducts, Rows, Shape, MOST_ROWS};
 use crate::embedding::{Embedding, Table, ROW_BYTES};
 use crate::expert_step::{Chain, Conversion, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Output, Pass};
-use crate::expert_store::{model_mark, Counters, ExpertFiles, KeepAwake, Reading, Recent, Slots, UsesAtStart, UsesFile, CHUNK};
+use crate::expert_store::{model_mark, Counters, ExpertFiles, Growth, KeepAwake, Reading, Recent, Slots, UsesAtStart, UsesFile, CHUNK};
 use crate::gguf::Tensor;
 use crate::memory::{self, EXPERT_BYTES, FEWEST_SLOTS};
 use crate::metal::{now, Command, Device, Kernel, Pipeline, Played, Times, View, HARDWARE};
@@ -25,6 +25,8 @@ use crate::stream_mix::{MixWeights, Scratch, StreamMixes};
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 mod copy;
@@ -340,17 +342,35 @@ impl Trace {
     }
 }
 
+/// A thread that allocates memory for the store, and the slots that the store then has.
+struct Growing {
+    slots: usize,
+    thread: Option<JoinHandle<io::Result<Growth>>>,
+}
+
+impl Drop for Growing {
+    /// Waits for it, because the library can be unloaded after this.
+    fn drop(&mut self) {
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 pub struct Engine {
     pub form: Form,
     settings: Settings,
     kernels: Kernels,
     experts: ExpertStep,
     store: Slots,
+    /// Memory for the store on its way.
+    growing: Option<Growing>,
     /// Without a plan the store keeps its size.
     room: Option<Room>,
     /// Slots that `make_room` leaves out, because their memory is lent.
     lent: usize,
-    rows: RowStore,
+    /// A prompt has it while it reads its rows.
+    rows: Arc<Mutex<RowStore>>,
     /// The uses of earlier replies, if the settings name a file for them.
     saved: Option<UsesFile>,
     /// Chooses the one token that stands for all that were not selected.
@@ -473,8 +493,10 @@ impl Engine {
             form: Form::default(),
             room: None,
             lent: 0,
+            growing: None,
+            rows: Arc::new(Mutex::new(rows)),
             awake: Self::keeper(&store, settings.awake)?,
-            settings, store, rows,
+            settings, store,
             saved: None,
             others: Uniforms::new(0),
             reader: None,
@@ -482,6 +504,11 @@ impl Engine {
             head_rounded: false,
             all_scored: false,
         })
+    }
+
+    /// The n-gram rows. Waits for the end of a fetch that a failed prompt left behind.
+    fn table(&self) -> MutexGuard<'_, RowStore> {
+        self.rows.lock().expect("a fetch does not panic")
     }
 
     /// From now on the store gives memory to the keys and values of the sessions
@@ -577,6 +604,21 @@ impl Engine {
     /// a prompt calls it once before the first of them. After an error the session
     /// is as before. The store can have another size then, which the next call sets.
     pub fn make_room(&mut self, session: &mut Session, tokens: u64) -> io::Result<()> {
+        if let Some(Growing { slots, thread: Some(thread) }) = &self.growing {
+            // A pass goes on without the slots that are still on their way, unless the
+            // plan has less room for them now.
+            let fits = match (&self.room, &session.share) {
+                (Some(room), Some(share)) => room.slots(share, tokens, *slots + self.lent)? >= *slots + self.lent,
+                _ => true,
+            };
+            if fits && !thread.is_finished() {
+                if let Some(share) = &mut session.share {
+                    share.take(tokens);
+                }
+                return Ok(());
+            }
+            self.grown()?;
+        }
         let (Some(room), Some(share)) = (&self.room, &mut session.share) else { return Ok(()) };
         let slots = room.slots(share, tokens, self.store.slots())?;
         let slots = slots.saturating_sub(self.lent).max(slots.min(FEWEST_SLOTS as usize));
@@ -597,6 +639,28 @@ impl Engine {
     /// the caller holds beside it, as `Prompt::window`.
     pub fn lend(&mut self, bytes: usize) {
         self.lent = bytes.div_ceil(CHUNK * EXPERT_BYTES as usize) * CHUNK;
+    }
+
+    /// Starts to give the store its memory back while the next pass runs.
+    fn grow_later(&mut self, slots: usize) -> io::Result<()> {
+        if slots == self.store.slots() {
+            return Ok(());
+        }
+        let growth = self.store.growth(slots)?;
+        let thread = std::thread::Builder::new().name("expert-memory".into()).spawn(move || growth.allocate())?;
+        self.growing = Some(Growing { slots, thread: Some(thread) });
+        Ok(())
+    }
+
+    /// Waits for that memory, and adds it to the store. The other thread only allocates.
+    /// The store changes here, on the thread of the engine and before a pass has commands.
+    /// Until then nothing changes its size: `make_room` leaves the store alone while the
+    /// memory is on its way, or calls this first. `attach` refuses a growth for another size.
+    fn grown(&mut self) -> io::Result<()> {
+        let Some(thread) = self.growing.take().and_then(|mut growing| growing.thread.take()) else { return Ok(()) };
+        let growth = thread.join().expect("an allocation does not panic")?;
+        // SAFETY: a pass waits for its commands, and no other command uses the store.
+        unsafe { self.store.attach(growth) }.map(drop)
     }
 
     /// The rows of the next pass, if the session can read them.
@@ -662,8 +726,9 @@ impl Engine {
         let plan = Plan { form: *form, settings, session, step: &step, attended: &tree.attended, rows: count, keeps, arrived: &arrived };
 
         let packed = session.ngram.packed.part(0, count * TOKEN_BYTES)?;
-        let mut fetch = || {
+        let fetch = || {
             let start = Instant::now();
+            let mut rows = rows.lock().expect("a fetch does not panic");
             // SAFETY: no command that reads the rows is committed before this ends.
             let fetched = rows.fetch(&tree.windows, unsafe { packed.bytes_mut() });
             fetched.map(|fetched| {

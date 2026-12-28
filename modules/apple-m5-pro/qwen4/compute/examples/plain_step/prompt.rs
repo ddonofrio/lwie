@@ -37,6 +37,15 @@ fn arms() -> Vec<(String, Options)> {
         ("again", best),
         ("width-1024", Options { width: 1024, group: 8, ..best }),
         ("width-4096", Options { width: 4096, group: 2, ..best }),
+        // Nothing hides the wait for the n-gram rows.
+        ("rows-late", Options { lead: 0, rows_first: false, rows_early: false, row_readers: 0, grow_later: false, ..best }),
+        ("grow-first", Options { grow_later: false, ..best }),
+        // The blocks that the first half of a prompt's first group runs alone.
+        ("lead-0", Options { lead: 0, ..best }),
+        ("lead-3", Options { lead: 3, ..best }),
+        ("lead-8", Options { lead: 8, ..best }),
+        ("lead-10", Options { lead: 10, ..best }),
+        ("readers-48", Options { row_readers: 48, ..best }),
         ("group-1", Options { group: 1, ..best }),
         ("group-2", Options { group: 2, ..best }),
         // Before the forms of issues 169 to 175 were the default.
@@ -160,8 +169,10 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
             Some(other.ok_or_else(|| format!("Pass another text of at least {tokens} tokens"))?)
         }
     };
+    // Each visit then reads its n-gram rows from the SSD, as the first one of a text does.
+    let cold = arguments.iter().any(|argument| argument == "--cold-rows");
     println!(
-        "tokens\tvisit\tarm\tfirst token ms\tprompt ms\ttokens/s\tspan ms\tbusy ms\twaiting ms\texperts read\treading ms\tn-gram groups\t\
+        "tokens\tvisit\tarm\tfirst token ms\tprompt ms\ttokens/s\tspan ms\tbusy ms\twaiting ms\tfor rows ms\texperts read\treading ms\tn-gram groups\t\
          fetching ms\tGB read\twork MB\tfootprint GB\tblocks a list\ttoken\tnext\tmargin"
     );
     for length in lengths {
@@ -177,6 +188,9 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
                     engine.prompt(&mut session, other, &primed)?;
                 }
                 engine.prepare_prompt(&options)?;
+                if cold {
+                    engine.forget_rows();
+                }
                 let before = engine.counters().bytes;
                 let mut session = engine.session()?;
                 let start = Instant::now();
@@ -190,6 +204,7 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
                 };
                 let best = engine.step(&mut session, text[length - 1])?.best;
                 let first = start.elapsed().as_secs_f64();
+                let next = engine.step(&mut session, best[0].id)?.total;
                 // The first round leaves the store as every later one finds it.
                 if visit == 0 {
                     continue;
@@ -198,8 +213,8 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
                 let bytes = engine.counters().bytes - before + read.reads as u64 * EXPERT_BYTES
                     + (read.ngram_reads * GROUP_ROWS * ROW_READ.max(ROW_BYTES)) as u64;
                 println!(
-                    "{length}\t{visit}\t{name}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{}\t{:.1}\t{}\t{:.1}\t{:.2}\t{:.0}\t{:.3}\t{:.0}\t{}\t{}\t{:.3}",
-                    first * 1e3, ms(read.total), length as f64 / first, ms(read.span), ms(read.busy), ms(read.waiting), read.reads,
+                    "{length}\t{visit}\t{name}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{:.1}\t{}\t{:.1}\t{}\t{:.1}\t{:.2}\t{:.0}\t{:.3}\t{:.0}\t{}\t{}\t{:.3}",
+                    first * 1e3, ms(read.total), length as f64 / first, ms(read.span), ms(read.busy), ms(read.waiting), ms(read.rows_waiting), read.reads,
                     ms(read.reading), read.ngram_reads, ms(read.fetching), bytes as f64 / 1e9, read.memory as f64 / 1e6,
                     footprint()? as f64 / 1e9, read.joined[1] as f64 / read.joined[0].max(1) as f64,
                     best[0].id, best[1].id, best[0].score - best[1].score,
@@ -207,7 +222,10 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
                 if options.checks {
                     println!("# {} of {} rows have other experts than sums in f64", read.strays, read.checked);
                 }
-                println!("# before {:.1} ms, memory {:.1} ms, after {:.1} ms, {} blocks read ahead", ms(read.before), ms(read.made), ms(read.after), read.ahead);
+                println!(
+                    "# before {:.1} ms, memory {:.1} ms, after {:.1} ms, the step after the first token {:.1} ms, {} blocks read ahead",
+                    ms(read.before), ms(read.made), ms(read.after), ms(next), read.ahead
+                );
                 for (stage, time, commands) in &read.stages {
                     println!("# {stage}\t{:.1} ms\t{commands} commands", ms(*time));
                 }
