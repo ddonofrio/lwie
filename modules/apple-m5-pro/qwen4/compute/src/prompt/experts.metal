@@ -9,6 +9,8 @@
 //   SETS    sets of 16 rows that share one decode of an expert
 //   IN_BLOCKS, OUT_BLOCKS  threadgroups of a tile for gate with up, and for down
 //   OUTPUT_BF16  1 stores the output rows in BF16
+//   SUM_EIGHTS   1: with OUTPUT_BF16, the sum loads eight values at once, and the
+//                weights of a row once
 
 #ifndef SETS
 #define SETS 4
@@ -336,6 +338,36 @@ kernel void lwie_prompt_experts_sum(device const ushort *chosen [[buffer(0)]],
                                     uint row [[threadgroup_position_in_grid]],
                                     uint thread_index [[thread_index_in_threadgroup]]) {
     constexpr uint THREADS = 128, VECTORS = WIDTH / 4;
+#if SUM_EIGHTS && OUTPUT_BF16
+    uint from[USED];
+    float weight[USED];
+    bool runs[USED];
+#pragma unroll
+    for (uint k = 0; k < USED; ++k) {
+        const uint route = row * USED + k, own = chosen[route];
+        uint place = 0;
+#pragma unroll
+        for (uint other = 0; other < USED; ++other) place += chosen[row * USED + other] < own ? 1 : 0;
+        from[place] = route;
+        weight[place] = weights[row * PLACES + k];
+        runs[place] = part.sources[own] != NOT_NOW;
+    }
+    const float shared = part.first ? weights[row * PLACES + USED] : 1.0f;
+    for (uint i = thread_index; i < VECTORS / 2; i += THREADS) {
+        device float4 *to = output + row * VECTORS + 2 * i;
+        float4 low = to[0] * shared, high = to[1] * shared;
+#pragma unroll
+        for (uint n = 0; n < USED; ++n) {
+            if (!runs[n]) continue;
+            const uint4 eight = ((device const uint4 *)outputs)[from[n] * (VECTORS / 2) + i];
+            low += float4(as_type<bfloat4>(uint2(eight.xy))) * weight[n];
+            high += float4(as_type<bfloat4>(uint2(eight.zw))) * weight[n];
+        }
+        to[0] = low;
+        to[1] = high;
+    }
+    return;
+#endif
     uint order[USED];
     for (uint k = 0; k < USED; ++k) {
         uint place = 0;

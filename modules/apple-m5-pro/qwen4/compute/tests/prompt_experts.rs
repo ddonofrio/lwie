@@ -217,6 +217,7 @@ fn every_form_gives_the_scalar_products() {
     report.compare_rounded("copied, outputs", OUTPUT_LIMIT, &expected, &control.0);
     report.compare_rounded("copied, sums", OUTPUT_LIMIT, &summed, &control.1);
     let rounded: Vec<f32> = control.0.iter().map(|&value| from_bf16(to_bf16(value))).collect();
+    // Every form runs experts of the store and of a room, which lie in the order of the file.
     let pair = ExpertForm::PAIR;
     let forms = [
         ("copied, two sets", ExpertForm { sets: 2, ..ExpertForm::COPIED }),
@@ -229,6 +230,11 @@ fn every_form_gives_the_scalar_products() {
         ("pair, rounded", ExpertForm { rounded: true, ..pair }),
         ("pair, holds 32", ExpertForm { holds: 32, ..pair }),
         ("pair, holds 32, scales of gate and up once", ExpertForm { holds: 32, in_scales_once: true, ..pair }),
+        ("pair, holds 32, advances", ExpertForm { holds: 32, in_scales_once: true, advances: true, ..pair }),
+        ("pair, holds 32, advances, wide, four sets", ExpertForm { holds: 32, in_scales_once: true, advances: true, narrow: false, sets: 4, ..pair }),
+        ("pair, holds 32, advances, each lane its scales", ExpertForm { holds: 32, scales_once: false, advances: true, ..pair }),
+        ("both, holds 32, advances", ExpertForm { cut: Cut::Both, holds: 32, in_scales_once: true, advances: true, ..pair }),
+        ("pair, holds 32, advances, rounded, sum of eights", ExpertForm { holds: 32, in_scales_once: true, advances: true, rounded: true, sum_eights: true, ..pair }),
         ("pair, holds 32, steps of 32", ExpertForm { holds: 32, step: 32, ..pair }),
         ("pair, holds 64, four sets, wide", ExpertForm { holds: 64, sets: 4, narrow: false, scales_once: false, ..pair }),
         ("both, holds 32", ExpertForm { cut: Cut::Both, holds: 32, ..pair }),
