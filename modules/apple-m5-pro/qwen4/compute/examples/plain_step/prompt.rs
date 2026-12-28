@@ -9,7 +9,7 @@ use lwie_qwen4_metal::ngram::store::ROW_BYTES;
 use lwie_qwen4_metal::output::Scored;
 use lwie_qwen4_metal::prompt::product::{Form, Held, Selection, Staged};
 use lwie_qwen4_metal::prompt::state::distance;
-use lwie_qwen4_metal::prompt::{Few, Forms, Options, Probe};
+use lwie_qwen4_metal::prompt::{Few, Forms, Guess, Options, Probe};
 use lwie_qwen4_metal::qwen4::{LAYERS, WIDTH};
 use lwie_qwen4_metal::reference::DRAFT_BLOCKS;
 use std::error::Error;
@@ -77,6 +77,13 @@ fn arms() -> Vec<(String, Options)> {
         // The experts of the last tokens stay in the store.
         ("prime-64", Options { prime: 64, ..best }),
         // A pass that waits for the routes of its first blocks, and then decides.
+        // Likely experts read before the routes of their block are known. Without absent experts `guess-always` shows what the second router costs.
+        ("guess-0", Options { guess: Guess::NONE, ..best }),
+        ("guess-always", Options { guess: Guess { lacked: 0, right: 0, ..Guess::BEST }, ..best }),
+        ("guess-6", Options { guess: Guess { most: 6, ..Guess::BEST }, ..best }),
+        ("guess-20", Options { guess: Guess { most: 20, ..Guess::BEST }, ..best }),
+        // Those of 24 to 511 tokens without the choice to read everything ahead.
+        ("probe-0-guess-0", Options { probe: probe(0), guess: Guess::NONE, ..best }),
         ("probe-0", Options { probe: probe(0), ..best }),
         ("probe-0-few-0", Options { probe: probe(0), few: Few::NONE, ..best }),
         ("probe-1", Options { probe: probe(1), ..best }),
@@ -155,7 +162,7 @@ fn list(arguments: &[String], name: &str, default: &str) -> Result<Vec<String>, 
 
 /// Times prompts cut from the longest text, and the first token after each. The
 /// arms take turns, in an order that turns around each visit. With `--after 1024` each
-/// of them follows that many tokens of another text, whose last ones choose what the store holds.
+/// of them follows that many tokens of another text, whose last 256, or `--keep`, choose what the store holds.
 /// With `--turn 24` the times are those of the last 24 tokens, as in the next turn of a
 /// conversation.
 pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
@@ -174,6 +181,7 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
             Some(other.ok_or_else(|| format!("Pass another text of at least {tokens} tokens"))?)
         }
     };
+    let kept = number(arguments, "--keep", OTHER)?;
     let turn = number(arguments, "--turn", 0)?;
     if turn > 0 && (turn < 2 || lengths.iter().any(|&length| length <= turn)) {
         return Err("A turn has at least 2 tokens, and a prompt more than its turn".into());
@@ -192,7 +200,7 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
             }
             for &(name, options) in &order {
                 if let Some(other) = other {
-                    let primed = Options { prime: OTHER, ..Options::default() };
+                    let primed = Options { prime: kept, ..Options::default() };
                     let mut session = engine.session()?;
                     engine.prompt(&mut session, other, &primed)?;
                 }
@@ -239,8 +247,8 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
                     println!("# {} of {} rows have other experts than sums in f64", read.strays, read.checked);
                 }
                 println!(
-                    "# before {:.1} ms, memory {:.1} ms, after {:.1} ms, the step after the first token {:.1} ms, {} blocks read ahead",
-                    ms(read.before), ms(read.made), ms(read.after), ms(next), read.ahead
+                    "# before {:.1} ms, memory {:.1} ms, after {:.1} ms, the step after the first token {:.1} ms, {} blocks read ahead, {} of {} guesses right",
+                    ms(read.before), ms(read.made), ms(read.after), ms(next), read.ahead, read.guessed, read.guesses
                 );
                 for (stage, time, commands) in &read.stages {
                     println!("# {stage}\t{:.1} ms\t{commands} commands", ms(*time));

@@ -20,9 +20,6 @@ pub mod state;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub mod attention;
 
-use crate::qwen4::EXPERTS;
-use crate::routing::KEYS;
-
 pub use form::{Cut, ExpertForm};
 pub use forms::Forms;
 pub use plan::{chunks, places, Part, ATTENTION_BATCH, NOT_NOW, ROOM};
@@ -162,40 +159,32 @@ impl Probe {
     }
 }
 
-/// How a group that waits for its routes uses the time in which the SSD would rest. While
-/// the mixers of a block run, it reads the absent experts that the block likely needs, one
-/// after another. It pays if the store holds another kind of text than the prompt.
+/// How a group that waits for its routes uses the time in which the SSD would rest. The
+/// router of the next block also runs on the rows that the experts of a block read. It names
+/// most of the experts that it will choose for its own rows, and the absent ones are read
+/// one after another until those are known. It pays if the store holds another kind of text
+/// than the prompt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Guess {
     /// The most experts for a block. 0 reads none.
     pub most: usize,
     /// The absent experts that the blocks before must have used, for each ten of them.
     pub lacked: usize,
+    /// Of a hundred guesses, those that must have been right for the group to go on after its first.
+    pub right: usize,
 }
 
 impl Guess {
-    pub const BEST: Self = Self { most: 12, lacked: 25 };
+    pub const BEST: Self = Self { most: 12, lacked: 25, right: 15 };
+    /// The guesses after which `right` counts.
+    const JUDGED: usize = 16;
     pub const NONE: Self = Self { most: 0, ..Self::BEST };
 
     /// Whether to guess for the next block after `blocks` that used `lacked` absent experts.
-    pub fn pays(&self, blocks: usize, lacked: usize) -> bool {
-        self.most > 0 && lacked * 10 >= self.lacked * blocks
+    /// Of the first number of `guesses` so far, the second were right.
+    pub fn pays(&self, blocks: usize, lacked: usize, [guesses, right]: [usize; 2]) -> bool {
+        self.most > 0 && lacked * 10 >= self.lacked * blocks && (guesses < Self::JUDGED || right * 100 >= guesses * self.right)
     }
-}
-
-/// The experts of each block by their place in `best`, and then the others by number.
-/// Empty if `best` is.
-pub fn likely(best: &[u32]) -> Vec<u32> {
-    if best.is_empty() {
-        return Vec::new();
-    }
-    let mut places = vec![u32::MAX; KEYS];
-    for (place, &key) in best.iter().enumerate() {
-        places[key as usize] = place as u32;
-    }
-    let mut keys: Vec<_> = (0..KEYS as u32).collect();
-    keys.sort_by_key(|&key| (key / EXPERTS as u32, places[key as usize], key));
-    keys
 }
 
 impl Default for Options {

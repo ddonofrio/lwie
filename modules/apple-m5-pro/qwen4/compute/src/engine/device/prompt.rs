@@ -25,7 +25,7 @@ use crate::prompt::experts::{Operands as ExpertOperands, PromptExperts, Stage};
 use crate::prompt::attention::{self as prompt_attention, ring, Attention, Memory};
 use crate::prompt::product::{Form, Operand, Products, Staged, Stored, ROOM_ROWS};
 use crate::prompt::recurrent::{PromptState, StateForm, StateRows};
-use crate::prompt::{self, chunks, Forms, Guess, Options, Part, ATTENTION_BATCH};
+use crate::prompt::{self, chunks, Forms, Options, Part, ATTENTION_BATCH};
 use crate::qwen4::{EXPERTS, EXPERT_WIDTH, MIX_RANK, NGRAM_BLOCK, STREAMS};
 use crate::recurrent::{self, Recurrent};
 use crate::routing::store::{Load, Use};
@@ -524,6 +524,8 @@ struct Chunk {
     firsts: View,
     routes: View,
     work: View,
+    /// The experts that the router of the next block chooses for `input` (`Options::guess`).
+    next: View,
 }
 
 impl Chunk {
@@ -533,12 +535,13 @@ impl Chunk {
         spans.take(0, [
             rows * ROW_BYTES, rows * ROW * FLOAT, rows * WEIGHTS, rows * WEIGHTS, rows * ROW * ROUNDED,
             rows * USED * 2, rows * (USED + 1) * FLOAT, SCORES * 4, rows * USED * 2, PromptExperts::work_bytes(options.expert_form(), rows),
+            rows * USED * 2,
         ]);
         let mut views = spans.views(pool)?.into_iter();
         let mut next = || views.next().expect("each span has a view");
         Ok((Self {
             streams: next(), output: next(), weights: [next(), next()], input: next(),
-            chosen: next(), routed: next(), firsts: next(), routes: next(), work: next(),
+            chosen: next(), routed: next(), firsts: next(), routes: next(), work: next(), next: next(),
         }, spans.most))
     }
 
@@ -548,7 +551,7 @@ impl Chunk {
         Ok(Self {
             streams: part(&self.streams, ROW_BYTES)?, output: part(&self.output, ROW * FLOAT)?, weights: [part(&self.weights[0], WEIGHTS)?, part(&self.weights[1], WEIGHTS)?],
             input: part(&self.input, ROW * ROUNDED)?, chosen: part(&self.chosen, USED * 2)?, routed: part(&self.routed, (USED + 1) * FLOAT)?,
-            firsts: self.firsts.clone(), routes: self.routes.clone(), work: self.work.clone(),
+            firsts: self.firsts.clone(), routes: self.routes.clone(), work: self.work.clone(), next: part(&self.next, USED * 2)?,
         })
     }
 }
@@ -594,6 +597,8 @@ struct Scratch {
     attended: View,
     /// The router and the shared expert.
     router_scores: View,
+    /// Nobody reads these.
+    next_weights: View,
     shared_gate: View,
     shared_up: View,
     shared_hidden: View,
@@ -679,7 +684,7 @@ impl Work {
             float * QUERY_WIDTH, float * KEY_WIDTH, float * KEY_WIDTH, float * INDEX_WIDTH, float * INDEX_QUERY_WIDTH,
             float * OUTPUT_WIDTH, rounded * OUTPUT_WIDTH, ATTENTION_BATCH / 3 * 2, ATTENTION_BATCH / 3, rounded * OUTPUT_WIDTH,
         ]);
-        spans.take(start, [float * SCORES, float * INNER, float * INNER, rounded * INNER]);
+        spans.take(start, [float * SCORES, float * (USED + 1), float * INNER, float * INNER, rounded * INNER]);
         spans.take(start, [routes * INNER * ROUNDED, routes * ROW * options.expert_form().output_bytes()]);
         let mut views = made(&spans)?;
         let mut take = || next(&mut views);
@@ -691,7 +696,7 @@ impl Work {
             state_pairs: take(), state_values: take(), state_factors: take(), state_solved: take(),
             queries: take(), keys: take(), values: take(), index_keys: take(),
             index_queries: take(), rotated: take(), rounded: take(), scores: take(), entry_weights: take(), attended: take(),
-            router_scores: take(), shared_gate: take(), shared_up: take(), shared_hidden: take(),
+            router_scores: take(), next_weights: take(), shared_gate: take(), shared_up: take(), shared_hidden: take(),
             hidden: take(), outputs: take(),
         };
 
@@ -727,7 +732,7 @@ impl Work {
         let shared = rows * (2 * ROW * FLOAT + ROW * ROUNDED + 2 * WEIGHTS);
         let recurrent = rows * (Recurrent::PROJECTED_BYTES + Recurrent::GATE_BYTES + STATE_VALUES * ROUNDED)
             + PromptState::bytes(StateForm::of(options.forms), rows).iter().sum::<usize>();
-        let router = rows * ((SCORES + 2 * INNER) * FLOAT + INNER * ROUNDED);
+        let router = rows * ((SCORES + USED + 1 + 2 * INNER) * FLOAT + INNER * ROUNDED);
         let experts = routes * (INNER * ROUNDED + ROW * options.expert_form().output_bytes());
         let attention = rows * ((QUERY_WIDTH + 2 * KEY_WIDTH + INDEX_WIDTH + INDEX_QUERY_WIDTH + OUTPUT_WIDTH) * FLOAT
             + 2 * OUTPUT_WIDTH * ROUNDED) + ATTENTION_BATCH;
@@ -963,11 +968,7 @@ impl Engine {
         }
         self.prepare_prompt(options)?;
         let answers = matches!(rest, Rest::Answer);
-        let mut options = options.at(if answers { (tokens.len() - 1).max(1) } else { tokens.len() });
-        if self.likely.is_empty() {
-            options.guess = Guess::NONE;
-        }
-        let options = &options;
+        let options = &options.at(if answers { (tokens.len() - 1).max(1) } else { tokens.len() });
         self.grown()?;
         self.make_room(session, end as u64)?;
         self.settle(session)?;
@@ -1113,7 +1114,7 @@ impl Engine {
         let tail = made(self.tail_bytes(options, tokens.len()))?;
         let ahead = ahead.map_or_else(|| self.read_rows(session, tokens, options, spans), Ok)?;
         let scored = self.form.scored;
-        let Self { kernels: own, reader, store, device, settings, likely, .. } = self;
+        let Self { kernels: own, reader, store, device, settings, .. } = self;
         let reader = reader.as_mut().expect("prepare_prompt makes it");
         if end > ATTENDED as usize {
             // Any rows that end where the prompt does take the most room.
@@ -1127,7 +1128,7 @@ impl Engine {
         let pass = Pass {
             own, scored, kernels: &reader.kernels, store: RefCell::new(store), device, settings, session,
             claimed: RefCell::default(), converted: RefCell::default(), waited: RefCell::default(), split: RefCell::default(),
-            options, copies, work: &work, addresses: device.buffer_of(&addresses)?.whole(), extents, end, likely,
+            options, copies, work: &work, addresses: device.buffer_of(&addresses)?.whole(), extents, end,
             kept: kept.as_ref().map(|view| (view, window)), tail: tail.as_ref().map(|view| (view, prime)),
         };
 
@@ -1465,8 +1466,6 @@ struct Pass<'a> {
     extents: Vec<View>,
     /// Tokens of the session after the prompt.
     end: usize,
-    /// The experts of each block, the likeliest first, or none (`Options::guess`).
-    likely: &'a [u32],
     /// Memory for the captured rows of the last tokens, and how many it holds.
     kept: Option<(&'a View, usize)>,
     /// Memory for the experts of the last tokens, and how many tokens it holds.
@@ -1544,7 +1543,9 @@ impl Pass<'_> {
             }
             for (step, &(block, section)) in run.iter().enumerate() {
                 let ends = section.spans.last().map(|span| span.rows.end) == group.last().map(|span| span.rows.end);
-                let first = self.mixers(block, section, block < routed_blocks, links, commands, read)?;
+                let next = !ahead && block + 1 < routed_blocks
+                    && self.options.guess.pays(block, lacked, [read.guesses, read.guessed]) && self.keeps_outputs(section);
+                let first = self.mixers(block, section, block < routed_blocks, next, links, commands, read)?;
                 if waits && step == 0 {
                     ask();
                 }
@@ -1558,9 +1559,9 @@ impl Pass<'_> {
                         left.for_each(|block| { self.ask(block, None, &links.ask); });
                     }
                 }
-                if !ahead && block + 1 < routed_blocks && self.options.guess.pays(block + 1, lacked) && self.keeps_outputs(section) {
-                    guessed = self.guess(block + 1, links);
-                }
+                let pays = !ahead && block + 1 < routed_blocks && self.options.guess.pays(block + 1, lacked, [read.guesses, read.guessed]) && self.keeps_outputs(section);
+                // The routes of this block have ended, and those of the next router with them.
+                guessed = if pays && next { self.guess(block + 1, &self.next_choice(block + 1, section), links) } else { None };
             }
         }
         if last && matches!(rest, Rest::Answer) {
@@ -1653,8 +1654,10 @@ impl Pass<'_> {
 
     /// Runs everything of a block before its routed experts, over a section. Gives the
     /// number of the first command that still runs.
+    #[allow(clippy::too_many_arguments)] // Those of `routed`.
     fn mixers(
-        &self, block: usize, section: &Section<'_>, routes: bool, links: &Links, commands: &mut Vec<Running>, read: &mut Prompt,
+        &self, block: usize, section: &Section<'_>, routes: bool, next: bool, links: &Links, commands: &mut Vec<Running>,
+        read: &mut Prompt,
     ) -> io::Result<usize> {
         let mut first = commands.len();
         for (index, span) in section.spans.iter().enumerate() {
@@ -1664,7 +1667,7 @@ impl Pass<'_> {
                 read.rows_waiting += start.elapsed();
             }
             let mut command = self.device.command()?;
-            self.mixer(&mut command, block, span, &section.chunks[index], &section.host[index], routes)?;
+            self.mixer(&mut command, block, span, &section.chunks[index], &section.host[index], routes, next)?;
             commands.push(command.commit());
             if self.options.checks && routes {
                 commands.extend(self.split.take());
@@ -1697,15 +1700,27 @@ impl Pass<'_> {
         Ok(first)
     }
 
-    /// Asks for the likeliest absent experts of a block while the ones before it run. The
-    /// reads that a block needs go first, because they were asked for before.
-    fn guess(&self, block: usize, links: &Links) -> Option<Guessed> {
+    /// The experts that the next router chose, the ones of the most rows first. The command
+    /// that writes them has ended.
+    fn next_choice(&self, block: usize, section: &Section<'_>) -> Vec<u32> {
+        let mut rows = [0; EXPERTS as usize];
+        for (chunk, span) in section.chunks.iter().zip(section.spans) {
+            // SAFETY: the caller's promise.
+            let chosen = unsafe { chunk.next.read::<u16>(0, span.rows.len() * USED) };
+            chosen.into_iter().for_each(|expert| rows[usize::from(expert)] += 1);
+        }
+        let mut chosen: Vec<_> = (0..EXPERTS as usize).filter(|&expert| rows[expert] > 0).collect();
+        chosen.sort_by_key(|&expert| (std::cmp::Reverse(rows[expert]), expert));
+        chosen.into_iter().map(|expert| (block * EXPERTS as usize + expert) as u32).collect()
+    }
+
+    /// Asks for the first absent ones of `keys`, experts of `block`, while the blocks before
+    /// it run. The reads that those need go first, because they were asked for before.
+    fn guess(&self, block: usize, keys: &[u32], links: &Links) -> Option<Guessed> {
         let shelf = block % SHELVES;
         let most = self.work.shelves.get(shelf)?.length() / STAGE_BYTES;
-        let first = block * EXPERTS as usize;
         let store = self.store.borrow();
-        let keys: Vec<_> = self.likely.get(first..first + EXPERTS as usize)?.iter().copied()
-            .filter(|&key| store.slot_of(key).is_none()).take(most).collect();
+        let keys: Vec<_> = keys.iter().copied().filter(|&key| store.slot_of(key).is_none()).take(most.min(self.options.guess.most)).collect();
         if keys.is_empty() {
             return None;
         }
@@ -1986,7 +2001,8 @@ impl Pass<'_> {
     }
 
     /// Everything of a block before its routed experts, for one chunk.
-    fn mixer(&self, command: &mut Command, block: usize, span: &Span, chunk: &Chunk, host: &HostRows, routes: bool) -> io::Result<()> {
+    #[allow(clippy::too_many_arguments)] // Those of `mixers`.
+    fn mixer(&self, command: &mut Command, block: usize, span: &Span, chunk: &Chunk, host: &HostRows, routes: bool, next: bool) -> io::Result<()> {
         let rows = span.rows.len();
         let own = &self.own.blocks[block];
         let scratch = &self.work.scratch;
@@ -2071,6 +2087,9 @@ impl Pass<'_> {
         };
         self.mix(command, &own.expert_mix, chunk, &own_rows, rows)?;
         self.route(command, block, &own.experts, chunk, rows)?;
+        if next {
+            self.route_next(command, block + 1, chunk, rows)?;
+        }
         self.keep_tail(command, block, chunk, span)
     }
 
@@ -2246,6 +2265,25 @@ impl Pass<'_> {
         self.product(command, shared(&experts.shared_down, INNER, ROW), shared_hidden, &chunk.output, rows);
         command.name("shared expert, down");
         Ok(())
+    }
+
+    /// The experts that the router of `block` chooses for the rows that the experts of the
+    /// block before it read. It names most of those that it will choose for its own rows.
+    fn route_next(&self, command: &mut Command, block: usize, chunk: &Chunk, rows: usize) -> io::Result<()> {
+        let kernels = self.kernels;
+        let Scratch { exact, router_scores, next_weights, .. } = &self.work.scratch;
+        let router = &self.own.blocks[block].experts.router;
+        // The shared expert's last product runs beside this. The choice before has ended.
+        match kernels.route_tiles.as_ref().zip(kernels.scales.get(block)) {
+            Some((tiles, scales)) => tiles.encode(command, scales, &[router, exact, router_scores], rows),
+            None => command.dispatch(
+                &kernels.route, &[router, router, exact, router_scores], &[rows, 0, EXPERTS as usize].map(|value| value as u32),
+                (rows.div_ceil(8) * EXPERTS as usize).div_ceil(8),
+            ),
+        }
+        command.barrier();
+        command.dispatch(&kernels.choose, &[router_scores, &chunk.next, next_weights], &[rows as u32], rows.div_ceil(8));
+        self.ends(command, "next router")
     }
 
     /// Keeps the experts of the rows that `Options::prime` counts.
@@ -2639,6 +2677,7 @@ mod tests {
         // Only the M5 Pro has the near scores, and only there a prompt takes this pass.
         if device.name() == HARDWARE {
             let options = Options::default();
+            let options = options.at(options.width * options.group);
             let window = options.window * crate::reference::DRAFT_BLOCKS.len() * ROW * FLOAT;
             choice.set_scoring(Some(Scoring::Sifted));
             let most = Work::bytes(&options, options.width, options.group, ROW) + window + POOL_VIEWS * expert_store::PAGE
