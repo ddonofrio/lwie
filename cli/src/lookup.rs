@@ -164,6 +164,22 @@ fn is_model(path: &Path) -> bool {
         && path.is_file()
 }
 
+/// `foo-00002-of-00003.gguf` is a part of the model that `foo-00001-of-00003.gguf` starts.
+/// A module takes the path of the first part and finds the others by name.
+fn is_later_part(path: &Path) -> bool {
+    let number = |s: &str| {
+        (s.len() == 5 && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse().unwrap_or(0))
+    };
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .and_then(|stem| {
+            let (rest, parts) = stem.rsplit_once("-of-")?;
+            let (_, part) = rest.rsplit_once('-')?;
+            Some(number(part)? > 1u32 && number(parts)? > 1)
+        })
+        .unwrap_or(false)
+}
+
 fn find(query: &str, cwd: &Path, roots: &[(String, PathBuf)]) -> Result<Vec<Candidate>> {
     if query.is_empty() {
         return Err("Specify a model name or path".into());
@@ -204,7 +220,7 @@ fn find(query: &str, cwd: &Path, roots: &[(String, PathBuf)]) -> Result<Vec<Cand
                     }
                     continue;
                 }
-                if !is_model(&path) {
+                if !is_model(&path) || is_later_part(&path) {
                     continue;
                 }
                 let Ok(meta) = path.metadata() else { continue };
@@ -301,6 +317,31 @@ mod tests {
         symlink(library.join("Foo-9B-Q8.gguf"), cwd.join("also-Q8.gguf")).unwrap();
         assert_eq!(query("Q8").len(), 2);
         assert!(find("foo_9b", &cwd, &roots).is_err());
+        fs::remove_dir_all(folder).unwrap();
+    }
+    #[test]
+    fn a_name_selects_the_first_part_of_a_model() {
+        let folder = std::env::temp_dir().join(format!("lwie-parts-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let first = folder.join("Foo-35B-00001-of-00002.gguf");
+        let second = folder.join("Foo-35B-00002-of-00002.gguf");
+        let similar = folder.join("Bar-2-of-3.gguf");
+        for path in [&first, &second, &similar] {
+            fs::write(path, b"test").unwrap();
+        }
+        let roots = [("test".into(), folder.clone())];
+        let query =
+            |q: &str| find(q, Path::new("/nowhere"), &roots).map(|found| found[0].path.clone());
+        assert_eq!(
+            find("foo-35b", Path::new("/nowhere"), &roots)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(query("foo-35b").unwrap(), first);
+        assert_eq!(query("bar").unwrap(), similar);
+        // A path still names any file, so the module can say what is wrong with it.
+        assert_eq!(query(second.to_str().unwrap()).unwrap(), second);
         fs::remove_dir_all(folder).unwrap();
     }
     #[test]
