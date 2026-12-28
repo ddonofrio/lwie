@@ -37,7 +37,7 @@ const LARGEST: u64 = 1 << 40;
 fn options() -> Value {
     json!({
         "context":{"default":memory::CONTEXT,"minimum":CONTEXT.start(),"maximum":CONTEXT.end(),"scope":"load","help":"Context capacity in tokens (2 to 1048576)"},
-        "memory_ceiling":{"default":memory::CEILING,"minimum":1,"maximum":LARGEST,"scope":"load","help":"Bytes that the process stays under. Experts take what the other parts leave"},
+        "memory_ceiling":{"default":memory::MODULE_CEILING,"minimum":1,"maximum":LARGEST,"scope":"load","help":"Bytes that the process stays under. Experts take what the other parts leave"},
         "short_saving":{"default":memory::SHORT_SAVING,"minimum":0,"maximum":LARGEST,"scope":"load","help":"Bytes under memory_ceiling that stay unused on contexts of up to 12288 tokens. Longer ones take them for keys and values"},
         "stream_embedding":{"default":true,"scope":"load","help":"Read the rows of the token embedding from the file, and so hold 0.34 GB less"},
         "stream_draft":{"default":true,"scope":"load","help":"Read the rows of the draft's two tables from their file, and so hold 0.24 GB less"},
@@ -68,7 +68,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             context: memory::CONTEXT,
-            memory_ceiling: memory::CEILING,
+            memory_ceiling: memory::MODULE_CEILING,
             short_saving: memory::SHORT_SAVING,
             stream_embedding: true,
             stream_draft: true,

@@ -1,4 +1,4 @@
-use lwie_qwen4_metal::memory::{extent_bytes, key_value_bytes, Limits, Parts, Plan, ALL_EXPERTS, EXPERT_BYTES, FEWEST_SLOTS, SHORT_SAVING, SHORT_TOKENS};
+use lwie_qwen4_metal::memory::{extent_bytes, key_value_bytes, Limits, Parts, Plan, ALL_EXPERTS, EXPERT_BYTES, FEWEST_SLOTS, MODULE_CEILING, SHORT_SAVING, SHORT_TOKENS};
 
 /// The sizes behind the slot counts of issue #54.
 const DESIGN: Parts = Parts {
@@ -71,7 +71,7 @@ fn a_plan_without_room_names_what_does_not_fit() {
 
 #[test]
 fn a_short_context_can_take_less() {
-    const LESS: u64 = SHORT_SAVING;
+    const LESS: u64 = 384_000_000;
     let all = Plan::new(Limits::default(), DESIGN).unwrap();
     let plan = Plan::new(Limits { short_saving: LESS, ..Limits::default() }, DESIGN).unwrap();
     let used = |plan: &Plan, tokens| key_value_bytes(tokens).unwrap() + plan.slots(tokens) * EXPERT_BYTES;
@@ -90,9 +90,8 @@ fn a_short_context_can_take_less() {
 }
 
 #[test]
-fn a_store_can_keep_one_size_at_every_length() {
-    let grown = key_value_bytes(131_072).unwrap() - key_value_bytes(SHORT_TOKENS).unwrap();
-    let plan = Plan::new(Limits { short_saving: grown, ..Limits::default() }, DESIGN).unwrap();
+fn the_store_of_the_module_keeps_one_size_at_every_length() {
+    let plan = Plan::new(Limits { ceiling: MODULE_CEILING, short_saving: SHORT_SAVING, ..Limits::default() }, DESIGN).unwrap();
     for tokens in [20_000, 32_000, 100_000, 131_072] {
         assert_eq!(plan.slots(tokens), plan.slots(SHORT_TOKENS));
     }

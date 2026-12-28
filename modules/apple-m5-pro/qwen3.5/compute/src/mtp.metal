@@ -7,6 +7,18 @@ using namespace metal;
 // arithmetic is that of lwie_embedding: 32 threadgroups of four SIMD32, one
 // Q8_0 block per SIMD group. An ID outside the vocabulary (u32::MAX means no
 // valid score) embeds row 0; the draft is only a proposal.
+inline void embed_block(device const uchar *table, ulong row, device float *hidden,
+                        uint block, uint lane) {
+    const ulong offset = row * 4352ul + ulong(block) * 34ul;
+    float scale = 0.0f;
+    if (lane == 0) {
+        const ushort raw = ushort(ushort(table[offset]) | (ushort(table[offset + 1]) << 8));
+        scale = float(as_type<half>(raw));
+    }
+    scale = simd_broadcast(scale, 0);
+    hidden[block * 32 + lane] = float(as_type<char>(table[offset + 2 + lane])) * scale;
+}
+
 kernel void lwie_mtp_embed(
     device const uchar *table [[buffer(0)]],
     device const uint *token [[buffer(1)]],
@@ -17,15 +29,23 @@ kernel void lwie_mtp_embed(
 ) {
     const uint id = token[0];
     const ulong row = id < 248320u ? ulong(id) : 0ul;
-    const uint block = group * 4 + simd_group;
-    const ulong offset = row * 4352ul + ulong(block) * 34ul;
-    float scale = 0.0f;
-    if (lane == 0) {
-        const ushort raw = ushort(ushort(table[offset]) | (ushort(table[offset + 1]) << 8));
-        scale = float(as_type<half>(raw));
-    }
-    scale = simd_broadcast(scale, 0);
-    hidden[block * 32 + lane] = float(as_type<char>(table[offset + 2 + lane])) * scale;
+    embed_block(table, row, hidden, group * 4 + simd_group, lane);
+}
+
+// The same from the 32,768 resident rows: `slots` lists the row of each ID,
+// u32::MAX for an ID without one, which embeds row 0.
+kernel void lwie_mtp_embed_held(
+    device const uchar *rows [[buffer(0)]],
+    device const uint *token [[buffer(1)]],
+    device float *hidden [[buffer(2)]],
+    device const uint *slots [[buffer(3)]],
+    uint group [[threadgroup_position_in_grid]],
+    uint simd_group [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]
+) {
+    const uint id = token[0];
+    const uint slot = id < 248320u ? slots[id] : 0u;
+    embed_block(rows, slot < 32768u ? ulong(slot) : 0ul, hidden, group * 4 + simd_group, lane);
 }
 
 // Copy one 4,096-float row: 32 threadgroups of 128 threads.

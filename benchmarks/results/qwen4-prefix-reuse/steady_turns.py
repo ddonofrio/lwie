@@ -5,8 +5,9 @@
 ARMS names the arm of each process in their order, 3003 0330 for ABBA BAAB: a digit is a value of
 `prefix_snapshots`, `r` takes three copies out of the image reserve, `s` has no copy and a store smaller by three.
 `o` keeps three tables in memory and leaves none unused, `m` reads them from their files and leaves 434 MB unused,
-`e` has the draft's two tables in memory, `M` is `m` with three copies, and `a` names the module's defaults: one copy, 384 MB.
+`e` has the draft's two tables in memory, `M` is `m` with three copies, and `a` has one copy and 384 MB: the module's defaults up to 0.58.15-alpha.
 `b` is `a` with a process below Splash's at every length: its store keeps one size, and the process grows with keys and values only.
+`w` is `b` with 360 MB less, to hold less wired memory than Splash too.
 `i` lends keys and values 700 MB of the image model's room, so long contexts keep their slots.
 OUT/results.jsonl gets every line of `turns` with its process, its interval and the verdict of the process.
 A refused process runs again once at the end. Its lines stay, marked. OUT keeps all records.
@@ -34,6 +35,7 @@ ARMS["M"] = LESS | {"prefix_snapshots": 3}
 ARMS["a"] = ARMS["m"] | {"prefix_snapshots": 1, "short_saving": 384_000_000}
 # The keys and values of 131,072 tokens past the first 12,288.
 ARMS["b"] = ARMS["a"] | {"memory_ceiling": 19_800_000_000, "short_saving": 29 * 45_219_840}
+ARMS["w"] = ARMS["b"] | {"memory_ceiling": 19_440_000_000}
 ARMS["i"] = ARMS["a"] | {"image_reserve": 201_939_200, "short_saving": 1_084_000_000}
 
 

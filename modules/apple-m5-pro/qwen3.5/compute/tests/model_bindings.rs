@@ -18,7 +18,7 @@ fn shared_buffer_table_binds_all_427_tensors_to_the_right_roles() {
         let upload = bindings.uploads().iter().find(|item| item.destination == destination).unwrap();
         assert_eq!((upload.source_offset, upload.byte_len as u64), (expected.offset, expected.bytes));
     };
-    assert_binding("token_embd.weight", bindings.embedding);
+    assert_binding("token_embd.weight", bindings.embedding.whole());
     assert_binding("output.weight", bindings.output);
     assert_binding("blk.0.ffn_up.weight", bindings.layers()[0].ffn_up);
     let BoundMixer::Recurrent { weights, work } = &bindings.layers()[0].mixer else { panic!() };
