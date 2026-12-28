@@ -7,14 +7,15 @@ use lwie_qwen4_metal::engine::{Engine, Part, Session};
 use lwie_qwen4_metal::metal::Device;
 use std::io;
 
-/// The ways, the first two of which are those of today. The last one multiplies four rows at
-/// a time and not eight.
+/// The ways, the first two of which are those before QWEN4-96.
+/// `sifted` multiplies four rows at a time in passes of up to four, and the last
+/// one always eight.
 pub fn arms(device: &Device) -> io::Result<Vec<(&'static str, Choice)>> {
     Ok(vec![
         ("exact", Choice::new(device)?.always(Scoring::Exact)),
         ("near", Choice::new(device)?.always(Scoring::Near)),
         ("sifted", Choice::new(device)?.always(Scoring::Sifted)),
-        ("sifted-4", Choice::compile(device, &[("SET", 4)])?.always(Scoring::Sifted)),
+        ("sifted-8", Choice::compile(device, &[("SET", 8)])?.always(Scoring::Sifted)),
     ])
 }
 

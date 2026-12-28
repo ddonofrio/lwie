@@ -1022,15 +1022,6 @@ impl Engine {
         std::mem::swap(&mut self.kernels.choice, other);
     }
 
-    /// Takes another pair of recurrent steps, for exact and for rounded rows, and gives
-    /// its own, to compare their forms on one pass.
-    pub fn exchange_recurrent(&mut self, [exact, rounded]: &mut [Recurrent; 2]) {
-        std::mem::swap(&mut self.kernels.exact.recurrent, exact);
-        if let Some(pieces) = &mut self.kernels.rounded {
-            std::mem::swap(&mut pieces.recurrent, rounded);
-        }
-    }
-
     pub fn experts(&self) -> &ExpertStep {
         &self.experts
     }

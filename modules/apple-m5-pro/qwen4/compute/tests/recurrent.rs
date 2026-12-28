@@ -609,11 +609,14 @@ mod device {
             }
             found
         };
-        let usual = [Recurrent::new(&device).unwrap(), Recurrent::into_bf16(&device).unwrap()];
-        let short = Recurrent::short(&device).unwrap();
-        for (index, (usual, short)) in usual.iter().zip(&short).enumerate() {
-            let (expected, found) = (run(usual, index == 1), run(short, index == 1));
-            assert_eq!(expected.iter().zip(&found).position(|(expected, found)| expected != found), None, "form {index}");
+        for rounded in [0, 1] {
+            let [usual, short] = [0, 1].map(|short| Recurrent::compile(&device, 8, &[("ROUNDED", rounded), ("SHORT_CODE", short)]).unwrap());
+            let default = if rounded == 1 { Recurrent::into_bf16(&device) } else { Recurrent::new(&device) }.unwrap();
+            let expected = run(&usual, rounded == 1);
+            for other in [short, default] {
+                let found = run(&other, rounded == 1);
+                assert_eq!(expected.iter().zip(&found).position(|(expected, found)| expected != found), None, "rounded {rounded}");
+            }
         }
     }
 
