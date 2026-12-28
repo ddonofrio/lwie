@@ -1,0 +1,7 @@
+# Read a long Qwen3.5 prompt in stretches
+
+A prompt above about 82,000 tokens runs as several commands. Each has its work space in the free end of the K/V caches after its own last position. [MEM-03](../investigations/mem-03.md) records the cause and the form.
+
+- `prompt_space::stretches` plans them and `NativeModel::advance_in_stretches` runs them. `Plan::set_stretch` selects the blocks of one.
+- `weight_parts` splits an expanded tensor by rows. A tensor that is whole has one part, so shorter prompts dispatch what they did.
+- `LWIE_TEST_SEPARATE_PREFILL` runs a prompt whole, for the device check.

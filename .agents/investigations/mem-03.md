@@ -1,0 +1,36 @@
+# MEM-03 · Read a long prompt in stretches that fit the caches
+
+**Status.** Open · **Stage.** Implemented · **Scope.** Qwen3.5 (OmniCoder 9B Q8_0) on Apple M5 Pro, prompts above about 82,000 tokens in a context of 131,072 · **Opened.** 2026-12-28
+
+## Reason
+
+[MEM-02](mem-02.md) puts a prompt's work space in the free end of the K/V caches. At 110,000 tokens the largest pieces no longer fit and LWIE holds 13.69 GiB. llama.cpp holds 12.73 GiB at most in the same phase: one process, sampled every 0.2 s on 2026-12-28. [Issue #262](https://github.com/ddonofrio/lwie/issues/262) gives the goal.
+
+## Explanation
+
+**Mechanism.** The slots after the position that a block reaches are free too, also those that later blocks of the same prompt will write. A prompt split into commands can place the work space of each one after its own last position.
+
+**Implemented form.** [`stretches`](../../modules/apple-m5-pro/qwen3.5/compute/src/prompt_space.rs) plans a prompt whose work space no longer fits:
+
+- The first stretch has the blocks of any other prompt, as many as leave room for its pieces: 79,872 positions.
+- The later ones have blocks of 1,024 or 512 positions, and their expanded tensors are in parts of at most 33 MiB. A part is some rows of the tensor. The weight kernel starts at its first row and the products take one part at a time.
+- Each later stretch is one expansion of the weights, as long as the room allows. Up to 64 MiB may go into a buffer.
+- Past about 113,000 tokens the end of the context has no room for a group of blocks. The rest runs one block of 512 at a time, with about 150 to 190 MiB in buffers.
+
+At 110,000 tokens there are five stretches and nine expansions instead of seven. A prompt runs whole, as before, when it fits, or when the room of its context ends before half of the prompt. Sessions of several sequences are as before.
+
+**Prediction.** At most 12.65 GiB while 110,000 tokens are read, with the same bits. The later 30,000 positions lose the kernels that need blocks of 2,048, so the prompt may take up to 1% longer. **Falsifier.** A sample above 12.73 GiB, a changed bit, or more than 1%.
+
+## Evidence
+
+- Host tests in `prompt_space.rs`, `prefill.rs` and `native_hybrid.rs`: the plan of each length and what it spills, every position run once, the first stretch equal to the start of the whole prompt, and no tensor across two pieces.
+- [Device check](../../modules/apple-m5-pro/qwen3.5/compute/src/prompt_space_check.rs) `a_prompt_in_stretches_leaves_the_same_bits`: states, caches, scores and reply against the whole prompt with a buffer of its own, with and without the head, and after a resumed prefix.
+- **Missing.** The device check and the measurement.
+
+## History
+
+- 2026-12-28 · Opened and implemented.
+
+## Next step
+
+Run the device check, then two mirrored pairs at 110,000 tokens.

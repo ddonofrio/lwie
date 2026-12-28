@@ -289,7 +289,7 @@ impl Workspace {
     /// The mixer's planes live inside `gate` and `up`.
     fn pieces(&self) -> [usize; 6] {
         let [wide, narrow] = [INTERMEDIATE, HIDDEN].map(|width| width * 4 * self.storage_n);
-        [narrow, narrow, narrow, wide, wide, HIDDEN * INTERMEDIATE / 32 * 34]
+        [narrow, narrow, narrow, wide, wide, self.len - self.packed.byte_offset]
     }
 
     /// Whether the planes follow each other as `pieces` says.
@@ -787,6 +787,9 @@ pub(crate) struct Plan {
     widths: [Workspace; CHUNK_WIDTHS.len()],
     #[cfg(feature="prefill-hybrid")]
     wide_hybrid: Option<Workspace>,
+    /// The stretch of a long prompt that runs, or none (`crate::prompt_space`).
+    #[cfg(feature = "prefill-fp16")]
+    pub(crate) stretch: Option<Stretch>,
     /// Pad the whole remainder of a prompt into one block. Its operands round
     /// differently from two blocks, so it serves embeddings only.
     pub(crate) one_tail: bool,
@@ -800,6 +803,8 @@ impl Plan {
             widths: CHUNK_WIDTHS.map(|n| Workspace::new(buffer, n, wide_rows)),
             #[cfg(feature="prefill-hybrid")]
             wide_hybrid: None,
+            #[cfg(feature = "prefill-fp16")]
+            stretch: None,
             one_tail: false,
             seated: false,
         }
@@ -847,6 +852,8 @@ impl Plan {
 
     #[cfg(feature="prefill-hybrid")]
     fn full_for(&self, prompt: usize) -> &Workspace {
+        #[cfg(feature = "prefill-fp16")]
+        if self.stretch.is_some() { return self.wide_hybrid.as_ref().unwrap_or(&self.widths[0]); }
         if prompt>=MIN_WIDE_HYBRID_PROMPT {
             self.wide_hybrid.as_ref().unwrap_or(&self.widths[0])
         } else {
@@ -857,6 +864,28 @@ impl Plan {
     /// Positions of each full block of a hybrid prompt of `prompt` IDs.
     #[cfg(all(feature = "prefill-fp16", feature = "speculative"))]
     pub(crate) fn hybrid_width(&self,prompt:usize)->usize { self.full_for(prompt).n }
+
+    /// Take the blocks of `stretch`, or those of a prompt without stretches,
+    /// `width` positions wide.
+    #[cfg(feature = "prefill-fp16")]
+    pub(crate) fn set_stretch(&mut self, stretch: Option<Stretch>, width: usize) {
+        let first = &self.widths[0];
+        let mut full = Workspace::new(first.hidden.slice.buffer, stretch.map_or(width, |s| s.width), first.wide_rows);
+        // Only the rank projections pack Q8_0 on the FP16 route.
+        if stretch.is_some_and(|s| s.cut) { full.len = full.packed.byte_offset + RANK_PACK_BYTES; }
+        (self.wide_hybrid, self.stretch) = (Some(full), stretch);
+    }
+
+    /// A plan of the same prompt on which stretches can be tried.
+    #[cfg(feature = "prefill-fp16")]
+    pub(crate) fn trial(&self) -> Self {
+        let first = &self.widths[0];
+        Self { one_tail: self.one_tail, ..Self::new(first.hidden.slice.buffer, first.wide_rows) }
+    }
+
+    /// Whether the expanded tensors are in parts (`WEIGHT_PART_BYTES`).
+    #[cfg(feature = "prefill-fp16")]
+    pub(crate) fn cuts_weights(&self) -> bool { self.stretch.is_some_and(|s| s.cut) }
 
     /// The pieces of the work space of a prompt of `prompt` IDs on the hybrid
     /// route or the plain one. Empty for a layout that has none.
@@ -873,11 +902,13 @@ impl Plan {
     /// each further block.
     #[cfg(feature = "prefill-fp16")]
     pub(crate) fn shared_pieces(&self, prompt: usize, layout: &SharedLayout) -> Vec<usize> {
-        if layout.turn == Turn::Tensor || layout.blocks != LAYER_BANK_BYTES { return vec![layout.bytes]; }
-        let ffn = 2 * HIDDEN * INTERMEDIATE;
-        let mixer = (LAYER_BANK_BYTES - 2 * ffn) / 2;
         let block = self.full_for(prompt).beside_len(Turn::Layer);
-        let mut pieces = vec![ffn, ffn, mixer, mixer];
+        let mut pieces = if self.cuts_weights() { vec![WEIGHT_PART_BYTES; CUT_BANK_BYTES / WEIGHT_PART_BYTES] } else {
+            if layout.turn == Turn::Tensor || layout.blocks != LAYER_BANK_BYTES { return vec![layout.bytes]; }
+            let ffn = 2 * HIDDEN * INTERMEDIATE;
+            let mixer = (LAYER_BANK_BYTES - 2 * ffn) / 2;
+            vec![ffn, ffn, mixer, mixer]
+        };
         let mut left = layout.bytes - layout.blocks;
         while left > 0 {
             pieces.push(left.min(block));
@@ -903,18 +934,20 @@ impl Plan {
         let blocks = self.blocks(self.full_for(prompt), skip, prompt);
         let groups = groups(&blocks, count);
         if groups.iter().all(|group| group.len() < 2) { return None; }
-        [Turn::Tensor, Turn::Layer].map(|turn| {
+        let turns = if self.cuts_weights() { &[Turn::Layer][..] } else { &[Turn::Tensor, Turn::Layer] };
+        let layer = if self.cuts_weights() { CUT_BANK_BYTES } else { LAYER_BANK_BYTES };
+        turns.iter().map(|&turn| {
             let blocks = groups.iter().map(|group| group[1..].iter().map(|block| block.work.beside_len(turn)).sum::<usize>())
                 .max().unwrap_or(0);
-            let (bank, scratch) = if turn == Turn::Layer { (LAYER_BANK_BYTES, if scratch { FULL_RECURRENT_QKV_BYTES } else { 0 }) } else { (0, 0) };
+            let (bank, scratch) = if turn == Turn::Layer { (layer, if scratch { FULL_RECURRENT_QKV_BYTES } else { 0 }) } else { (0, 0) };
             SharedLayout { count, turn, bank, blocks: bank + scratch, bytes: bank + scratch + blocks }
-        }).into_iter().min_by_key(|layout| layout.bytes)
+        }).min_by_key(|layout| layout.bytes)
     }
 
     /// The blocks of at least one tile that a prompt runs as after its first
     /// `skip` positions, a multiple of the full block.
     fn blocks(&self, full: &Workspace, skip: usize, prompt: usize) -> Vec<Block> {
-        let mut blocks = Vec::new();
+        let mut blocks: Vec<Block> = Vec::new();
         let mut consumed = skip;
         let mut push = |work: Workspace, full: bool| {
             let positions = consumed..consumed + work.n;
@@ -946,6 +979,8 @@ impl Plan {
             work.n = remaining;
             push(work, false);
         }
+        #[cfg(feature = "prefill-fp16")]
+        if let Some(stretch) = self.stretch { blocks.retain(|block| block.positions.end <= stretch.end); }
         blocks
     }
 
@@ -990,6 +1025,9 @@ impl Plan {
                 seat(work).encode(e, b, start + positions.start, &tokens[positions.clone()], head, *full, replay.copy_at(positions.end))?;
             }
         }
+        // The next stretch goes on from here.
+        #[cfg(feature = "prefill-fp16")]
+        if self.stretch.is_some_and(|s| s.end < tokens.len()) { return Ok(consumed); }
         let small = seat(&self.widths[1]);
         while consumed + small.n < tokens.len() {
             small.encode(e, b, start + consumed, &tokens[consumed..consumed + small.n], head, false, None)?;
@@ -1015,6 +1053,35 @@ pub(crate) enum Turn {
 /// uses W: two feed-forward tensors, QKV, Z and the output projection.
 #[cfg(feature = "prefill-fp16")]
 pub(crate) const LAYER_BANK_BYTES: usize = 2 * HIDDEN * (2 * INTERMEDIATE + QKV + 2 * HIDDEN);
+
+/// A part of an expanded tensor: 4,224 rows of 4,096 columns or 1,408 of
+/// 12,288. Each part has whole tiles, so the products take one at a time.
+#[cfg(feature = "prefill-fp16")]
+pub(crate) const WEIGHT_PART_BYTES: usize = 33 << 20;
+
+/// The bank of a layer in parts: three for each of two feed-forward tensors,
+/// two for QKV and one for each other tensor.
+#[cfg(feature = "prefill-fp16")]
+const CUT_BANK_BYTES: usize = 10 * WEIGHT_PART_BYTES;
+
+/// Q8_0 bytes of the largest tensor that packs beside the FP16 route.
+#[cfg(feature = "prefill-fp16")]
+const RANK_PACK_BYTES: usize = 2 * RANK * HIDDEN / 32 * 34;
+
+/// Positions of a long prompt that run in one command, with the work space at
+/// the ends of the caches after them.
+#[cfg(feature = "prefill-fp16")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Stretch {
+    /// The position after the last one, or the prompt's length.
+    pub end: usize,
+    /// Positions of a full block.
+    pub width: usize,
+    /// Blocks that share an expansion, at most.
+    pub count: usize,
+    /// Whether the expanded tensors are in parts.
+    pub cut: bool,
+}
 
 /// The memory with which the blocks of a prompt share expansions.
 #[cfg(feature = "prefill-fp16")]
@@ -1490,6 +1557,36 @@ mod alias_tests {
             let replay = Replay { skip, copies: Vec::new() };
             assert!(plan.encode_hybrid(&mut Trace::default(), &b, 0, &ids, None, &replay).is_err());
         }
+    }
+
+    #[cfg(all(feature = "speculative", feature = "prefill-fp16"))]
+    #[test]
+    fn stretches_run_every_position_once_and_begin_like_the_whole_prompt() {
+        let b = Bindings::new(&crate::test_directory::directory(), 8192, 2 * 1024 * 1024 * 1024).unwrap();
+        let ids: Vec<u32> = (0..6500).collect();
+        let run = |plan: &Plan, skip: usize| {
+            let mut e = Trace::default();
+            let consumed = plan.encode_hybrid(&mut e, &b, 0, &ids, None, &Replay { skip, copies: Vec::new() }).unwrap();
+            (consumed, e.0)
+        };
+        let mut plan = Plan::new(90, true).with_wide_hybrid(2048);
+        let (consumed, whole) = run(&plan, 0);
+        let steps = |trace: &[(Kernel, u32, u32, Vec<Slice>, Vec<u8>)]| trace.iter().filter(|d| d.0 == Kernel::PrefillDeltaStep)
+            .map(|d| u32::from_le_bytes(d.4[..4].try_into().unwrap()) as usize).sum::<usize>();
+        let (mut from, mut positions) = (0, 0);
+        for stretch in [Stretch { end: 4096, width: 2048, count: 8, cut: false }, Stretch { end: 6144, width: 1024, count: 2, cut: true },
+            Stretch { end: 6500, width: 512, count: 4, cut: true }]
+        {
+            plan.set_stretch(Some(stretch), stretch.width);
+            let (end, trace) = run(&plan, from);
+            assert_eq!(end, stretch.end.min(consumed));
+            assert!(from != 0 || whole.starts_with(&trace));
+            positions += steps(&trace);
+            from = end;
+        }
+        assert_eq!(positions, steps(&whole));
+        plan.set_stretch(None, 2048);
+        assert_eq!(run(&plan, 0).1, whole);
     }
 
     #[cfg(feature = "speculative")]

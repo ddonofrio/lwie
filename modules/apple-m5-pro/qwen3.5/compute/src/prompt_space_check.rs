@@ -93,3 +93,36 @@ fn a_prompt_at_the_ends_of_the_caches_leaves_the_same_bits() {
     let whole = (model.greedy(&ids[..11_000]).unwrap(), live(&mut model, 11_000));
     assert!(resumed == whole, "a resumed prompt");
 }
+
+/// A prompt past the room of its context runs in stretches: 14,336 positions
+/// as usual, then narrower blocks with the tensors in parts.
+#[test]
+#[ignore = "loads OmniCoder and the MTP head; requires exclusive machine access"]
+fn a_prompt_in_stretches_leaves_the_same_bits() {
+    let (mut model, ids) = load(CAPACITY);
+    let ids: Vec<_> = ids.iter().copied().cycle().take(27_000).collect();
+    let mut head = mtp::MtpHead::load(&model, env::var_os("LWIE_MTP_GGUF").expect("point at the prediction head")).unwrap();
+    for (n, blocks, feed) in [(20_000, 8, false), (24_003, 8, false), (24_003, 1, false), (27_000, 0, false), (27_000, 8, true)] {
+        model.set_shared_prompt_blocks(blocks).unwrap();
+        let own = answer(&mut model, feed.then_some(&mut head), &ids[..n], true);
+        let list = model.stretches(n, n).iter().map(|s| (s.end, s.width, s.count)).collect::<Vec<_>>();
+        assert!(list.len() > 1, "{n}");
+        let ends = answer(&mut model, feed.then_some(&mut head), &ids[..n], false);
+        let differ: Vec<_> = own.0.iter().zip(&ends.0).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| i).collect();
+        println!("SPACE stretches n={n} blocks={blocks} fed={feed} {list:?} differ={differ:?} replies equal={}", own.1 == ends.1);
+        assert!(differ.is_empty() && own.1 == ends.1);
+    }
+    // A second request resumes inside the second stretch.
+    model.set_shared_prompt_blocks(8).unwrap();
+    model.set_prefix_snapshots(3).unwrap();
+    model.begin(&ids[..18_000], &[]).unwrap();
+    model.prompt(&ids[..18_000]).unwrap();
+    let skip = model.begin(&ids[..24_003], &[]).unwrap();
+    assert_eq!(skip, 16_384);
+    let resumed = (model.prompt(&ids[..24_003]).unwrap(), live(&mut model, 24_003));
+    model.start_afresh().unwrap();
+    model.set_prefix_snapshots(0).unwrap();
+    let whole = (model.greedy(&ids[..24_003]).unwrap(), live(&mut model, 24_003));
+    assert!(resumed == whole, "a resumed prompt");
+    println!("SPACE stretches resumed at {skip} equal");
+}
