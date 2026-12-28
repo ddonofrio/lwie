@@ -887,6 +887,7 @@ fn head_tails(model: &mut NativeModel, head: &mut Head, tails: &[HeadTail<'_>],
     let paired_catch_up = paired_catch_up.filter(|&route| paired_catch_up_check::allows_batch(route));
     #[cfg(all(test, feature = "mtp", feature = "prefill-fp16", feature = "kv-fp16"))]
     paired_catch_up_check::before(head, tails, paired_catch_up)?;
+    let settles = head.begin_drafts(model, tails.iter().filter(|t| t.depth > 0).map(|t| t.anchor));
     let handles = head.table(model);
     let base = model.handles.len();
     let command = Pending::begin(&model.queue)?;
@@ -940,13 +941,14 @@ fn head_tails(model: &mut NativeModel, head: &mut Head, tails: &[HeadTail<'_>],
         if let Some(lanes) = shared { head.encode_paired_drafts(&mut e, &model.bindings, base, spec, lanes, prepared)?; }
     }
     model.poisoned = true;
+    head.settles = false;
     command.finish()?;
     model.poisoned = false;
     let mut drafts = Vec::new();
     for tail in tails {
         if tail.depth == 0 { continue; }
         head.select(tail.lane)?;
-        let ids = head.read_drafts(tail.depth)?.swap_remove(0);
+        let ids = head.settle_drafts(model, tail.start + tail.kept.len(), tail.depth, settles)?;
         completed[tail.lane] = tail.completed_anchor(head, &ids);
         drafts.push((tail.lane, ids));
     }

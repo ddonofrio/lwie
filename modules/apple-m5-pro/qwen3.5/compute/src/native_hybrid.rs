@@ -254,12 +254,21 @@ struct SharedBlocks {
     recorded: Vec<Vec<Op>>,
 }
 
+/// Where the pieces of a prompt's work space are, and the room left in the
+/// caches of a session that works there.
+#[derive(Default)]
+pub(super) struct Seats {
+    pub places: crate::prompt_space::Places,
+    pub ends: Vec<crate::prompt_space::End>,
+}
+
 struct HybridEncoder<'a> {
     profile: Option<Profile>,
     queue: &'a OwnedMetal,
     pending: Option<Pending>,
     pipelines: &'a Pipelines,
     handles: &'a [*const c_void],
+    places: crate::prompt_space::Places,
     weight: Option<(Slice,u32)>,
     dense: &'a mut [f32],
     interleaved_pack: bool,
@@ -467,6 +476,11 @@ mod tests {
                 // W takes the first feed-forward tensor of a layer.
                 let in_w = staged.iter().map(bytes).find(|&b| b == HALF_WEIGHT_BYTES).unwrap_or(0);
                 assert!(staged.iter().map(bytes).sum::<usize>() - in_w <= crate::prefill::LAYER_BANK_BYTES);
+                // The mixer's tensors part at the middle of their share.
+                let mixer = staged.iter().map(bytes).filter(|&b| b != HALF_WEIGHT_BYTES)
+                    .scan(0, |end, b| { *end += b; Some(*end) }).collect::<Vec<_>>();
+                let half = crate::prefill::LAYER_BANK_BYTES / 2 - HALF_WEIGHT_BYTES;
+                assert!(mixer.iter().all(|&end| end <= 2 * half) && (mixer.contains(&half) || mixer.last() < Some(&half)));
             }
         }
     }
@@ -511,11 +525,12 @@ impl HybridEncoder<'_> {
 
     fn live(&self) -> io::Result<MetalEncoder<'_>> {
         let pending=self.pending.as_ref().ok_or_else(||io::Error::other("Missing hybrid encoder"))?;
-        unsafe {MetalEncoder::new(pending.encoder.0,self.pipelines,self.handles)}
+        Ok(unsafe {MetalEncoder::new(pending.encoder.0,self.pipelines,self.handles)}?.with_places(Some(&self.places)))
     }
 
     fn range(&self, s: Slice, bytes: usize) -> io::Result<*mut u8> {
-        let handle=self.handles.get(s.buffer).ok_or_else(||io::Error::other("Missing hybrid buffer"))?;
+        let s=self.places.resolve(s);
+        let handle=self.handles.get(s.buffer).filter(|h|!h.is_null()).ok_or_else(||io::Error::other("Missing hybrid buffer"))?;
         let ptr=unsafe {lwie_metal_buffer_range(*handle,s.byte_offset,bytes)};
         if ptr.is_null() {Err(io::Error::other("Invalid hybrid buffer range"))} else {Ok(ptr)}
     }
@@ -541,7 +556,7 @@ impl HybridEncoder<'_> {
         // This wait makes the current input and packed weight prefix ready.
         self.pending.take().ok_or_else(||io::Error::other("Missing hybrid command"))?.finish()?;
         let mut gpu=Pending::begin(self.queue)?;
-        unsafe {MetalEncoder::new(gpu.encoder.0,self.pipelines,self.handles)?}
+        unsafe {MetalEncoder::new(gpu.encoder.0,self.pipelines,self.handles)?}.with_places(Some(&self.places))
             .dispatch(kernel,gpu_rows/tile_rows*(n/32),threads,b,Some(p))?;
         gpu.end();
         // Both readers see complete input/weights. The output segments do not
@@ -680,21 +695,26 @@ impl HybridEncoder<'_> {
     }
 
     /// Where the expanded `tensor` goes. When blocks take turns by layer, the
-    /// first feed-forward tensor uses W and the others follow each other in
-    /// the bank.
+    /// first feed-forward tensor uses W. The two others open the bank and the
+    /// mixer's follow each other after them (`Plan::shared_pieces`).
     fn weights_place(&mut self, w: Slice, tensor: StagedWeights) -> io::Result<Slice> {
         let StagedWeights { m, k, .. } = tensor;
         if self.record.is_none() { return Ok(w); }
         let Some(shared) = self.shared.as_mut() else { return Ok(w); };
         if shared.layout.turn == Turn::Tensor { return Ok(shared_place(w, m, k)); }
         let bytes = m as usize * k as usize * size_of::<u16>();
-        let first = bytes == HALF_WEIGHT_BYTES && !shared.placed.iter().any(|t| (t.m, t.k) == (m, k) || (t.m, t.k) == (k, m));
-        shared.placed.push(tensor);
-        if first { return Ok(w); }
-        let place = Slice { byte_offset: shared.workspace.byte_offset + shared.bank, ..shared.workspace };
-        shared.bank += bytes;
-        if shared.bank > shared.layout.bank { return Err(io::Error::other("A layer exceeds the bank of shared weights")); }
-        Ok(place)
+        let at = if bytes == HALF_WEIGHT_BYTES {
+            let before = shared.placed.iter().filter(|t| (t.m, t.k) == (m, k) || (t.m, t.k) == (k, m)).count();
+            shared.placed.push(tensor);
+            if before == 0 { return Ok(w); }
+            (before - 1) * HALF_WEIGHT_BYTES
+        } else {
+            let at = 2 * HALF_WEIGHT_BYTES + shared.bank;
+            shared.bank += bytes;
+            at
+        };
+        if at + bytes > shared.layout.bank { return Err(io::Error::other("A layer exceeds the bank of shared weights")); }
+        Ok(Slice { byte_offset: shared.workspace.byte_offset + at, ..shared.workspace })
     }
 
     fn encode_first_recurrent_dictionary(&mut self, [w, x]: [Slice; 2], weights: [Slice; 2],
@@ -1178,7 +1198,9 @@ pub(super) fn plain_single(model: &NativeModel) -> bool {
 }
 
 pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense: &mut [f32],
-    head: Option<&FedHead>, _plain_prefill: bool, skip: usize, select: bool) -> io::Result<()> {
+    head: Option<&FedHead>, _plain_prefill: bool, skip: usize, select: bool, seats: Seats) -> io::Result<()> {
+    #[cfg_attr(not(feature = "prefill-fp16"), allow(unused_mut, unused_variables))]
+    let Seats { mut places, mut ends } = seats;
     // The prompt's first position. A resumed prompt keeps the schedule of
     // the whole prompt, so every choice below is made from here.
     let origin=end-tokens.len();
@@ -1212,9 +1234,17 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
             handles = std::borrow::Cow::Borrowed(prepared_handles);
         } else {
             for size in sizes {
-                extras.push(object(unsafe{lwie_metal_shared_buffer(model.device.0,size)},"Cannot allocate FP16 staging buffer")?);
+                let slot = handles.len();
+                let spilled = if ends.is_empty() { size } else {
+                    places.seat(&mut ends, Slice { buffer: slot, byte_offset: 0 }, &[size], slot)
+                };
+                let mut handle = std::ptr::null();
+                if spilled > 0 {
+                    extras.push(object(unsafe{lwie_metal_shared_buffer(model.device.0,spilled)},"Cannot allocate FP16 staging buffer")?);
+                    handle = extras[extras.len() - 1].0;
+                }
+                handles.to_mut().push(handle);
             }
-            handles.to_mut().extend(extras.iter().map(|b|b.0));
         }
         half_slots=Some((Slice{buffer:base,byte_offset:0},Slice{buffer:base+1,byte_offset:0}));
         #[cfg(feature = "speculative")]
@@ -1224,18 +1254,27 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
         let count = match model.shared_blocks { 0 => crate::prefill::auto_shared_blocks(tokens.len(), tight), count => count };
         if count > 1 {
             let layout = model.blocked_prefill.as_ref().and_then(|p| p.plan.shared_layout(skip, tokens.len(), count, staged.is_some()));
-            let size = layout.map_or(0, |layout| layout.bytes);
+            // What the caches' ends don't hold.
+            let mut size = layout.map_or(0, |layout| layout.bytes);
+            let mut seated = places.clone();
+            if let Some(layout) = layout.filter(|_| !ends.is_empty()) {
+                let pieces = model.blocked_prefill.as_ref().map_or(Vec::new(), |p| p.plan.shared_pieces(tokens.len(), &layout));
+                size = seated.seat(&mut ends, Slice { buffer: handles.len(), byte_offset: 0 }, &pieces, handles.len());
+            }
             let limit = unsafe { lwie_metal_max_buffer(model.device.0) };
             // Without room, every block expands its own weights. The device's
             // count includes a prediction head and the copies of this prompt.
             let allocated = model.metal_allocated_bytes().max(bytes);
             if let Some(layout) = layout.filter(|_| size <= limit && (rec == 0 || allocated + size as u64 <= rec)) {
-                if let Ok(buffer) = object(unsafe { lwie_metal_shared_buffer(model.device.0, size) },
-                    "Cannot allocate the workspace of shared prompt blocks")
-                {
+                let buffer = if size == 0 { Ok(None) } else {
+                    object(unsafe { lwie_metal_shared_buffer(model.device.0, size) },
+                        "Cannot allocate the workspace of shared prompt blocks").map(Some)
+                };
+                if let Ok(buffer) = buffer {
                     let workspace = Slice { buffer: handles.len(), byte_offset: 0 };
-                    handles.to_mut().push(buffer.0);
-                    extras.push(buffer);
+                    handles.to_mut().push(buffer.as_ref().map_or(std::ptr::null(), |b| b.0));
+                    extras.extend(buffer);
+                    places = seated;
                     #[cfg(test)]
                     SHARED_BYTES.set(size);
                     let inputs = Slice { buffer: base + 1, byte_offset: 0 };
@@ -1296,7 +1335,7 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
         profile:mode.map(|mode| Profile {mode,block:(0,0),label:((0,0),Stage::Other),used:false,started:host_seconds(),
             committed:Vec::new()}),
         queue:&model.queue,pending:Some(Pending::begin(&model.queue)?),pipelines:&model.pipelines,
-        handles:&handles,
+        handles:&handles,places,
         weight:None,dense,
         #[cfg(feature="prefill-fp16")]
         half_slots,
@@ -1359,7 +1398,7 @@ pub(super) fn profile_step(model:&NativeModel,position:usize,token:u32,mode:Prof
         profile:Some(Profile {mode,block:(0,0),label:((0,0),Stage::Other),used:false,started:host_seconds(),
             committed:Vec::new()}),
         queue:&model.queue,pending:Some(Pending::begin(&model.queue)?),pipelines:&model.pipelines,
-        handles:&model.handles,weight:None,dense:&mut dense,
+        handles:&model.handles,places:Default::default(),weight:None,dense:&mut dense,
         #[cfg(feature="prefill-fp16")]
         half_slots:None,
         #[cfg(feature = "prefill-fp16")]

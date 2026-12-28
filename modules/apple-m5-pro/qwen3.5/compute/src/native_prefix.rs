@@ -164,7 +164,7 @@ impl NativeModel {
             return Ok(None);
         }
         let wide = self.blocked_wide_width(len)?;
-        self.allocate_blocked_prefill(wide)?;
+        self.plan_blocked_prefill(wide, false)?;
         let blocked = self.blocked_prefill.as_ref().ok_or_else(|| io::Error::other("No blocked prefill plan"))?;
         let width = blocked.plan.hybrid_width(len);
         if len <= width { return Ok(None); }

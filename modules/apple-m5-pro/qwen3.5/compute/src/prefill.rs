@@ -285,6 +285,37 @@ impl Workspace {
         original
     }
 
+    /// The lengths of the ranges that a kernel addresses as one, in order.
+    /// The mixer's planes live inside `gate` and `up`.
+    fn pieces(&self) -> [usize; 6] {
+        let [wide, narrow] = [INTERMEDIATE, HIDDEN].map(|width| width * 4 * self.storage_n);
+        [narrow, narrow, narrow, wide, wide, HIDDEN * INTERMEDIATE / 32 * 34]
+    }
+
+    /// Whether the planes follow each other as `pieces` says.
+    fn in_pieces(&self) -> bool {
+        !self.compact_ffn && self.qkv.slice == self.gate.slice && self.mixed.slice == self.up.slice
+    }
+
+    /// This narrower block with each plane in the piece of `full` that holds
+    /// the same one, so that no plane crosses two pieces.
+    fn within(&self, full: &Self) -> Self {
+        let mut work = self.clone();
+        for (planes, from, to) in [
+            (vec![&mut work.hidden], self.hidden, full.hidden),
+            (vec![&mut work.norm], self.norm, full.norm),
+            (vec![&mut work.projected], self.projected, full.projected),
+            (vec![&mut work.gate, &mut work.qkv, &mut work.z], self.gate, full.gate),
+            (vec![&mut work.up, &mut work.mixed, &mut work.key, &mut work.value, &mut work.alpha, &mut work.beta,
+                &mut work.gates], self.up, full.up),
+        ] {
+            for plane in planes { plane.slice = offset(to.slice, plane.slice.byte_offset - from.slice.byte_offset); }
+        }
+        work.packed = full.packed;
+        work.len = full.len;
+        work
+    }
+
     /// Bytes of the planes, without the packing buffer.
     #[cfg(feature = "prefill-fp16")]
     fn planes_len(&self) -> usize {
@@ -759,6 +790,8 @@ pub(crate) struct Plan {
     /// Pad the whole remainder of a prompt into one block. Its operands round
     /// differently from two blocks, so it serves embeddings only.
     pub(crate) one_tail: bool,
+    /// The work space is in pieces (`crate::prompt_space`).
+    pub(crate) seated: bool,
 }
 
 impl Plan {
@@ -768,6 +801,7 @@ impl Plan {
             #[cfg(feature="prefill-hybrid")]
             wide_hybrid: None,
             one_tail: false,
+            seated: false,
         }
     }
 
@@ -823,6 +857,34 @@ impl Plan {
     /// Positions of each full block of a hybrid prompt of `prompt` IDs.
     #[cfg(all(feature = "prefill-fp16", feature = "speculative"))]
     pub(crate) fn hybrid_width(&self,prompt:usize)->usize { self.full_for(prompt).n }
+
+    /// The pieces of the work space of a prompt of `prompt` IDs on the hybrid
+    /// route or the plain one. Empty for a layout that has none.
+    pub(crate) fn pieces(&self, prompt: usize, hybrid: bool) -> Vec<usize> {
+        #[cfg(feature = "prefill-hybrid")]
+        let full = if hybrid { self.full_for(prompt) } else { &self.widths[0] };
+        #[cfg(not(feature = "prefill-hybrid"))]
+        let full = { let _ = (prompt, hybrid); &self.widths[0] };
+        if full.in_pieces() { full.pieces().to_vec() } else { Vec::new() }
+    }
+
+    /// The pieces of the memory that `layout` shares between blocks: two
+    /// feed-forward tensors, the two halves of the mixer's, and the planes of
+    /// each further block.
+    #[cfg(feature = "prefill-fp16")]
+    pub(crate) fn shared_pieces(&self, prompt: usize, layout: &SharedLayout) -> Vec<usize> {
+        if layout.turn == Turn::Tensor || layout.blocks != LAYER_BANK_BYTES { return vec![layout.bytes]; }
+        let ffn = 2 * HIDDEN * INTERMEDIATE;
+        let mixer = (LAYER_BANK_BYTES - 2 * ffn) / 2;
+        let block = self.full_for(prompt).beside_len(Turn::Layer);
+        let mut pieces = vec![ffn, ffn, mixer, mixer];
+        let mut left = layout.bytes - layout.blocks;
+        while left > 0 {
+            pieces.push(left.min(block));
+            left -= left.min(block);
+        }
+        pieces
+    }
 
     /// `tokens` is the whole prompt, whose first position is `start`, also
     /// when `replay` skips blocks of it.
@@ -907,15 +969,17 @@ impl Plan {
         let groups = groups(&blocks, shared.map_or(1, |(layout, _)| layout.count));
         #[cfg(not(feature = "prefill-fp16"))]
         let groups = blocks.chunks(1);
+        let seat = |work: &Workspace| if self.seated { work.within(full) } else { work.clone() };
         for group in groups {
             #[cfg(feature = "prefill-fp16")]
             if let Some((layout, memory)) = shared.filter(|_| group.len() > 1) {
                 let mut place = offset(memory, layout.blocks);
+                let first = seat(&group[0].work);
                 for (index, Block { work, positions, full }) in group.iter().enumerate() {
-                    let beside = (index != 0).then(|| work.beside(place, &group[0].work, layout.turn));
+                    let beside = (index != 0).then(|| work.beside(place, &first, layout.turn));
                     e.record_block(beside.as_ref().and_then(|&(_, inputs)| inputs))?;
                     if index != 0 { place = offset(place, work.beside_len(layout.turn)); }
-                    beside.as_ref().map_or(work, |(work, _)| work)
+                    beside.as_ref().map_or(&first, |(work, _)| work)
                         .encode(e, b, start + positions.start, &tokens[positions.clone()], head, *full,
                             replay.copy_at(positions.end))?;
                 }
@@ -923,10 +987,10 @@ impl Plan {
                 continue;
             }
             for Block { work, positions, full } in group {
-                work.encode(e, b, start + positions.start, &tokens[positions.clone()], head, *full, replay.copy_at(positions.end))?;
+                seat(work).encode(e, b, start + positions.start, &tokens[positions.clone()], head, *full, replay.copy_at(positions.end))?;
             }
         }
-        let small = &self.widths[1];
+        let small = seat(&self.widths[1]);
         while consumed + small.n < tokens.len() {
             small.encode(e, b, start + consumed, &tokens[consumed..consumed + small.n], head, false, None)?;
             consumed += small.n;
@@ -1224,6 +1288,37 @@ mod alias_tests {
         work.gates.slice.byte_offset = usize::MAX;
         assert!(work.recurrent_source().is_none());
         assert!(Workspace::new_disjoint(0, HALF_FULL_WIDTH, true).recurrent_source().is_none());
+    }
+
+    #[test]
+    fn every_plane_of_a_seated_block_stays_in_one_piece() {
+        for wide in [512, 1024, 2048] {
+            let full = Workspace::new(9, wide, true);
+            assert!(full.in_pieces());
+            let mut at = 0;
+            let pieces = full.pieces().map(|len| { at += len; at - len..at });
+            assert_eq!(at, full.len);
+            for n in std::iter::once(4).chain((32..=wide).step_by(32)) {
+                let own = Workspace::new(9, n, true);
+                let w = own.within(&full);
+                let concat = |w: &Workspace| Plane { stride: 2 * HIDDEN, ..w.gate };
+                let planes = |w: &Workspace| [w.hidden, w.norm, w.projected, w.gate, w.up, w.qkv, w.z, w.mixed, w.key,
+                    w.value, w.alpha, w.beta, w.gates, concat(w)];
+                for plane in planes(&w) {
+                    let used = extent(plane, n);
+                    assert!(pieces.iter().any(|p| p.start <= used.start && used.end <= p.end), "{wide} {n}");
+                }
+                assert_eq!(w.packed.byte_offset..w.len, pieces[5]);
+                // Planes share memory exactly where they did.
+                for (i, j) in (0..14).flat_map(|i| (0..i).map(move |j| (i, j))) {
+                    let meet = |p: [Plane; 14]| {
+                        let (a, b) = (extent(p[i], n), extent(p[j], n));
+                        a.start < b.end && b.start < a.end
+                    };
+                    assert_eq!(meet(planes(&w)), meet(planes(&own)), "{wide} {n} {i} {j}");
+                }
+            }
+        }
     }
 
     fn ffn(w: &Workspace) -> bool {

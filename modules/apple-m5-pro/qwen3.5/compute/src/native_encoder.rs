@@ -1370,6 +1370,8 @@ pub(crate) struct MetalEncoder<'a> {
     encoder: *const c_void,
     pipelines: &'a Pipelines,
     buffers: &'a [*const c_void],
+    #[cfg(feature = "prefill-blocked")]
+    places: Option<&'a crate::prompt_space::Places>,
 }
 
 impl<'a> MetalEncoder<'a> {
@@ -1385,7 +1387,21 @@ impl<'a> MetalEncoder<'a> {
         if encoder.is_null() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "Missing Metal encoder"));
         }
-        Ok(Self { encoder, pipelines, buffers })
+        Ok(Self { encoder, pipelines, buffers, #[cfg(feature = "prefill-blocked")] places: None })
+    }
+
+    /// Find the pieces of a prompt's work space in `places`.
+    #[cfg(feature = "prefill-blocked")]
+    pub(crate) fn with_places(self, places: Option<&'a crate::prompt_space::Places>) -> Self { Self { places, ..self } }
+
+    /// The buffer and offset of `slice`.
+    fn bind(&self, slice: Slice) -> io::Result<Binding> {
+        #[cfg(feature = "prefill-blocked")]
+        let slice = self.places.map_or(slice, |places| places.resolve(slice));
+        match self.buffers.get(slice.buffer) {
+            Some(&buffer) if !buffer.is_null() => Ok(Binding { buffer, offset: slice.byte_offset }),
+            _ => Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid Metal binding")),
+        }
     }
 }
 
@@ -1403,12 +1419,7 @@ impl Encoder for MetalEncoder<'_> {
         if buffers.len() > bindings.len() {
             return Err(invalid());
         }
-        for (binding, slice) in bindings.iter_mut().zip(buffers) {
-            *binding = Binding {
-                buffer: *self.buffers.get(slice.buffer).ok_or_else(invalid)?,
-                offset: slice.byte_offset,
-            };
-        }
+        for (binding, slice) in bindings.iter_mut().zip(buffers) { *binding = self.bind(*slice)?; }
         #[cfg(feature = "prefill-blocked")]
         if matches!(kernel, Kernel::PrefillEmbed | Kernel::PrefillEmbedNorm) {
             let Some((index, data)) = inline else { return Err(invalid()) };
@@ -1481,12 +1492,7 @@ impl MetalEncoder<'_> {
             .ok_or_else(|| io::Error::other("Missing device-query pipelines"))?;
         let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "Invalid Metal device-query binding");
         let mut bindings = [Binding { buffer: ptr::null(), offset: 0 }; 5];
-        for (binding, slice) in bindings.iter_mut().zip(inputs.into_iter().chain([packed])) {
-            *binding = Binding {
-                buffer: *self.buffers.get(slice.buffer).ok_or_else(invalid)?,
-                offset: slice.byte_offset,
-            };
-        }
+        for (binding, slice) in bindings.iter_mut().zip(inputs.into_iter().chain([packed])) { *binding = self.bind(slice)?; }
         let pack = [bindings[0], bindings[4]];
         let encoder = self.encoder;
         let [producer, reader] = [producer.0, reader.0];
@@ -1518,12 +1524,7 @@ impl MetalEncoder<'_> {
         params[4..].copy_from_slice(&ring_start.to_le_bytes());
         let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "Invalid Metal recurrent binding");
         let mut bindings = [Binding { buffer: ptr::null(), offset: 0 }; 7];
-        for (binding, slice) in bindings.iter_mut().zip(slices) {
-            *binding = Binding {
-                buffer: *self.buffers.get(slice.buffer).ok_or_else(invalid)?,
-                offset: slice.byte_offset,
-            };
-        }
+        for (binding, slice) in bindings.iter_mut().zip(slices) { *binding = self.bind(slice)?; }
         let status = unsafe {
             lwie_metal_dispatch(self.encoder, pipeline.0, 512, 128, bindings.as_ptr(),
                 bindings.len(), params.as_ptr(), params.len())

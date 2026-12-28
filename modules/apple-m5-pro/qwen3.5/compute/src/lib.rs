@@ -48,6 +48,8 @@ mod batch;
 
 #[cfg(all(feature = "prefill-blocked", target_os = "macos", target_arch = "aarch64"))]
 mod prefill;
+#[cfg(all(feature = "prefill-blocked", target_os = "macos", target_arch = "aarch64"))]
+mod prompt_space;
 
 // Pure Rust: the acceptance rule and the proposers of the speculative step.
 // The batch verifier's tests use the same acceptance rule.
