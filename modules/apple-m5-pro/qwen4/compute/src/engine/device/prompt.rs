@@ -2449,16 +2449,18 @@ mod tests {
             let (taken, planned) = (Work::new(&Pool::of(&device), &options, width, count, 0).unwrap().memory, Work::bytes(&options, width, count, 0));
             assert!(taken.abs_diff(planned) * 100 <= taken, "{taken} bytes, and {planned} in the plan");
         }
-        // The longest group of the longest prompt has room in the first chunks of the store.
-        let options = Options::default();
-        let window = options.window * crate::reference::DRAFT_BLOCKS.len() * ROW * FLOAT;
-        let most = Work::bytes(&options, options.width, options.group, ROW) + window + POOL_VIEWS * expert_store::PAGE;
         let mut choice = BlockChoice::new(&device).unwrap();
-        choice.set_scoring(Some(Scoring::Sifted));
-        let most = most + choice.prompt_bytes(crate::memory::CONTEXT as usize);
-        let chunks = most.div_ceil(CHUNK * EXPERT_BYTES as usize);
-        assert_eq!(chunks, FRONT, "chunks for {most} bytes");
-        choice.set_scoring(None);
+        // The longest group of the longest prompt has room in the first chunks of the store.
+        // Only the M5 Pro has the near scores, and only there a prompt takes this pass.
+        if device.name() == HARDWARE {
+            let options = Options::default();
+            let window = options.window * crate::reference::DRAFT_BLOCKS.len() * ROW * FLOAT;
+            choice.set_scoring(Some(Scoring::Sifted));
+            let most = Work::bytes(&options, options.width, options.group, ROW) + window + POOL_VIEWS * expert_store::PAGE
+                + choice.prompt_bytes(crate::memory::CONTEXT as usize);
+            choice.set_scoring(None);
+            assert_eq!(most.div_ceil(CHUNK * EXPERT_BYTES as usize), FRONT, "chunks for {most} bytes");
+        }
         let (lists, rotations) = (choice.bytes(), device.buffer(4).unwrap().whole());
         for end in [2052, 8192, 40_000] {
             choice.prepare(&device, Seen::Prompt { first: end - 1, rows: 1, rotations: &rotations }).unwrap();
