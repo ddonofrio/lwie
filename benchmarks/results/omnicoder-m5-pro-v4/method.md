@@ -22,7 +22,7 @@ llama.cpp puts all requests in one batch. LWIE runs one joint pass too: with MTP
 
 Each round of the joint passes includes one llama.cpp process, which ties them to the main schedule. The main schedule also ran the LWIE arm with MTP in turns, one request per pass. Those values stay in the evidence and out of the report.
 
-A [later program](protocol/again.py) measured eight requests again with LWIE 0.49.0-alpha, whose passes hold sixteen rows for them, with MTP off and on. Two processes gave each point, in mirrored order, and one llama.cpp process for each MTP setting ties them to the main schedule. The charts and tables name that version, and the report keeps the values that it replaced.
+A [later program](protocol/again.py) measured one to eight requests of 10K again with LWIE 0.49.0-alpha, with MTP off and on. The passes of that version hold sixteen rows when eight requests run. One session ran eight requests and another one, two and four, with the same build. Two processes gave each point, in mirrored order, and one llama.cpp process for each MTP setting ties each session to the main schedule. The charts and tables name that version, and the report keeps the values that it replaced.
 
 All of this happens in the benchmark driver. The LWIE service answers one request at a time.
 
