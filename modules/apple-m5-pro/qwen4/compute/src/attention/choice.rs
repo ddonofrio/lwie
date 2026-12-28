@@ -79,6 +79,9 @@ impl Seen<'_> {
     }
 }
 
+/// Rows of one product of the sifted scores in a pass of no more rows.
+const FEW: usize = 4;
+
 /// How the blocks are scored. Every way chooses the same ones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Scoring {
@@ -97,6 +100,8 @@ pub enum Scoring {
 struct Near {
     /// The kernels that round the queries, score and settle, for each of the two ways.
     kernels: [[Pipeline; 3]; 2],
+    /// `lwie_sift_near` with products of `FEW` rows, for passes of no more.
+    few: Option<Pipeline>,
     /// Blocks that share a peak in `Scoring::Sifted`.
     beside: usize,
     /// Rows for one group of `near`.
@@ -181,7 +186,15 @@ impl Choice {
                 let [queries, near, settle] = names;
                 Ok([library.pipeline(queries, 128)?, library.pipeline(near, run)?, library.pipeline(settle, 256)?])
             };
+            let few = match value("SET") {
+                None => {
+                    let own: Vec<_> = macros.iter().copied().chain([("SET", FEW as i64)]).collect();
+                    Some(device.safe_library(&format!("{source}\n{UNITS}\n{SIFT}"), &own)?.pipeline("lwie_sift_near", 1024 / FEW)?)
+                }
+                Some(_) => None,
+            };
             Some(Near {
+                few,
                 kernels: [
                     three(["lwie_choice_queries", "lwie_choice_near", "lwie_choice_settle"], NEAR_RUN)?,
                     three(["lwie_sift_queries", "lwie_sift_near", "lwie_sift_settle"], run)?,
@@ -338,6 +351,7 @@ impl Choice {
             let [exact, rounded, bounds, sizes, peaks] = memory.all().map(Buffer::whole);
             let sifted = self.scoring_of(seen) == Scoring::Sifted;
             let [queries, scoring, _] = &near.kernels[usize::from(sifted)];
+            let scoring = near.few.as_ref().filter(|_| sifted && count <= FEW).unwrap_or(scoring);
             // The views that one of the two ways alone takes come last.
             let views = [index_queries, norms[0], rotations, &exact, &rounded, &bounds, &sizes];
             command.dispatch(queries, &views[..6 + usize::from(sifted)], &constants, count);
@@ -472,11 +486,12 @@ impl Choice {
 }
 
 /// The way that costs a pass of `count` rows over `stored` blocks less time on an M5 Pro
-/// (QWEN4-75). The near scores cost almost the same for any rows, and settling them
-/// has a cost of its own, which few rows or a short history do not earn back.
+/// (QWEN4-96), between the measured ones at the longer one. The sifted scores cost almost
+/// the same for any rows, and settling them has a cost of its own, which few rows or a short
+/// history do not earn back. They took less time than the near ones at every size.
 fn scoring_for(stored: u32, count: usize) -> Scoring {
     match (count, stored) {
-        (6.., 6_000..=NEAR_BLOCKS) | (4.., 24_000..=NEAR_BLOCKS) => Scoring::Near,
+        (6.., 6_000..=NEAR_BLOCKS) | (4.., 8_000..=NEAR_BLOCKS) | (2.., 24_000..=NEAR_BLOCKS) => Scoring::Sifted,
         _ => Scoring::Exact,
     }
 }

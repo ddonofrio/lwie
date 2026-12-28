@@ -51,7 +51,7 @@ alone "$BENCHPY" -B "$PROTO/memory.py" "$WORK" measure --round 1
 alone "$BENCHPY" -B "$PROTO/memory.py" "$WORK" measure --round 2
 ```
 
-The points of eight requests come from a later revision:
+The points of one to eight requests of 10K come from a later revision:
 
 ```sh
 "$BENCHPY" -B "$PROTO/again.py" "$WORK" build --revision 006c8ea0

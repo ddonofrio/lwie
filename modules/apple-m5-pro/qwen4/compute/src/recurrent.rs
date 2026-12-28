@@ -273,9 +273,13 @@ mod device {
         }
     }
 
-    /// Kernels for up to `FEW` and up to `ROWS` rows.
+    /// Rows for which the kernel in less code takes less time. It loses at 1 and at 16, and no
+    /// other size was timed (QWEN4-96).
+    const SHORT: usize = 4;
+
+    /// Kernels for up to `FEW` and up to `ROWS` rows, and for `SHORT`. All give the same bits.
     #[derive(Debug)]
-    pub struct Recurrent([Pipeline; 2]);
+    pub struct Recurrent([Pipeline; 3]);
 
     impl Recurrent {
         /// The bytes of the rows of the products of `attn_qkv_gate` and `ssm_beta_alpha`,
@@ -294,20 +298,16 @@ mod device {
             Self::compile(device, 8, &[("ROUNDED", 1)])
         }
 
-        /// Both forms, for f32 rows and for BF16, in less code. The outputs and the state
-        /// have the same bits. No timing has chosen it yet.
-        pub fn short(device: &Device) -> io::Result<[Self; 2]> {
-            Ok([Self::compile(device, 8, &[("SHORT_CODE", 1)])?, Self::compile(device, 8, &[("ROUNDED", 1), ("SHORT_CODE", 1)])?])
-        }
-
         /// With `simd_groups` in each group, 4 or 8, and the macros that the source lists.
+        /// `SHORT_CODE` sets the code for every number of rows.
         pub fn compile(device: &Device, simd_groups: usize, macros: &[(&str, i64)]) -> io::Result<Self> {
-            let build = |rows: usize| {
-                let mut all = vec![("ROWS", rows as i64), ("SIMD_GROUPS", simd_groups as i64)];
-                all.extend_from_slice(macros);
+            let build = |rows: usize, short: i64| {
+                let short = macros.iter().find(|(name, _)| *name == "SHORT_CODE").map_or(short, |(_, value)| *value);
+                let mut all = vec![("SHORT_CODE", short), ("ROWS", rows as i64), ("SIMD_GROUPS", simd_groups as i64)];
+                all.extend(macros.iter().filter(|(name, _)| *name != "SHORT_CODE"));
                 device.safe_library(super::SOURCE, &all)?.pipeline("lwie_recurrent_step", 32 * simd_groups)
             };
-            Ok(Self([build(FEW)?, build(ROWS)?]))
+            Ok(Self([build(FEW, 0)?, build(ROWS, 0)?, build(FEW, 1)?]))
         }
 
         /// Runs `step` in the recurrent block `index` of `memory`. `projected` and
@@ -323,7 +323,7 @@ mod device {
                 rows * Self::PROJECTED_BYTES <= projected.length() && rows * Self::GATE_BYTES <= gates.length()
                     && rows * Self::OUTPUT_BYTES <= output.length()
             );
-            let pipeline = &self.0[usize::from(rows > FEW)];
+            let pipeline = &self.0[if rows == SHORT { 2 } else { usize::from(rows > FEW) }];
             let (state, tape) = (memory.state(index), memory.tape(index));
             let views = [
                 &state, &tape, projected, gates, &weights.convolution, &weights.a, &weights.bias, &weights.norm, output,

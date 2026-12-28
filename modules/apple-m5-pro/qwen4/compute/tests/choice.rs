@@ -255,7 +255,7 @@ fn every_way_chooses_the_same_blocks_in_passes() {
         return;
     }
     let norm = device.buffer_of(&[1.0_f32; INDEX_WIDTH]).unwrap().whole();
-    let mut ways: Vec<_> = [(Scoring::Exact, &[][..]), (Scoring::Near, &[]), (Scoring::Sifted, &[]), (Scoring::Sifted, &[("SET", 4)])]
+    let mut ways: Vec<_> = [(Scoring::Exact, &[][..]), (Scoring::Near, &[]), (Scoring::Sifted, &[]), (Scoring::Sifted, &[("SET", 8)])]
         .into_iter().map(|(scoring, macros)| Choice::compile(&device, macros).unwrap().always(scoring)).collect();
     for tokens in [2_070, 9_001, 24_002, 40_003] {
         let mut noise = Noise(tokens as u64);
