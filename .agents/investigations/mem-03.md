@@ -17,9 +17,20 @@
 - Each later stretch is one expansion of the weights, as long as the room allows. Up to 64 MiB may go into a buffer.
 - Past about 113,000 tokens the end of the context has no room for a group of blocks. The rest runs one block of 512 at a time, with about 150 to 190 MiB in buffers.
 
+- The full blocks of the later stretches run the kernels of a block of 2,048: attention in registers, four rows of the recurrent state together, and feed-forward results kept in FP16. Those kernels take any number of positions.
+
 At 110,000 tokens there are five stretches and nine expansions instead of seven. A prompt runs whole, as before, when it fits, or when the room of its context ends before half of the prompt. Sessions of several sequences are as before.
 
-**Prediction.** At most 12.65 GiB while 110,000 tokens are read, with the same bits. The later 30,000 positions lose the kernels that need blocks of 2,048, so the prompt may take up to 1% longer. **Falsifier.** A sample above 12.73 GiB, a changed bit, or more than 1%.
+**Prediction.** At most 12.65 GiB while 110,000 tokens are read, with the same bits. The prompt may take up to 1% longer. **Falsifier.** A sample above 12.73 GiB, a changed bit, or more than 1%.
+
+**First form, measured on 2026-12-28.** The later stretches ran the general kernels (4cb844ee). Four processes at 110,000 tokens in two mirrored pairs, two visits each, all accepted, replies equal:
+
+| 110,000 tokens | Whole | In stretches | llama.cpp |
+| --- | ---: | ---: | ---: |
+| Highest memory in the prompt, GiB | 13.74 and 13.67 | 12.61 and 12.50 | 12.73 |
+| Prompt, s, second visit | 115.35 and 115.27 | 122.17 and 122.19 | |
+
+The memory holds and the time does not: 6% more. The prompt of 10,000 tokens takes 7.03 s, as before.
 
 ## Evidence
 

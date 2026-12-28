@@ -160,6 +160,11 @@ pub(crate) trait PrefillEncoder: Encoder {
     #[cfg(feature = "prefill-fp16")]
     fn begin_layer(&mut self) {}
 
+    /// Whether full blocks narrower than 2,048 positions run the kernels of
+    /// one that wide.
+    #[cfg(feature = "prefill-fp16")]
+    fn has_full_kernels(&self) -> bool { false }
+
     /// Record the next block, whose staged inputs go to `inputs` or to X.
     #[cfg(feature = "prefill-fp16")]
     fn record_block(&mut self, _inputs: Option<Slice>) -> io::Result<()> { Err(unsupported()) }
@@ -496,7 +501,7 @@ impl Workspace {
         // it later decode reads. With one it runs to the output norm.
         let complete=head.is_some();
         #[cfg(feature="prefill-fp16")]
-        let share = _full_block && !complete && self.n == HALF_FULL_WIDTH && self.storage_n == HALF_FULL_WIDTH;
+        let share = _full_block && !complete && self.storage_n == self.n && (self.n == HALF_FULL_WIDTH || e.has_full_kernels());
         #[cfg(not(feature="prefill-fp16"))]
         let share = false;
         // Fixed for this physical block. Do not select a layout per layer.
@@ -665,8 +670,7 @@ impl Workspace {
             } else {
                 let layout=if cfg!(feature="split-ffn") {WeightLayout::SplitRows} else {WeightLayout::RowBlocks};
                 self.project_layout(e,layer.ffn_gate,self.norm,gate,INTERMEDIATE,HIDDEN,layout)?;
-                let fused = !_shifted && self.n == 2048 && self.storage_n == self.n
-                    && e.fuse_prefill_up(gate.slice);
+                let fused = !_shifted && self.storage_n == self.n && e.fuse_prefill_up(gate.slice, self.n);
                 self.project_layout(e,layer.ffn_up,self.norm,up,INTERMEDIATE,HIDDEN,layout)?;
                 if fused {
                     activation = up;

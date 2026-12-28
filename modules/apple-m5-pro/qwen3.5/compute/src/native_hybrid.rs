@@ -750,6 +750,10 @@ thread_local! {
 
 #[cfg(feature = "prefill-fp16")]
 impl HybridEncoder<'_> {
+    /// Whether a block of `n` positions keeps FP16 results between products:
+    /// one of 2,048, or a full block of a later stretch.
+    fn is_direct(&self, n: u32) -> bool { n == DIRECT_HALF_POSITIONS || (self.cut && self.full_half_block) }
+
     fn expand_weights(&mut self, tensor: StagedWeights, w: Slice) -> io::Result<()> {
         let StagedWeights { source, layout, m, k } = tensor;
         if let Some(record) = self.record.as_ref() {
@@ -857,15 +861,15 @@ impl Encoder for HybridEncoder<'_> {
     }
 
     #[cfg(feature="prefill-fp16")]
-    fn fuse_prefill_up(&mut self, gate: Slice) -> bool {
-        if self.half_slots.is_none() || !self.direct_half_activation { return false; }
+    fn fuse_prefill_up(&mut self, gate: Slice, positions: usize) -> bool {
+        if self.half_slots.is_none() || !self.direct_half_activation || !self.is_direct(positions as u32) { return false; }
         self.up_gate = Some(gate);
         true
     }
 
     fn begin_prefill_block(&mut self, positions: u32, _full: bool) {
         #[cfg(feature = "prefill-fp16")]
-        { self.full_half_block = _full && positions == crate::prefill::HALF_FULL_WIDTH as u32; }
+        { self.full_half_block = _full && (self.cut || positions == crate::prefill::HALF_FULL_WIDTH as u32); }
         if let Some(profile) = self.profile.as_mut() {
             profile.block = (profile.block.0 + 1, positions);
         }
@@ -874,7 +878,7 @@ impl Encoder for HybridEncoder<'_> {
     #[cfg(feature = "prefill-fp16")]
     fn stage_ffn_half_norm(&mut self, n: u32, [hidden, residual, rms, source]: [Slice; 4]) -> io::Result<bool> {
         let Some((_, x)) = self.half_slots else { return Ok(false); };
-        if !self.full_half_block || !self.direct_half_activation || n != DIRECT_HALF_POSITIONS
+        if !self.full_half_block || !self.direct_half_activation || !self.is_direct(n)
             || !self.pipelines.supports_half_ffn_rms()
         {
             return Ok(false);
@@ -953,6 +957,10 @@ impl Encoder for HybridEncoder<'_> {
         #[cfg(feature="prefill-fp16")]
         if self.half_slots.is_some() {
             if let Some((block, groups, params)) = block_attention(self.attention, kernel, groups, inline) {
+                let (first, n) = (word(&params, 0) as usize, word(&params, 1) as usize);
+                let narrow = self.cut && self.full_half_block && block == Kernel::PrefillAttentionBlockHalf
+                    && first + n <= self.single_register_end && self.pipelines.supports_prefill_registers();
+                let block = if narrow { Kernel::PrefillAttentionBlockHalfRegisters } else { block };
                 let block = register_attention_for_block(block, word(&params, 0) as usize,
                     word(&params, 1) as usize, self.register_full_end, self.single_register_end,
                     self.pipelines.supports_prefill_registers(), self.full_half_block);
@@ -981,7 +989,7 @@ impl Encoder for HybridEncoder<'_> {
                     #[cfg(not(test))]
                     let enabled=true;
                     if enabled {
-                        if self.full_half_block && width == crate::prefill::HALF_FULL_WIDTH as u32
+                        if self.full_half_block && self.is_direct(width)
                             && self.pipelines.supports_half_delta_four()
                         {
                             #[cfg(test)]
@@ -1016,7 +1024,7 @@ impl Encoder for HybridEncoder<'_> {
                 #[cfg(feature="prefill-fp16")]
                 let direct_half_input = if let Some(source) = self.half_activation_source.take() {
                     if source != bindings[1] || k != crate::qwen35::FFN as u32 || m != crate::qwen35::WIDTH as u32
-                        || n != DIRECT_HALF_POSITIONS || word(p.1, 2) != k
+                        || !self.is_direct(n) || word(p.1, 2) != k
                     {
                         return Err(io::Error::other("Invalid down projection for direct half activation"));
                     }
@@ -1059,7 +1067,7 @@ impl Encoder for HybridEncoder<'_> {
                         }
                         // Group outputs are disjoint from the normalized
                         // source. Other compute invalidates this staging.
-                        if n == DIRECT_HALF_POSITIONS && k == crate::qwen35::WIDTH as u32 {
+                        if self.is_direct(n) && k == crate::qwen35::WIDTH as u32 {
                             self.staged_half_input = Some(input);
                         }
                     }
@@ -1068,14 +1076,20 @@ impl Encoder for HybridEncoder<'_> {
                     args.copy_from_slice(p.1);
                     args[8..12].copy_from_slice(&k.to_le_bytes());
                     if let Some(gate) = self.up_gate.take() {
-                        if direct_half_input || self.cut || n != DIRECT_HALF_POSITIONS || m != crate::qwen35::FFN as u32
+                        if direct_half_input || !self.is_direct(n) || m != crate::qwen35::FFN as u32
                             || k != crate::qwen35::WIDTH as u32 || word(p.1, 3) != m || gate == bindings[2]
                         {
                             return Err(io::Error::other("Invalid fused up projection"));
                         }
                         self.observe(Kernel::PrefillHalfUp, 0, Some((4, &args)))?;
-                        self.encoder()?.dispatch(Kernel::PrefillHalfUp, m/64*(n/64), 64,
-                            &[w,x,gate,bindings[2]], Some((4,&args)))?;
+                        for part in weight_parts(self.cut, m, k) {
+                            args[..4].copy_from_slice(&part.rows.to_le_bytes());
+                            let [w, gate, y] = [(w, part.at), (gate, part.first as usize * size_of::<f32>()),
+                                (bindings[2], part.first as usize * size_of::<u16>())]
+                                .map(|(slice, bytes)| Slice { byte_offset: slice.byte_offset + bytes, ..slice });
+                            self.encoder()?.dispatch(Kernel::PrefillHalfUp, part.rows / 64 * (n / 64), 64,
+                                &[w, x, gate, y], Some((4, &args)))?;
+                        }
                         self.half_activation_source = Some(bindings[2]);
                         #[cfg(test)]
                         {
@@ -1147,6 +1161,9 @@ impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
         self.share_half_input = false;
         Ok(())
     }
+
+    #[cfg(feature = "prefill-fp16")]
+    fn has_full_kernels(&self) -> bool { self.cut }
 
     #[cfg(feature = "prefill-fp16")]
     fn begin_layer(&mut self) {
@@ -1432,7 +1449,10 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
     #[cfg(feature = "prefill-fp16")]
     let single_register = _plain_prefill && head.is_none() && origin == 0 && plain_single(model);
     #[cfg(feature = "prefill-fp16")]
-    let single_register_end = single_register_end(register_full_end, model.capacity(), single_register);
+    let single_register_end = match model.blocked_prefill.as_ref().and_then(|p| p.plan.stretch).filter(|s| s.cut) {
+        Some(stretch) => if single_register { origin + stretch.end } else { 0 },
+        None => single_register_end(register_full_end, model.capacity(), single_register),
+    };
     let mut encoder=HybridEncoder {
         profile:mode.map(|mode| Profile {mode,block:(0,0),label:((0,0),Stage::Other),used:false,started:host_seconds(),
             committed:Vec::new()}),
