@@ -175,6 +175,12 @@ impl Rig {
         Ok(())
     }
 
+    /// Whether `shape` covers the item's rows for `n` positions.
+    fn covers(item: &Item, n: usize, shape: Shape) -> bool {
+        shape.hold <= 1 && n % shape.split as usize == 0 && shape.simds % shape.split == 0
+            && item.rows % shape.rows_per_group() == 0
+    }
+
     fn projection(item: &Item, width: SpecWidth) -> Projection {
         Projection { layout: item.layout, width, rows: item.rows, columns: item.columns,
             x_stride: X_STRIDE as u32, y_stride: Y_STRIDE as u32 }
@@ -310,8 +316,7 @@ fn measure_multi_position_projections_in_place() {
     let raw_pipelines: HashMap<_, &OwnedMetal> = keys.into_iter().zip(pipelines.iter())
         .filter_map(|(key, p)| p.as_ref().map(|p| (key, p))).collect();
     let fits = |item: &Item, n: usize, var: Shape| raw_pipelines.contains_key(&(item.layout.index(), n, var))
-        && (width(n).is_some_and(|w| Rig::projection(item, w).threadgroups_for(var).is_ok()) || (n == 1
-        && var.split == 1 && var.hold <= 1 && item.rows % var.rows_per_group() == 0));
+        && Rig::covers(item, n, var);
     // Every experimental instantiation is checked bit for bit before it is timed.
     let mut shapes = Vec::new();
     for item in items.iter().filter(|_| probes.is_empty()) {

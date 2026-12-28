@@ -39,6 +39,7 @@ fn arms() -> Vec<(String, Options)> {
         ("width-4096", Options { width: 4096, group: 2, ..best }),
         // Nothing hides the wait for the n-gram rows.
         ("rows-late", Options { lead: 0, rows_first: false, rows_early: false, row_readers: 0, grow_later: false, ..best }),
+        ("fresh", Options { inside: false, ..best }),
         ("grow-first", Options { grow_later: false, ..best }),
         // The blocks that the first half of a prompt's first group runs alone.
         ("lead-0", Options { lead: 0, ..best }),
@@ -46,6 +47,8 @@ fn arms() -> Vec<(String, Options)> {
         ("lead-8", Options { lead: 8, ..best }),
         ("lead-10", Options { lead: 10, ..best }),
         ("readers-48", Options { row_readers: 48, ..best }),
+        // The last token takes a step after the pass.
+        ("last-step", Options { answer: false, ..best }),
         ("group-1", Options { group: 1, ..best }),
         ("group-2", Options { group: 2, ..best }),
         // Before the forms of issues 169 to 175 were the default.
@@ -153,6 +156,8 @@ fn list(arguments: &[String], name: &str, default: &str) -> Result<Vec<String>, 
 /// Times prompts cut from the longest text, and the first token after each. The
 /// arms take turns, in an order that turns around each visit. With `--after 1024` each
 /// of them follows that many tokens of another text, whose last ones choose what the store holds.
+/// With `--turn 24` the times are those of the last 24 tokens, as in the next turn of a
+/// conversation.
 pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
     let text = texts.iter().max_by_key(|text| text.len()).ok_or("Pass a text")?;
     let lengths = list(arguments, "--tokens", "1000")?.iter().map(|length| length.parse()).collect::<Result<Vec<usize>, _>>()?;
@@ -169,6 +174,10 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
             Some(other.ok_or_else(|| format!("Pass another text of at least {tokens} tokens"))?)
         }
     };
+    let turn = number(arguments, "--turn", 0)?;
+    if turn > 0 && (turn < 2 || lengths.iter().any(|&length| length <= turn)) {
+        return Err("A turn has at least 2 tokens, and a prompt more than its turn".into());
+    }
     // Each visit then reads its n-gram rows from the SSD, as the first one of a text does.
     let cold = arguments.iter().any(|argument| argument == "--cold-rows");
     println!(
@@ -193,16 +202,23 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
                 }
                 let before = engine.counters().bytes;
                 let mut session = engine.session()?;
+                let first = if turn > 0 { length - turn } else { 0 };
+                if turn > 0 {
+                    engine.prompt(&mut session, &text[..first], &options)?;
+                }
                 let start = Instant::now();
-                let read = if name == STEPS {
-                    for &token in &text[..length - 1] {
+                let answers = name != STEPS && engine.answers(&options);
+                let mut read = if name == STEPS {
+                    for &token in &text[first..length - 1] {
                         engine.step(&mut session, token)?;
                     }
                     Prompt { total: start.elapsed(), ..Prompt::default() }
+                } else if answers {
+                    engine.prompt_with_answer(&mut session, &text[first..length], &options, &[])?
                 } else {
-                    engine.prompt(&mut session, &text[..length - 1], &options)?
+                    engine.prompt(&mut session, &text[first..length - 1], &options)?
                 };
-                let best = engine.step(&mut session, text[length - 1])?.best;
+                let best = if answers { std::mem::take(&mut read.best) } else { engine.step(&mut session, text[length - 1])?.best };
                 let first = start.elapsed().as_secs_f64();
                 let next = engine.step(&mut session, best[0].id)?.total;
                 // The first round leaves the store as every later one finds it.
@@ -237,19 +253,38 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
 
 /// Reads the start of each text by the pass and goes on by steps over the text
 /// itself, so that every arm runs the same tokens. Another text comes before each
-/// one, as in a new conversation.
+/// one, as in a new conversation. `--turn 24` times the last 24 tokens before the steps,
+/// after a prompt of the others.
 pub fn prime(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
     let (from, steps, visits) = (number(arguments, "--from", 800)?, number(arguments, "--steps", 256)?, number(arguments, "--visits", 2)?);
-    if texts.len() < 2 || from < 2 || steps < 2 || texts.iter().any(|text| text.len() < from + steps) {
-        return Err(format!("Pass two texts of at least {} tokens", from + steps).into());
+    // The store of a new process, for one arm alone. Every other visit finds the experts of the one before.
+    let cold = arguments.iter().any(|argument| argument == "--cold");
+    let texts = if cold { &texts[..1] } else { texts };
+    if !cold && texts.len() < 2 || from < 2 || steps < 2 || texts.iter().any(|text| text.len() < from + steps) {
+        return Err(format!("Pass two texts, or one with --cold, of at least {} tokens", from + steps).into());
+    }
+    let turn = number(arguments, "--turn", 0)?;
+    if turn == 1 || turn >= from {
+        return Err("A turn has at least 2 tokens, and the prompt more than its turn".into());
     }
     // `64-apart` reads the experts of 64 tokens after the prompt, and `64` takes them from the pass.
+    // `last-step` keeps none and reads the last token by a step.
     let arms = list(arguments, "--prime", "0,16,64,64-apart,256")?.iter().map(|arm| {
+        if arm == "last-step" {
+            return Ok(Options { prime: 0, answer: false, ..Options::default() });
+        }
+        // Memory from the system, and none of the store's own.
+        if arm == "fresh" {
+            return Ok(Options { inside: false, ..Options::default() });
+        }
         let count = arm.strip_suffix("-apart");
         Ok(Options { prime: count.unwrap_or(arm).parse()?, hand_over: count.is_none(), ..Options::default() })
     }).collect::<Result<Vec<_>, std::num::ParseIntError>>()?;
-    println!("text\tvisit\tprimed tokens\thanded over\tfirst token ms\tpriming ms\texperts primed\tread apart\tms a step\treads a step\tfirst 64: ms a step\treads a step");
-    for visit in 0..=visits {
+    if cold && arms.len() != 1 {
+        return Err("Only the first arm of a process has a cold store".into());
+    }
+    println!("text\tvisit\tinside\tanswer\tprimed tokens\thanded over\tfirst token ms\tnext token ms\tits reads\tpriming ms\texperts primed\tread apart\tms a step\treads a step\tfirst 64: ms a step\treads a step");
+    for visit in 0..=if cold { 0 } else { visits } {
         let mut order = arms.clone();
         if visit % 2 == 1 {
             order.reverse();
@@ -257,15 +292,31 @@ pub fn prime(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> R
         for options in order {
             for (index, text) in texts.iter().enumerate() {
                 let mut session = engine.session()?;
+                let held = if turn > 0 { from - turn } else { 0 };
+                if held > 0 {
+                    engine.prompt(&mut session, &text[..held], &options)?;
+                }
                 let start = Instant::now();
-                let read = engine.prompt(&mut session, &text[..from - 1], &options)?;
-                engine.step(&mut session, text[from - 1])?;
+                let answers = engine.answers(&options);
+                let read = if answers {
+                    engine.prompt_with_answer(&mut session, &text[held..from], &options, &[])?
+                } else {
+                    let read = engine.prompt(&mut session, &text[held..from - 1], &options)?;
+                    engine.step(&mut session, text[from - 1])?;
+                    read
+                };
                 let first = start.elapsed().as_secs_f64() * 1e3;
+                if cold {
+                    println!("begin\tsteps");
+                }
                 let stepped = text[from..from + steps].iter().map(|&token| {
                     let stepped = engine.step(&mut session, token)?;
                     Ok((stepped.total.as_secs_f64() * 1e3, stepped.reads as f64))
                 }).collect::<std::io::Result<Vec<_>>>()?;
-                if visit == 0 {
+                if cold {
+                    println!("end\tsteps");
+                }
+                if visit == 0 && !cold {
                     continue;
                 }
                 let mean = |part: &[(f64, f64)]| {
@@ -274,8 +325,8 @@ pub fn prime(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> R
                 };
                 let (all, early) = (mean(&stepped), mean(&stepped[..steps.min(EARLY)]));
                 println!(
-                    "{index}\t{visit}\t{}\t{}\t{first:.1}\t{:.1}\t{}\t{}\t{:.3}\t{:.2}\t{:.3}\t{:.2}",
-                    options.prime, options.hand_over, read.priming.as_secs_f64() * 1e3, read.primed, read.primed_apart, all.0, all.1, early.0, early.1,
+                    "{index}\t{visit}\t{}\t{answers}\t{}\t{}\t{first:.1}\t{:.2}\t{}\t{:.1}\t{}\t{}\t{:.3}\t{:.2}\t{:.3}\t{:.2}",
+                    options.inside, options.prime, options.hand_over, stepped[0].0, stepped[0].1, read.priming.as_secs_f64() * 1e3, read.primed, read.primed_apart, all.0, all.1, early.0, early.1,
                 );
             }
         }

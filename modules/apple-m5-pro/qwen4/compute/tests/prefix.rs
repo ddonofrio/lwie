@@ -18,7 +18,7 @@ use small::{engine, Small, VOCABULARY};
 /// stand at any multiple of four. `BLOCKS` has the default forms.
 const OPTIONS: Options = Options {
     width: 64, group: 2, products: Selection::ByMatrix, rooms: 2, ahead_from: 100, probe: Probe::NONE, lead: 2, rows_first: true,
-    rows_early: true, row_readers: 8, borrow: false, grow_later: false, window: 100, prime: 0, hand_over: true,
+    rows_early: true, row_readers: 8, borrow: false, inside: false, grow_later: false, window: 100, prime: 0, hand_over: true, answer: true,
     experts: ExpertForm::COPIED, apart: false, forms: Forms::BEST.without(Forms::STATE_JOINED), checks: false, mixes: Staged::BEST, room: ROOM,
     few: Few::NONE,
 };
@@ -329,16 +329,11 @@ fn a_conversation_goes_on_from_its_text() {
     let (reused, live, _) = bench.turn(&mut own, ask(&next, false), 3);
     assert_eq!(reused, 315);
     let mut control = bench.engine.session().unwrap();
-    bench.engine.prompt(&mut control, &replied[..309], &BLOCKS).unwrap();
-    // `turn` looks at the state after the prompt, and the rounding of an output depends on
-    // the kept rows that still wait for the state.
-    bench.engine.step(&mut control, replied[309]).unwrap();
-    bench.engine.settle(&mut control).unwrap();
+    bench.engine.prompt_with_answer(&mut control, &replied[..310], &BLOCKS, &[]).unwrap();
     for &token in &replied[310..315] {
         bench.engine.step(&mut control, token).unwrap();
     }
-    bench.engine.prompt(&mut control, &next[315..next.len() - 1], &BLOCKS).unwrap();
-    bench.engine.step(&mut control, next[next.len() - 1]).unwrap();
+    bench.engine.prompt_with_answer(&mut control, &next[315..], &BLOCKS, &[]).unwrap();
     assert_same("a live text", &left(&mut bench.engine, &mut control), &live);
 
     // An exact request goes back to what the first prompt left, before the replies.

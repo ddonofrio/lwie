@@ -237,7 +237,7 @@ impl Small {
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[allow(unused_imports)] // Not every test asks for the form.
-pub use device::{engine, form, streaming, streaming_some};
+pub use device::{engine, form, lending, streaming, streaming_some};
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
@@ -261,7 +261,7 @@ mod device {
 
     /// The captured blocks are `CAPTURES`, whatever `settings` say. Has the form above.
     pub fn engine(device: &Device, small: &Small, settings: Settings) -> Engine {
-        with(device, small, settings, None)
+        with(device, small, settings, None, 0)
     }
 
     /// Takes the rows of the embedding from the file.
@@ -271,10 +271,15 @@ mod device {
 
     /// The same, where only the first `rows` tokens have a row.
     pub fn streaming_some(device: &Device, small: &Small, settings: Settings, rows: usize) -> Engine {
-        with(device, small, settings, Some(rows))
+        with(device, small, settings, Some(rows), 0)
     }
 
-    fn with(device: &Device, small: &Small, settings: Settings, streamed: Option<usize>) -> Engine {
+    /// An engine whose store can lend its first `front` chunks to a prompt.
+    pub fn lending(device: &Device, small: &Small, settings: Settings, front: usize) -> Engine {
+        with(device, small, settings, None, front)
+    }
+
+    fn with(device: &Device, small: &Small, settings: Settings, streamed: Option<usize>, front: usize) -> Engine {
         let trunk = small.trunk();
         let files = ModelFiles::open(&small.directory).unwrap();
         let weights = Weights::load(device, &files, &Layout::with(&trunk, streamed.is_some())).unwrap();
@@ -286,7 +291,7 @@ mod device {
         };
         // Empty, so the first steps miss every expert that they use.
         let experts = ExpertFiles::open(&small.directory, &trunk, Reading::default()).unwrap();
-        let store = Slots::new(device, experts, SLOTS, Box::new(Recent::new(SLOTS))).unwrap();
+        let store = Slots::with_front(device, experts, SLOTS, Box::new(Recent::new(SLOTS)), front).unwrap();
         let rows = RowStore::open(&small.directory, &trunk.ngram, 1 << 20, Reads::default()).unwrap();
         let settings = Settings { captures: CAPTURES.to_vec(), ..settings };
         // SAFETY: the weights are new and only this engine has them.

@@ -369,6 +369,8 @@ pub struct Engine {
     room: Option<Room>,
     /// Slots that `make_room` leaves out, because their memory is lent.
     lent: usize,
+    /// The store keeps the slots of the last prompt's window lent.
+    window_held: bool,
     /// A prompt has it while it reads its rows.
     rows: Arc<Mutex<RowStore>>,
     /// The uses of earlier replies, if the settings name a file for them.
@@ -493,6 +495,7 @@ impl Engine {
             form: Form::default(),
             room: None,
             lent: 0,
+            window_held: false,
             growing: None,
             rows: Arc::new(Mutex::new(rows)),
             awake: Self::keeper(&store, settings.awake)?,
@@ -514,7 +517,7 @@ impl Engine {
     /// From now on the store gives memory to the keys and values of the sessions
     /// and takes it back, as the plan divides it.
     pub fn with_plan(self, plan: memory::Plan) -> Self {
-        Self { room: Some(Room::new(plan)), ..self }
+        Self { room: Some(Room::new(plan, self.store.front() / EXPERT_BYTES as usize)), ..self }
     }
 
     /// The engine of a loaded model on the supported machine. The store starts full,
@@ -525,7 +528,9 @@ impl Engine {
         let trunk = bind(&directory).map_err(io::Error::other)?.trunk;
         let slots = plan.slots(tokens) as usize;
         let files = ExpertFiles::open(&directory, &trunk, Reading::default())?;
-        let mut store = Slots::new(&device, files, slots, Box::new(Recent::new(slots)))?;
+        // A store that can get about as small as the memory of a prompt lends none.
+        let front = if plan.slots(plan.limits.context) as usize >= 2 * prompt::FRONT * CHUNK { prompt::FRONT } else { 0 };
+        let mut store = Slots::with_front(&device, files, slots, Box::new(Recent::new(slots)), front)?;
         // The file saves reads and is no part of a result, so a damaged one is as none.
         let saved = settings.uses.as_ref().map(|path| {
             let model = model_mark(&directory, &trunk)?;
@@ -604,6 +609,11 @@ impl Engine {
     /// a prompt calls it once before the first of them. After an error the session
     /// is as before. The store can have another size then, which the next call sets.
     pub fn make_room(&mut self, session: &mut Session, tokens: u64) -> io::Result<()> {
+        if !self.window_held {
+            // SAFETY: a pass waits for its commands, and the caller has no window, or it
+            // would have called `lend`.
+            unsafe { self.store.take_back(0) };
+        }
         if let Some(Growing { slots, thread: Some(thread) }) = &self.growing {
             // A pass goes on without the slots that are still on their way, unless the
             // plan has less room for them now.
@@ -638,7 +648,10 @@ impl Engine {
     /// Until the call with 0, or the next prompt, the store leaves room for `bytes` that
     /// the caller holds beside it, as `Prompt::window`.
     pub fn lend(&mut self, bytes: usize) {
-        self.lent = bytes.div_ceil(CHUNK * EXPERT_BYTES as usize) * CHUNK;
+        self.window_held = bytes > 0 && self.store.lent() > 0;
+        // The store has already lent slots for a window inside it.
+        let beside = if self.window_held { 0 } else { bytes };
+        self.lent = beside.div_ceil(CHUNK * EXPERT_BYTES as usize) * CHUNK;
     }
 
     /// Starts to give the store its memory back while the next pass runs.
@@ -1016,6 +1029,12 @@ impl Engine {
         std::mem::swap(&mut self.experts, other);
     }
 
+    /// Takes another choice of blocks and gives its own, to compare the ways to score them on
+    /// one pass. The one that comes back still has the lists of the last pass.
+    pub fn exchange_choice(&mut self, other: &mut Choice) {
+        std::mem::swap(&mut self.kernels.choice, other);
+    }
+
     pub fn experts(&self) -> &ExpertStep {
         &self.experts
     }
@@ -1298,20 +1317,27 @@ impl Kernels {
         let last = self.pieces(rounded.head, count);
         self.mix(encoder, &last.mixes, &self.output_mix, left, hidden, count)?;
         let in_bf16 = self.rounded.is_some() && count >= rounded.head;
-        let (command, penalties) = (encoder.command(), plan.session.penalties.as_ref());
-        if needs_every_score(plan.session, settings) {
-            let temperature = match settings.wider {
-                Some(Wider::Cut(temperature)) => Some(temperature),
-                Some(Wider::Uncut) | None => None,
-            };
-            self.head.encode_all(command, hidden, in_bf16, penalties, temperature, settings.keep, &work.best, count);
-        } else {
-            self.head.encode(command, hidden, in_bf16, None, settings.keep, &work.best, count, plan.form.scored);
-        }
+        self.encode_head(encoder.command(), hidden, in_bf16, plan.session, settings, plan.form.scored, count);
         if encoder.apart {
             encoder.parts.push(Part::Head);
         }
         Ok(())
+    }
+
+    /// The best tokens after rows of the output mix, into `Work::best`. `rounded` says that
+    /// the rows are in BF16.
+    #[allow(clippy::too_many_arguments)] // The rows, and what the request asks of them.
+    fn encode_head(&self, command: &mut Command, hidden: Rows<'_>, rounded: bool, session: &Session, settings: &Settings, scored: Scored, count: usize) {
+        let best = &self.work.best;
+        if needs_every_score(session, settings) {
+            let temperature = match settings.wider {
+                Some(Wider::Cut(temperature)) => Some(temperature),
+                Some(Wider::Uncut) | None => None,
+            };
+            self.head.encode_all(command, hidden, rounded, session.penalties.as_ref(), temperature, settings.keep, best, count);
+        } else {
+            self.head.encode(command, hidden, rounded, None, settings.keep, best, count, scored);
+        }
     }
 
     /// The expert step of a block, added into the streams, or written to `branch`.

@@ -5,6 +5,7 @@ use crate::memory::EXPERT_BYTES;
 use crate::qwen4::{EXPERTS, LAYERS};
 use crate::routing::store::{Load, Use};
 use crate::routing::KEYS;
+use std::ops::Range;
 use std::time::Duration;
 
 /// The slot number of an expert that is not in the store.
@@ -59,6 +60,8 @@ pub struct Counters {
 pub struct Residency {
     policy: Box<dyn Replacement>,
     slots: usize,
+    /// The first slots, which something else has.
+    lent: usize,
     /// For each key, the slot that the policy's expert has.
     slot_of: Vec<u32>,
     /// Whether the bytes are in that slot. They are not after a read that failed.
@@ -84,6 +87,7 @@ impl Residency {
     pub fn new(slots: usize, policy: Box<dyn Replacement>) -> Self {
         Self {
             policy, slots,
+            lent: 0,
             slot_of: vec![ABSENT; KEYS],
             ready: vec![false; KEYS],
             free: (0..slots as u32).rev().collect(),
@@ -95,6 +99,11 @@ impl Residency {
 
     pub fn slots(&self) -> usize {
         self.slots
+    }
+
+    /// The first slots that something else has.
+    pub fn lent(&self) -> usize {
+        self.lent
     }
 
     pub fn counters(&self) -> Counters {
@@ -135,7 +144,8 @@ impl Residency {
     /// of the pass, those that miss nothing too. Nothing changes for them but
     /// the order of replacement.
     pub fn admit(&mut self, load: &Load, uses: &[Use]) -> Admission {
-        assert!(uses.len() <= self.slots, "{} slots cannot hold a load of {} experts", self.slots, uses.len());
+        let slots = self.slots - self.lent;
+        assert!(uses.len() <= slots, "{slots} slots cannot hold a load of {} experts", uses.len());
         if load.counted {
             self.uses.add(load, uses);
         }
@@ -196,14 +206,36 @@ impl Residency {
     /// take first leave, and the others that are there move to their slots.
     pub fn release(&mut self, count: usize) -> Release {
         self.slots = self.slots.checked_sub(count).expect("a store gives back slots that it has");
+        self.keep_only(self.lent as u32..self.slots as u32)
+    }
+
+    /// Gives the first `count` slots away until `take_back`, as `release` does with
+    /// the last ones. The others keep their numbers.
+    pub fn lend(&mut self, count: usize) -> Release {
+        assert!(self.lent == 0 && count <= self.slots, "a store lends slots that it has, once");
+        self.lent = count;
+        self.keep_only(count as u32..self.slots as u32)
+    }
+
+    /// The slots after the first `kept` of those that `lend` gave away are back, all free.
+    pub fn take_back(&mut self, kept: usize) {
+        let lent = std::mem::replace(&mut self.lent, kept);
+        assert!(kept <= lent, "only lent slots come back");
+        let mut evicted = Vec::new();
+        self.policy.resize(self.slots - kept, &mut evicted);
+        assert!(evicted.is_empty(), "no expert leaves a store that grows");
+        self.free.extend((kept as u32..lent as u32).rev());
+    }
+
+    /// Leaves the experts that replacement would take last, all of them in these slots.
+    fn keep_only(&mut self, slots: Range<u32>) -> Release {
         let mut change = Release::default();
-        self.policy.resize(self.slots, &mut change.evicted);
+        self.policy.resize(slots.len(), &mut change.evicted);
         self.leave(&change.evicted);
-        let end = self.slots as u32;
-        self.free.retain(|&slot| slot < end);
+        self.free.retain(|slot| slots.contains(slot));
         for key in 0..KEYS {
             let from = self.slot_of[key];
-            if from == ABSENT || from < end {
+            if from == ABSENT || slots.contains(&from) {
                 continue;
             }
             let to = self.free.pop().expect("the policy holds no more experts than slots");
@@ -222,7 +254,7 @@ impl Residency {
         self.slots += count;
         assert!(self.slots <= KEYS, "there are {KEYS} experts");
         let mut evicted = Vec::new();
-        self.policy.resize(self.slots, &mut evicted);
+        self.policy.resize(self.slots - self.lent, &mut evicted);
         assert!(evicted.is_empty(), "no expert leaves a store that grows");
         self.free.extend((first..self.slots as u32).rev());
     }
