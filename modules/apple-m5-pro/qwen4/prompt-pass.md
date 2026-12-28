@@ -71,7 +71,7 @@ Together, and with `Options::grow_later` below, they take 40 ms (9.1%) off the f
 
 The working memory of a pass with four chunks of 2,048 rows takes the place of expert slots, with `Options::borrow`. The slots come back empty, and the experts that miss next take them.
 
-With `Options::inside` the pass works in the bytes of those slots. The first 20 chunks of the store are one buffer, which holds what the default options take for any prompt. `Slots::lend` empties as many of them as the prompt needs, and `Slots::take_back` returns them. So no memory comes from the system or goes to it, which costs time for every page. The kernels cannot count on zeros there. The store never gets smaller than these chunks. A plan whose store could come near that size gets none, and neither does a store from `Slots::new`.
+With `Options::inside` the pass works in the bytes of those slots. The first 20 chunks of the store are one buffer, which holds what the default options take for any prompt. `Slots::lend` empties as many of them as the prompt needs, and `Slots::take_back` returns them. So no memory comes from the system or goes to it, which costs time for every page ([the measurement](../../../.agents/investigations/qwen4-100.md)). The kernels cannot count on zeros there. The store never gets smaller than these chunks. A plan whose store could come near that size gets none, and neither does a store from `Slots::new`.
 
 Memory past those chunks, or all of it without `inside`, goes back to the system and comes from it again: the store shrinks for the time of the prompt and grows after it. With `Options::grow_later` another thread allocates them while the first pass after the prompt runs, and the pass after that has them. So the first token does not wait about 9 ms for them at 1,000 tokens and 12 to 15 at 4,000. If macOS refuses that memory, the pass that would add it fails, and not the prompt. `Prompt::memory` reports the bytes.
 
@@ -93,7 +93,7 @@ The first tokens of a reply use many of the experts that the end of the prompt u
 
 Most of them are in a room anyway while the last group runs. Before the experts of each block of that group, the caller waits for the routes and gives slots to the absent experts that the last tokens use. The command that runs a room then also converts those into their slots, so they cost no second read. Only experts of earlier blocks leave, because no command needs them any more, the one used longest ago first. An expert that finds no slot, mostly in the first blocks, is read after the prompt.
 
-This is off until it is measured. `Options::hand_over` off reads all of them after the prompt, as the control.
+This is off: the step after a prompt is no shorter with it, and the first token comes 2 to 4 ms later ([the measurement](../../../.agents/investigations/qwen4-99.md)). `Options::hand_over` off reads all of them after the prompt, as the control.
 
 ## Numbers
 
