@@ -1,7 +1,8 @@
-"""Measure eight requests of 10K again with a later LWIE revision, with MTP off and on.
+"""Measure one, two, four and eight requests of 10K again with a later LWIE revision, with MTP off and on.
 
-Six processes of two visits: two of LWIE for each point, in mirrored order, and one of llama.cpp for each
-point, which ties this session to the values of the main schedule.
+Each process serves two visits. LWIE has two processes for each point, in mirrored order. One process of
+llama.cpp for each MTP setting ties each session to the values of the main schedule. The first session ran
+eight requests and the second one the other widths, with the same build.
 """
 
 import argparse
@@ -21,8 +22,14 @@ from tools.runner import clock
 from tools.validate import digest, read, write
 
 NAME = "again"
-WIDTH = 8
-ORDER = {1: (STOCK, CANDIDATE, CANDIDATE + "-mtp"), 2: (CANDIDATE + "-mtp", CANDIDATE, STOCK + "-mtp")}
+MTP = CANDIDATE + "-mtp"
+SESSIONS = (
+    {1: [(8, STOCK), (8, CANDIDATE), (8, MTP)], 2: [(8, MTP), (8, CANDIDATE), (8, STOCK + "-mtp")]},
+    {1: [(2, STOCK), (1, CANDIDATE), (2, CANDIDATE), (4, CANDIDATE), (4, MTP), (2, MTP), (1, MTP)],
+     2: [(1, MTP), (2, MTP), (4, MTP), (4, CANDIDATE), (2, CANDIDATE), (1, CANDIDATE), (2, STOCK + "-mtp")]},
+)
+# Sessions from this width on use the matrix units.
+MATRIX_FROM = 5
 
 
 def build(work, revision):
@@ -74,26 +81,25 @@ def engine_of(work, built, arm):
 
 def measure(work):
     built = read(work / "again-build.json")
-    conditions.freeze(work, conditions.rule())
+    rule = conditions.rule()
     with (work / "experiments/.machine.lock").open("a") as machine:
         fcntl.flock(machine, fcntl.LOCK_EX | fcntl.LOCK_NB)
         base = clock(), time.time_ns()
         with conditions.tool(work) as bed:
-            for iteration, arms in ORDER.items():
-                for arm in arms:
-                    found = lambda: [read(p) for p in sorted(
-                        (work / NAME).glob(joint.name_of(iteration, "scale", WIDTH, arm) + "-[0-9]/record.json"))]
-                    ours = not arm.startswith(STOCK)
-                    while len(done := found()) < joint.TRIES and not any(r["accepted"] for r in done):
-                        if (work / "stop").exists():
-                            return print("Stopped before the next process.", flush=True)
-                        note = dict(version=built["version"], commit=built["commit"]) if ours else {}
-                        joint.once(work, bed, base, (iteration, "scale", WIDTH, arm, len(done) + 1), NAME,
-                                   engine_of(work, built, arm), note)
-                        last = found()[-1]
-                        for v in last["visits"].values():
-                            require(all(v["same"]), "Outputs differ from the stock reference: tell the coordinator")
-                            require(not ours or all(r["joint"]["matrix"] for r in v["requests"]), "Products in the matrix units")
+            for iteration, width, arm in [(i, *point) for session in SESSIONS for i, points in session.items() for point in points]:
+                found = lambda: [read(p) for p in sorted(
+                    (work / NAME).glob(joint.name_of(iteration, "scale", width, arm) + "-[0-9]/record.json"))]
+                ours = not arm.startswith(STOCK)
+                while len(done := found()) < joint.TRIES and not any(r["accepted"] for r in done):
+                    if (work / "stop").exists():
+                        return print("Stopped before the next process.", flush=True)
+                    note = dict(rule_sha256=rule) | (dict(version=built["version"], commit=built["commit"]) if ours else {})
+                    joint.once(work, bed, base, (iteration, "scale", width, arm, len(done) + 1), NAME,
+                               engine_of(work, built, arm), note)
+                    last = found()[-1]
+                    for v in last["visits"].values():
+                        require(all(v["same"]), "Outputs differ from the stock reference: tell the coordinator")
+                        require(not ours or all(r["joint"]["matrix"] == (width >= MATRIX_FROM) for r in v["requests"]), "Products in the matrix units")
 
 
 if __name__ == "__main__":
