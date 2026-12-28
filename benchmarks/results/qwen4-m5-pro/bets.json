@@ -1,0 +1,58 @@
+[
+  {
+    "bet": 1,
+    "what": "No CPU on the path of a block that misses nothing",
+    "estimate": "With bet 3: 1.1 to 3.2 ms of a cycle on code, 0.5 to 1.2 on prose",
+    "ticket": "#84",
+    "measured": null,
+    "default": null
+  },
+  {
+    "bet": 2,
+    "what": "Both products of a block's experts in one dispatch",
+    "estimate": "0.15 to 0.7 ms of a cycle, from kernels timed alone with every expert in memory",
+    "ticket": "#84",
+    "measured": null,
+    "default": null
+  },
+  {
+    "bet": 3,
+    "what": "More experts in memory under the same ceiling",
+    "estimate": "Counted with bet 1",
+    "ticket": "#83, #90",
+    "measured": null,
+    "default": null
+  },
+  {
+    "bet": 4,
+    "what": "Fewer waits in a block's chain",
+    "estimate": "About 0.1 ms of a cycle",
+    "ticket": "#80, #87",
+    "measured": null,
+    "default": null
+  },
+  {
+    "bet": 5,
+    "what": "Small kernels fused into the large ones",
+    "estimate": "Up to 0.5 ms of a cycle",
+    "ticket": "#80, #81, #82, #84",
+    "measured": null,
+    "default": null
+  },
+  {
+    "bet": 6,
+    "what": "incoai's draft",
+    "estimate": "2% more tokens, and up to 0.5 ms of a cycle",
+    "ticket": "#89, #90",
+    "measured": null,
+    "default": null
+  },
+  {
+    "bet": 7,
+    "what": "Read-ahead of one expert per block",
+    "estimate": "None for LWIE",
+    "ticket": "#107",
+    "measured": null,
+    "default": null
+  }
+]

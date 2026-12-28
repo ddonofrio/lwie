@@ -2,7 +2,7 @@
 
 [Back to the module](README.md) · Settings and request rules are in [the module's reference](plugin/README.md)
 
-This guide takes a Mac from the model files to a first reply. It is for people who try the module while it is in development. **Every step but the downloads has run on one Mac mini.** [What has run](#what-has-run) says which commands were tried and where, and [Open figures](#open-figures) lists what the report of [issue #95](https://github.com/ddonofrio/lwie/issues/95) will fill in.
+This guide takes a Mac from the model files to a first reply. It is for people who try the module while it is in development. **Every step but the downloads has run on one Mac mini.** [What has run](#what-has-run) says which commands were tried and where, and [Speed and memory](#speed-and-memory) gives the figures measured so far.
 
 ## 1. Check the Mac
 
@@ -171,17 +171,20 @@ The service writes one file of 41 KB in its folder, `$LWIE_HOME`, with a name li
 | `Slower expert step` in `lwie status` | Other work kept the GPU busy while the model loaded, so LWIE started with a slower form. It tries the faster one again at the end of the load and after each reply, so you usually need to do nothing. If the line stays, close the other GPU work, run `lwie eject qwen4-35b-a3b` and load again |
 | A load fails with a message about the draft | A file of the folder is missing or damaged. Repeat step 2, or use `draft=off` |
 
-## Open figures
+## Speed and memory
 
-These come from runs through the service on the Mac mini, in the report of [issue #95](https://github.com/ddonofrio/lwie/issues/95). An estimate does not go here.
+These come from runs through the service on the Mac mini, on 2026-12-28 with the default settings: [the report](../../../benchmarks/results/qwen4-beside-splash/report.md). Each speed is the median of 8 replies of 1,024 tokens, or of 4 at 32,000 tokens. The fan ran at its maximum.
 
 | Figure | Value |
 | --- | --- |
-| Tokens per second, code and prose | Open |
-| Time to the first token, short and long prompt | Open |
-| Time to load the model | Open |
-| Highest memory of the process, and swap | Open |
-| Size of the build folder on a Mac | Open |
+| Tokens per second, short prompts | Code 157 to 188, prose 134 to 150 |
+| Tokens per second, code after a prompt of 32,000 tokens | 151 |
+| Time to the first token, short prompts | 0.11 to 0.14 s |
+| Time to the first token, 4,000 and 32,000 tokens | 1.47 and 11.32 s |
+| Highest memory of the process | 19.39 GB, at 100,000 tokens |
+| Swap | Grew in 4 of 17 processes, by 0.6 MiB at most |
+| Time to load the model | Not measured |
+| Size of the build folder on a Mac | Not measured |
 
 ## What has run
 
