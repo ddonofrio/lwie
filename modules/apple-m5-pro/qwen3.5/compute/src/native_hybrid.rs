@@ -6,7 +6,7 @@ use crate::metal::{Encoder, Kernel};
 #[cfg(feature = "prefill-fp16")]
 use super::prefill_shared::{Op, Target};
 #[cfg(feature = "prefill-fp16")]
-use crate::prefill::{SharedLayout, Turn};
+use crate::prefill::{SharedLayout, Turn, RANK_PACK_BYTES, WEIGHT_PART_BYTES};
 
 pub(super) const WORKSPACE_WORDS: usize = 4096 * 12288 * WIDE_CPU_PERCENT as usize / 100;
 const MIN_PROMPT: usize = 257;
@@ -231,6 +231,32 @@ impl DictionaryRows {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct StagedWeights { pub(super) source: Slice, pub(super) layout: u32, pub(super) m: u32, pub(super) k: u32 }
 
+/// Some rows of an expanded tensor and where they start in its place.
+#[cfg(feature = "prefill-fp16")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Part { first: u32, rows: u32, at: usize }
+
+/// The parts of a tensor of `m` rows and `k` columns: one, or with `cut` as
+/// many as its place has pieces. Each has whole tiles of 128 rows.
+#[cfg(feature = "prefill-fp16")]
+fn weight_parts(cut: bool, m: u32, k: u32) -> impl Iterator<Item = Part> {
+    let most = if cut { (WEIGHT_PART_BYTES / (k as usize * size_of::<u16>())) as u32 / 128 * 128 } else { m };
+    (0..m.div_ceil(most)).map(move |i| Part {
+        first: i * most, rows: most.min(m - i * most), at: i as usize * WEIGHT_PART_BYTES,
+    })
+}
+
+/// The place in the bank for a mixer's tensor of `m` × `k` after `used` bytes,
+/// and the bytes used with it, when the bank is in parts.
+#[cfg(feature = "prefill-fp16")]
+fn cut_place(used: usize, m: u32, k: u32) -> (usize, usize) {
+    let parts = weight_parts(true, m, k).count();
+    let bytes = if parts == 1 { m as usize * k as usize * size_of::<u16>() } else { parts * WEIGHT_PART_BYTES };
+    let crosses = used / WEIGHT_PART_BYTES != (used + bytes - 1) / WEIGHT_PART_BYTES;
+    let at = if crosses { used.next_multiple_of(WEIGHT_PART_BYTES) } else { used };
+    (at, at + bytes)
+}
+
 /// The place of a tensor in W while blocks share expansions. Tensors that fit
 /// leave the prefix free: there a recurrent layer of one block prepares its
 /// inputs while the next block still needs the weights. It never does so in
@@ -254,15 +280,27 @@ struct SharedBlocks {
     recorded: Vec<Vec<Op>>,
 }
 
+/// Where the pieces of a prompt's work space are, and the room left in the
+/// caches of a session that works there.
+#[derive(Default)]
+pub(super) struct Seats {
+    pub places: crate::prompt_space::Places,
+    pub ends: Vec<crate::prompt_space::End>,
+}
+
 struct HybridEncoder<'a> {
     profile: Option<Profile>,
     queue: &'a OwnedMetal,
     pending: Option<Pending>,
     pipelines: &'a Pipelines,
     handles: &'a [*const c_void],
+    places: crate::prompt_space::Places,
     weight: Option<(Slice,u32)>,
     dense: &'a mut [f32],
     interleaved_pack: bool,
+    /// Whether the expanded tensors are in parts.
+    #[cfg(feature = "prefill-fp16")]
+    cut: bool,
     #[cfg(feature="prefill-fp16")]
     half_slots: Option<(Slice,Slice)>,
     #[cfg(feature = "prefill-fp16")]
@@ -448,10 +486,9 @@ mod tests {
         }
     }
 
-    /// A CPU product or a full bank would fail a prompt with shared blocks.
-    #[test]
+    /// Rows and columns of each layer's tensors, in the order of its products.
     #[cfg(feature = "prefill-fp16")]
-    fn no_projection_of_a_layer_leaves_the_shared_fp16_route() {
+    fn layers() -> [Vec<(u32, u32)>; 3] {
         use crate::qwen35::{FFN, KV_WIDTH, RECURRENT_QKV, RECURRENT_RANK, WIDTH};
         let [width, ffn, kv, qkv, rank] = [WIDTH, FFN, KV_WIDTH, RECURRENT_QKV, RECURRENT_RANK].map(|n| n as u32);
         let feed_forward = [(ffn, width), (ffn, width), (width, ffn)];
@@ -459,7 +496,14 @@ mod tests {
         let attention = [(2 * width, width), (kv, width), (kv, width), (width, width)];
         // The prediction head's own turn, when a prompt feeds it.
         let head = [(width, 2 * width), (kv, width), (kv, width)];
-        for layer in [[&recurrent[..], &feed_forward].concat(), [&attention[..], &feed_forward].concat(), head.to_vec()] {
+        [[&recurrent[..], &feed_forward].concat(), [&attention[..], &feed_forward].concat(), head.to_vec()]
+    }
+
+    /// A CPU product or a full bank would fail a prompt with shared blocks.
+    #[test]
+    #[cfg(feature = "prefill-fp16")]
+    fn no_projection_of_a_layer_leaves_the_shared_fp16_route() {
+        for layer in layers() {
             for n in (32..=2048).step_by(32) {
                 let staged = layer.iter().filter(|&&(m, k)| use_fp16(m, k, n)).collect::<Vec<_>>();
                 assert!(layer.iter().all(|&(m, k)| use_fp16(m, k, n) || percent(m, k, n) == 0), "{n}");
@@ -467,7 +511,44 @@ mod tests {
                 // W takes the first feed-forward tensor of a layer.
                 let in_w = staged.iter().map(bytes).find(|&b| b == HALF_WEIGHT_BYTES).unwrap_or(0);
                 assert!(staged.iter().map(bytes).sum::<usize>() - in_w <= crate::prefill::LAYER_BANK_BYTES);
+                // The mixer's tensors part at the middle of their share.
+                let mixer = staged.iter().map(bytes).filter(|&b| b != HALF_WEIGHT_BYTES)
+                    .scan(0, |end, b| { *end += b; Some(*end) }).collect::<Vec<_>>();
+                let half = crate::prefill::LAYER_BANK_BYTES / 2 - HALF_WEIGHT_BYTES;
+                assert!(mixer.iter().all(|&end| end <= 2 * half) && (mixer.contains(&half) || mixer.last() < Some(&half)));
             }
+        }
+    }
+
+    /// The same layers with every tensor in parts.
+    #[test]
+    #[cfg(feature = "prefill-fp16")]
+    fn parts_cover_each_tensor_and_no_tensor_crosses_a_piece() {
+        let staged = |layer: Vec<(u32, u32)>| layer.into_iter().filter(|&(m, k)| use_fp16(m, k, 32)).collect::<Vec<_>>();
+        for (m, k) in layers().into_iter().flat_map(staged) {
+            let parts = weight_parts(true, m, k).collect::<Vec<_>>();
+            assert_eq!(parts.iter().map(|p| p.rows).sum::<u32>(), m);
+            assert!(parts.windows(2).all(|p| p[0].first + p[0].rows == p[1].first && p[0].at + WEIGHT_PART_BYTES == p[1].at));
+            assert!(parts.iter().all(|p| p.rows % 128 == 0 && p.rows as usize * k as usize * 2 <= WEIGHT_PART_BYTES));
+            assert_eq!(weight_parts(false, m, k).collect::<Vec<_>>(), [Part { first: 0, rows: m, at: 0 }]);
+        }
+        let whole = |&(m, k): &(u32, u32)| m as usize * k as usize * 2 == HALF_WEIGHT_BYTES;
+        for layer in layers().map(staged) {
+            // The bank holds two feed-forward tensors before the mixer's.
+            assert!(layer.iter().filter(|t| whole(t)).all(|&(m, k)| weight_parts(true, m, k).count() == 3));
+            let mixer = layer.iter().filter(|t| !whole(t));
+            let mut used = 0;
+            for &(m, k) in mixer {
+                let (at, next) = cut_place(used, m, k);
+                assert!(at >= used);
+                for part in weight_parts(true, m, k) {
+                    let bytes = part.rows as usize * k as usize * 2;
+                    assert_eq!((at + part.at) / WEIGHT_PART_BYTES, (at + part.at + bytes - 1) / WEIGHT_PART_BYTES);
+                    assert!(at + part.at + bytes <= next);
+                }
+                used = next;
+            }
+            assert!(used <= 4 * WEIGHT_PART_BYTES);
         }
     }
 
@@ -511,11 +592,12 @@ impl HybridEncoder<'_> {
 
     fn live(&self) -> io::Result<MetalEncoder<'_>> {
         let pending=self.pending.as_ref().ok_or_else(||io::Error::other("Missing hybrid encoder"))?;
-        unsafe {MetalEncoder::new(pending.encoder.0,self.pipelines,self.handles)}
+        Ok(unsafe {MetalEncoder::new(pending.encoder.0,self.pipelines,self.handles)}?.with_places(Some(&self.places)))
     }
 
     fn range(&self, s: Slice, bytes: usize) -> io::Result<*mut u8> {
-        let handle=self.handles.get(s.buffer).ok_or_else(||io::Error::other("Missing hybrid buffer"))?;
+        let s=self.places.resolve(s);
+        let handle=self.handles.get(s.buffer).filter(|h|!h.is_null()).ok_or_else(||io::Error::other("Missing hybrid buffer"))?;
         let ptr=unsafe {lwie_metal_buffer_range(*handle,s.byte_offset,bytes)};
         if ptr.is_null() {Err(io::Error::other("Invalid hybrid buffer range"))} else {Ok(ptr)}
     }
@@ -541,7 +623,7 @@ impl HybridEncoder<'_> {
         // This wait makes the current input and packed weight prefix ready.
         self.pending.take().ok_or_else(||io::Error::other("Missing hybrid command"))?.finish()?;
         let mut gpu=Pending::begin(self.queue)?;
-        unsafe {MetalEncoder::new(gpu.encoder.0,self.pipelines,self.handles)?}
+        unsafe {MetalEncoder::new(gpu.encoder.0,self.pipelines,self.handles)?}.with_places(Some(&self.places))
             .dispatch(kernel,gpu_rows/tile_rows*(n/32),threads,b,Some(p))?;
         gpu.end();
         // Both readers see complete input/weights. The output segments do not
@@ -668,6 +750,10 @@ thread_local! {
 
 #[cfg(feature = "prefill-fp16")]
 impl HybridEncoder<'_> {
+    /// Whether a block of `n` positions keeps FP16 results between products:
+    /// one of 2,048, or a full block of a later stretch.
+    fn is_direct(&self, n: u32) -> bool { n == DIRECT_HALF_POSITIONS || (self.cut && self.full_half_block) }
+
     fn expand_weights(&mut self, tensor: StagedWeights, w: Slice) -> io::Result<()> {
         let StagedWeights { source, layout, m, k } = tensor;
         if let Some(record) = self.record.as_ref() {
@@ -675,26 +761,43 @@ impl HybridEncoder<'_> {
             return Ok(());
         }
         self.observe_as(Kernel::PrefillHalfWeight, 0, None, Some(Stage::StageWeights(m, k)))?;
-        let params = [m, k / 32, layout, 0].map(u32::to_le_bytes);
-        self.encoder()?.dispatch(Kernel::PrefillHalfWeight, m * k / 512, 128, &[source, w], Some((2, params.as_flattened())))
+        for part in weight_parts(self.cut, m, k) {
+            let params = [m, k / 32, layout, part.first].map(u32::to_le_bytes);
+            let to = Slice { byte_offset: w.byte_offset + part.at, ..w };
+            self.encoder()?.dispatch(Kernel::PrefillHalfWeight, part.rows * k / 512, 128, &[source, to],
+                Some((2, params.as_flattened())))?;
+        }
+        Ok(())
     }
 
     /// Where the expanded `tensor` goes. When blocks take turns by layer, the
-    /// first feed-forward tensor uses W and the others follow each other in
-    /// the bank.
+    /// first feed-forward tensor uses W. The two others open the bank and the
+    /// mixer's follow each other after them (`Plan::shared_pieces`).
     fn weights_place(&mut self, w: Slice, tensor: StagedWeights) -> io::Result<Slice> {
         let StagedWeights { m, k, .. } = tensor;
         if self.record.is_none() { return Ok(w); }
         let Some(shared) = self.shared.as_mut() else { return Ok(w); };
         if shared.layout.turn == Turn::Tensor { return Ok(shared_place(w, m, k)); }
         let bytes = m as usize * k as usize * size_of::<u16>();
-        let first = bytes == HALF_WEIGHT_BYTES && !shared.placed.iter().any(|t| (t.m, t.k) == (m, k) || (t.m, t.k) == (k, m));
-        shared.placed.push(tensor);
-        if first { return Ok(w); }
-        let place = Slice { byte_offset: shared.workspace.byte_offset + shared.bank, ..shared.workspace };
-        shared.bank += bytes;
-        if shared.bank > shared.layout.bank { return Err(io::Error::other("A layer exceeds the bank of shared weights")); }
-        Ok(place)
+        let at = if bytes == HALF_WEIGHT_BYTES {
+            let before = shared.placed.iter().filter(|t| (t.m, t.k) == (m, k) || (t.m, t.k) == (k, m)).count();
+            shared.placed.push(tensor);
+            if before == 0 { return Ok(w); }
+            (before - 1) * if self.cut { 3 * WEIGHT_PART_BYTES } else { HALF_WEIGHT_BYTES }
+        } else if self.cut {
+            let (at, used) = cut_place(shared.bank, m, k);
+            shared.bank = used;
+            if 6 * WEIGHT_PART_BYTES + used > shared.layout.bank {
+                return Err(io::Error::other("A layer exceeds the bank of shared weights"));
+            }
+            6 * WEIGHT_PART_BYTES + at
+        } else {
+            let at = 2 * HALF_WEIGHT_BYTES + shared.bank;
+            shared.bank += bytes;
+            at
+        };
+        if at + bytes > shared.layout.bank { return Err(io::Error::other("A layer exceeds the bank of shared weights")); }
+        Ok(Slice { byte_offset: shared.workspace.byte_offset + at, ..shared.workspace })
     }
 
     fn encode_first_recurrent_dictionary(&mut self, [w, x]: [Slice; 2], weights: [Slice; 2],
@@ -758,15 +861,15 @@ impl Encoder for HybridEncoder<'_> {
     }
 
     #[cfg(feature="prefill-fp16")]
-    fn fuse_prefill_up(&mut self, gate: Slice) -> bool {
-        if self.half_slots.is_none() || !self.direct_half_activation { return false; }
+    fn fuse_prefill_up(&mut self, gate: Slice, positions: usize) -> bool {
+        if self.half_slots.is_none() || !self.direct_half_activation || !self.is_direct(positions as u32) { return false; }
         self.up_gate = Some(gate);
         true
     }
 
     fn begin_prefill_block(&mut self, positions: u32, _full: bool) {
         #[cfg(feature = "prefill-fp16")]
-        { self.full_half_block = _full && positions == crate::prefill::HALF_FULL_WIDTH as u32; }
+        { self.full_half_block = _full && (self.cut || positions == crate::prefill::HALF_FULL_WIDTH as u32); }
         if let Some(profile) = self.profile.as_mut() {
             profile.block = (profile.block.0 + 1, positions);
         }
@@ -775,7 +878,7 @@ impl Encoder for HybridEncoder<'_> {
     #[cfg(feature = "prefill-fp16")]
     fn stage_ffn_half_norm(&mut self, n: u32, [hidden, residual, rms, source]: [Slice; 4]) -> io::Result<bool> {
         let Some((_, x)) = self.half_slots else { return Ok(false); };
-        if !self.full_half_block || !self.direct_half_activation || n != DIRECT_HALF_POSITIONS
+        if !self.full_half_block || !self.direct_half_activation || !self.is_direct(n)
             || !self.pipelines.supports_half_ffn_rms()
         {
             return Ok(false);
@@ -825,6 +928,13 @@ impl Encoder for HybridEncoder<'_> {
             return Err(io::Error::other("Incomplete FP16 feed-forward projection"));
         }
         if kernel==Kernel::PrefillPack {
+            #[cfg(feature = "prefill-fp16")]
+            if let Some((_, p)) = inline.filter(|_| self.cut) {
+                let [m, k, n] = [word(p, 0), word(p, 1) * 32, word(p, 2)];
+                if !use_fp16(m, k, n) && (m * k) as usize / 32 * 34 > RANK_PACK_BYTES {
+                    return Err(io::Error::other("A tensor exceeds the room for packed weights"));
+                }
+            }
             if let Some((_,params))=inline {
                 self.weight=Some((bindings[0],word(params,4)));
                 let [m,k,n,tile_rows]=[word(params,0),word(params,1)*32,word(params,2),word(params,3)];
@@ -847,6 +957,10 @@ impl Encoder for HybridEncoder<'_> {
         #[cfg(feature="prefill-fp16")]
         if self.half_slots.is_some() {
             if let Some((block, groups, params)) = block_attention(self.attention, kernel, groups, inline) {
+                let (first, n) = (word(&params, 0) as usize, word(&params, 1) as usize);
+                let narrow = self.cut && self.full_half_block && block == Kernel::PrefillAttentionBlockHalf
+                    && first + n <= self.single_register_end && self.pipelines.supports_prefill_registers();
+                let block = if narrow { Kernel::PrefillAttentionBlockHalfRegisters } else { block };
                 let block = register_attention_for_block(block, word(&params, 0) as usize,
                     word(&params, 1) as usize, self.register_full_end, self.single_register_end,
                     self.pipelines.supports_prefill_registers(), self.full_half_block);
@@ -875,7 +989,7 @@ impl Encoder for HybridEncoder<'_> {
                     #[cfg(not(test))]
                     let enabled=true;
                     if enabled {
-                        if self.full_half_block && width == crate::prefill::HALF_FULL_WIDTH as u32
+                        if self.full_half_block && self.is_direct(width)
                             && self.pipelines.supports_half_delta_four()
                         {
                             #[cfg(test)]
@@ -910,7 +1024,7 @@ impl Encoder for HybridEncoder<'_> {
                 #[cfg(feature="prefill-fp16")]
                 let direct_half_input = if let Some(source) = self.half_activation_source.take() {
                     if source != bindings[1] || k != crate::qwen35::FFN as u32 || m != crate::qwen35::WIDTH as u32
-                        || n != DIRECT_HALF_POSITIONS || word(p.1, 2) != k
+                        || !self.is_direct(n) || word(p.1, 2) != k
                     {
                         return Err(io::Error::other("Invalid down projection for direct half activation"));
                     }
@@ -953,7 +1067,7 @@ impl Encoder for HybridEncoder<'_> {
                         }
                         // Group outputs are disjoint from the normalized
                         // source. Other compute invalidates this staging.
-                        if n == DIRECT_HALF_POSITIONS && k == crate::qwen35::WIDTH as u32 {
+                        if self.is_direct(n) && k == crate::qwen35::WIDTH as u32 {
                             self.staged_half_input = Some(input);
                         }
                     }
@@ -962,14 +1076,20 @@ impl Encoder for HybridEncoder<'_> {
                     args.copy_from_slice(p.1);
                     args[8..12].copy_from_slice(&k.to_le_bytes());
                     if let Some(gate) = self.up_gate.take() {
-                        if direct_half_input || n != DIRECT_HALF_POSITIONS || m != crate::qwen35::FFN as u32
+                        if direct_half_input || !self.is_direct(n) || m != crate::qwen35::FFN as u32
                             || k != crate::qwen35::WIDTH as u32 || word(p.1, 3) != m || gate == bindings[2]
                         {
                             return Err(io::Error::other("Invalid fused up projection"));
                         }
                         self.observe(Kernel::PrefillHalfUp, 0, Some((4, &args)))?;
-                        self.encoder()?.dispatch(Kernel::PrefillHalfUp, m/64*(n/64), 64,
-                            &[w,x,gate,bindings[2]], Some((4,&args)))?;
+                        for part in weight_parts(self.cut, m, k) {
+                            args[..4].copy_from_slice(&part.rows.to_le_bytes());
+                            let [w, gate, y] = [(w, part.at), (gate, part.first as usize * size_of::<f32>()),
+                                (bindings[2], part.first as usize * size_of::<u16>())]
+                                .map(|(slice, bytes)| Slice { byte_offset: slice.byte_offset + bytes, ..slice });
+                            self.encoder()?.dispatch(Kernel::PrefillHalfUp, part.rows / 64 * (n / 64), 64,
+                                &[w, x, gate, y], Some((4, &args)))?;
+                        }
                         self.half_activation_source = Some(bindings[2]);
                         #[cfg(test)]
                         {
@@ -989,7 +1109,13 @@ impl Encoder for HybridEncoder<'_> {
                         (Kernel::PrefillHalfProjection,64,32,128)
                     };
                     self.observe_as(tile,0,None,Some(Stage::Multiply(m,k)))?;
-                    return self.encoder()?.dispatch(tile,m/rows*(n/positions),workers,&[w,x,bindings[2]],Some((3,&args)));
+                    for part in weight_parts(self.cut, m, k) {
+                        args[..4].copy_from_slice(&part.rows.to_le_bytes());
+                        let w = Slice { byte_offset: w.byte_offset + part.at, ..w };
+                        let y = Slice { byte_offset: bindings[2].byte_offset + part.first as usize * size_of::<f32>(), ..bindings[2] };
+                        self.encoder()?.dispatch(tile, part.rows / rows * (n / positions), workers, &[w, x, y], Some((3, &args)))?;
+                    }
+                    return Ok(());
                 }
                 if percent(m,k,n)!=0 {
                     return self.project(kernel,threads,bindings,p);
@@ -1013,6 +1139,14 @@ pub(super) fn half_staging_sizes(width: usize) -> [usize; 2] {
     [HALF_WEIGHT_BYTES, width.max(1024) * 12288 * 2]
 }
 
+/// The pieces of W and X: one each, or a W in parts and the X of the width.
+#[cfg(feature = "prefill-fp16")]
+pub(crate) fn staging_pieces(plan: Option<&crate::prefill::Plan>) -> [Vec<usize>; 2] {
+    let width = plan.map_or(1024, |plan| plan.widest());
+    if plan.is_some_and(|plan| plan.cuts_weights()) { return [vec![WEIGHT_PART_BYTES; 3], vec![width * 12288 * 2]]; }
+    half_staging_sizes(width).map(|size| vec![size])
+}
+
 impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
     #[cfg(feature = "prefill-fp16")]
     fn shared_blocks(&self) -> Option<(SharedLayout, Slice)> { self.shared.as_ref().map(|s| (s.layout, s.workspace)) }
@@ -1027,6 +1161,9 @@ impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
         self.share_half_input = false;
         Ok(())
     }
+
+    #[cfg(feature = "prefill-fp16")]
+    fn has_full_kernels(&self) -> bool { self.cut }
 
     #[cfg(feature = "prefill-fp16")]
     fn begin_layer(&mut self) {
@@ -1178,7 +1315,9 @@ pub(super) fn plain_single(model: &NativeModel) -> bool {
 }
 
 pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense: &mut [f32],
-    head: Option<&FedHead>, _plain_prefill: bool, skip: usize, select: bool) -> io::Result<()> {
+    head: Option<&FedHead>, _plain_prefill: bool, skip: usize, select: bool, seats: Seats) -> io::Result<()> {
+    #[cfg_attr(not(feature = "prefill-fp16"), allow(unused_mut, unused_variables))]
+    let Seats { mut places, mut ends } = seats;
     // The prompt's first position. A resumed prompt keeps the schedule of
     // the whole prompt, so every choice below is made from here.
     let origin=end-tokens.len();
@@ -1202,8 +1341,9 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
             .filter(|_| head.is_none()).map(|ready| (&ready.handles[..], ready.bytes));
         #[cfg(not(feature = "sequences"))]
         let staged: Option<(&[*const std::ffi::c_void], usize)> = None;
-        let sizes = half_staging_sizes(model.blocked_prefill.as_ref().map_or(1024, |p| p.plan.widest()));
-        let staging_bytes = staged.map_or(sizes[0] + sizes[1], |(_, bytes)| bytes);
+        let sizes = staging_pieces(model.blocked_prefill.as_ref().map(|p| &p.plan));
+        let sizes = sizes.each_ref().map(|pieces| &pieces[..]);
+        let staging_bytes = staged.map_or(sizes.concat().iter().sum(), |(_, bytes)| bytes);
         let bytes = model.resident_bytes + model.blocked_prefill.as_ref()
             .map_or(0, |p| p.working_set_bytes as u64) + (staging_bytes + dense.len() * 4) as u64;
         if rec!=0 && bytes>rec {return Err(io::Error::other("FP16 staging exceeds the Metal working set"));}
@@ -1211,31 +1351,49 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
         if let Some((prepared_handles, _)) = staged {
             handles = std::borrow::Cow::Borrowed(prepared_handles);
         } else {
-            for size in sizes {
-                extras.push(object(unsafe{lwie_metal_shared_buffer(model.device.0,size)},"Cannot allocate FP16 staging buffer")?);
+            for pieces in sizes {
+                let slot = handles.len();
+                let spilled = if ends.is_empty() { pieces.iter().sum() } else {
+                    places.seat(&mut ends, Slice { buffer: slot, byte_offset: 0 }, pieces, slot)
+                };
+                let mut handle = std::ptr::null();
+                if spilled > 0 {
+                    extras.push(object(unsafe{lwie_metal_shared_buffer(model.device.0,spilled)},"Cannot allocate FP16 staging buffer")?);
+                    handle = extras[extras.len() - 1].0;
+                }
+                handles.to_mut().push(handle);
             }
-            handles.to_mut().extend(extras.iter().map(|b|b.0));
         }
         half_slots=Some((Slice{buffer:base,byte_offset:0},Slice{buffer:base+1,byte_offset:0}));
-        #[cfg(feature = "speculative")]
-        let tight = model.speculation.is_some() && model.prefix.held() >= crate::prefix::DEFAULT_SNAPSHOTS;
-        #[cfg(not(feature = "speculative"))]
-        let tight = false;
-        let count = match model.shared_blocks { 0 => crate::prefill::auto_shared_blocks(tokens.len(), tight), count => count };
+        let tight = model.is_tight();
+        let count = match (model.blocked_prefill.as_ref().and_then(|p| p.plan.stretch), model.shared_blocks) {
+            (Some(stretch), _) => stretch.count,
+            (None, 0) => crate::prefill::auto_shared_blocks(tokens.len(), tight),
+            (None, count) => count,
+        };
         if count > 1 {
             let layout = model.blocked_prefill.as_ref().and_then(|p| p.plan.shared_layout(skip, tokens.len(), count, staged.is_some()));
-            let size = layout.map_or(0, |layout| layout.bytes);
+            // What the caches' ends don't hold.
+            let mut size = layout.map_or(0, |layout| layout.bytes);
+            let mut seated = places.clone();
+            if let Some(layout) = layout.filter(|_| !ends.is_empty()) {
+                let pieces = model.blocked_prefill.as_ref().map_or(Vec::new(), |p| p.plan.shared_pieces(tokens.len(), &layout));
+                size = seated.seat(&mut ends, Slice { buffer: handles.len(), byte_offset: 0 }, &pieces, handles.len());
+            }
             let limit = unsafe { lwie_metal_max_buffer(model.device.0) };
             // Without room, every block expands its own weights. The device's
             // count includes a prediction head and the copies of this prompt.
             let allocated = model.metal_allocated_bytes().max(bytes);
             if let Some(layout) = layout.filter(|_| size <= limit && (rec == 0 || allocated + size as u64 <= rec)) {
-                if let Ok(buffer) = object(unsafe { lwie_metal_shared_buffer(model.device.0, size) },
-                    "Cannot allocate the workspace of shared prompt blocks")
-                {
+                let buffer = if size == 0 { Ok(None) } else {
+                    object(unsafe { lwie_metal_shared_buffer(model.device.0, size) },
+                        "Cannot allocate the workspace of shared prompt blocks").map(Some)
+                };
+                if let Ok(buffer) = buffer {
                     let workspace = Slice { buffer: handles.len(), byte_offset: 0 };
-                    handles.to_mut().push(buffer.0);
-                    extras.push(buffer);
+                    handles.to_mut().push(buffer.as_ref().map_or(std::ptr::null(), |b| b.0));
+                    extras.extend(buffer);
+                    places = seated;
                     #[cfg(test)]
                     SHARED_BYTES.set(size);
                     let inputs = Slice { buffer: base + 1, byte_offset: 0 };
@@ -1291,12 +1449,15 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
     #[cfg(feature = "prefill-fp16")]
     let single_register = _plain_prefill && head.is_none() && origin == 0 && plain_single(model);
     #[cfg(feature = "prefill-fp16")]
-    let single_register_end = single_register_end(register_full_end, model.capacity(), single_register);
+    let single_register_end = match model.blocked_prefill.as_ref().and_then(|p| p.plan.stretch).filter(|s| s.cut) {
+        Some(stretch) => if single_register { origin + stretch.end } else { 0 },
+        None => single_register_end(register_full_end, model.capacity(), single_register),
+    };
     let mut encoder=HybridEncoder {
         profile:mode.map(|mode| Profile {mode,block:(0,0),label:((0,0),Stage::Other),used:false,started:host_seconds(),
             committed:Vec::new()}),
         queue:&model.queue,pending:Some(Pending::begin(&model.queue)?),pipelines:&model.pipelines,
-        handles:&handles,
+        handles:&handles,places,
         weight:None,dense,
         #[cfg(feature="prefill-fp16")]
         half_slots,
@@ -1332,12 +1493,18 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
         #[cfg(feature = "prefill-fp16")]
         attention:model.prefill_attention,
         interleaved_pack:false,
+        #[cfg(feature = "prefill-fp16")]
+        cut: model.blocked_prefill.as_ref().is_some_and(|p| p.plan.cuts_weights()),
     };
     let plan=&model.blocked_prefill.as_ref().ok_or_else(||io::Error::other("No blocked prefill plan"))?.plan;
+    #[cfg(feature = "prefill-fp16")]
+    let whole = plan.stretch.is_none_or(|stretch| stretch.end == tokens.len());
+    #[cfg(not(feature = "prefill-fp16"))]
+    let whole = true;
     let feed=block_feed(head,base);
     let consumed=plan.encode_hybrid(&mut encoder,&model.bindings,origin,tokens,feed.as_ref(),&replay)?;
     if consumed>=tokens.len() { return Err(io::Error::other("Empty hybrid prompt")); }
-    for (offset,&id) in tokens[consumed..].iter().enumerate() {
+    for (offset,&id) in tokens[consumed..].iter().enumerate().filter(|_| whole) {
         let position=origin+consumed+offset;
         feed_before(&mut encoder,&model.bindings,head,base,position,id)?;
         if select && position+1==end {
@@ -1359,7 +1526,7 @@ pub(super) fn profile_step(model:&NativeModel,position:usize,token:u32,mode:Prof
         profile:Some(Profile {mode,block:(0,0),label:((0,0),Stage::Other),used:false,started:host_seconds(),
             committed:Vec::new()}),
         queue:&model.queue,pending:Some(Pending::begin(&model.queue)?),pipelines:&model.pipelines,
-        handles:&model.handles,weight:None,dense:&mut dense,
+        handles:&model.handles,places:Default::default(),weight:None,dense:&mut dense,
         #[cfg(feature="prefill-fp16")]
         half_slots:None,
         #[cfg(feature = "prefill-fp16")]
@@ -1393,6 +1560,8 @@ pub(super) fn profile_step(model:&NativeModel,position:usize,token:u32,mode:Prof
         #[cfg(feature = "prefill-fp16")]
         attention:model.prefill_attention,
         interleaved_pack:false,
+        #[cfg(feature = "prefill-fp16")]
+        cut: false,
     };
     model.dispatch.encode_greedy(&mut encoder,&model.bindings,position,token)?;
     let profile=encoder.profile.take().unwrap();

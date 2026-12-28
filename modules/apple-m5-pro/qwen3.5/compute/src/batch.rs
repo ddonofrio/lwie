@@ -95,7 +95,7 @@ impl BatchDispatch {
         };
 
         for (i, &id) in ids.iter().enumerate() {
-            embedding::encode(encoder, bindings.embedding, s.hidden.at(i), id)?;
+            embedding::encode(encoder, &bindings.embedding, s.hidden.at(i), id)?;
         }
         encoder.buffer_barrier()?;
         let first = bindings.layers().first().ok_or_else(invalid)?.norm;

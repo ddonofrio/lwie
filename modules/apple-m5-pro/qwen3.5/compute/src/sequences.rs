@@ -64,7 +64,7 @@ fn bounded_verdict(ids: &[u32], tokens: &[u32], limit: usize) -> io::Result<crat
 impl NativeModel {
     /// Load the model with `sequences` sequences of `capacity` positions
     /// each, every one reset, sequence 0 selected.
-    pub fn load_sequences<R: io::Read + io::Seek>(reader: R, file_len: u64, capacity: usize, sequences: usize)
+    pub fn load_sequences<R: super::ModelSource>(reader: R, file_len: u64, capacity: usize, sequences: usize)
         -> io::Result<Self>
     {
         let mut model = Self::open(reader, file_len, capacity, sequences)?;
@@ -149,6 +149,7 @@ impl NativeModel {
         let ranges: Vec<_> = self.bindings.workspace.reset_ranges_of(s)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "No such sequence"))?.collect();
         self.poisoned = true;
+        self.trim_embedding();
         for range in ranges {
             buffer_bytes(&mut self.buffers, range.start, range.byte_len)?.fill(0);
         }
@@ -886,10 +887,11 @@ fn head_tails(model: &mut NativeModel, head: &mut Head, tails: &[HeadTail<'_>],
     let paired_catch_up = paired_catch_up.filter(|&route| paired_catch_up_check::allows_batch(route));
     #[cfg(all(test, feature = "mtp", feature = "prefill-fp16", feature = "kv-fp16"))]
     paired_catch_up_check::before(head, tails, paired_catch_up)?;
+    let settles = head.begin_drafts(model, tails.iter().filter(|t| t.depth > 0).map(|t| t.anchor));
     let handles = head.table(model);
     let base = model.handles.len();
     let command = Pending::begin(&model.queue)?;
-    {
+    let encoded = (|| -> io::Result<()> {
         let mut e = unsafe { MetalEncoder::new(command.encoder.0, &model.pipelines, &handles)? };
         let spec = &model.speculation.as_ref().ok_or_else(|| io::Error::other("Speculation is not enabled"))?.scratch;
         let shared = match tails {
@@ -937,7 +939,10 @@ fn head_tails(model: &mut NativeModel, head: &mut Head, tails: &[HeadTail<'_>],
                 tail.kept, tail.anchor, draft, tail.reuse_anchor, prepared)?;
         }
         if let Some(lanes) = shared { head.encode_paired_drafts(&mut e, &model.bindings, base, spec, lanes, prepared)?; }
-    }
+        Ok(())
+    })();
+    head.settles = false;
+    encoded?;
     model.poisoned = true;
     command.finish()?;
     model.poisoned = false;
@@ -945,7 +950,7 @@ fn head_tails(model: &mut NativeModel, head: &mut Head, tails: &[HeadTail<'_>],
     for tail in tails {
         if tail.depth == 0 { continue; }
         head.select(tail.lane)?;
-        let ids = head.read_drafts(tail.depth)?.swap_remove(0);
+        let ids = head.settle_drafts(model, tail.start + tail.kept.len(), tail.depth, settles)?;
         completed[tail.lane] = tail.completed_anchor(head, &ids);
         drafts.push((tail.lane, ids));
     }

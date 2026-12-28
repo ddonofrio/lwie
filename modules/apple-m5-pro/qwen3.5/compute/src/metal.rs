@@ -275,6 +275,9 @@ pub enum Kernel { Q8MatVec, PrepareHeads, Attention, Convolution, DeltaInputs, D
     // MTP head: embed a token held on the GPU, copy one hidden row.
     #[cfg(feature = "mtp")]
     MtpEmbed,
+    /// `MtpEmbed` from the resident rows, through the list of each ID's row.
+    #[cfg(feature = "mtp")]
+    MtpEmbedHeld,
     #[cfg(feature = "mtp")]
     MtpCopy,
     /// The head's input stage for a block of prompt positions.
@@ -368,7 +371,7 @@ pub trait Encoder {
     /// Return true when the next full up projection will also produce
     /// the activation, in the up plane ready for the down projection.
     #[cfg(feature = "prefill-blocked")]
-    fn fuse_prefill_up(&mut self, _gate: Slice) -> bool { false }
+    fn fuse_prefill_up(&mut self, _gate: Slice, _positions: usize) -> bool { false }
 
     /// Stage the full feed-forward norm directly into the half input.
     /// The bindings are hidden, residual, RMS weight and logical norm.

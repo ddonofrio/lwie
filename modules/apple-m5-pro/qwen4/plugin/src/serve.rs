@@ -2,7 +2,7 @@
 
 use crate::calls::Schema;
 use crate::delivery::Delivery;
-use crate::prompt::{Effort, Prompt};
+use crate::prompt::{repeated, Effort, Prompt};
 use compute::output::penalties::Penalties;
 use compute::prefix::take_tokens;
 use compute::tokenizer::Tokenizer;
@@ -90,7 +90,8 @@ pub trait Engine {
     /// one as soon as it is known, until `deliver` returns false. That happens at `budget`
     /// tokens at the latest. Returns the fields that the engine adds to the result, such as
     /// `speculation` or `cached_tokens`. `stable` has the positions up to which later prompts
-    /// probably repeat this one, the most probable first.
+    /// probably repeat this one, the most probable first. `lasts` gives how many tokens of the
+    /// prompt and its reply the next prompt can repeat, so `text` ends there if it can.
     fn generate(
         &mut self,
         prompt: &[u32],
@@ -98,6 +99,7 @@ pub trait Engine {
         sampling: &Sampling,
         budget: usize,
         deliver: &mut dyn FnMut(u32) -> bool,
+        lasts: &dyn Fn(&[u32]) -> usize,
     ) -> Result<Value>;
 }
 
@@ -163,9 +165,17 @@ pub fn run(
         }
     };
     let mut delivery = Delivery::new(tokenizer, budget, schema, thinking, &mut marked);
-    let report = engine.generate(prompt, &stable, &sampling, budget, &mut |id| {
-        delivery.token(id)
-    })?;
+    let mut deliver = |id| delivery.token(id);
+    // Only the chat template trims.
+    let chat = ids.is_empty() && !request["prompt"].is_string();
+    let lasts = |text: &[u32]| {
+        if chat {
+            repeated(tokenizer, text, prompt.len())
+        } else {
+            text.len()
+        }
+    };
+    let report = engine.generate(prompt, &stable, &sampling, budget, &mut deliver, &lasts)?;
     let mut result = delivery.finish()?;
     result["prompt_tokens"] = json!(prompt.len());
     result["cached_tokens"] = json!(0);
