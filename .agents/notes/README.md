@@ -194,3 +194,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Keep the price of a Qwen4 row equal at every length](2026-12-28-qwen4-row-by-length.md)
 - [Read Qwen4's tables again when the file cache has lost them](2026-12-28-qwen4-lost-tables.md)
 - [The routed experts of a long Qwen4 prompt are added once](2026-12-28-qwen4-advancing-experts.md)
+- [Prepare the comparison of a smaller Qwen4 expert store](2026-12-28-qwen4-smaller-store.md)

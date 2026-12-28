@@ -42,9 +42,11 @@ def swap():
     return subprocess.run(["sysctl", "-n", "vm.swapusage"], capture_output=True, text=True, check=True).stdout.strip()
 
 
-def sample(child, footprints):
-    """The footprint ten times a second, and the highest one of the process so far."""
+def sample(child, footprints, wired):
+    """The footprint ten times a second, with the highest one of the process so far, and the Mac's wired memory once."""
     while child.poll() is None:
+        if len(footprints) % 10 == 0:
+            wired.append((steady.now(), splash.wired()))
         if found := splash.usage(child.pid):
             footprints.append((steady.now(), found["phys_footprint"], found["lifetime_max_phys_footprint"]))
         time.sleep(0.1)
@@ -53,10 +55,10 @@ def sample(child, footprints):
 def process(bed, out, label, command):
     """The lines of one process, each with the interval of its request."""
     bed.before(label)
-    lines, before = [], swap()
+    lines, before, idle = [], swap(), splash.wired()
     with bed.during(label) as run, (out / f"{label}.err").open("w") as errors:
         child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors, text=True, bufsize=1)
-        watch = threading.Thread(target=sample, args=(child, footprints := []))
+        watch = threading.Thread(target=sample, args=(child, footprints := [], wired := []))
         watch.start()
         for text in child.stdout:
             end = steady.now()
@@ -72,6 +74,8 @@ def process(bed, out, label, command):
     highest = max(most for _, _, most in footprints)
     for line in lines:
         line["footprint"] = max(own for at, own, _ in footprints if line["start_ns"] <= at <= line["end_ns"])
+        # Above what was wired before the process. None for a request too short for a sample.
+        line["wired"] = max((held - idle for at, held in wired if held and line["start_ns"] <= at <= line["end_ns"]), default=None)
         line |= {"process_footprint": highest, "swap": [before, swap()]}
     return [line | {"process": label, "accepted": verdict["accepted"], "reasons": verdict["reasons"]} for line in lines]
 
@@ -86,8 +90,10 @@ def summary(lines, mode):
         if mode == "generate":
             figures["ms a cycle"] = [1e3 * row["seconds"] / row["speculation"]["cycles"] for row in rows]
             figures["tok/s"] = [(row["tokens"] - 1) / row["seconds"] for row in rows]
+        held = [row["wired"] / 1e9 for row in rows if row["wired"]]
+        wired = f"{statistics.median(held):.3f} (highest {max(held):.3f})" if held else "none"
         text = "  ".join(f"{name} {statistics.median(values):.3f} ({min(values):.3f} to {max(values):.3f})" for name, values in figures.items())
-        print(f"{cell}  arm {arm}  n {len(rows)}  cached {rows[0]['cached_tokens']} of {rows[0]['prompt_tokens']}  slots {rows[0]['slots']}  peak {statistics.median(row['footprint'] for row in rows) / 1e9:.3f} (highest {max(row['footprint'] for row in rows) / 1e9:.3f}, process {max(row['process_footprint'] for row in rows) / 1e9:.3f}) GB  misses {statistics.median(row['speculation']['missing_experts'] for row in rows)}  {text}")
+        print(f"{cell}  arm {arm}  n {len(rows)}  cached {rows[0]['cached_tokens']} of {rows[0]['prompt_tokens']}  slots {rows[0]['slots']}  peak {statistics.median(row['footprint'] for row in rows) / 1e9:.3f} (highest {max(row['footprint'] for row in rows) / 1e9:.3f}, process {max(row['process_footprint'] for row in rows) / 1e9:.3f}) GB  wired {wired} GB  misses {statistics.median(row['speculation']['missing_experts'] for row in rows)}  {text}")
     replies = {}
     for line in counted:
         replies.setdefault((line["cell"], line["round"]), set()).add(line["reply"])
