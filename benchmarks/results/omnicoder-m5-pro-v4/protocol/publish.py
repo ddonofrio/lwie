@@ -279,7 +279,7 @@ def later_section(index):
     limit = widest(summary, "total_ns")["spread"]
     level = f"With eight requests and MTP off, its generation is level with llama.cpp: the difference is {lead:+.1%}, and rounds of this study lie up to {limit:.1%} apart." if round(lead, 3) <= round(limit, 3) else ""
     return ["## Several requests, measured again", "",
-            f"LWIE {one['version']} at [`{one['commit'][:8]}`](https://github.com/ddonofrio/lwie/commit/{one['commit']}) gives the points of one to eight requests of 10K. It ran on {dates}, two processes for each point, and every output matched the stock reference. One llama.cpp process for each MTP setting ran on each day, within {apart:.1%} of its published values. This table keeps the values that they replace. Every other LWIE point comes from {summary['versions'][CANDIDATE]}. {level}", "",
+            f"LWIE {one['version']} at [`{one['commit'][:8]}`](https://github.com/ddonofrio/lwie/commit/{one['commit']}) gives the points of one to eight requests of 10K. It ran on {dates}, two processes for each point, and every output matched the stock reference. One llama.cpp process for each MTP setting ran on each day, within {apart:.1%} of its published values. The later program does not measure memory or the interval between the first two tokens, so `cells.csv` leaves them empty for these points. This table keeps the values that they replace. Every other LWIE point comes from {summary['versions'][CANDIDATE]}. {level}", "",
             *table(["Input × lanes", "Visit", "Before", "Now", "Request, before / now (s)", "Generation, before / now (tokens/s)"], rows, 4)]
 
 
