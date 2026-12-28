@@ -233,6 +233,11 @@ pub enum Kernel { Q8MatVec, PrepareHeads, Attention, Convolution, DeltaInputs, D
     /// A projection of eight positions in the matrix units, which round.
     #[cfg(feature = "sequences")]
     SpecMatrix(SpecLayout, SpecWidth),
+    /// The same over positions that `SpecRoundHalf` stored in FP16.
+    #[cfg(feature = "sequences")]
+    SpecStored(SpecLayout, SpecWidth),
+    #[cfg(feature = "sequences")]
+    SpecRoundHalf,
     /// The largest input of a projection, for the checks.
     #[cfg(all(test, feature = "sequences"))]
     SpecPeak,
@@ -324,7 +329,7 @@ pub enum SpecLayout {
 /// Positions computed by one pass over the weights.
 #[cfg(feature = "speculative")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SpecWidth { Two, Four, Five, Six, Eight, Sixteen }
+pub enum SpecWidth { Two, Four, Five, Six, Eight, Sixteen, ThirtyTwo }
 
 #[cfg(feature = "speculative")]
 pub const SPEC_SOURCE: &str = include_str!("spec_q8.metal");
@@ -345,11 +350,16 @@ impl SpecLayout {
 
 #[cfg(feature = "speculative")]
 impl SpecWidth {
+    /// The widths of the exact kernels.
     pub const ALL: [Self; 6] = [Self::Two, Self::Four, Self::Five, Self::Six, Self::Eight, Self::Sixteen];
+    /// The widths of a joint pass. The last one exists in the matrix units only.
+    #[cfg(feature = "sequences")]
+    pub(crate) const JOINT: [Self; 7] =
+        [Self::Two, Self::Four, Self::Five, Self::Six, Self::Eight, Self::Sixteen, Self::ThirtyTwo];
     pub(crate) const fn index(self) -> usize { self as usize }
     pub const fn positions(self) -> usize {
         match self { Self::Two => 2, Self::Four => 4, Self::Five => 5, Self::Six => 6,
-            Self::Eight => 8, Self::Sixteen => 16 }
+            Self::Eight => 8, Self::Sixteen => 16, Self::ThirtyTwo => 32 }
     }
 }
 
