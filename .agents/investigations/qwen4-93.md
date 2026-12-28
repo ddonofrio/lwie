@@ -34,9 +34,10 @@
 
 - 2026-12-27 · Opened, measured in three runs of 12 processes and turned on by default.
 - 2026-12-28 · The cost of a lost file cache measured in 18 processes, and lost tables read again.
-- 2026-12-28 · Misses of seven store sizes counted over recorded routes. No other rule of replacement wins lost slots back. About 8,300 slots would lose the lead over Splash on code at 100,000 tokens, so that size was not timed.
+- 2026-12-28 · Misses of seven store sizes counted over recorded routes. No other rule of replacement wins lost slots back. The counts gave 8,300 slots a loss of 13% to 16% on code, which the timings below show to be too high.
 - 2026-12-28 · [A store of about 8,700 slots](../../benchmarks/results/qwen4-memory/README.md#below-splashs-at-every-length) measured in six processes. The process stays below Splash's, the rate falls by 1.0% to 4.3% and the first token is level. A loan of 700 MB of the image model's room gives 1.2% to 1.5% at 100,000 to 110,000 tokens and nothing below, and one process passed the ceiling by 0.01 GB. A store that waits for the prompt's memory before it grows was left out.
+- 2026-12-28 · [About 8,470 slots](../../benchmarks/results/qwen4-memory/README.md#a-store-for-wired-memory-too) timed in three processes: 2.1% to 5.8% less rate, and wired memory level with Splash's, not clearly below.
 
 ## Next step
 
-The maintainer decides whether the smaller store becomes the default. Then time the three copies again under [issue #238](https://github.com/ddonofrio/lwie/issues/238).
+The maintainer decides whether the smaller store of about 8,700 slots becomes the default, which [pull request 265](https://github.com/ddonofrio/lwie/pull/265) prepares. Then `turn.sh ends` times short prompts and 129,000 tokens, and the three copies are timed again under [issue #238](https://github.com/ddonofrio/lwie/issues/238).
