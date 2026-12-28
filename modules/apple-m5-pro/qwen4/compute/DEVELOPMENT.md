@@ -121,6 +121,8 @@ cargo run --release --locked --example long_context -- MODEL-00001-of-00002.gguf
 | `part` | The same visit with every part in its own command. `Choice` is the scores and the choice of blocks, and `Attention` the store and the reads |
 | `memory` | The tokens, the slots and the footprint of the process |
 
+With `--scorings` the program times the ways to choose the blocks on the same tokens, at each length and number of rows. A `scoring` line gives the median pass, how much less than the exact and than the near scores it took, each with quarters, and the scores, the choice and the attention of all blocks in commands of their own. A `shared` line gives the part of its 512 blocks that a row has in common with the row before. `begin` and `end` mark the timed intervals for a program that reads the clock.
+
 After the last length a new text starts, so the store grows back and its passes are timed again. Every timed pass keeps its rows, so the text needs 2,304 tokens past the last length. [The tests of long texts](tests/long.rs) compare the chosen blocks and the rows with the scalar reference only in a release build: `cargo test --release --locked --test long -- --ignored`.
 
 ## Time the dense products
@@ -325,7 +327,7 @@ cargo run --release --locked --example plain_step -- MODEL-00001-of-00002.gguf r
 
 `score --chunks` writes the same folder as `score`, so [the fidelity protocol](../../../../benchmarks/qwen4-fidelity.md) can compare the two routes. `score --after-prompt --rows 8` takes the route of a reply: the prompt pass reads each prompt, and passes of 8 rows read the rest. `prompt` prints a line for each prompt and arm. `span` goes from the first command to the end of the last, `busy` is the part of it with a command, and `waiting` is the time in which the host had nothing to encode until experts, routes or n-gram rows came. `GB read` counts experts and n-gram blocks.
 
-`prime` compares how many of the last tokens leave their experts in the store. `64-apart` reads them after the prompt instead of taking them from the pass. Every arm goes on over the text itself, so all of them run the same tokens.
+`prime` compares how many of the last tokens leave their experts in the store. `64-apart` reads them after the prompt instead of taking them from the pass. Every arm goes on over the text itself, so all of them run the same tokens. With `--cold` it reads only the first text, once, for the one arm of `--prime`, so the store is that of a new process.
 
 The arm `steps` of `prompt` reads the prompt by plain steps, and `no-borrow` leaves the store its slots. The second is for short prompts, because its memory has to fit beside the plan.
 

@@ -294,6 +294,12 @@ mod device {
             Self::compile(device, 8, &[("ROUNDED", 1)])
         }
 
+        /// Both forms, for f32 rows and for BF16, in less code. The outputs and the state
+        /// have the same bits. No timing has chosen it yet.
+        pub fn short(device: &Device) -> io::Result<[Self; 2]> {
+            Ok([Self::compile(device, 8, &[("SHORT_CODE", 1)])?, Self::compile(device, 8, &[("ROUNDED", 1), ("SHORT_CODE", 1)])?])
+        }
+
         /// With `simd_groups` in each group, 4 or 8, and the macros that the source lists.
         pub fn compile(device: &Device, simd_groups: usize, macros: &[(&str, i64)]) -> io::Result<Self> {
             let build = |rows: usize| {

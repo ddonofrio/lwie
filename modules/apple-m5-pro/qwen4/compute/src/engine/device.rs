@@ -1016,6 +1016,21 @@ impl Engine {
         std::mem::swap(&mut self.experts, other);
     }
 
+    /// Takes another choice of blocks and gives its own, to compare the ways to score them on
+    /// one pass. The one that comes back still has the lists of the last pass.
+    pub fn exchange_choice(&mut self, other: &mut Choice) {
+        std::mem::swap(&mut self.kernels.choice, other);
+    }
+
+    /// Takes another pair of recurrent steps, for exact and for rounded rows, and gives
+    /// its own, to compare their forms on one pass.
+    pub fn exchange_recurrent(&mut self, [exact, rounded]: &mut [Recurrent; 2]) {
+        std::mem::swap(&mut self.kernels.exact.recurrent, exact);
+        if let Some(pieces) = &mut self.kernels.rounded {
+            std::mem::swap(&mut pieces.recurrent, rounded);
+        }
+    }
+
     pub fn experts(&self) -> &ExpertStep {
         &self.experts
     }

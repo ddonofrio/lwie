@@ -8,6 +8,7 @@
 //!     cargo run --release --example verify_pass -- MODEL kernels SEQUENCES [--line 0] [--from 800] [--passes 64]
 //!     cargo run --release --example verify_pass -- MODEL short-mixes SEQUENCES [--line 0] [--from 800] [--passes 64] [--rows 1,2,4,8,16]
 //!     cargo run --release --example verify_pass -- MODEL experts SEQUENCES [--forms usual,unrounded] [--line 0] [--from 800] [--passes 64] [--rows 1,2,4,8,16]
+//!     cargo run --release --example verify_pass -- MODEL undecided SEQUENCES [--line 0] [--from 800] [--passes 64] [--rows 1,2,4,8,16]
 //!
 //! MODEL is the first file of the model, and SEQUENCES has a line of token IDs for
 //! each text. `rows` times every size upward and then downward, and fits a line.
@@ -16,7 +17,8 @@
 //! `kernels` runs finished passes again in other orders, to tell what a change of kernel
 //! costs.
 //! `experts` runs each pass once with every form of the expert products, and `short-mixes`
-//! with the mixes in short code and in the longer code before it.
+//! with the mixes in short code and in the longer code before it. `undecided` times the forms
+//! that are off until a measurement decides them: the short recurrent step and the wide tiles.
 //! `../../DEVELOPMENT.md` explains them.
 
 #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
@@ -34,6 +36,8 @@ mod kernels;
 mod short_mixes;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod time;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod undecided;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {

@@ -82,7 +82,7 @@ mod device {
     use lwie_qwen4_metal::engine::{Engine, Form, Rounded, Session, Settings};
     use lwie_qwen4_metal::expert_step::{Mechanism, Options};
     use lwie_qwen4_metal::qwen4::Mixer;
-    use lwie_qwen4_metal::recurrent::ROWS;
+    use lwie_qwen4_metal::recurrent::{Recurrent, ROWS};
     use lwie_qwen4_metal::metal::Device;
     use lwie_qwen4_metal::output::penalties::{History, Penalties};
     use lwie_qwen4_metal::output::sampler::Settings as Sampler;
@@ -120,6 +120,7 @@ mod device {
     }
 
     /// The rows of a text, one after another.
+    #[derive(PartialEq)]
     struct Rows {
         captures: Vec<Vec<f32>>,
         hidden: Vec<f32>,
@@ -250,7 +251,15 @@ mod device {
         };
         let whole = expected(&text);
         chains(&mut bench, &whole, &text, &(1..=16).collect::<Vec<_>>());
+        a_short_recurrent_step_keeps_the_bits(&mut bench, &text);
         a_block_without_a_part_is_noticed(&bench.device, &small, &whole, &text);
+        let wide = engine(&bench.device, &small, apart(Options { wide_tiles: true, ..Options::default() }));
+        let usual = std::mem::replace(&mut bench.engine, wide);
+        for rounded in [Rounded::FASTEST, Rounded::NEVER] {
+            bench.engine.form.rounded = rounded;
+            chains(&mut bench, &whole, &text, &(9..=16).collect::<Vec<_>>());
+        }
+        bench.engine = usual;
         let texts: Vec<Vec<u32>> = (0..TOKENS.len()).map(|row| {
             TEXT.into_iter().chain(path(row).into_iter().map(|row| TOKENS[row])).chain(TEXT).collect()
         }).collect();
@@ -383,6 +392,17 @@ mod device {
         for &rows in sizes {
             println!("Chains of {rows}");
             assert!(read_in_chains(bench, text, rows).agree(expected));
+        }
+    }
+
+    /// The recurrent step in less code takes the same steps.
+    fn a_short_recurrent_step_keeps_the_bits(bench: &mut Bench, text: &[u32]) {
+        let mut short = Recurrent::short(&bench.device).unwrap();
+        for rows in [1, 2, 3, 4, 8, 9, 16] {
+            let usual = read_in_chains(bench, text, rows);
+            bench.engine.exchange_recurrent(&mut short);
+            assert!(read_in_chains(bench, text, rows) == usual, "the short recurrent step changes a bit at {rows} rows");
+            bench.engine.exchange_recurrent(&mut short);
         }
     }
 

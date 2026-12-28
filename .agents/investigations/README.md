@@ -184,3 +184,4 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-61](qwen4-61.md) | Do better odds for the draft's candidates keep more guesses? | Open | Qwen4-35B-A3B UD-IQ4_XS with DFlash2, recorded replies |
 | [QWEN4-93](qwen4-93.md) | Can Qwen4 stay within 1 GB of Splash's memory without a loss of speed? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS with DFlash2 on Apple M5 Pro, 82 to 32,033 tokens |
 | [QWEN4-92](qwen4-92.md) | Does a cheap form of the model's own block pay as a second opinion? | Open | Qwen4-35B-A3B UD-IQ4_XS with DFlash2, recorded replies |
+| [QWEN4-96](qwen4-96.md) | Which of the forms that are still off make a Qwen4 reply faster? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, passes of 1 to 16 rows, up to 129,000 tokens |

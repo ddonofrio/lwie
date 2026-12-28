@@ -247,6 +247,49 @@ fn every_way_chooses_the_same_blocks_each_time() {
     }
 }
 
+/// The same for the rows of a pass, which also see the blocks that it completes itself.
+#[test]
+fn every_way_chooses_the_same_blocks_in_passes() {
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        return;
+    }
+    let norm = device.buffer_of(&[1.0_f32; INDEX_WIDTH]).unwrap().whole();
+    let mut ways: Vec<_> = [(Scoring::Exact, &[][..]), (Scoring::Near, &[]), (Scoring::Sifted, &[]), (Scoring::Sifted, &[("SET", 4)])]
+        .into_iter().map(|(scoring, macros)| Choice::compile(&device, macros).unwrap().always(scoring)).collect();
+    for tokens in [2_070, 9_001, 24_002, 40_003] {
+        let mut noise = Noise(tokens as u64);
+        let mut cache = Cache::new(&device).unwrap();
+        cache.prepare(&device, &Rows::chain(tokens as u32, ROWS)).unwrap();
+        // SAFETY: no command uses the cache yet.
+        unsafe { cache.write_block_keys(BLOCK, 0, &history(&mut noise, tokens / 4)).unwrap() };
+        for (count, tree) in [(1, false), (2, false), (3, true), (4, false), (5, true), (8, false), (12, true), (16, false)] {
+            let rows = if tree { Rows::new(tokens as u32, &TREE[..count]) } else { Rows::chain(tokens as u32, count) };
+            cache.prepare(&device, &rows).unwrap();
+            // SAFETY: every command has ended.
+            unsafe { cache.index_rows(BLOCK).unwrap().write(0, &noise.take(count * INDEX_WIDTH)) };
+            for round in 0..4 {
+                let queries = device.buffer_of(&noise.take(count * INDEX_QUERY_WIDTH)).unwrap().whole();
+                let seen = Seen::Pass(&rows);
+                let lists: Vec<Vec<_>> = ways.iter_mut().map(|choice| {
+                    choice.prepare(&device, seen).unwrap();
+                    let mut command = device.command().unwrap();
+                    choice.score(&mut command, &cache, BLOCK, seen, &queries, [&norm; 2]).unwrap();
+                    command.barrier();
+                    choice.select(&mut command, &cache, BLOCK, seen);
+                    command.commit().wait().unwrap();
+                    // SAFETY: the command has ended.
+                    (0..count).map(|row| unsafe { choice.list(seen, row) }).collect()
+                }).collect();
+                for (way, found) in lists.iter().enumerate().skip(1) {
+                    let wrong: Vec<_> = (0..count).filter(|&row| found[row] != lists[0][row]).collect();
+                    assert!(wrong.is_empty(), "way {way}, {tokens} tokens, {count} rows, round {round}: rows {wrong:?} choose other blocks");
+                }
+            }
+        }
+    }
+}
+
 /// FP16, with ties to the even value, for values in its range.
 fn fp16(value: f32) -> f32 {
     let step = 2.0_f32.powi((value.abs().max(f32::MIN_POSITIVE).log2().floor() as i32).max(-14) - 10);
