@@ -369,7 +369,7 @@ def panel_records(bundles, index, spec, visit):
                 continue
             borrowed = "generation_tps" if metric in UNITS else metric
             q = point(b, dict(r, engine=arm, controls=[], stats=dict(r["stats"], **{borrowed: stat})), x, borrowed)
-            q.update(metric=metric, arm=arm, label=named(index.summary, r) + drafting(r) + (f", {r['date']}" if r.get("date") else ""), experiment=r["experiment_id"],
+            q.update(metric=metric, arm=arm, label=named(index.summary, r) + drafting(r), experiment=r["experiment_id"],
                      manifest_sha256=r["manifest_sha256"], low=None, high=None,
                      color="#006a96" if arm.removesuffix("-mtp") == STOCK else "#b74b09",
                      unit=UNITS[metric][1] if metric in UNITS else q["unit"])

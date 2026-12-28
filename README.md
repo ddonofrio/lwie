@@ -10,7 +10,7 @@ LWIE, pronounced *Louie*, is a native inference engine specialized for each comb
 
 During prompt processing, a block of tokens shares the cost of staging the weights. During generation, the module keeps state on the GPU and combines operations to reduce memory traffic. See [how Qwen3.5 runs on Apple M5 Pro](docs/architecture/qwen35-metal.md) for the execution paths, trade-offs and evidence.
 
-**Development · 0.58.5-alpha.** [Build, install and verify LWIE on a Mac](docs/install.md). Try the [Rust SDK](sdk/README.md) on Apple M5 Pro. Explore the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
+**Development · 0.58.8-alpha.** [Build, install and verify LWIE on a Mac](docs/install.md). Try the [Rust SDK](sdk/README.md) on Apple M5 Pro. Explore the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
 
 ## Performance
 
@@ -32,14 +32,14 @@ During prompt processing, a block of tokens shares the cost of staging the weigh
 
 | Requests | llama.cpp | LWIE | llama.cpp · MTP | LWIE · MTP |
 | --- | ---: | ---: | ---: | ---: |
-| 2 · all complete (s) | 57.75 | 48.20 | 38.75 | 31.12 |
-| 4 · all complete (s) | 81.02 | 69.06 | 74.56 | 61.09 |
+| 2 · all complete (s) | 57.75 | 47.84 | 38.75 | 30.98 |
+| 4 · all complete (s) | 81.02 | 69.20 | 74.56 | 60.88 |
 | 8 · all complete (s) | 128.08 | 108.05 | 123.04 | 91.23 |
-| 2 · generation (tokens/s) | 52.67 | 60.13 | 112.81 | 120.91 |
-| 4 · generation (tokens/s) | 94.29 | 100.34 | 122.53 | 125.23 |
+| 2 · generation (tokens/s) | 52.67 | 60.63 | 112.81 | 121.28 |
+| 4 · generation (tokens/s) | 94.29 | 99.83 | 122.53 | 125.40 |
 | 8 · generation (tokens/s) | 154.53 | 159.08 | 199.20 | 236.36 |
 
-LWIE 0.49.0-alpha gives the rows of eight requests, measured on 2026-12-27, and 0.41.0-alpha the others. llama.cpp generates faster on [prose with MTP](benchmarks/results/omnicoder-m5-pro-v4/report.md#side-by-side): 40.30 against 37.26 tokens/s. The coding prompt accepts nearly every draft. Rounds differ by up to 2.9%, so read a smaller difference, such as the generation of four requests with MTP or of eight without it, as level.
+LWIE 0.49.0-alpha gives the rows of several requests, measured on 2026-12-27 and 2026-12-28, and 0.41.0-alpha the others. llama.cpp generates faster on [prose with MTP](benchmarks/results/omnicoder-m5-pro-v4/report.md#side-by-side): 40.30 against 37.26 tokens/s. The coding prompt accepts nearly every draft. Rounds differ by up to 2.9%, so read a smaller difference, such as the generation of four requests with MTP or of eight without it, as level.
 
 #### Prefill speed
 

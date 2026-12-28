@@ -273,12 +273,13 @@ def later_section(index):
     if not rows:
         return []
     one = later(summary)[0]
+    dates = " and ".join(sorted({r["date"] for r in later(summary)}))
     apart = max(abs(c[m]["later"]["median"] / c[m]["published"]["median"] - 1) for c in summary["later_control"] for m in ("total_ns", "generation_tps"))
     lead = index.change("scale", SCALE_CASE, CANDIDATE, STOCK, "generation_tps")
     limit = widest(summary, "total_ns")["spread"]
-    level = f"With MTP off, its generation is level with llama.cpp: the difference is {lead:+.1%}, and rounds of this study lie up to {limit:.1%} apart." if round(lead, 3) <= round(limit, 3) else ""
-    return ["## Eight requests, measured again", "",
-            f"LWIE {one['version']} at [`{one['commit'][:8]}`](https://github.com/ddonofrio/lwie/commit/{one['commit']}) gives the points of eight requests. It ran on {one['date']}, two processes for each point, and every output matched the stock reference. One llama.cpp process for each MTP setting ran beside them, within {apart:.1%} of its published values. This table keeps the values that they replace. Every other LWIE point comes from {summary['versions'][CANDIDATE]}. {level}", "",
+    level = f"With eight requests and MTP off, its generation is level with llama.cpp: the difference is {lead:+.1%}, and rounds of this study lie up to {limit:.1%} apart." if round(lead, 3) <= round(limit, 3) else ""
+    return ["## Several requests, measured again", "",
+            f"LWIE {one['version']} at [`{one['commit'][:8]}`](https://github.com/ddonofrio/lwie/commit/{one['commit']}) gives the points of one to eight requests of 10K. It ran on {dates}, two processes for each point, and every output matched the stock reference. One llama.cpp process for each MTP setting ran on each day, within {apart:.1%} of its published values. This table keeps the values that they replace. Every other LWIE point comes from {summary['versions'][CANDIDATE]}. {level}", "",
             *table(["Input × lanes", "Visit", "Before", "Now", "Request, before / now (s)", "Generation, before / now (tokens/s)"], rows, 4)]
 
 
@@ -311,7 +312,7 @@ def report(root):
     lines += ["## Scope", "",
               f"The test host was a {head['hardware']['device']} with a 15-core Apple M5 Pro CPU, a 16-core GPU, 24 GiB of unified memory and {head['environment']['os']}. It ran in High Power mode with its fan at the maximum. LWIE used {head['engines'][CANDIDATE]['compiler']}. Results apply to these frozen inputs, capacities, builds and settings. {UNCHANGED}", ""]
     rows = [[label(summary, arm), f"`{summary['revisions'][arm][:8]}`", dates, str(ROUNDS)] for arm in (STOCK, CANDIDATE)]
-    rows += [[f"LWIE {version}, eight requests", f"`{commit[:8]}`", date, str(ROUNDS)]
+    rows += [[f"LWIE {version}, one to eight requests of 10K", f"`{commit[:8]}`", date, str(ROUNDS)]
              for version, commit, date in sorted({(r["version"], r["commit"], r["date"]) for r in later(summary)})]
     lines += table(["Engine", "Revision", "Date (UTC)", "Rounds"], rows, 3)
     counts = [[TITLES[k], f"`{v['experiment_id']}`", str(v["visits"]), str(v["excluded"]), str(v["statuses"].get("mismatch", 0))]
@@ -335,7 +336,7 @@ def report(root):
                      f"{label(summary, top['arm'])}, {size(top['case_id'])}"])
     lines += table(["Metric", "Points", "Median", "Largest", "Largest at"], rows)
     lines += ["## The machine", "",
-              "Lowest and highest value over the accepted processes. The joint rows are the later session of several requests with MTP on, and the rows named again are the eight requests of the later revision.", ""]
+              "Lowest and highest value over the accepted processes. The joint rows are the later session of several requests with MTP on, and the rows named again are the requests of the later revision.", ""]
     lines += table(["Engine", "Request", "Requests", "GPU at the start (°C)", "GPU clock (MHz)", "Covered by the clock", "Hottest GPU (°C)", "Slowest fan (rpm)"],
                    [[r["engine"], VISIT_NAMES[r["visit"]], str(r["requests"]),
                      *(" to ".join(form(v) for v in r[name]) for name, form in (
@@ -418,15 +419,18 @@ def charts_first(lines):
     """Open with the charts. The tables about the runs follow."""
     starts = [i for i, line in enumerate(lines) if line.startswith("## ")] + [len(lines)]
     sections = [lines[a:b] for a, b in zip(starts, starts[1:])]
-    late = ("Side by side", "Eight requests, measured again", "Scope", "Observed timings", "Output parity", "Repeatability", "The machine", "Excluded requests", "Evidence")
+    late = ("Side by side", "Several requests, measured again", "Scope", "Observed timings", "Output parity", "Repeatability", "The machine", "Excluded requests", "Evidence")
     ranked = sorted(sections, key=lambda part: late.index(part[0][3:]) + 1 if part[0][3:] in late else 0)
     return lines[:starts[0]] + [line for part in ranked for line in part]
 
 
 # README ---------------------------------------------------------------------
 
+SECTION = ("### OmniCoder-9B beside llama.cpp", "### Qwen4-35B-A3B beside Splash")
+
+
 def front(root, where="benchmarks/results/omnicoder-m5-pro-v4"):
-    """The Performance section of the repository README, from its heading to the next one."""
+    """The part of the repository README about this model, from its heading to the next one."""
     summary = read(root / "data/results/summary.json")
     index = Index(summary)
     now = summary["versions"][CANDIDATE]
@@ -447,7 +451,7 @@ def front(root, where="benchmarks/results/omnicoder-m5-pro-v4"):
         csv = f" · [CSV]({base}.csv)" if data else ""
         return [f"![{alt}]({base}.png)", "", f"{tag}{csv} · [Report]({rep}#{section})", ""]
 
-    lines = ["## Performance", "",
+    lines = [SECTION[0], "",
              f"**LWIE {now} and llama.cpp, side by side.** OmniCoder-9B Q8_0 on a Mac mini with Apple M5 Pro and 24 GiB · coding prompts of 10K to 110K tokens, 1,024 output tokens · first request after loading · two rounds on {dates}, [High Power mode, fan at its maximum]({where}/method.md#starting-condition)", "",
              f"[Full report]({rep}) · [Method]({where}/method.md) · [Reproduction]({where}/reproduce.md) · [LWIE {rev[CANDIDATE][:8]}](https://github.com/ddonofrio/lwie/commit/{rev[CANDIDATE]}) · [llama.cpp {rev[STOCK][:8]}](https://github.com/ggml-org/llama.cpp/commit/{rev[STOCK]})", "",
              "**One request, seconds to complete.** MTP is multi-token prediction with four drafts. The default load of LWIE chooses its draft depth.", ""]
@@ -460,34 +464,34 @@ def front(root, where="benchmarks/results/omnicoder-m5-pro-v4"):
                    [[f"{case.rsplit('x', 1)[1]} · {name}", *(show("scale", case, arm) for arm in pairs)]
                     for name, show in (("all complete (s)", seconds), ("generation (tokens/s)", rate)) for case in cases])
     one = later(summary)[0]
+    again = " and ".join(sorted({r["date"] for r in later(summary)}))
     prose = [rate("individual", "prose-10000-1024-x1", arm + "-mtp") for arm in (STOCK, CANDIDATE)]
-    lines += [f"LWIE {one['version']} gives the rows of eight requests, measured on {one['date']}, and {now} the others. llama.cpp generates faster on [prose with MTP]({rep}#side-by-side): {prose[0]} against {prose[1]} tokens/s. The coding prompt accepts nearly every draft. Rounds differ by up to {apart:.1%}, so read a smaller difference, such as the generation of four requests with MTP or of eight without it, as level.", ""]
+    lines += [f"LWIE {one['version']} gives the rows of several requests, measured on {again}, and {now} the others. llama.cpp generates faster on [prose with MTP]({rep}#side-by-side): {prose[0]} against {prose[1]} tokens/s. The coding prompt accepts nearly every draft. Rounds differ by up to {apart:.1%}, so read a smaller difference, such as the generation of four requests with MTP or of eight without it, as level.", ""]
     for title, stem, metric, section in FRONT:
-        lines += [f"### {title}", ""] + (["Stock llama.cpp with MTP off is 1× at each prompt length.", ""] if metric == "speedup" else [])
+        lines += [f"#### {title}", ""] + (["Stock llama.cpp with MTP off is 1× at each prompt length.", ""] if metric == "speedup" else [])
         for name in ("off", "on"):
             output = f"{stem}-mtp-{name}"
             _, chosen, _ = largest(points(root, "first", output))
             alt = f"{title} with MTP {name}. At 110K, " + " and ".join(
                 f"{r['label'].split(' · ')[0]} reached {quantity(r)}" for r in chosen) + "."
             lines += figure(f"first/{output}", alt, f"MTP {name}", section)
-    lines += ["### Several requests at once", ""]
+    lines += ["#### Several requests at once", ""]
     for name, mode in (("off", ""), ("on", "-mtp")):
         ends = " and ".join(f"{who} {rate('scale', SCALE_CASE, arm + mode)}" for who, arm in (("LWIE", CANDIDATE), ("llama.cpp", STOCK)))
         lines += figure(f"first/07-scalability-mtp-{name}", f"Total generation of one to eight 10K requests with MTP {name}. With eight, {ends} tokens/s.", f"MTP {name}", "scalability")
     held = {n: {r["arm"]: r["visits"]["first"]["lowest"]["median"] / 2**30 for r in summary["memory"] if r["input_tokens"] == n} for n in (10_000, 50_000)}
     more = [arms[CANDIDATE + mode] - arms[STOCK + mode] for arms in held.values() for mode in ("", "-mtp")]
-    lines += ["### Memory", "",
+    lines += ["#### Memory", "",
               f"LWIE holds {min(more):.1f} to {max(more):.1f} GiB more wired memory while one request generates. It keeps the token table there, and llama.cpp reads it from the file, outside this measure.", ""]
     ends = " and ".join(f"{who} {held[10_000][arm]:.2f}" for who, arm in (("LWIE", CANDIDATE), ("llama.cpp", STOCK)))
     lines += figure("memory", f"Memory while generating. At 10K with MTP off, {ends} GiB.", "One request", "memory", data=False)
-    lines += ["Every other speed figure in this repository is [being measured again](benchmarks/results/README.md#speed-is-being-measured-again).", ""]
     return "\n".join(lines)
 
 
 def replace_section(text, section):
-    start, end = "## Performance\n", "\n## Try a local model\n"
+    start, end = f"\n{SECTION[0]}\n", f"\n{SECTION[1]}\n"
     require(text.count(start) == text.count(end) == 1, "README section limits")
-    a, b = text.index(start), text.index(end)
+    a, b = text.index(start) + 1, text.index(end)
     return text[:a] + section + text[b:]
 
 
