@@ -65,8 +65,27 @@ pub struct Options {
     pub ahead_from: usize,
     /// Whether smaller ones may read ahead too, by the experts that their first blocks lacked.
     pub probe: Probe,
+    /// Blocks after the first that the first half of a prompt's first group runs alone,
+    /// while the n-gram rows of the other half come from the SSD. A prompt of one chunk
+    /// stays whole. 0 makes the whole group wait for all of them. It changes no bit.
+    pub lead: usize,
+    /// Rows of the first chunk that go first with `lead`, in place of the first half of the
+    /// chunks. Their n-gram rows arrive sooner. It needs `Forms::GROUPED`, and a prompt of
+    /// one chunk has a lead too then. 0 cuts no chunk.
+    pub first: usize,
+    /// The experts of the blocks after the first are read only once the n-gram rows are
+    /// there that those blocks wait for. So the rows have the SSD almost for themselves.
+    pub rows_first: bool,
+    /// Starts to read the n-gram rows before the pass takes its working memory.
+    pub rows_early: bool,
+    /// Threads that read the n-gram rows of a prompt from `ahead_from` tokens on. 0 takes
+    /// the number of a decode step.
+    pub row_readers: usize,
     /// Takes the working memory from the expert store, and gives it back.
     pub borrow: bool,
+    /// Another thread gives it back while the first pass after the prompt runs. That pass
+    /// has fewer slots.
+    pub grow_later: bool,
     /// Tokens at the end of the prompt whose captured rows `Prompt::window` has.
     pub window: usize,
     /// Tokens at the end of the prompt whose experts enter the store. They replace
@@ -138,7 +157,7 @@ impl Probe {
 
 impl Default for Options {
     fn default() -> Self {
-        Self { width: 2048, group: 4, products: product::Selection::ByMatrix, experts: ExpertForm::COPIED, rooms: 3, room: ROOM, ahead_from: 512, probe: Probe::BEST, borrow: true, window: 2048, prime: 0, hand_over: true, apart: false, forms: Forms::BEST, checks: false, mixes: product::Staged::BEST, few: Few::BEST }
+        Self { width: 2048, group: 4, products: product::Selection::ByMatrix, experts: ExpertForm::COPIED, rooms: 3, room: ROOM, ahead_from: 512, probe: Probe::BEST, lead: 6, first: 0, rows_first: true, rows_early: true, row_readers: 96, borrow: true, grow_later: true, window: 2048, prime: 0, hand_over: true, apart: false, forms: Forms::BEST, checks: false, mixes: product::Staged::BEST, few: Few::BEST }
     }
 }
 

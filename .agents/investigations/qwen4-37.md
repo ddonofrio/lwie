@@ -39,6 +39,8 @@ Mac mini, M5 Pro, 2026-12-24, 19:31 to 19:38 in Madrid, at commits 96b7ab2 and 5
 
 Two earlier runs had 16 and 32 readers only. For 4 tokens they gave 470 and 409, then 224 and 219. The first of them was 1.6 to 2.7 times slower than the second throughout, and the cause is unknown.
 
+**These times do not repeat for long fetches.** On 2026-12-25 a fetch for 2,048 new tokens took 152 to 154 ms with 48 readers and 143 to 144 with 96, and every byte came from the disk ([QWEN4-88](qwen4-88.md)). The table above has 36 to 40 ms, which would be 800,000 reads a second. macOS probably still held those rows in memory. Fetches for few tokens may be too low for the same reason and were not timed again.
+
 **Beside four threads that read experts at 6.8 GB/s.** Median µs, one run.
 
 | New tokens | 8 readers | 16 | 32 | 48 | 64 |
@@ -83,8 +85,11 @@ Two earlier runs had 16 and 32 readers only. For 4 tokens they gave 470 and 409,
 
 - 2026-12-24 · Opened with the code and its tests. No measurement yet.
 - 2026-12-24 · Measured. 48 readers and a cache of 32 MiB became the defaults.
+- 2026-12-25 · Corrected. The times of long cold fetches do not repeat with the bytes counted.
 
 ## Next step
+
+Time fetches for 1 to 16 new tokens again, with the bytes from the disk counted as `ngram_times chunks` does.
 
 Time the pass with block 0 in its own command, committed before the fetch, against one command that waits for the rows. Issues #87 and #88 do it. Check the share of rows found on a real long reply once the engine generates.
 

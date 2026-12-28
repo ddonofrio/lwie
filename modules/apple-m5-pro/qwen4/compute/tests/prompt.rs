@@ -7,6 +7,8 @@ mod small;
 
 use lwie_qwen4_metal::check::{difference, Report};
 use lwie_qwen4_metal::engine::{Engine, Form, Session, Settings};
+use lwie_qwen4_metal::expert_store::CHUNK;
+use lwie_qwen4_metal::memory::{extent_bytes, Limits, Parts, Plan, EXPERT_BYTES};
 use lwie_qwen4_metal::metal::{Device, HARDWARE};
 use lwie_qwen4_metal::prompt::{product, Cut, ExpertForm, Few, Forms, Options, Probe};
 use lwie_qwen4_metal::reference::{KeyValues, Reference, Run, Stage};
@@ -28,7 +30,7 @@ const MIXER_LIMIT: f64 = 6e-3;
 const MARGIN: f32 = 0.02;
 /// Chunks of 64 rows in groups of two, so a prompt has three and two groups.
 const OPTIONS: Options =
-    Options { width: 64, group: 2, products: product::Selection::ByMatrix, rooms: 2, room: 32, ahead_from: 100, probe: Probe::NONE, borrow: false, window: 100, prime: 0, hand_over: true, experts: ExpertForm::COPIED, apart: false,
+    Options { width: 64, group: 2, products: product::Selection::ByMatrix, rooms: 2, room: 32, ahead_from: 100, probe: Probe::NONE, lead: 0, first: 0, rows_first: false, rows_early: false, row_readers: 0, borrow: false, grow_later: false, window: 100, prime: 0, hand_over: true, experts: ExpertForm::COPIED, apart: false,
         forms: Forms::BEST, checks: false, mixes: product::Staged::BEST, few: Few::NONE };
 
 fn text() -> Vec<u32> {
@@ -448,6 +450,93 @@ fn streams_stored_once_change_no_bit() {
     });
     let changed = twice.iter().zip(&once).filter(|(one, other)| one != other).count();
     assert_eq!((changed, once.len()), (0, twice.len()));
+}
+
+/// While n-gram rows arrive, the first half of the first group goes on alone, and the
+/// experts wait for the rows. No bit changes, also in what the prompt leaves to the steps.
+#[test]
+fn the_order_of_the_first_group_changes_no_bit() {
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        println!("{} has no matrix units, so no prompt pass", device.name());
+        return;
+    }
+    let text = text();
+    let small = Small::new(&text);
+    let mut own = engine(&device, &small, Settings::default());
+    let mut route = |options: Options, first: usize, scored: bool| {
+        own.forget_rows();
+        let (mut session, mut found) = (own.session().unwrap(), Vec::new());
+        for part in [&text[..first], &text[first..PROMPT]] {
+            if part.is_empty() {
+                continue;
+            }
+            if scored {
+                own.score_prompt(&mut session, part, &options, 0, &mut |_, hidden, _| found.extend_from_slice(hidden)).unwrap();
+            } else {
+                own.prompt(&mut session, part, &options).unwrap();
+            }
+        }
+        let left = go_on(&mut own, &mut session, &text[PROMPT..]);
+        [found, left.hidden, left.captures, left.state].concat().into_iter().map(f32::to_bits).collect::<Vec<_>>()
+    };
+    let one = Options { width: 192, ahead_from: 1, ..OPTIONS };
+    let groups = Options { ahead_from: 1, ..OPTIONS };
+    for (name, options, first, scored) in [
+        ("two chunks and one", groups, 0, false), ("three chunks", Options { group: 3, ..groups }, 0, true),
+        ("one chunk", one, 0, false), ("one chunk after 20 tokens", one, 20, true),
+        ("without the other forms", Options { group: 3, forms: Forms::NONE, ..groups }, 0, false),
+        ("the last experts stay", Options { group: 3, prime: 16, ..groups }, 0, false),
+    ] {
+        let usual = route(options, first, scored);
+        let Options { lead, rows_first, rows_early, row_readers, .. } = Options::default();
+        let best = (lead, 0, rows_first, rows_early, row_readers);
+        for (lead, cut, rows_first, rows_early, row_readers) in [best, (0, 0, true, false, 0), (1, 0, false, true, 64), (2, 64, true, true, 8), (9, 64, true, false, 0)] {
+            let found = route(Options { lead, first: cut, rows_first, rows_early, row_readers, ..options }, first, scored);
+            let changed = usual.iter().zip(&found).filter(|(one, other)| one != other).count();
+            assert_eq!((changed, found.len()), (0, usual.len()), "{name}, lead {lead}, rows first: {rows_first}");
+        }
+    }
+}
+
+/// The store gets the memory of a prompt back before the prompt ends, or on another
+/// thread while the next passes run. Then a prompt can also come right after it.
+#[test]
+fn a_store_that_grows_later_changes_no_bit() {
+    const MOST: usize = SLOTS + 8 * CHUNK;
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        println!("{} has no matrix units, so no prompt pass", device.name());
+        return;
+    }
+    let text = text();
+    let small = Small::new(&text);
+    let parts = Parts { dense: 0, draft: 0, state: 0, ngram_cache: 0, head: 0, choice: 0, process: 0 };
+    let ceiling = MOST as u64 * EXPERT_BYTES + extent_bytes();
+    let plan = Plan::new(Limits { ceiling, image_reserve: 0, context: 4096, most_slots: MOST as u64, short_saving: 0, stream_draft: false, stream_embedding: false }, parts).unwrap();
+    let mut own = engine(&device, &small, Settings::default()).with_plan(plan);
+    let mut read = |grow_later: bool| {
+        let options = Options { borrow: true, grow_later, ..OPTIONS };
+        let mut session = own.session().unwrap();
+        for part in [&text[..80], &text[80..PROMPT]] {
+            own.prompt(&mut session, part, &options).unwrap();
+            assert_eq!(own.slots() < MOST - CHUNK, grow_later, "{} slots", own.slots());
+        }
+        let left = go_on(&mut own, &mut session, &text[PROMPT..]);
+        // The first pass that finds the memory ready takes it.
+        for _ in 0..100_000 {
+            if own.slots() == MOST {
+                break;
+            }
+            let mut other = own.session().unwrap();
+            own.step(&mut other, text[0]).unwrap();
+        }
+        own.step(&mut session, text[0]).unwrap();
+        assert_eq!(own.slots(), MOST);
+        [left.hidden, left.captures, left.state, own.hidden()].concat().into_iter().map(f32::to_bits).collect::<Vec<_>>()
+    };
+    let usual = read(false);
+    assert!(usual == read(true), "the rows differ");
 }
 
 /// The experts of the last rows come from the rooms of the pass. The steps after the
