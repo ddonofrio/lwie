@@ -1,6 +1,6 @@
 # MEM-01 · Leave the token table out of the GPU's wired memory
 
-**Status.** Open · **Stage.** Measured, one repair to confirm · **Scope.** Qwen3.5 (OmniCoder 9B Q8_0) on Apple M5 Pro · **Opened.** 2026-12-26
+**Status.** Confirmed · **Stage.** Device test · **Scope.** Qwen3.5 (OmniCoder 9B Q8_0) on Apple M5 Pro · **Opened.** 2026-12-26
 
 ## Reason
 
@@ -33,13 +33,14 @@ LWIE holds 0.7 GiB more wired memory than llama.cpp with the same model and cont
 - Replies are equal, and the four device checks pass with equal bits.
 - Speed at 10,000 tokens with MTP is level, over four visits a side: the reply takes 11.745 s against 11.706 and the prompt 7.134 against 7.174.
 - **Peaks.** They fall in the first 1.1 s of the reply, when the prompt's work space is still wired. [MEM-02](mem-02.md) removes that work space.
-- **Full vocabulary.** Prose with MTP held 13.29 but rose to 14.30 for 3 to 5 s, two or three times in a reply, because those windows bound the mapped table. The repeated drafts above replace that. Their cost is not measured yet.
+- **Full vocabulary.** Prose with MTP held 13.29 but rose to 14.30 for 3 to 5 s, two or three times in a reply, because those windows bound the mapped table. The repeated drafts above replace that. A second run on the same day held 13.30 with one peak of 13.40 over two replies of 1,024 tokens, against 13.67 for llama.cpp with code. The replies take 28.03 and 27.51 s, against 27.97 and 27.65 before the repair: level.
+- **A prompt of 17,000 different rare tokens** took 13.19 s with the mapped table and 12.10 with the resident one, once each and without the steady testbed. Each new token reads its row from the file at its first use. One of 1,500 took 1.24 against 1.20, and 3,000 tokens of code were level.
 
 ## Evidence
 
 - [Tests of the resident rows](../../modules/apple-m5-pro/qwen3.5/compute/src/embedding_table.rs) run on every platform.
 - [Device check](../../modules/apple-m5-pro/qwen3.5/compute/src/table_check.rs): the bits of the hidden state, the reply, the passes and the drafts against the table in resident memory, with code, rare tokens, 17,000 distinct tokens and a trim. A second check drafts after a restored prefix whose restore trims the rows. A [third](../../modules/apple-m5-pro/qwen3.5/compute/src/sequences_speculate_check.rs) drops the rows of the tokens that two sequences draft and compares the repeated drafts.
-- **Missing.** The third check, the prose reply with the repeated drafts, a cold file, and the time after many rare tokens.
+- **Missing.** A cold file, and a timing of many rare tokens under the testbed.
 
 ## History
 
@@ -47,7 +48,8 @@ LWIE holds 0.7 GiB more wired memory than llama.cpp with the same model and cont
 - 2026-12-28 · Joined with the wide passes of eight sequences, whose grouped drafts now read the resident rows too. The turn on the Mac is cut to what decides the change.
 - 2026-12-28 · Measured on the Mac. The windows over the full vocabulary now read the resident rows.
 - 2026-12-28 · Review found two cases with several sequences where a draft kept the wrong row, at the cost of accepted drafts only. Both are repaired.
+- 2026-12-28 · The device checks pass and prose holds less memory at the same speed. Confirmed.
 
 ## Next step
 
-Sample a prose reply with MTP again and compare its time. A cold file and the time after many rare tokens stay open unless that run shows a loss.
+None for the change. Time a cold file and a prompt with many rare tokens if a real workload shows a loss.
