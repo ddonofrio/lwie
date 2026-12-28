@@ -580,6 +580,46 @@ mod device {
         assert!(state == stored_state);
     }
 
+    /// Takes the same trees and commits with each kernel, so that rows wait, stores are
+    /// left out and branches are lost in the same places.
+    #[test]
+    fn the_short_code_keeps_every_bit() {
+        let device = Device::open().unwrap();
+        let (block, inputs) = synthetic(24);
+        let weights = weights(&device, &block);
+        let run = |kernel: &Recurrent, rounded| {
+            let mut found: Vec<Vec<u32>> = Vec::new();
+            for patience in [0, 4, ROWS] {
+                let memory = Memory::new(&device, 1).unwrap();
+                let (mut machine, mut tape) = (Kernel { device: &device, kernel, weights: &weights, memory, rounded }, Tape::new(patience));
+                let mut random = Random(11);
+                for pass in 0..2 * ROWS {
+                    // Every size comes as a chain and as a tree.
+                    let rows = 1 + pass / 2;
+                    let parents = if pass % 2 == 0 { chain(rows) } else { random.tree(rows) };
+                    let own: Vec<_> = (0..rows).map(|_| random.below(24)).collect();
+                    found.push(bits(&machine.run(&tape.pass(&parents), &block.select(&inputs, &own))));
+                    tape.keep(&random.path(&parents));
+                    found.push(bits(&machine.state()));
+                }
+                if let Some(step) = tape.settle() {
+                    machine.run(&step, &Inputs::default());
+                    found.push(bits(&machine.state()));
+                }
+            }
+            found
+        };
+        for rounded in [0, 1] {
+            let [usual, short] = [0, 1].map(|short| Recurrent::compile(&device, 8, &[("ROUNDED", rounded), ("SHORT_CODE", short)]).unwrap());
+            let default = if rounded == 1 { Recurrent::into_bf16(&device) } else { Recurrent::new(&device) }.unwrap();
+            let expected = run(&usual, rounded == 1);
+            for other in [short, default] {
+                let found = run(&other, rounded == 1);
+                assert_eq!(expected.iter().zip(&found).position(|(expected, found)| expected != found), None, "rounded {rounded}");
+            }
+        }
+    }
+
     /// One row that writes the state, then many that only let it decay, slowly and
     /// by an exponent whose small part a sum with one would round away.
     #[test]

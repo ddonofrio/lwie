@@ -42,7 +42,8 @@ const VOCAB: usize = VOCABULARY as usize;
 /// The widest speculative pass; narrower passes use the first columns of each plane.
 pub const MAX_WIDTH: usize = 8;
 /// Pass widths the engine runs, narrowest first.
-pub const WIDTHS: [SpecWidth; 3] = [SpecWidth::Two, SpecWidth::Four, SpecWidth::Eight];
+pub const WIDTHS: [SpecWidth; 5] =
+    [SpecWidth::Two, SpecWidth::Four, SpecWidth::Five, SpecWidth::Six, SpecWidth::Eight];
 /// The widest pass over known prompt positions, which selects no token.
 pub(crate) const PROMPT_WIDTH: usize = 16;
 const RECURRENT_LAYERS: usize = LAYERS / 4 * 3;
@@ -54,8 +55,9 @@ const EPSILON: f32 = 1e-6;
 /// Cost of a pass of each width, in plain steps: the pass plus a rollback
 /// (about 0.95 ms), measured in place on the M5 Pro with the chunked reader at
 /// 13 to 4,252 tokens of context. Width 1 is the plain step. The one
-/// place the pass size policy reads.
-pub const PASS_COST: [(usize, f64); 4] = [(1, 1.0), (2, 1.09), (4, 1.13), (8, 1.60)];
+/// place the pass size policy reads. `measure_whole_passes_by_rows` gave
+/// widths 5 and 6 at 64 to 10,000 tokens (SPEC-06).
+pub const PASS_COST: [(usize, f64); 6] = [(1, 1.0), (2, 1.09), (4, 1.13), (5, 1.18), (6, 1.27), (8, 1.60)];
 
 /// The widest joint pass, in the matrix units only (`Scratch::matrix`).
 #[cfg(feature = "sequences")]
@@ -267,21 +269,40 @@ pub fn pass_rate(carried: usize, p: f64, per_proposal: f64) -> f64 {
 /// had proposals but carried none drifts it back towards `PRIOR`, so a
 /// proposer that went quiet is tried again after a few rounds.
 #[derive(Clone, Copy, Debug)]
-pub struct Acceptance(pub f64);
+pub struct Acceptance(pub f64, u32);
 
 impl Acceptance {
     const PRIOR: f64 = 0.5;
     const WEIGHT: f64 = 0.15;
+    /// Where the weight of `judge_steady` settles: from 0.03 to 0.06 the
+    /// replayed replies of SPEC-06 take the same time within 0.3%.
+    const STEADY: f64 = 0.05;
     const DRIFT: f64 = 0.05;
 
-    pub fn new() -> Self { Self(Self::PRIOR) }
+    pub fn new() -> Self { Self(Self::PRIOR, 0) }
 
     /// After a pass that carried `carried` proposals and kept `accepted`.
     pub fn judge(&mut self, carried: usize, accepted: usize) {
+        for i in 0..carried.min(accepted + 1) { self.follow(Self::WEIGHT, i < accepted); }
+    }
+
+    /// `judge` for the head's drafts of a lone sequence. The head always has
+    /// a draft to offer and its acceptance changes slowly. Counts of three to
+    /// five drafts rate within a few percent of each other, so an estimate
+    /// that keeps moving by `WEIGHT` asks for the longer ones on chance hits.
+    /// This one starts at `WEIGHT` and moves by the inverse of the drafts it
+    /// has seen, as a mean does, until it settles at `STEADY`. A short reply
+    /// so reaches long drafts as soon as with `judge`.
+    pub fn judge_steady(&mut self, carried: usize, accepted: usize) {
         for i in 0..carried.min(accepted + 1) {
-            let hit = if i < accepted { 1.0 } else { 0.0 };
-            self.0 += Self::WEIGHT * (hit - self.0);
+            let weight = (1.0 / (1.0 / Self::WEIGHT + f64::from(self.1))).max(Self::STEADY);
+            self.1 = self.1.saturating_add(1);
+            self.follow(weight, i < accepted);
         }
+    }
+
+    fn follow(&mut self, weight: f64, hit: bool) {
+        self.0 += weight * (if hit { 1.0 } else { 0.0 } - self.0);
     }
 
     /// After a round whose proposals were not carried.
@@ -350,6 +371,14 @@ pub fn generate(model: &mut crate::native_model::NativeModel, proposer: &mut dyn
 /// The narrowest pass that holds `n` positions.
 pub fn width_for(n: usize) -> Option<SpecWidth> {
     WIDTHS.into_iter().find(|w| w.positions() >= n)
+}
+
+/// The narrowest width of at least `n` and at most `most` positions. The
+/// matrix units have no form of five or six rows, so a pass that they run takes eight.
+#[cfg(feature = "sequences")]
+pub(crate) fn width_within(n: usize, most: usize, matrix: bool) -> Option<SpecWidth> {
+    SpecWidth::ALL.into_iter()
+        .find(|&w| w.positions() >= n && w.positions() <= most && !(matrix && matches!(w, SpecWidth::Five | SpecWidth::Six)))
 }
 
 #[derive(Clone, Copy)]
@@ -563,6 +592,13 @@ impl Scratch {
     /// The most columns of a joint pass that keeps no journal.
     #[cfg(feature = "sequences")]
     pub(crate) fn joint_width(&self) -> usize { if self.matrix { self.rows } else { MAX_WIDTH } }
+
+    /// Whether a pass over lanes of these rows may run in the matrix units:
+    /// a joint pass, and one that verifies drafts only in a session of wide passes.
+    #[cfg(feature = "sequences")]
+    pub(crate) fn rounds(&self, mut rows: impl ExactSizeIterator<Item = usize>) -> bool {
+        self.matrix && rows.len() > 1 && (self.joint_width() > MAX_WIDTH || rows.all(|n| n == 1))
+    }
 
     /// Reuse these lanes only after both MTP catch-ups have consumed the trunk's final rows.
     #[cfg(all(feature = "mtp", feature = "sequences"))]
@@ -951,8 +987,7 @@ impl Scratch {
         // pass that verifies drafts, except in a session of wide passes.
         let products = Products { width,
             #[cfg(feature = "sequences")]
-            matrix: self.matrix && lanes.len() > 1 && width.positions() >= MAX_WIDTH
-                && (self.joint_width() > MAX_WIDTH || lanes.iter().all(|l| l.ids.len() == 1)) };
+            matrix: width.positions() >= MAX_WIDTH && self.rounds(lanes.iter().map(|l| l.ids.len())) };
         // Each lane's first column.
         let columns: Vec<usize> = lanes.iter().scan(0, |next, l| { let c = *next; *next += l.ids.len(); Some(c) }).collect();
         let first = b.layers().first().ok_or_else(|| io::Error::other("Empty model"))?;
@@ -1063,7 +1098,8 @@ impl Scratch {
         #[cfg(not(feature = "sampling"))]
         let greedy = true;
         #[cfg(feature = "sequences")]
-        if greedy && purpose == Pass::Verdict && n >= 3 && width_for(n) == Some(width) {
+        if greedy && purpose == Pass::Verdict && n >= 3
+            && [false, true].iter().any(|&m| width_within(n, MAX_WIDTH, m) == Some(width)) {
             if let Some(norms) = b.vocab_prune {
                 debug_assert_eq!((self.norm.stride, self.logits.stride), (HIDDEN, VOCAB));
                 return greedy_verdict(e, b.output, norms, self.norm.slice, self.logits.slice, self.tiles.slice,
@@ -1270,6 +1306,24 @@ mod tests {
     }
 
     #[test]
+    fn a_steady_estimate_starts_quick_and_then_ignores_chance_hits() {
+        let drafts = |p: Acceptance| carry_drafted(7, p.0, 0.038);
+        // Half of the drafts accepted, long enough to settle. One whole draft
+        // of three then lifts the quick estimate past three, not the steady one.
+        let (mut quick, mut steady) = (Acceptance::new(), Acceptance::new());
+        for _ in 0..20 { quick.judge(2, 1); steady.judge_steady(2, 1); }
+        assert_eq!([drafts(quick), drafts(steady)], [3, 3]);
+        quick.judge(3, 3);
+        steady.judge_steady(3, 3);
+        assert!(drafts(quick) > 3 && drafts(steady) == 3, "quick {quick:?}, steady {steady:?}");
+        // At the start of a reply the head knows, both ask for four drafts at once.
+        let (mut quick, mut steady) = (Acceptance::new(), Acceptance::new());
+        quick.judge(3, 3);
+        steady.judge_steady(3, 3);
+        assert_eq!([drafts(quick), drafts(steady)], [4, 4]);
+    }
+
+    #[test]
     fn the_acceptance_estimate_follows_judged_proposals_and_drifts_back_when_idle() {
         let mut a = Acceptance::new();
         for _ in 0..30 { a.judge(3, 3); }
@@ -1277,9 +1331,9 @@ mod tests {
         for _ in 0..30 { a.judge(3, 0); }
         assert!(a.0 < 0.01);
         // Only proposals reached are judged: three kept of seven judges four.
-        let mut b = Acceptance(0.5);
+        let mut b = Acceptance::new();
         b.judge(7, 3);
-        let mut c = Acceptance(0.5);
+        let mut c = Acceptance::new();
         for hit in [1.0, 1.0, 1.0, 0.0] { c.0 += Acceptance::WEIGHT * (hit - c.0); }
         assert_eq!(b.0, c.0);
         let low = a.0;
@@ -1320,13 +1374,22 @@ mod tests {
         let plan = plan_lanes(&[lane(3000, 7, 0.0), lane(3000, 7, 0.9)]);
         assert_eq!(plan[0], 0);
         assert!(plan[1] > 0);
-        // Extra rows over a long context cost more, so a long lane carries
-        // no more than the same lane at short context.
-        for p in [0.3, 0.5, 0.7, 0.9] {
-            let short = plan_lanes(&[lane(13, 7, p), lane(13, 0, 0.0)])[0];
-            let long = plan_lanes(&[lane(50_000, 7, p), lane(50_000, 0, 0.0)])[0];
-            assert!(long <= short, "p {p}: {long} > {short}");
+        // Extra rows over a long context cost more.
+        let extra = |context, rows| pass_cost(&[(context, rows)]) - pass_cost(&[(context, 1)]);
+        assert!((2..=MAX_WIDTH).all(|rows| extra(50_000, rows) > extra(13, rows)));
+        // The plan weighs that against the reads of every lane, which more
+        // tokens share: it is the best of all, whatever the context.
+        for context in [13, 50_000] {
+            for p in [0.3, 0.5, 0.7, 0.9] {
+                let rate = |c: usize| (expected_tokens(c, p) + 1.0) / pass_cost(&[(context, c + 1), (context, 1)]);
+                let plan = plan_lanes(&[lane(context, 7, p), lane(context, 0, 0.0)]);
+                assert!((0..MAX_WIDTH - 1).all(|c| rate(plan[0]) >= rate(c)), "context {context} p {p}: {plan:?}");
+            }
         }
+        // The plans of these costs, so that a change of a table shows here.
+        let carried = |context, p| plan_lanes(&[lane(context, 7, p), lane(context, 0, 0.0)])[0];
+        assert_eq!([carried(13, 0.3), carried(13, 0.5), carried(13, 0.9)], [2, 3, 4]);
+        assert_eq!([carried(50_000, 0.3), carried(50_000, 0.5), carried(50_000, 0.9)], [2, 3, 6]);
         // The cost of a lone row is a plain step plus its context's attention.
         assert_eq!(pass_cost(&[(0, 1)]), 1.0);
         assert!(pass_cost(&[(50_000, 1), (50_000, 1)]) > pass_cost(&[(3000, 1), (3000, 1)]));
@@ -1389,7 +1452,24 @@ mod tests {
     #[test]
     fn the_narrowest_pass_that_holds_the_positions_is_chosen() {
         let n = |k| width_for(k).map(SpecWidth::positions);
-        assert_eq!([n(1), n(2), n(3), n(4), n(5), n(8), n(9)], [Some(2), Some(2), Some(4), Some(4), Some(8), Some(8), None]);
+        assert_eq!([n(1), n(2), n(3), n(4), n(5), n(6), n(7), n(9)],
+            [Some(2), Some(2), Some(4), Some(4), Some(5), Some(6), Some(8), None]);
+    }
+
+    #[cfg(feature = "sequences")]
+    #[test]
+    fn five_and_six_rows_take_their_own_columns_unless_the_matrix_units_run_them() {
+        let n = |rows, most, matrix| width_within(rows, most, matrix).map(SpecWidth::positions);
+        assert_eq!([n(5, 8, false), n(5, 8, true), n(5, 16, true)], [Some(5), Some(8), Some(8)]);
+        assert_eq!([n(6, 8, false), n(6, 8, true), n(7, 8, false)], [Some(6), Some(8), Some(8)]);
+        assert_eq!([n(4, 8, true), n(9, 16, true), n(9, 8, false)], [Some(4), Some(16), None]);
+        let exact = Scratch::new(3, 2);
+        assert!(!exact.rounds([1, 1].into_iter()));
+        let joint = Scratch { matrix: true, ..Scratch::new(3, 5) };
+        assert!(joint.rounds([1; 5].into_iter()));
+        // Drafts keep the exact products, and so does one sequence.
+        assert!(!joint.rounds([4, 1].into_iter()) && !joint.rounds([1].into_iter()));
+        assert!(Scratch { matrix: true, ..Scratch::new(3, 8) }.rounds([4, 1].into_iter()));
     }
 
     #[test]

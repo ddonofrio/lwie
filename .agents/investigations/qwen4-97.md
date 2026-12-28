@@ -42,7 +42,7 @@ The kernels take the form of a prompt without its last token, as before, so a pr
 
 ## Evidence
 
-On the Mac mini with M5 Pro, 2026-12-28, tree `f7f62f15` (this change with the scan of [QWEN4-96](qwen4-96.md) beside it, off), `turn.sh answer`. Four processes a row in mirrored order, two visits an arm, all eight accepted by `steady.py`. Medians of eight visits, in milliseconds:
+On the Mac mini with M5 Pro, 2026-12-28, tree `f7f62f15` (this change with the scan of [QWEN4-98](qwen4-98.md) beside it, off), `turn.sh answer`. Four processes a row in mirrored order, two visits an arm, all eight accepted by `steady.py`. Medians of eight visits, in milliseconds:
 
 | Tokens | First token, step | First token, pass | Less | The token after it | Both tokens |
 | ---: | ---: | ---: | ---: | ---: | ---: |

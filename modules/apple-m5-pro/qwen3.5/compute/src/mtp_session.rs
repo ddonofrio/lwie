@@ -1403,7 +1403,6 @@ pub fn stream_mtp(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u32], f
     lookup.observe(&[first]);
     head.start_vocab(model, prompt)?;
     head.observe_vocab(model, &[first])?;
-    let per_draft = head.draft_cost();
     let (mut from_lookup, mut from_head) = (Acceptance::new(), Acceptance::new());
     let mut stats = LoopStats::default();
     let mut left = remaining;
@@ -1412,8 +1411,10 @@ pub fn stream_mtp(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u32], f
     // Which proposer the pass after the anchor at `at` uses, and how many
     // tokens the head drafts for it: the lookup's proposal (free) when its
     // expected rate is at least the head's net of the drafts' cost; otherwise
-    // the head's draft of the length the policy weighs worth its cost.
-    let plan = |model: &NativeModel, guesses: &[u32], lookup_p: f64, head_p: f64, at: usize, left: usize| {
+    // the head's draft of the length the policy weighs worth its cost, priced
+    // by the vocabulary that makes it now: a window over the full one costs
+    // three times the subset's.
+    let plan = |model: &NativeModel, per_draft: f64, guesses: &[u32], lookup_p: f64, head_p: f64, at: usize, left: usize| {
         // A pass that carries c proposals can emit c + 1 tokens.
         let room = model.capacity().saturating_sub(at + 1).min(left.saturating_sub(1));
         let k = carry_drafted(MAX_DRAFT.min(MAX_WIDTH - 1), head_p, per_draft).min(room);
@@ -1421,7 +1422,7 @@ pub fn stream_mtp(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u32], f
         if carried > 0 && pass_rate(carried, lookup_p, 0.0) >= pass_rate(k, head_p, per_draft) { (true, 0) } else { (false, k) }
     };
     lookup.propose(MAX_WIDTH - 1, &mut guesses);
-    let (mut use_lookup, k) = plan(model, &guesses, from_lookup.0, from_head.0, model.position, left);
+    let (mut use_lookup, k) = plan(model, head.draft_cost(), &guesses, from_lookup.0, from_head.0, model.position, left);
     let mut drafts = if lazy {
         head.start_lazy(model)?;
         head.lazy_tail(model, None, id, k)?
@@ -1456,7 +1457,7 @@ pub fn stream_mtp(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u32], f
         };
         stats.passes[if pass.len() == 1 { 1 } else { width_for(pass.len()).map_or(1, |w| w.positions()) }] += 1;
         if carried > 0 {
-            estimate.judge(carried, keep - 1);
+            if use_lookup { estimate.judge(carried, keep - 1); } else { estimate.judge_steady(carried, keep - 1); }
             let source = if use_lookup { &mut stats.lookup } else { &mut stats.head };
             source.0 += 1;
             source.1 += carried;
@@ -1485,7 +1486,7 @@ pub fn stream_mtp(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u32], f
         guesses.clear();
         if !done { lookup.propose(MAX_WIDTH - 1, &mut guesses); }
         let k = if done { 0 } else {
-            let (lookup_next, k) = plan(model, &guesses, from_lookup.0, from_head.0, model.position, left);
+            let (lookup_next, k) = plan(model, head.draft_cost(), &guesses, from_lookup.0, from_head.0, model.position, left);
             use_lookup = lookup_next;
             k
         };
@@ -1542,7 +1543,7 @@ pub fn speculative_console(model: &mut NativeModel, ids: &[u32], max: usize, eos
     let decode_ms = decode.elapsed().as_secs_f64() * 1000.0;
     println!("output_ids={generated:?}");
     eprintln!("first_token_ms={first_ms:.1} decode_ms={decode_ms:.1} decode_tokens={}", generated.len().saturating_sub(1));
-    let by_width: Vec<_> = [1, 2, 4, 8].iter().map(|&w| format!("{w}:{}", stats.passes[w])).collect();
+    let by_width: Vec<_> = [1, 2, 4, 5, 6, 8].iter().map(|&w| format!("{w}:{}", stats.passes[w])).collect();
     eprintln!("speculative_passes={} by_width={} lookup={:?} head={:?} drafted={} tail_ms_per_cycle={:.3} tokens_per_pass={:.3}",
         stats.total(), by_width.join(","), stats.lookup, stats.head, stats.drafted,
         stats.tail_ms / stats.tails.max(1) as f64, generated.len().saturating_sub(1) as f64 / stats.total().max(1) as f64);
@@ -1780,11 +1781,11 @@ mod loop_measurement {
                 println!("MTP_RATE {case} context={} tokens={tokens} plain={p:.2} [{p0:.2},{p1:.2}] lookup={l:.2} [{l0:.2},{l1:.2}] \
                     mtp={m:.2} [{m0:.2},{m1:.2}] lookup_gain={lg:.1}% [{lg0:.1},{lg1:.1}] mtp_gain={mg:.1}% [{mg0:.1},{mg1:.1}]",
                     prompt.len());
-                println!("MTP_STATS {case} tokens={tokens} lookup_only: passes={} by_width=1:{},2:{},4:{},8:{} proposed={} accepted={} tpp={:.3} \
-                    | mtp: passes={} by_width=1:{},2:{},4:{},8:{} lookup={:?} head={:?} drafted={} tail_ms={:.3} tpp={:.3}",
-                    ls.total(), ls.passes[1], ls.passes[2], ls.passes[4], ls.passes[8], ls.proposed, ls.accepted,
+                println!("MTP_STATS {case} tokens={tokens} lookup_only: passes={} by_width=1:{},2:{},4:{},5:{},6:{},8:{} proposed={} accepted={} tpp={:.3} \
+                    | mtp: passes={} by_width=1:{},2:{},4:{},5:{},6:{},8:{} lookup={:?} head={:?} drafted={} tail_ms={:.3} tpp={:.3}",
+                    ls.total(), ls.passes[1], ls.passes[2], ls.passes[4], ls.passes[5], ls.passes[6], ls.passes[8], ls.proposed, ls.accepted,
                     (tokens - 1) as f64 / ls.total() as f64,
-                    ms.total(), ms.passes[1], ms.passes[2], ms.passes[4], ms.passes[8], ms.lookup, ms.head, ms.drafted,
+                    ms.total(), ms.passes[1], ms.passes[2], ms.passes[4], ms.passes[5], ms.passes[6], ms.passes[8], ms.lookup, ms.head, ms.drafted,
                     ms.tail_ms / ms.tails.max(1) as f64, (tokens - 1) as f64 / ms.total() as f64);
             }
         }
@@ -1945,10 +1946,10 @@ mod switch_measurement {
                     let s = stats.as_ref().unwrap();
                     let c = s.clock;
                     let per = |ms: f64| ms / c.submissions.max(1) as f64;
-                    println!("MTP_SWITCH_STATS {case} tokens={tokens} {name}: passes={} by_width=1:{},2:{},4:{},8:{} lookup={:?} head={:?} \
+                    println!("MTP_SWITCH_STATS {case} tokens={tokens} {name}: passes={} by_width=1:{},2:{},4:{},5:{},6:{},8:{} lookup={:?} head={:?} \
                         drafted={} tails={} encode_ms={:.3} wait_ms={:.3} gpu_ms={:.3} flushes={} full_then_draft={} \
                         rejected_then_draft={} drafted_after_rejection={}",
-                        s.total(), s.passes[1], s.passes[2], s.passes[4], s.passes[8], s.lookup, s.head, s.drafted,
+                        s.total(), s.passes[1], s.passes[2], s.passes[4], s.passes[5], s.passes[6], s.passes[8], s.lookup, s.head, s.drafted,
                         c.submissions, per(c.encode_ms), per(c.wait_ms), per(c.gpu_ms), s.flushes, s.full_then_draft,
                         s.rejected_then_draft, s.drafted_after_rejection);
                 }
@@ -2774,7 +2775,7 @@ impl DraftProducts {
 
     #[cfg(feature = "kv-fp16")]
     fn for_columns(n: usize, matrix: bool) -> io::Result<Self> {
-        let width = crate::metal::SpecWidth::ALL.into_iter().find(|w| w.positions() >= n)
+        let width = crate::speculate::width_within(n, usize::MAX, matrix)
             .ok_or_else(|| bad("More MTP columns than a pass holds"))?;
         Ok(Self { width, matrix: matrix && crate::spec_matrix::kernels(width).is_some() })
     }

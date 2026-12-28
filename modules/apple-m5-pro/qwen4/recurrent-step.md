@@ -29,6 +29,10 @@ A kept row has to leave the same state whether it was checked alone, in a chain 
 
 The outputs equal those of plain steps within rounding, up to about 1.1e-5 of the root mean square of the rows. They are not equal in every bit. They also depend, in the last bits, on how many rows wait when the pass runs. So two runs of a sequence give the same outputs only with the same passes and the same waiting rows, and a copy of a sequence needs its waiting rows too.
 
+## Less code at 4 rows
+
+The kernel has a second version, `SHORT_CODE`, which writes in loops what the first one repeats. It gives the same bits. A pass of 4 rows takes 0.02 to 0.03 ms less with it and uses it. At 1 row and at 16 it takes longer, and no other size was timed ([QWEN4-96](../../../.agents/investigations/qwen4-96.md)).
+
 ## The decay
 
 The decay of a row is `exp(a log(1 + e^x))`. It multiplies the whole state once for every token, so an error in it adds up. Where `x` is far below zero the sum `1 + e^x` keeps few digits of `e^x`. The kernel therefore computes the logarithm from `e^x` itself, by a series, and has its own exponential. On the real model its rows are then as close to f64 as those of the reference in f32: at most 1.0e-5 of the root mean square in a single value, against 1.4e-5.

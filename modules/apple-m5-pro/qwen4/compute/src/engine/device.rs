@@ -1016,6 +1016,12 @@ impl Engine {
         std::mem::swap(&mut self.experts, other);
     }
 
+    /// Takes another choice of blocks and gives its own, to compare the ways to score them on
+    /// one pass. The one that comes back still has the lists of the last pass.
+    pub fn exchange_choice(&mut self, other: &mut Choice) {
+        std::mem::swap(&mut self.kernels.choice, other);
+    }
+
     pub fn experts(&self) -> &ExpertStep {
         &self.experts
     }

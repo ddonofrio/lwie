@@ -255,16 +255,22 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
 /// one, as in a new conversation.
 pub fn prime(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
     let (from, steps, visits) = (number(arguments, "--from", 800)?, number(arguments, "--steps", 256)?, number(arguments, "--visits", 2)?);
-    if texts.len() < 2 || from < 2 || steps < 2 || texts.iter().any(|text| text.len() < from + steps) {
-        return Err(format!("Pass two texts of at least {} tokens", from + steps).into());
+    // The store of a new process, for one arm alone. Every other visit finds the experts of the one before.
+    let cold = arguments.iter().any(|argument| argument == "--cold");
+    let texts = if cold { &texts[..1] } else { texts };
+    if !cold && texts.len() < 2 || from < 2 || steps < 2 || texts.iter().any(|text| text.len() < from + steps) {
+        return Err(format!("Pass two texts, or one with --cold, of at least {} tokens", from + steps).into());
     }
     // `64-apart` reads the experts of 64 tokens after the prompt, and `64` takes them from the pass.
     let arms = list(arguments, "--prime", "0,16,64,64-apart,256")?.iter().map(|arm| {
         let count = arm.strip_suffix("-apart");
         Ok(Options { prime: count.unwrap_or(arm).parse()?, hand_over: count.is_none(), ..Options::default() })
     }).collect::<Result<Vec<_>, std::num::ParseIntError>>()?;
+    if cold && arms.len() != 1 {
+        return Err("Only the first arm of a process has a cold store".into());
+    }
     println!("text\tvisit\tprimed tokens\thanded over\tfirst token ms\tpriming ms\texperts primed\tread apart\tms a step\treads a step\tfirst 64: ms a step\treads a step");
-    for visit in 0..=visits {
+    for visit in 0..=if cold { 0 } else { visits } {
         let mut order = arms.clone();
         if visit % 2 == 1 {
             order.reverse();
@@ -276,11 +282,17 @@ pub fn prime(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> R
                 let read = engine.prompt(&mut session, &text[..from - 1], &options)?;
                 engine.step(&mut session, text[from - 1])?;
                 let first = start.elapsed().as_secs_f64() * 1e3;
+                if cold {
+                    println!("begin\tsteps");
+                }
                 let stepped = text[from..from + steps].iter().map(|&token| {
                     let stepped = engine.step(&mut session, token)?;
                     Ok((stepped.total.as_secs_f64() * 1e3, stepped.reads as f64))
                 }).collect::<std::io::Result<Vec<_>>>()?;
-                if visit == 0 {
+                if cold {
+                    println!("end\tsteps");
+                }
+                if visit == 0 && !cold {
                     continue;
                 }
                 let mean = |part: &[(f64, f64)]| {

@@ -129,7 +129,7 @@ pub(crate) const SIXTEEN: [(&str, Shape); 4] = {
 /// none: there the exact products read the weights once too.
 pub(crate) const fn kernels(width: SpecWidth) -> Option<&'static [(&'static str, Shape); 4]> {
     match width {
-        SpecWidth::Two | SpecWidth::Four => None,
+        SpecWidth::Two | SpecWidth::Four | SpecWidth::Five | SpecWidth::Six => None,
         SpecWidth::Eight => Some(&EIGHT),
         SpecWidth::Sixteen => Some(&SIXTEEN),
     }
