@@ -17,10 +17,10 @@ use std::{io, time::{Duration, Instant}};
 use super::{buffer_bytes, NativeModel, Pending};
 use crate::{
     first_projection::CACHE_BYTES,
-    metal::{Slice, SpecWidth},
+    metal::Slice,
     native_encoder::MetalEncoder,
     qwen35::VOCABULARY,
-    speculate::{Journal, JournalLane, Lane, Pass, MAX_WIDTH},
+    speculate::{width_within, Journal, JournalLane, Lane, Pass, MAX_WIDTH},
 };
 
 /// Settings for two ordinary sequences sharing one set of model weights.
@@ -295,7 +295,8 @@ impl NativeModel {
         // Wider passes than one sequence's exist in the matrix units, for the
         // eager rollback.
         let most = if lanes.len() > 1 && journal.is_none() { self.joint_width() } else { MAX_WIDTH };
-        let width = SpecWidth::ALL.into_iter().find(|w| w.positions() >= n && w.positions() <= most)
+        let matrix = self.speculation.as_ref().is_some_and(|s| s.scratch.rounds(lanes.iter().map(|l| l.1.len())));
+        let width = width_within(n, most, matrix)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Pass wider than the widest instance"))?;
         let mut passes = Vec::with_capacity(lanes.len());
         for &(sequence, ids) in lanes {

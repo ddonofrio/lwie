@@ -33,14 +33,14 @@ impl Shape {
 
 const fn s(rows: u32, hold: u32, simds: u32, split: u32) -> Shape { Shape::new(rows, hold, simds, split) }
 
-/// The shape of each table instance, by layout then width (2, 4, 8, 16), the
+/// The shape of each table instance, by layout then width (2, 4, 5, 6, 8, 16), the
 /// fastest measured in place on the M5 Pro. This table is the one source of
 /// the template instantiations; see `instances`.
-pub(crate) const SHAPES: [[Shape; 4]; 4] = [
-    [s(2, 0, 4, 1), s(2, 0, 4, 1), s(2, 0, 8, 2), s(4, 1, 16, 4)],
-    [s(1, 0, 4, 1), s(1, 0, 4, 1), s(1, 0, 8, 2), s(2, 1, 16, 4)],
-    [s(2, 0, 4, 1), s(2, 0, 4, 1), s(4, 1, 8, 2), s(4, 1, 16, 4)],
-    [s(2, 0, 4, 1), s(2, 0, 4, 1), s(2, 1, 4, 1), s(4, 1, 16, 4)],
+pub(crate) const SHAPES: [[Shape; 6]; 4] = [
+    [s(2, 0, 4, 1), s(2, 0, 4, 1), s(2, 0, 4, 1), s(2, 1, 4, 1), s(2, 0, 8, 2), s(4, 1, 16, 4)],
+    [s(1, 0, 4, 1), s(1, 0, 4, 1), s(1, 0, 4, 1), s(1, 0, 4, 1), s(1, 0, 8, 2), s(2, 1, 16, 4)],
+    [s(2, 0, 4, 1), s(2, 0, 4, 1), s(2, 0, 4, 1), s(2, 1, 4, 1), s(4, 1, 8, 2), s(4, 1, 16, 4)],
+    [s(2, 0, 4, 1), s(2, 0, 4, 1), s(2, 0, 4, 1), s(2, 0, 4, 1), s(2, 1, 4, 1), s(4, 1, 16, 4)],
 ];
 
 pub(crate) fn shape(layout: SpecLayout, width: SpecWidth) -> Shape {
@@ -164,12 +164,12 @@ mod tests {
                 assert_eq!(text.matches(&line).count(), 1, "{name}");
             }
         }
-        assert_eq!(text.lines().count(), 16);
+        assert_eq!(text.lines().count(), 24);
     }
 
     #[test]
     fn widths_name_their_position_counts() {
-        assert_eq!(SpecWidth::ALL.map(SpecWidth::positions), [2, 4, 8, 16]);
+        assert_eq!(SpecWidth::ALL.map(SpecWidth::positions), [2, 4, 5, 6, 8, 16]);
     }
 
     #[test]

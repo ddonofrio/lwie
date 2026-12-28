@@ -148,33 +148,49 @@ const PIPELINE_SPECS: &[(&str, &str, u32)] = &[
     #[cfg(feature = "speculative")]
     ("lwie_spec_rows_4", "", crate::spec_q8::SHAPES[0][1].threads()),
     #[cfg(feature = "speculative")]
-    ("lwie_spec_rows_8", "", crate::spec_q8::SHAPES[0][2].threads()),
+    ("lwie_spec_rows_5", "", crate::spec_q8::SHAPES[0][2].threads()),
     #[cfg(feature = "speculative")]
-    ("lwie_spec_rows_16", "", crate::spec_q8::SHAPES[0][3].threads()),
+    ("lwie_spec_rows_6", "", crate::spec_q8::SHAPES[0][3].threads()),
+    #[cfg(feature = "speculative")]
+    ("lwie_spec_rows_8", "", crate::spec_q8::SHAPES[0][4].threads()),
+    #[cfg(feature = "speculative")]
+    ("lwie_spec_rows_16", "", crate::spec_q8::SHAPES[0][5].threads()),
     #[cfg(feature = "speculative")]
     ("lwie_spec_gate_up_2", "", crate::spec_q8::SHAPES[1][0].threads()),
     #[cfg(feature = "speculative")]
     ("lwie_spec_gate_up_4", "", crate::spec_q8::SHAPES[1][1].threads()),
     #[cfg(feature = "speculative")]
-    ("lwie_spec_gate_up_8", "", crate::spec_q8::SHAPES[1][2].threads()),
+    ("lwie_spec_gate_up_5", "", crate::spec_q8::SHAPES[1][2].threads()),
     #[cfg(feature = "speculative")]
-    ("lwie_spec_gate_up_16", "", crate::spec_q8::SHAPES[1][3].threads()),
+    ("lwie_spec_gate_up_6", "", crate::spec_q8::SHAPES[1][3].threads()),
+    #[cfg(feature = "speculative")]
+    ("lwie_spec_gate_up_8", "", crate::spec_q8::SHAPES[1][4].threads()),
+    #[cfg(feature = "speculative")]
+    ("lwie_spec_gate_up_16", "", crate::spec_q8::SHAPES[1][5].threads()),
     #[cfg(feature = "speculative")]
     ("lwie_spec_down_2", "", crate::spec_q8::SHAPES[2][0].threads()),
     #[cfg(feature = "speculative")]
     ("lwie_spec_down_4", "", crate::spec_q8::SHAPES[2][1].threads()),
     #[cfg(feature = "speculative")]
-    ("lwie_spec_down_8", "", crate::spec_q8::SHAPES[2][2].threads()),
+    ("lwie_spec_down_5", "", crate::spec_q8::SHAPES[2][2].threads()),
     #[cfg(feature = "speculative")]
-    ("lwie_spec_down_16", "", crate::spec_q8::SHAPES[2][3].threads()),
+    ("lwie_spec_down_6", "", crate::spec_q8::SHAPES[2][3].threads()),
+    #[cfg(feature = "speculative")]
+    ("lwie_spec_down_8", "", crate::spec_q8::SHAPES[2][4].threads()),
+    #[cfg(feature = "speculative")]
+    ("lwie_spec_down_16", "", crate::spec_q8::SHAPES[2][5].threads()),
     #[cfg(feature = "speculative")]
     ("lwie_spec_vocab_2", "", crate::spec_q8::SHAPES[3][0].threads()),
     #[cfg(feature = "speculative")]
     ("lwie_spec_vocab_4", "", crate::spec_q8::SHAPES[3][1].threads()),
     #[cfg(feature = "speculative")]
-    ("lwie_spec_vocab_8", "", crate::spec_q8::SHAPES[3][2].threads()),
+    ("lwie_spec_vocab_5", "", crate::spec_q8::SHAPES[3][2].threads()),
     #[cfg(feature = "speculative")]
-    ("lwie_spec_vocab_16", "", crate::spec_q8::SHAPES[3][3].threads()),
+    ("lwie_spec_vocab_6", "", crate::spec_q8::SHAPES[3][3].threads()),
+    #[cfg(feature = "speculative")]
+    ("lwie_spec_vocab_8", "", crate::spec_q8::SHAPES[3][4].threads()),
+    #[cfg(feature = "speculative")]
+    ("lwie_spec_vocab_16", "", crate::spec_q8::SHAPES[3][5].threads()),
     #[cfg(feature = "speculative")]
     ("lwie_spec_copy", "", 256),
     #[cfg(feature = "speculative")]
@@ -235,7 +251,7 @@ const PIPELINE_SPECS: &[(&str, &str, u32)] = &[
 /// Pipelines of the appended groups, in table order.
 const CHUNKED_PIPELINES: usize = if cfg!(feature = "attention-chunked") { 6 } else { 0 }
     + if cfg!(all(feature = "sequences", feature = "attention-chunked", feature = "kv-fp16")) { 2 } else { 0 };
-const SPEC_PIPELINES: usize = if cfg!(feature = "speculative") { 23 } else { 0 }
+const SPEC_PIPELINES: usize = if cfg!(feature = "speculative") { 31 } else { 0 }
     + if cfg!(feature = "sequences") { 9 } else { 0 };
 const MTP_PIPELINES: usize = if cfg!(feature = "mtp") { 4 } else { 0 };
 const SAMPLE_PIPELINES: usize = if cfg!(feature = "sampling") { 5 } else { 0 };
@@ -372,47 +388,47 @@ fn pipeline_index(kernel: Kernel) -> usize {
         #[cfg(all(feature = "sequences", feature = "attention-chunked", feature = "kv-fp16"))]
         Kernel::AttentionMergeSplitPair => CHUNKED_PIPELINE_BASE + 7,
         #[cfg(feature = "speculative")]
-        Kernel::Spec(layout, width) => SPEC_PIPELINE_BASE + layout.index() * 4 + width.index(),
+        Kernel::Spec(layout, width) => SPEC_PIPELINE_BASE + layout.index() * crate::metal::SpecWidth::ALL.len() + width.index(),
         #[cfg(feature = "sequences")]
         Kernel::SpecMatrix(..) => unreachable!("the matrix products live in their own library"),
         #[cfg(all(test, feature = "sequences"))]
         Kernel::SpecPeak => unreachable!("a check compiles it"),
         #[cfg(feature = "speculative")]
-        Kernel::SpecCopy => SPEC_PIPELINE_BASE + 16,
+        Kernel::SpecCopy => SPEC_PIPELINE_BASE + 24,
         #[cfg(feature = "speculative")]
-        Kernel::SpecRankPair => SPEC_PIPELINE_BASE + 19,
+        Kernel::SpecRankPair => SPEC_PIPELINE_BASE + 27,
         #[cfg(feature = "speculative")]
-        Kernel::PairHigh => SPEC_PIPELINE_BASE + 20,
+        Kernel::PairHigh => SPEC_PIPELINE_BASE + 28,
         #[cfg(all(feature = "sequences", feature = "mtp"))]
         Kernel::MtpHighPair => PIPELINE_SPECS.len(),
         #[cfg(all(feature = "sequences", feature = "mtp"))]
         Kernel::MtpHighSolo => PIPELINE_SPECS.len() + 1,
         #[cfg(feature = "speculative")]
-        Kernel::PairSeed => SPEC_PIPELINE_BASE + 21,
+        Kernel::PairSeed => SPEC_PIPELINE_BASE + 29,
         #[cfg(feature = "speculative")]
-        Kernel::PairExact => SPEC_PIPELINE_BASE + 22,
+        Kernel::PairExact => SPEC_PIPELINE_BASE + 30,
         #[cfg(feature = "sequences")]
-        Kernel::SpecConvVerify => SPEC_PIPELINE_BASE + 23,
+        Kernel::SpecConvVerify => SPEC_PIPELINE_BASE + 31,
         #[cfg(feature = "sequences")]
-        Kernel::SpecRingCommit => SPEC_PIPELINE_BASE + 24,
+        Kernel::SpecRingCommit => SPEC_PIPELINE_BASE + 32,
         #[cfg(feature = "sequences")]
-        Kernel::SpecDeltaVerify => SPEC_PIPELINE_BASE + 25,
+        Kernel::SpecDeltaVerify => SPEC_PIPELINE_BASE + 33,
         #[cfg(feature = "sequences")]
-        Kernel::SpecDeltaCommit => SPEC_PIPELINE_BASE + 26,
+        Kernel::SpecDeltaCommit => SPEC_PIPELINE_BASE + 34,
         #[cfg(feature = "sequences")]
-        Kernel::FourHigh => SPEC_PIPELINE_BASE + 27,
+        Kernel::FourHigh => SPEC_PIPELINE_BASE + 35,
         #[cfg(feature = "sequences")]
-        Kernel::VerdictSeed => SPEC_PIPELINE_BASE + 28,
+        Kernel::VerdictSeed => SPEC_PIPELINE_BASE + 36,
         #[cfg(feature = "sequences")]
-        Kernel::FourExact => SPEC_PIPELINE_BASE + 29,
+        Kernel::FourExact => SPEC_PIPELINE_BASE + 37,
         #[cfg(feature = "sequences")]
-        Kernel::EightHigh => SPEC_PIPELINE_BASE + 30,
+        Kernel::EightHigh => SPEC_PIPELINE_BASE + 38,
         #[cfg(feature = "sequences")]
-        Kernel::EightExact => SPEC_PIPELINE_BASE + 31,
+        Kernel::EightExact => SPEC_PIPELINE_BASE + 39,
         #[cfg(feature = "speculative")]
-        Kernel::FirstProjectionLoad => SPEC_PIPELINE_BASE + 17,
+        Kernel::FirstProjectionLoad => SPEC_PIPELINE_BASE + 25,
         #[cfg(feature = "speculative")]
-        Kernel::FirstProjectionStore => SPEC_PIPELINE_BASE + 18,
+        Kernel::FirstProjectionStore => SPEC_PIPELINE_BASE + 26,
         #[cfg(feature = "mtp")]
         Kernel::MtpEmbed => MTP_PIPELINE_BASE,
         #[cfg(feature = "mtp")]
