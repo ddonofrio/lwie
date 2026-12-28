@@ -197,4 +197,5 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Read Qwen4's tables again when the file cache has lost them](2026-12-28-qwen4-lost-tables.md)
 - [The routed experts of a long Qwen4 prompt are added once](2026-12-28-qwen4-advancing-experts.md)
 - [Keep the Qwen4 process below Splash's memory](2026-12-28-qwen4-smaller-store.md)
+- [Go on from a Qwen4 reply that was cut inside white space](2026-12-28-qwen4-white-end.md)
 - [Read a Qwen3.5 prompt at the unused end of the K/V caches, with less memory than llama.cpp](2026-12-28-prompt-space.md)

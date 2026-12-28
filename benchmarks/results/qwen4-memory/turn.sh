@@ -3,7 +3,7 @@
 #   turn.sh count       missing experts over recorded routes, processor only, beside no timed run
 #   turn.sh build       before the turn, when nobody measures
 #   turn.sh compare     whole prompts and replies in the arms of steady_turns.py, one process for each visit
-#   turn.sh ends        short prompts and 129,000 tokens, in the store of 0.58.15-alpha and the one below Splash's
+#   turn.sh ends        short prompts and 129,000 tokens, in the store before 0.58.20-alpha and the one below Splash's
 # It never deletes anything. WORK is a checkout of the commit under test, OUT takes the results.
 set -euo pipefail
 repo=${REPO:-$HOME/code/lwie}

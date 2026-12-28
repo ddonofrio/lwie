@@ -38,7 +38,8 @@
 - 2026-12-28 · [A store of about 8,700 slots](../../benchmarks/results/qwen4-memory/README.md#below-splashs-at-every-length) measured in six processes. The process stays below Splash's, the rate falls by 1.0% to 4.3% and the first token is level. A loan of 700 MB of the image model's room gives 1.2% to 1.5% at 100,000 to 110,000 tokens and nothing below, and one process passed the ceiling by 0.01 GB. A store that waits for the prompt's memory before it grows was left out.
 - 2026-12-28 · [About 8,470 slots](../../benchmarks/results/qwen4-memory/README.md#a-store-for-wired-memory-too) timed in three processes: 2.1% to 5.8% less rate, and wired memory level with Splash's, not clearly below.
 - 2026-12-28 · [Short prompts and 129,000 tokens](../../benchmarks/results/qwen4-memory/README.md#short-prompts-and-129000-tokens) timed in four processes with 8,700 slots. The process stays below Splash's at both ends and the rate falls by 0.6% to 4.7%. The first token of a short prompt comes 0.03 to 0.07 s later, a cost that the runs with longer prompts did not show.
+- 2026-12-28 · The store of about 8,700 slots became the default with [pull request 265](https://github.com/ddonofrio/lwie/pull/265), because the maintainer's goal is to beat Splash on every point, memory included. Wired memory stays 0.22 to 0.44 GB above Splash's.
 
 ## Next step
 
-The maintainer decides whether the smaller store of about 8,700 slots becomes the default, which [pull request 265](https://github.com/ddonofrio/lwie/pull/265) prepares. Then the three copies are timed again under [issue #238](https://github.com/ddonofrio/lwie/issues/238).
+The three copies are timed again under [issue #238](https://github.com/ddonofrio/lwie/issues/238).
