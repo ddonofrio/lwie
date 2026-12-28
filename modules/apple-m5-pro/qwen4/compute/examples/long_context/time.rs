@@ -25,13 +25,49 @@ fn median(mut values: Vec<f64>) -> f64 {
 /// Reads tokens as a chain and keeps them all, so that every pass goes on from a
 /// text of this length.
 fn pass(engine: &mut Engine, session: &mut Session, tokens: &[u32]) -> io::Result<Verified> {
+    pass_keeping(engine, session, tokens, tokens.len())
+}
+
+/// Reads tokens as a chain and keeps the first `kept` of them.
+fn pass_keeping(engine: &mut Engine, session: &mut Session, tokens: &[u32], kept: usize) -> io::Result<Verified> {
     let parents: Vec<_> = (0..tokens.len()).map(|row| row.checked_sub(1)).collect();
     let stepped = engine.verify(session, tokens, &parents)?;
     let mut command = engine.device().command()?;
     // SAFETY: the command ends before the next pass.
-    unsafe { engine.keep(&mut command, session, &(0..tokens.len()).collect::<Vec<_>>())? };
+    unsafe { engine.keep(&mut command, session, &(0..kept).collect::<Vec<_>>())? };
     command.commit().wait()?;
     Ok(stepped)
+}
+
+/// What a further row costs at the length that the session has. Passes of each number
+/// of rows take turns over the text. Each runs twice over the same tokens: the first
+/// time with the experts that it misses, and then with all of them in memory.
+fn rows(engine: &mut Engine, session: &mut Session, text: &[u32], sizes: &[usize], passes: usize) -> io::Result<()> {
+    let tokens = session.tokens();
+    let mut found: Vec<[Vec<Verified>; 2]> = sizes.iter().map(|_| [Vec::new(), Vec::new()]).collect();
+    for round in 0..passes {
+        for turn in 0..sizes.len() {
+            let index = (round + turn) % sizes.len();
+            let from = session.tokens() as usize;
+            let read = &text[from..from + sizes[index]];
+            found[index][0].push(pass_keeping(engine, session, read, 0)?);
+            found[index][1].push(pass(engine, session, read)?);
+        }
+    }
+    for (size, both) in sizes.iter().zip(&found) {
+        for (reading, all) in both.iter().enumerate() {
+            let total = |one: &Verified| one.total.as_secs_f64() * 1e3;
+            let present: Vec<_> = all.iter().filter(|one| one.reads == 0).map(total).collect();
+            println!(
+                "row\t{tokens}\t{size}\t{reading}\t{:.3}\t{:.3}\t{:.2}\t{:.2}\t{}\t{:.3}",
+                median(all.iter().map(total).collect()), all.iter().map(total).sum::<f64>() / passes as f64,
+                all.iter().map(|one| one.reads).sum::<usize>() as f64 / passes as f64,
+                all.iter().map(|one| one.waits).sum::<usize>() as f64 / passes as f64,
+                present.len(), if present.is_empty() { f64::NAN } else { median(present) },
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Brings the session to `end` tokens, and prints each change of the store.
@@ -132,8 +168,9 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     let stops = option(rest, "--at", "1000,32000,100000")?.split(',').map(str::parse).collect::<Result<Vec<usize>, _>>()?;
     let text = fs::read_to_string(sequences)?.lines().nth(line).ok_or_else(|| format!("There is no line {line}"))?
         .split_whitespace().map(str::parse).collect::<Result<Vec<u32>, _>>()?;
+    let sizes = option(rest, "--rows", "")?.split(',').filter(|size| !size.is_empty()).map(str::parse).collect::<Result<Vec<usize>, _>>()?;
     // The visits run twice, whole and in parts.
-    let timed = 2 * passes * VISITS.iter().sum::<usize>();
+    let timed = passes * if sizes.is_empty() { 2 * VISITS.iter().sum::<usize>() } else { sizes.iter().sum() };
     if passes == 0 || stops[0] == 0 || stops.windows(2).any(|pair| pair[1] < pair[0] + timed) {
         return Err(format!("The lengths have to rise by {timed} tokens or more, which their passes read").into());
     }
@@ -150,12 +187,20 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     println!("# room\ttokens\tslots before\tslots after\tms\tmissing in {NEAR} tokens before\tms of a pass\tmissing after\tms of a pass");
     println!("# pass\ttokens\tvisit\trows\ttotal\tdevice\tmissing\twaits");
     println!("# part\ttokens\tvisit\trows\tpart\tms");
+    println!("# row\ttokens\trows\treading\tmedian\tmean\tmissing\twaits\tpasses without missing\ttheir median");
     println!("# memory\ttokens\tslots\tfootprint");
     let mut session = engine.session()?;
     for &stop in &stops {
         read(&mut engine, &mut session, &text, stop)?;
-        visits(&mut engine, &mut session, &text, passes)?;
+        if sizes.is_empty() {
+            visits(&mut engine, &mut session, &text, passes)?;
+        } else {
+            rows(&mut engine, &mut session, &text, &sizes, passes)?;
+        }
         memory(&engine, &session)?;
+    }
+    if !sizes.is_empty() {
+        return Ok(());
     }
 
     // A new text gives the experts their memory back. Its passes tell whether a
