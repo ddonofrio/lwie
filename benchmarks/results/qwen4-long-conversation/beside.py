@@ -4,13 +4,14 @@ A process reads one prompt of 100,000 tokens and goes on by turns, so that one r
     beside.py run OUT      eight processes, S L L S S L L S
     beside.py report OUT
 """
-import argparse, json, statistics, sys, time
+import argparse, json, os, statistics, sys, time
 from pathlib import Path
 
 from tools import splash, steady, versus
 
-HOME, REPO = Path.home(), Path("/Users/diego/code/lwie")
-FOLDER = Path("/Users/diego/code/splash")
+HOME = Path.home()
+REPO = Path(os.environ.get("REPO", HOME / "code/lwie"))
+FOLDER = Path(os.environ.get("SPLASH", HOME / "code/splash"))
 ORDER = ["splash", "lwie", "lwie", "splash", "splash", "lwie", "lwie", "splash"]
 TOKENS, ENOUGH = 1024, 512
 # Of the 29,000 tokens between the two stored prompts, the part that takes the fifth prompt to about 125,700

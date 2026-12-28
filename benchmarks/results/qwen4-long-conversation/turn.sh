@@ -2,7 +2,7 @@
 # build, run, report. A file, because the checks refuse a command line that names either engine.
 set -euo pipefail
 commit=47356e38dffb27fc3cb9392a4093f063b698c32e
-repo=/Users/diego/code/lwie work=$HOME/lwie-versus-next out=$HOME/lwie-long-beside
+repo=${REPO:-$HOME/code/lwie} work=$HOME/lwie-versus-next out=$HOME/lwie-long-beside
 export PATH=$repo/.build/qwen4-drafts-evidence/venv/bin:$PATH PYTHONPATH=$work/benchmarks PYTHONDONTWRITEBYTECODE=1
 here=$(cd "$(dirname "$0")" && pwd)
 echo "== $1 $(date -u +%H:%M:%S)"

@@ -292,6 +292,11 @@ fn a_text_that_differs_in_a_byte_does_not_go_on_from_the_end() {
             bytes.flatten().copied().collect()
         };
         assert_eq!(spelled(&sent.0), spelled(&own.0));
+        let control = |tokens: &[u32]| -> Vec<u32> {
+            let ids = tokens.iter().copied();
+            ids.filter(|&id| tokenizer.text(id).is_none()).collect()
+        };
+        assert_eq!(control(&sent.0), control(&own.0));
         !sent.0.starts_with(&held)
     };
     let script = "Why.</think>The user.<|im_end|>";
