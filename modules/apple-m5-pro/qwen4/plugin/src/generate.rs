@@ -226,6 +226,10 @@ mod device {
             self.capacity
         }
 
+        fn text(&self) -> &[u32] {
+            self.conversation.text()
+        }
+
         fn generate(
             &mut self,
             prompt: &[u32],
@@ -340,6 +344,9 @@ pub enum Loaded {}
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 impl crate::serve::Engine for Loaded {
     fn capacity(&self) -> usize {
+        match *self {}
+    }
+    fn text(&self) -> &[u32] {
         match *self {}
     }
     fn generate(

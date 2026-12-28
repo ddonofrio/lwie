@@ -40,6 +40,7 @@
 - 2026-12-26 · The measurement follows the rule for a steady Mac, still before the first run. Copies stand at multiples of 64 tokens, with the new default form of the recurrent state. The run now also reads `prepare_ms` of a prompt of 100,000 tokens for [QWEN4-45](qwen4-45.md).
 - 2026-12-27 · Ran on the Mac mini. The reuse saves 11 s of a second turn at 32,000 tokens, and three copies cost 0.5% of the rate there.
 - 2026-12-27 · One copy against none, on the smaller memory of [QWEN4-93](qwen4-93.md), with 50 of its 66 MB from what that form leaves unused: +0.12% and +0.16% of the rate at 4,037 and 32,033 tokens, inside the spread of equal processes. A run of 28 processes with zero to three copies on the memory before was stopped after five, one an arm, and decides nothing.
+- 2026-12-28 · A second turn after a prompt of 4,000 tokens read the reply again in one of two visits: 0.49 s to the first token in place of 0.11. The reply had come back as text with one token fewer than the model wrote, so the prompt went back to the copy. Of 971 recorded replies of 1,024 tokens, 86 have a delivered piece that ends inside a token of their text, and 65 of those also give another number of tokens. The prompt now takes the held tokens where the text is the same. Tested without the device, not timed.
 
 ## Decision
 

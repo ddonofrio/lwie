@@ -18,9 +18,11 @@ Keys and values have a place for each position, so those of a shared start are s
 
 ## Where a prompt starts
 
-1. **At the end of the text**, if the prompt repeats all of it. No copy is needed. A client that sends the reply back whole gets this.
+1. **At the end of the text**, if the prompt repeats all of it. No copy is needed. A client that sends the reply back whole gets this, reasoning included.
 2. **At the last copy inside the shared start.** A template that drops earlier reasoning, or an edited message, leads here.
 3. **At its first token** otherwise.
+
+A client sends the reply as text, and the same text can split into other tokens than the model wrote. In 86 of 971 recorded replies of 1,024 tokens, 8.9%, a piece that LWIE sent ends inside a token of the text read again. The IDs then part inside the reply. So [the plan](compute/src/prefix.rs) also compares the text: where the held tokens and the prompt spell the same bytes, `take_tokens` gives the prompt the held tokens, and it goes on from the end of the text. A control token equals its own ID only. A text that differs in one byte keeps its own tokens, and so does a prompt in which the held text ends inside a token, one given as token IDs, one with a seed, and one that would outgrow the context. `prompt_tokens` counts the tokens that the engine used, which can be a few more than those of the text.
 
 The last token of a prompt is always read, because its row gives the first token of the reply.
 
