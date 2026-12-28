@@ -52,4 +52,4 @@ Expected precision, from the baseline: 64 visits show a difference of 2 to 3 tok
 
 ## Next step
 
-Compare the engine's code in `main` with `b2469a75` and `7fdbea4a8` once their pull requests are merged, and name the commits of `main` in the report.
+None for this version. The fidelity of the final build was argued from the code and not scored, so score it when the target model's code changes.
