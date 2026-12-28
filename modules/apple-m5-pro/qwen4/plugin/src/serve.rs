@@ -4,6 +4,7 @@ use crate::calls::Schema;
 use crate::delivery::Delivery;
 use crate::prompt::{Effort, Prompt};
 use compute::output::penalties::Penalties;
+use compute::prefix::take_tokens;
 use compute::tokenizer::Tokenizer;
 use lwie_module_api::{output_budget, Result};
 use serde_json::{json, Value};
@@ -81,6 +82,10 @@ pub trait Engine {
     /// Tokens that the context can reach.
     fn capacity(&self) -> usize;
 
+    /// The tokens that a prompt without a seed can go on from: the last prompt and what the
+    /// engine read of its reply. None if it reuses nothing.
+    fn text(&self) -> &[u32];
+
     /// Reads `prompt` and gives the tokens of the reply to `deliver` in order, the first
     /// one as soon as it is known, until `deliver` returns false. That happens at `budget`
     /// tokens at the latest. Returns the fields that the engine adds to the result, such as
@@ -131,6 +136,18 @@ pub fn run(
             "Token {id} is outside the vocabulary of {} tokens",
             tokenizer.count()
         ));
+    }
+    // A client sends the last reply back as text. With the tokens that the model wrote, the
+    // prompt goes on from it. A request with a seed keeps its own, and so does one that
+    // would outgrow the context.
+    if !sampling.repeatable {
+        let (own, places) = (encoded.clone(), stable.clone());
+        let text = |id| tokenizer.text(id);
+        if take_tokens(engine.text(), &mut encoded, &mut stable, text)
+            && encoded.len() > engine.capacity()
+        {
+            (encoded, stable) = (own, places);
+        }
     }
     let prompt = if ids.is_empty() { &encoded } else { ids };
     let prepared = start.elapsed();

@@ -5,7 +5,11 @@
 //! `turns MODEL.gguf PROMPTS.json CELLS ROUNDS generate [SETTINGS.json]` times whole
 //! prompts and the rate of their replies. Each round has a seed of its own, so processes
 //! with another `prefix_snapshots` give the same replies and only their cost differs.
-//! The first line, `first visit`, belongs to no comparison. The prompts are long, because
+//! `turns MODEL.gguf SPLIT.json CELLS ROUNDS split [SETTINGS.json]` times a second turn whose
+//! text the engine read in other tokens. Each cell of SPLIT.json has a `text` and `ids`, the
+//! chat prompt of that text with one word near its end in other tokens. The second turn
+//! sends text only, once without a seed and once with one.
+//! In `generate`, the first line, `first visit`, belongs to no comparison. The prompts are long, because
 //! one of fewer than 256 tokens makes no copy.
 //!
 //! PROMPTS.json is an object of texts by name. CELLS is a list of names with commas.
@@ -45,10 +49,15 @@ fn ask(
     if let Some(seed) = seed {
         request["overrides"]["seed"] = json!(seed);
     }
+    run(engine, &request, &[])
+}
+
+/// Runs `request`, or `ids` as its prompt when there are any.
+fn run(engine: &mut Engine, request: &Value, ids: &[u32]) -> Result<Reply> {
     let mut digest = DefaultHasher::new();
     let (mut bytes, mut times) = (Vec::new(), Vec::new());
     let start = Instant::now();
-    let stats = engine.run(&request, &[], &mut |id, piece| {
+    let stats = engine.run(request, ids, &mut |id, piece| {
         id.hash(&mut digest);
         times.push(start.elapsed().as_secs_f64());
         bytes.extend_from_slice(piece);
@@ -98,6 +107,32 @@ fn turns(engine: &mut Engine, cells: &[(String, String)], rounds: usize) -> Resu
     Ok(())
 }
 
+/// The reply as a client sends it back.
+fn sent(reply: &str) -> Value {
+    let reply = reply.strip_prefix("<think>").unwrap_or(reply);
+    let (thought, answer) = reply.split_once("</think>").unwrap_or((reply, ""));
+    json!({"role":"assistant","reasoning_content":thought,"content":answer})
+}
+
+fn split(engine: &mut Engine, texts: &Value, cells: &[&str], rounds: usize) -> Result<()> {
+    for round in 0..rounds {
+        for name in cells {
+            let text = texts[name]["text"].as_str().ok_or("A cell needs a text")?;
+            let ids: Vec<u32> =
+                serde_json::from_value(texts[name]["ids"].clone()).map_err(|e| e.to_string())?;
+            for (arm, seed) in [("text", None), ("text with a seed", Some(1))] {
+                ask(engine, &[user(OTHER)], 8, None)?;
+                let first = run(engine, &json!({"overrides":{"max_tokens":LONG}}), &ids)?;
+                print(first.line, name, round, json!("first turn"));
+                let messages = [user(text), sent(&first.text), user(NEXT)];
+                let next = ask(engine, &messages, 8, seed)?;
+                print(next.line, name, round, json!(arm));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The text as instructions, a query and the result of a call, so that a prompt has all
 /// three places for a copy.
 fn parts(text: &str) -> [Value; 4] {
@@ -139,7 +174,8 @@ fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let [model, prompts, cells, rounds, mode, rest @ ..] = args.as_slice() else {
         return Err(
-            "Use turns MODEL.gguf PROMPTS.json CELLS ROUNDS turn|generate [SETTINGS.json]".into(),
+            "Use turns MODEL.gguf PROMPTS.json CELLS ROUNDS turn|generate|split [SETTINGS.json]"
+                .into(),
         );
     };
     let read = |path: &str| -> Result<Value> {
@@ -148,8 +184,11 @@ fn main() -> Result<()> {
     };
     let number = |text: &str| text.parse::<usize>().map_err(|e| format!("{text}: {e}"));
     let texts = read(prompts)?;
+    let names: Vec<_> = cells.split(',').collect();
+    let cells = if mode == "split" { "" } else { cells };
     let cells = cells
         .split(',')
+        .filter(|cell| !cell.is_empty())
         .map(|cell| {
             let (name, count) = match cell.split_once(':') {
                 Some((name, count)) => (name, number(count)?),
@@ -175,7 +214,8 @@ fn main() -> Result<()> {
     match mode.as_str() {
         "turn" => turns(&mut engine, &cells, rounds)?,
         "generate" => generate(&mut engine, &cells, rounds, &settings["prefix_snapshots"])?,
-        _ => return Err("Use turn or generate".into()),
+        "split" => split(&mut engine, &texts, &names, rounds)?,
+        _ => return Err("Use turn, generate or split".into()),
     }
     engine.eject();
     Ok(())
