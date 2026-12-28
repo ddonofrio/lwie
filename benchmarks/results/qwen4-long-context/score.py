@@ -26,7 +26,12 @@ def one(job):
     spec.loader.exec_module(fidelity)
     assert fidelity.PASS == PASS
     part = dump / name
-    return name, fidelity.compare_text(reference / name, part if part.is_dir() else dump)
+    dump = part if part.is_dir() else dump
+    scores = fidelity.compare_text(reference / name, dump)
+    # The first choice itself too, to count where two arms differ.
+    (tokens,), _, _ = fidelity.read_dump(reference / name)
+    sequences, rows, logits = fidelity.read_dump(dump)
+    return name, [{**row, 'top': int(logits[rows[sequences.index(tokens), row['prefix']]].argmax())} for row in scores]
 
 
 def interval(values):

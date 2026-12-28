@@ -276,7 +276,7 @@ def render(spec, definitions, order, folder, records, gaps, labels, synthetic, v
     if spec["subset"] == "sweep":
         inputs = "10K–110K"
     else:
-        inputs = distinct("input_tokens")
+        inputs = ", ".join(f"{x:,}" for x in sorted({p["input_tokens"] for p in records}))
     fig.text(
         0.055,
         0.86,
@@ -296,13 +296,17 @@ def render(spec, definitions, order, folder, records, gaps, labels, synthetic, v
         series = defaultdict(list)
         for q in records:
             if q["metric"] == metric:
-                series[q["label"] if history else q["arm"]].append(q)
+                series[q["label"] if history else q["arm"], q["label"]].append(q)
 
         def position(k):
-            return order.index(k) if k in order else len(order)
+            return order.index(k[0]) if k[0] in order else len(order)
 
+        drawn = set()
         for k in sorted(series, key=position):
             entries = series[k]
+            # Another label of the same arm is another build: it has its own marker and no line to the first.
+            again = k[0] in drawn
+            drawn.add(k[0])
             by_x = {q["x"]: q for q in entries}
             require(
                 len(by_x) == len(entries),
@@ -313,9 +317,10 @@ def render(spec, definitions, order, folder, records, gaps, labels, synthetic, v
             line = ax.plot(
                 range(len(labels)),
                 vals,
-                "s--" if q["mtp"] else "o-",
+                ("D" if again else "s" if q["mtp"] else "o")
+                + ("" if again and len(entries) == 1 else "--" if q["mtp"] else "-"),
                 linewidth=2,
-                markersize=6,
+                markersize=8 if again else 6,
                 color=q["color"],
                 markerfacecolor="white" if q["mtp"] else q["color"],
                 label=q["label"],

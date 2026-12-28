@@ -42,13 +42,13 @@ print(reply.choices[0].message.content)
 | `POST /v1/completions` | Continue a string or an array of token IDs |
 | `POST /v1/embeddings` | One unit vector per input from the resident model, when [embeddings](#embeddings) are enabled |
 
-The [models](https://developers.openai.com/api/reference/resources/models/methods/list/) and [chat completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create/) routes implement a text subset of the OpenAI interface. The completions routes support a JSON response and server-sent events with `stream: true`. Select `stream_options.include_usage` for usage before `[DONE]`. `usage.prompt_tokens_details.cached_tokens` counts the prompt tokens that the module [reused from the previous request](../modules/apple-m5-pro/qwen3.5/plugin/README.md#shared-prompt-prefixes). Send the full [message history](../modules/apple-m5-pro/qwen3.5/plugin/README.md) per request. Use a single choice and up to four stop strings. Send plain text or text content parts. The request size limit is 8 MiB.
+The [models](https://developers.openai.com/api/reference/resources/models/methods/list/) and [chat completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create/) routes implement a text subset of the OpenAI interface. The completions routes support a JSON response and server-sent events with `stream: true`. Select `stream_options.include_usage` for usage before `[DONE]`. `usage.prompt_tokens_details.cached_tokens` counts the prompt tokens that the module [reused from the previous request](../modules/apple-m5-pro/qwen3.5/plugin/README.md#shared-prompt-prefixes). Send the full [message history](../modules/apple-m5-pro/qwen3.5/plugin/README.md) per request. Use a single choice and up to four stop strings of up to 65,536 bytes. Send plain text or text content parts. A request without `model` uses the resident one. The request size limit is 8 MiB.
 
-Use `max_completion_tokens` or `max_tokens`, `temperature`, `top_p`, `seed`, `presence_penalty` and `frequency_penalty`. LWIE also accepts `top_k`, `min_p`, `repeat_penalty`, `penalty_last_n` and `enable_thinking`. A value applies for one request. `lwie_details: true` adds token IDs and server timings for comparisons. Client measurements include transport and parsing.
+Use `max_completion_tokens`, which wins, or `max_tokens`, `temperature`, `top_p`, `seed`, `presence_penalty` and `frequency_penalty`. LWIE also accepts `top_k`, `min_p`, `repeat_penalty` (also as `repetition_penalty`), `penalty_last_n` and `enable_thinking`. `seed: -1` draws a new seed. `top_k` goes from 1 to 128, and with [Qwen4](../modules/apple-m5-pro/qwen4/plugin/README.md) it has no limit: 0 and -1 mean the whole vocabulary. The penalties of Qwen4 count the whole text and have no `penalty_last_n`. A value applies for one request. `reasoning_effort` and `preserve_thinking`, also inside `chat_template_kwargs`, reach a module whose conversation format has them, such as [Qwen4](../modules/apple-m5-pro/qwen4/plugin/README.md). `/v1/responses` takes the effort from `reasoning.effort`. `lwie_details: true` adds token IDs and server timings for comparisons. Client measurements include transport and parsing.
 
 ### Context window
 
-Each model entry reports the context capacity selected at load, in tokens, as `context_length` and `max_model_len`. Both fields hold the same value. Clients can use either name to size a conversation. The prompt and the generated tokens share this capacity. An output limit larger than the remaining space ends at the context, and the reply finishes with `length`. A prompt longer than the context returns HTTP 400 with the code `context_length_exceeded`, which lets an application shorten the conversation and retry. Select the capacity with the `context` [load setting](../sdk/README.md); a new value takes effect on the next load.
+Each model entry reports the context capacity in tokens, as `context_length` and `max_model_len`. It is what the loaded model holds, which can be a few tokens less than the `context` setting: Qwen4 holds 131,056 with a setting of 131,072. Both fields hold the same value. Clients can use either name to size a conversation. The prompt and the generated tokens share this capacity. An output limit larger than the remaining space ends at the context, and the reply finishes with `length`. A prompt longer than the context returns HTTP 400 with the code `context_length_exceeded`, which lets an application shorten the conversation and retry. Select the capacity with the `context` [load setting](../sdk/README.md); a new value takes effect on the next load.
 
 ```json
 {"id":"omnicoder-9b","object":"model","created":0,"owned_by":"local","context_length":102400,"max_model_len":102400}
@@ -58,7 +58,7 @@ Each model entry reports the context capacity selected at load, in tokens, as `c
 
 Declare function tools with `tools` in the [chat completions format](https://developers.openai.com/api/docs/guides/function-calling). The model decides when to call them. Use `tool_choice` `auto` or omit it; `none` hides the tools for that request. Other choices return HTTP 400 because the engine does not constrain generation. A reply with calls has `finish_reason: "tool_calls"`, `message.tool_calls` with JSON string arguments and any text the model wrote before the first call as `content`. Streaming sends that text as it is generated and then one `tool_calls` delta per call. Set `parallel_tool_calls: false` to keep only the first call.
 
-Return each result as a `tool` message after the assistant message that carries its `tool_calls`, then send the conversation again. With reasoning enabled the reply contains the reasoning text before `</think>`. The module never reads calls inside that reasoning. If the output ends inside an incomplete call, the reply returns that markup as text.
+Return each result as a `tool` message after the assistant message that carries its `tool_calls`, then send the conversation again. A call of the history whose arguments are no JSON object, as an output limit can leave one, goes to the module as it is: Qwen4 shows it to the model as incomplete, and Qwen3.5 refuses it. The module never reads calls inside that reasoning. If the output ends inside an incomplete call, the reply returns that markup as text.
 
 ```python
 tools = [{"type": "function", "function": {
@@ -76,6 +76,14 @@ reply = client.chat.completions.create(model=model, messages=messages, tools=too
 ```
 
 The Responses route accepts `function` tools, `function_call` and `function_call_output` input items and returns `function_call` output items. In a stream each call produces `response.function_call_arguments.delta` and `response.function_call_arguments.done`. Input `reasoning` items are ignored.
+
+### Reasoning
+
+A model that reasons does so before its answer. With Qwen4 a chat gives the two apart, `reasoning_content` beside `content`, both in a message and in the changes of a stream, and `/v1/responses` returns an item of type `reasoning` before the message. `usage` counts the reasoning tokens. Send `reasoning_content` back with the history. Stop strings are also found in the reasoning. With the Qwen3.5 module both parts stay in `content`, with `</think>` between them, and so they do in the SDK.
+
+### Long prompts
+
+A stream answers within two seconds, also while the engine still reads the prompt or other requests are ahead. After that it sends a change without text every two seconds of silence. A failure that comes later arrives as an `error` event before `[DONE]`.
 
 ### Text Responses
 
@@ -134,7 +142,7 @@ The private control socket checks the local user identity. The `management` flag
 
 ## Lifetime and capacity
 
-One worker owns one resident model. The daemon accepts up to 16 queued jobs in order. A full queue returns HTTP 429. Generation returns a stream of valid UTF-8 fragments. A disconnected consumer cancels at a token boundary.
+One worker owns one resident model. The daemon accepts up to 32 queued jobs in order. A full queue returns HTTP 429. Generation returns a stream of valid UTF-8 fragments. A disconnected consumer cancels at a token boundary.
 
 Each request starts a fresh generation from the supplied input. The client sends the conversation history it wants the model to use. The [terminal console](../cli/README.md#load-chat-and-release) keeps its own history between messages.
 

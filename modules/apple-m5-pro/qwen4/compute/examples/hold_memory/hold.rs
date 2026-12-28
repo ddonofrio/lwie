@@ -227,7 +227,7 @@ fn store(model: &Model, slots: usize, fill: &Fill, read: &Pipeline) -> Result<St
     let bound = qwen4::bind(&model.directory)?;
     let files = ExpertFiles::open(&model.directory, &bound.trunk, Reading::default())?;
     let mut store = Slots::new(&model.device, files, slots, Box::new(Recent::new(slots)))?;
-    store.fill()?;
+    store.fill(&[])?;
     let views = (0..ALL_EXPERTS as u32).filter_map(|key| store.expert(key)).collect();
     Ok(Store { views, _slots: Some(store) })
 }

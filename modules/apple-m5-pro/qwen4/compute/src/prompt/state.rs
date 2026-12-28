@@ -14,6 +14,9 @@ use crate::decode::{from_bf16, to_bf16};
 
 /// Rows of a block.
 pub const BLOCK: usize = 16;
+/// A scan in blocks sets its scales anew every so many rows, `FRESH` of
+/// recurrent_blocks.metal.
+pub const FRESH: usize = 64;
 /// Values of a key, a query and a value, and rows and columns of the state.
 pub const HEAD: usize = crate::qwen4::RECURRENT_HEAD as usize;
 

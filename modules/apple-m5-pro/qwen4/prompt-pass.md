@@ -28,7 +28,9 @@ The last block only stores its keys and values, because nothing reads its rows. 
 
 The router reads its rows in FP32, and the matrix units take no such numbers. So `router.metal` splits each weight and each row value into two FP16 values that add up to it within 2^-24, and multiplies three of the four pairs. The sums are in FP32, and the experts are those of sums in f64. The sort runs on 32 threadgroups with eight experts each. [Both together](../../../.agents/investigations/qwen4-77.md) save 5% of the time to the first token at 4,000 tokens.
 
-`router_two`, on by default, writes the weights of the router into the operands of the matrix units once for two sets of 16 rows. That takes 49 ms off a prompt of 4,000 tokens. `router_staged` puts them into threadgroup memory for 48 rows. It is off: it wins 5 to 10 ms for prompts of 65 to 257 tokens and loses from 1,025 on, so it needs a choice by the rows of a chunk.
+`router_shared`, on by default, keeps the weights in threadgroup memory, where four SIMD groups with 16 rows each share them, as in Splash's router. It takes [7 to 11 ms off most prompts of 65 to 769 tokens](../../../benchmarks/results/qwen4-prompt-products/README.md#four-simd-groups-that-share-the-weights) against `router_two`, the default before, which writes the weights into the operands of the matrix units once for two sets of 16 rows. `router_two` runs without `router_shared`.
+
+Each of its tiles splits its own rows, and the eight tiles of the same rows run side by side, so that they can find the rows in the cache. That takes [9 ms off a prompt of 4,000 tokens and 49 off one of 32,000](../../../benchmarks/results/qwen4-prompt-products/README.md#rows-that-stay-near-the-matrix-units) and changes no bit.
 
 ## Attention
 
@@ -46,15 +48,28 @@ A tile over the whole history has four rows, and the matrix units read the store
 | Reads | The absent experts of the next blocks, in one of three rooms |
 | Caller | Encodes the commands, and waits only for the other two |
 
-A room or a set is filled again once the commands that read it have ended. A group with fewer than `Options::ahead_from` rows waits for its routes and reads only the experts that it uses. A larger one uses nearly all of them, so the reads run ahead of the routes.
+A room or a set is filled again once the commands that read it have ended. A group with fewer than `Options::ahead_from` rows waits for its routes and reads only the experts that it uses. A larger one uses nearly all of them, so the reads run ahead of the routes. After its first two blocks a smaller group decides again (`Options::probe`): if they lacked so many experts that waiting would take longer, it reads all the absent experts of the later blocks ahead ([QWEN4-83](../../../.agents/investigations/qwen4-83.md)). The bits are the same either way.
 
 A pass that reads up to `Few::tokens` tokens takes rooms of 8 experts and not 32, so its experts run after fewer arrivals and less memory leaves the store. Two SIMD groups also share the inputs of the first product of a mix, because its few tiles leave GPU cores idle. The limit counts the tokens that the pass reads, not those of the conversation. The shared product adds in another order, so a row can have other bits than in a longer pass ([QWEN4-82](../../../.agents/investigations/qwen4-82.md)).
 
-A fetch takes its [n-gram rows](ngram.md) in the order of the file, and rows in the same 4,096 bytes cost one read. The cache of the plan holds 57,056 groups of rows and a token uses two, so after a longer prompt it has the rows of its last 28,528 new tokens. Filling it from the last tokens only would leave the same rows and save no read. The Mac mini reads a chunk of 2,048 tokens with every row absent in 36 to 40 ms, on a thread beside the pass ([the measurement](../../../.agents/investigations/qwen4-37.md)).
+A fetch takes its [n-gram rows](ngram.md) in the order of the file, and rows in the same 4,096 bytes cost one read. The cache of the plan holds 57,056 groups of rows and a token uses two, so after a longer prompt it has the rows of its last 28,528 new tokens. Filling it from the last tokens only would leave the same rows and save no read. A chunk of 2,048 random tokens with every row absent takes 143 to 154 ms, because the SSD of the Mac mini gives about 220,000 small reads a second ([the measurement](../../../.agents/investigations/qwen4-88.md)). A thread beside the pass reads them.
+
+**The first group waits for its rows.** Block 1 adds the n-gram rows of every token, and a text that was not read before has them all on the SSD. At 4,000 tokens that costs 0.2 s. Four options hide a part of it, and change no bit:
+
+- `Options::rows_early` starts to read the rows before the pass takes its working memory.
+- With `Options::rows_first` a prompt of `ahead_from` tokens or more reads the experts of the later blocks only once the rows are there.
+- `Options::row_readers` lets 96 threads read the rows of such a prompt, and not the 48 of a decode step.
+- With `Options::lead` the first half of the first group runs six more blocks alone while the rows of the other half arrive, if the group has two chunks.
+
+Together, and with `Options::grow_later` below, they take 40 ms (9.1%) off the first token of a new text of 1,000 tokens and 88 ms (6.0%) off one of 4,000 ([the measurement](../../../.agents/investigations/qwen4-88.md)). `plain_step prompt --cold-rows` drops the cached rows before each visit. Without it the rows of a repeated text are in the cache, and its times leave the wait out.
+
+## Copies of the state
+
+`Engine::prompt_with_copies` also copies the recurrent state and the n-gram history at positions inside the prompt, for [the next prompt that starts alike](prefix-reuse.md). The scan of the state stops there and goes on after the copy. The other work of the chunk stays whole.
 
 ## Memory
 
-The working memory of a pass with four chunks of 2,048 rows takes the place of expert slots. `Options::borrow` makes the store shrink for the time of the prompt and grow back after it. The slots come back empty, and the experts that miss next take them. `Prompt::memory` reports the bytes.
+The working memory of a pass with four chunks of 2,048 rows takes the place of expert slots. `Options::borrow` makes the store shrink for the time of the prompt and grow back after it. The slots come back empty, and the experts that miss next take them. With `Options::grow_later` another thread allocates them while the first pass after the prompt runs, and the pass after that has them. So the first token does not wait about 9 ms for them at 1,000 tokens and 12 to 15 at 4,000. If macOS refuses that memory, the pass that would add it fails, and not the prompt. `Prompt::memory` reports the bytes.
 
 The captured rows for the draft leave with `Prompt::window`, 84 MB for 2,048 tokens. The store stays smaller by that much until the next pass, so the draft reads the window and drops it before.
 
@@ -96,10 +111,10 @@ The rows past 2,051 tokens have more forms. `near_blocks`, on by default, scores
 cargo run --release --example prompt_attention_time -- 2 0.5 4098 32000 100000 129000
 ```
 
-The recurrent state has four forms beside the usual one, and [QWEN4-76](../../../.agents/investigations/qwen4-76.md) has their evidence. `state_sums`, the default, and `state_pairs` lay the same operations out so that a thread reads fewer keys, and keep every bit. `state_blocks` takes 16 rows at a time in the matrix units and rounds in other places. `state_rounded` does the same with keys, values and products in BF16, which halves the bytes. It is the fastest, 88 ms against 231 for 4,096 tokens, and its replies pass the fidelity gate after prompts of 8,000 and 32,000 tokens. It is off until the maintainer approves it as the default. This prints how far the state and the last row of each arm are from those of the first:
+The recurrent state has five forms beside the usual one, and [QWEN4-76](../../../.agents/investigations/qwen4-76.md) has their evidence. `state_joined`, the default, takes 16 rows at a time in the matrix units, in two kernels that keep the values and what the rows read out of memory. It takes 99 ms for 4,096 tokens, where `state_sums` takes 232. Its state is as near to exact arithmetic within a unit, 5.0 against 4.2 of 2^-24, and its replies pass the fidelity gate after prompts of 8,000 and 32,000 tokens. `state_sums` and `state_pairs` lay the same operations out so that a thread reads fewer keys, and keep the bits of the walk row by row. Take `state_joined` out to run `state_sums`. `state_blocks` is the default in four kernels. `state_rounded` does the same with keys, values and products in BF16, which halves the bytes. It is the fastest, 88 ms, and stays off because a small loss of fidelity is open ([issue #191](https://github.com/ddonofrio/lwie/issues/191)). This prints how far the state and the last row of each arm are from those of the first:
 
 ```sh
-cargo run --release --example plain_step -- MODEL compare TEXT --tokens 4000 --arms best-state_sums,best,+state_pairs,+state_blocks,+state_rounded,steps
+cargo run --release --example plain_step -- MODEL compare TEXT --tokens 4000 --arms best-state_joined,best,+state_pairs,+state_blocks,+state_rounded,steps
 ```
 
 Another program times the state alone, stage by stage, beside Splash's own kernels over the same made rows. It needs the library of Splash's build at `4250b866`, and stops if a form gives other rows:
@@ -120,7 +135,7 @@ The products of the mixers, of the shared expert and of the n-gram stage take th
 
 | Form | Where | How |
 | --- | --- | --- |
-| [`staged.metal`](compute/src/prompt/staged.metal) | Quantized matrices | A SIMD group decodes 32 inputs of 32 outputs into threadgroup memory, and the matrix units multiply them by 48 rows that they read from the buffer. In the end the sums meet in threadgroup memory, and each lane stores four neighbors at once |
+| [`staged.metal`](compute/src/prompt/staged.metal) | Quantized matrices | A SIMD group decodes 32 inputs of 32 outputs into threadgroup memory, and the matrix units multiply them by 48 rows that they read from the buffer. In the end the sums meet in threadgroup memory, and each lane stores four neighbors at once. The output matrices of the mixers, Q8_0 with 4,096 inputs, have four such SIMD groups in a threadgroup, and the others one |
 | [`held.metal`](compute/src/prompt/held.metal) | BF16 matrices, and up to 256 outputs | The weights of 32 inputs wait in the operands of the matrix units while two sets of 16 rows take them |
 | [`product.metal`](compute/src/prompt/product.metal) | Only an arm of the timing program | The first form, with weights and sums in registers |
 
@@ -128,12 +143,12 @@ An arm with the name of a form, such as `held-2-1-subnormal`, gives it to all ma
 
 ### The mixes
 
-A mix adds the output of the block before to the streams, norms them, multiplies twice, and gates the mean of the streams. The first two of its forms are the default, and [QWEN4-78](../../../.agents/investigations/qwen4-78.md) has their evidence and the forms that lost:
+A mix adds the output of the block before to the streams, norms them, multiplies twice, and gates the mean of the streams. Its three forms are the default, and [QWEN4-78](../../../.agents/investigations/qwen4-78.md) has their evidence and the forms that lost:
 
 | Form | What it does | Bits |
 | --- | --- | --- |
 | `mixes` | Three dispatches and not five. Both products take [`staged.metal`](compute/src/prompt/staged.metal), and the small step after each runs in its kernel: the first gives the low rows and the weights of the streams, and the second the mean of the gated streams | Within the limit of the pass |
 | `mixonce` | A block stores its streams once, at the second mix, and the norms add the outputs that wait. Needs `mixes` | Those of `mixes` |
-| `mixinject`, off | [The norm](compute/src/prompt/mix_norm.metal) also computes the weights of the streams, and the first product then has 256 outputs, over held weights. Needs `mixes` | Within the limit of the pass. [Open](../../../.agents/investigations/qwen4-78.md): the odds after a long prompt |
+| `mixinject` | [The norm](compute/src/prompt/mix_norm.metal) also computes the weights of the streams, and the first product then has 256 outputs, over held weights. Needs `mixes` | Within the limit of the pass |
 
 `Options::mixes` holds the size of the two products, and `Options::few` what changes for a prompt of few tokens.

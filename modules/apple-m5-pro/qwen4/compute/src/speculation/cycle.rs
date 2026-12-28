@@ -1,6 +1,6 @@
 //! The order of a cycle on the device and the host.
 
-use super::{Costs, Counts, Draws, Lattice, Shape, Share, Speculation, CANDIDATES, LEVELS};
+use super::{Copies, Costs, Counts, Draws, Lattice, Shape, Share, Speculation, CANDIDATES, LEVELS};
 use std::io;
 use std::time::Instant;
 
@@ -17,6 +17,9 @@ pub struct Guesses {
 /// last pass whose rows belong to the text, from row 0. It is empty in the first
 /// cycle, whose rows the prompt has already committed.
 pub trait Engine {
+    /// What the reply still needs of the prompt. The caller has the first token by then,
+    /// and no cycle counts the time.
+    fn begin(&mut self) -> io::Result<()>;
     /// Commits the kept rows and starts the draft after the last token of `text`,
     /// in one command. Returns without waiting for it.
     fn draft(&mut self, text: &[u32], kept: &[usize]) -> io::Result<()>;
@@ -71,13 +74,26 @@ impl<E: Engine, D: Draws> Generation<E, D> {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "a reply needs a known token"));
         };
         let ends = reply.tokens == 0 || reply.stops.contains(last);
-        let choices = Speculation::new(reply.shape, reply.costs, reply.repeatable, draws);
+        let mut choices = Speculation::new(reply.shape, reply.costs, reply.repeatable, draws);
+        engine.begin()?;
         let began = Instant::now();
         if !ends {
             engine.draft(&text, &[])?;
+            choices.read(&text);
             engine.prepare(choices.size())?;
         }
         Ok(Self { engine, choices, text, left: reply.tokens, stops: reply.stops, began: (!ends).then_some(began), given: Instant::now() })
+    }
+
+    /// As `Speculation::learned`, before the first tokens.
+    pub fn learned(mut self, copies: Copies) -> Self {
+        self.choices = self.choices.learned(copies);
+        self
+    }
+
+    /// What the copied guesses showed so far, for the next reply of the same kind.
+    pub fn copies(&self) -> &Copies {
+        self.choices.copies()
     }
 
     /// The tokens of the next cycle, or none after the end. An error ends the
@@ -105,6 +121,7 @@ impl<E: Engine, D: Draws> Generation<E, D> {
         }
         self.choices.finish(&tree, &kept, missing, (now - began).saturating_sub(held).as_secs_f64() * 1e3);
         if !ends {
+            self.choices.read(&self.text);
             self.engine.prepare(self.choices.size())?;
             self.began = Some(now);
         }

@@ -43,7 +43,27 @@ A read that fails leaves its expert absent, and the next load that uses it reads
 
 **Reads.** An expert is one span in each of three tensors of the first file. Each span is widened to whole pages, because an uncached read goes straight to memory only then. A piece of 1 MiB takes a whole span, and 8 threads help the caller. That reads 5% to 6% faster than pieces of 512 KiB, which is how Splash divides an expert ([QWEN4-35](../../../.agents/investigations/qwen4-35.md)).
 
-**First fill.** `fill` gives every slot an expert, as many of each block. They leave before any expert that has been used. It takes 2.3 s for 8,866 experts on the Mac mini. It takes 112 MB more while it runs, which the empty [room of the image model](compute/README.md#memory-plan) covers. The staging memory of `serve` stays, 14 MB.
+**First fill.** `fill(best)` gives every slot an expert: those of the list, and then as many of each block. They leave before any expert that has been used, and the best one last. [`SavedUses`](compute/src/expert_store/uses.rs) gives the list from the uses of earlier replies. It takes 2.3 s for 8,866 experts on the Mac mini. It takes 112 MB more while it runs, which the empty [room of the image model](compute/README.md#memory-plan) covers. The staging memory of `serve` stays, 14 MB.
+
+## The uses of earlier replies
+
+A new process does not know which experts a reply will ask for, and a store that is filled alike for every block reads many of them. `Settings::uses` names a small file, 41 KB, that holds for each expert the chance that a reply uses it within 256 tokens, summed over the earlier replies. `Engine::load` fills the store by it. `Engine::end_reply` adds the reply that has just ended and replaces the file in one step.
+
+- An expert ranks by that chance and not by its number of uses, because only the first use reads it.
+- Replies shorter than 256 tokens weigh less. Beyond a weight of 16 replies the earlier ones count half, so the file follows a person who turns to another kind of text.
+- Without the file, or with a damaged one or one of another model, the store starts as before, and the next reply replaces the file. `Engine::uses_at_start` tells how many experts the file named, and why a file was refused. `model_mark` tells the models apart.
+- A thread of its own writes the file, so no reply waits for it, and dropping the engine finishes the last write. A failed write is no failure of a reply. A later `end_reply` returns its error once, and nothing is written any more.
+- Two processes can share a file. The last to write wins, and the replies that only the other had counted are lost from it.
+- What the store holds changes the time of a cycle, and the time chooses the rows of the next one. So with the file or without it the same start of the random numbers can give another text, unless the request is [`repeatable`](speculation.md), as one whose client chose a seed is.
+- The file has no text. It does tell which experts the replies used, and so roughly what kind of text they were.
+
+Counted on eight recorded replies, each with a file of the other seven and with one-row passes: 185 experts read in the first 256 tokens instead of 1,092. With the experts of the prompt's last 64 tokens in the store it is 142 instead of 650 ([issue #131](https://github.com/ddonofrio/lwie/issues/131#issuecomment-8045465959)). [On the Mac mini](../../../benchmarks/results/qwen4-miss-cost/README.md) the first 256 tokens of a new process ran 6% to 12% faster on the four measured prompts, in two visits each, and the prompt took 0.11 to 0.17 s less. The file had seen only texts that answer other prompts. Its write took 0.3 to 0.6 ms, once 5.2 ms, and no longer holds up the reply.
+
+`encode_from` lets a prompt pass keep an expert that it has already read into a room of its own: `begin` gives the slot, the pass converts the expert into it, and `publish` names it.
+
+## An SSD that does not rest
+
+A read takes 0.06 ms longer when no other came in the 0.3 ms before it, and a pass often waits for one missing expert. So [a thread](compute/src/expert_store/awake.rs) reads one page of the model every 100 µs while a pass runs and for 20 ms after it. The bytes go nowhere, and an engine without a request reads nothing. [Two replies with equal texts](../../../benchmarks/results/qwen4-miss-cost/README.md#small-reads-that-keep-the-ssd-awake) took 0.7% and 1.7% less time with such reads in a new process, and 0.7% and 0.4% in one whose store hardly misses. **Their known cost is energy.** The process uses [about 8% more by the system's counter](../../../benchmarks/results/qwen4-miss-cost/README.md#what-the-small-reads-cost-in-energy), some 0.4 J of the 108 J that the whole machine takes for a reply of 256 tokens, and the machine shows no clear change (+0.5 ± 0.6%). `engine::Settings::awake` sets the time between the reads, or none.
 
 ## Replacement
 

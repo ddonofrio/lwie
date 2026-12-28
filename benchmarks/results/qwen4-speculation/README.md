@@ -128,6 +128,38 @@ One process each, four replies for each text and arm, tokens per second. The spr
 
 **None of the three is resolved.** Their gains were modeled at 0.4% to 1.7%, and the replies vary by more. The defaults stay as modeled. A seed costs no speed that shows.
 
+## A price by the length of the text
+
+**No gain shows from dearer rows in longer texts, so the loop keeps one table of prices** ([issue #189](https://github.com/ddonofrio/lwie/issues/189)). Measured on 26 December 2026 on the [steady testbed](../../steady.md), with the fan at its maximum in High Power. All six processes were accepted, at a mean GPU clock of 1,620 MHz. The engine is the joined tree `283ae761` with both forms of the loop.
+
+A further row costs more in a long text, because it also chooses its blocks. Passes of 1, 2, 4 and 8 rows with every expert in memory, medians of 64:
+
+| Tokens | 1 row, ms | 2 | 4 | 8 | A further row | More than at 1,000 tokens |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 11.52 | 13.18 | 15.63 | 19.57 | 1.12 | |
+| 8,000 | 11.99 | 13.83 | 16.73 | 21.32 | 1.31 | 0.21 |
+| 32,000 | 12.16 | 14.15 | 17.45 | 22.12 | 1.40 | 0.32 |
+| 97,000 | 12.50 | 14.79 | 17.94 | 23.19 | 1.49 | 0.36 |
+
+A further row is the slope of a line through the four sizes. The last column takes the mean of two neighbouring lengths, such as 8,000 and 9,000 tokens. The first reading of the same tokens, with its missing experts, takes 13.76, 16.23, 20.01 and 28.20 ms at 97,000 tokens. It misses 1.70, 3.66, 6.95 and 15.78 experts.
+
+The new form of the loop adds the last column to its prices, and lets its learned factor rise to 3. It ran in turns with the default, with launch sampling, replies of 512 tokens and three texts. Four processes mirrored their order, and the first reply of each form to a text does not count. Speed of the new form over the default, with 95% intervals:
+
+| Tokens | Replies, form and text | `code-rust` | `code-1` | `prose-1` | All three |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4,000 | 12 | 0.986 (0.873 to 1.114) | 1.029 (0.992 to 1.067) | 0.986 (0.965 to 1.007) | 1.000 (0.958 to 1.044) |
+| 32,000 | 16 | 0.946 (0.855 to 1.047) | 0.995 (0.950 to 1.043) | 1.006 (0.978 to 1.036) | 0.982 (0.945 to 1.021) |
+| 97,000 | 24 | 0.990 (0.891 to 1.101) | 0.982 (0.955 to 1.008) | 1.002 (0.982 to 1.022) | **0.991 (0.955 to 1.028)** |
+| 1,000, with 6,614 slots | 7 | 0.948 (0.828 to 1.086) | 1.028 (0.971 to 1.089) | 1.041 (1.007 to 1.077) | 1.005 (0.956 to 1.057) |
+
+The line of 1,000 tokens comes from one process, with a smaller expert store.
+
+- **The rule fixed before the run** asked for an interval above 1 at 97,000 tokens and for no loss elsewhere. The first part fails, so the result is not resolved and the default stays.
+- **The run is less sharp than planned.** Its standard error at 97,000 tokens is 1.9%, and the plan expected 0.8%. The replies to `code-rust` vary most.
+- **The replay of issue #121 had modeled 2.7% more speed** at 97,000 tokens, with replies to short prompts and prices estimated before this run.
+
+The highest footprint was 19.23 GB, and swap went from 720 to 766 MB. [`long_context --rows 1,2,4,8`](../../../modules/apple-m5-pro/qwen4/compute/DEVELOPMENT.md#time-a-long-context) gives the first table. The [form that showed no gain](https://github.com/ddonofrio/lwie/commit/eb16ae101) and its tests stay in the history of pull request 216, and the raw lines are in `~/lwie-row-price-results` on the Mac mini.
+
 ## Reproduce it
 
 [How to run the program](../../../modules/apple-m5-pro/qwen4/compute/DEVELOPMENT.md#generate-with-the-speculation-loop). The arm of the comparison was `1x4+3`, which also copies guesses from a repeated piece of the text ([issue #122](https://github.com/ddonofrio/lwie/issues/122)). On these texts the arm without copies is level with it. The raw lines with every pass are in `~/lwie-comparison` on the Mac mini.

@@ -17,13 +17,13 @@ constant constexpr uint RUN = 64;
 
 // HELD_SETS 1 to 4: the weights wait in the operands of the matrix units while that many
 // sets of 16 rows take them, as in held.metal. 0 writes them again for each set.
-// STAGED 1: they go through threadgroup memory, as in staged.metal, and the units read
-// the rows from buffers that lwie_prompt_halves writes.
+// SHARED: they go through threadgroup memory, where four SIMD groups with 16 rows each
+// share them, as in Splash's kernel for its router.
 #ifndef HELD_SETS
 #define HELD_SETS 0
 #endif
-#ifndef STAGED
-#define STAGED 0
+#ifndef SHARED
+#define SHARED 0
 #endif
 
 template <typename T>
@@ -48,57 +48,62 @@ inline Halves halves(float4 value) {
     return {large, half4(value - float4(large))};
 }
 
-#if STAGED
-
-// Splits the rows of the chunk for the kernel below.
-kernel void lwie_prompt_halves(device const float4 *rows [[buffer(0)]],
-                               device half4 *large [[buffer(1)]],
-                               device half4 *small [[buffer(2)]],
-                               constant Pass &pass [[buffer(3)]],
-                               uint index [[thread_position_in_grid]]) {
-    if (index >= pass.count * (WIDTH / 4)) return;
-    const Halves value = halves(rows[index] * pass.rows);
-    large[index] = value.large;
-    small[index] = value.small;
-}
+#if SHARED
 
 // A batch is 32 inputs of 32 experts. A thread holds no more than MOST sums.
-constant constexpr uint HEIGHT = 48, BATCH = 32, MOST = 128;
-constant constexpr auto STAGED_MATMUL = matmul2d_descriptor(HEIGHT, 32, BATCH, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
-typedef tensor<device half, extents<int, BATCH, HEIGHT>, tensor_inline> RowsOperand;
-typedef tensor<threadgroup half, extents<int, BATCH, 32>, tensor_inline> WeightsOperand;
+constant constexpr uint SIMDS = 4, HEIGHT = 16, BATCH = 32, MOST = 128;
+// A thread brings SHARE inputs of one expert, and splits SPLIT vectors of the rows.
+constant constexpr uint SHARE = BATCH / SIMDS, SPLIT = HEIGHT * BATCH / 4 / 32, SHARED_ROWS = SIMDS * HEIGHT;
+// The vectors of a batch in one part of the weights and of the rows of a SIMD group.
+constant constexpr uint WEIGHTS_PART = 32 * BATCH / 4, ROWS_PART = HEIGHT * BATCH / 4;
 
-// The weights of a batch for one expert.
+constant constexpr auto SHARED_MATMUL = matmul2d_descriptor(HEIGHT, 32, BATCH, false, true, false, matmul2d_descriptor::mode::multiply_accumulate);
+using RowsOperand = tensor<threadgroup half, extents<int, BATCH, HEIGHT>, tensor_inline>;
+using WeightsOperand = tensor<threadgroup half, extents<int, BATCH, 32>, tensor_inline>;
+
+// The weights of a batch that one thread brings.
 struct Batch {
-    float4 values[BATCH / 4];
+    float4 values[SHARE / 4];
 };
 
 inline Batch load_batch(device const float4 *weights, uint batch) {
     Batch result;
 #pragma unroll
-    for (uint w = 0; w < BATCH / 4; ++w) result.values[w] = weights[batch * (BATCH / 4) + w];
+    for (uint w = 0; w < SHARE / 4; ++w) result.values[w] = weights[batch * (BATCH / 4) + w];
     return result;
 }
 
-// One SIMD group multiplies HEIGHT rows by 32 experts. The products of the small parts
+inline RowsOperand rows_from(threadgroup half4 *values) {
+    return RowsOperand((threadgroup half *)values, extents<int, BATCH, HEIGHT>(), array<int, 2>{1, int(BATCH)});
+}
+
+inline WeightsOperand weights_from(threadgroup half4 *values) {
+    return WeightsOperand((threadgroup half *)values, extents<int, BATCH, 32>(), array<int, 2>{1, int(BATCH)});
+}
+
+// Each SIMD group multiplies HEIGHT rows by 32 experts. The products of the small parts
 // have a sum of their own over all inputs, as in the held form below.
+//
+// The eight tiles of experts of the same rows run side by side, so that they can find the
+// rows in the cache.
 kernel void lwie_prompt_route_tiles(device const float4 *router [[buffer(0)]],
-                                    device half *large [[buffer(1)]],
-                                    device half *small [[buffer(2)]],
-                                    device float *scores [[buffer(3)]],
-                                    constant Pass &pass [[buffer(4)]],
+                                    device const float4 *rows [[buffer(1)]],
+                                    device float *scores [[buffer(2)]],
+                                    constant Pass &pass [[buffer(3)]],
                                     uint group [[threadgroup_position_in_grid]],
+                                    uint simd [[simdgroup_index_in_threadgroup]],
                                     uint lane [[thread_index_in_simdgroup]]) {
     // For each of two batches the large and the small parts, and at the end the scores.
-    threadgroup half4 stage[2][2][32 * BATCH / 4];
-    // The last tile takes rows of the one before it, to end where the memory does.
-    // It may multiply rows past the last one, which hold old values. No score takes from
-    // them, because rows do not mix in a product, and they are not stored.
-    const uint tiles = (pass.count + HEIGHT - 1) / HEIGHT, whole = (pass.count + 63) / 64 * 64;
-    const uint first_row = group % tiles * HEIGHT, from = min(first_row, whole - HEIGHT), first = group / tiles * 32;
-    device const float4 *own = router + (first + lane) * (WIDTH / 4);
-    device half *rows_large = large + from * WIDTH, *rows_small = small + from * WIDTH;
-    matmul2d<STAGED_MATMUL, execution_simdgroup> op;
+    threadgroup half4 stage[2][2 * WEIGHTS_PART];
+    // Only one SIMD group writes and reads its rows, and it has ended its runs over one
+    // batch before it brings the next.
+    threadgroup half4 staged_rows[SIMDS][2 * ROWS_PART];
+    threadgroup half4 *own_rows = staged_rows[simd];
+    const uint first = group % (EXPERT_COUNT / 32) * 32, first_row = group / (EXPERT_COUNT / 32) * SHARED_ROWS + simd * HEIGHT;
+    const uint thread_index = simd * 32 + lane, expert = thread_index / SIMDS, share = thread_index % SIMDS * (SHARE / 4);
+    const uint place = expert * (BATCH / 4) + share;
+    device const float4 *own = router + (first + expert) * (WIDTH / 4) + share;
+    matmul2d<SHARED_MATMUL, execution_simdgroup> op;
     auto sums = op.template get_destination_cooperative_tensor<RowsOperand, WeightsOperand, float>();
     auto rest = op.template get_destination_cooperative_tensor<RowsOperand, WeightsOperand, float>();
     float totals[MOST];
@@ -110,22 +115,31 @@ kernel void lwie_prompt_route_tiles(device const float4 *router [[buffer(0)]],
     }
     Batch next = load_batch(own, 0);
     for (uint batch = 0; batch < WIDTH / BATCH; ++batch) {
-        threadgroup half4 *weights_large = stage[batch % 2][0], *weights_small = stage[batch % 2][1];
+        threadgroup half4 *weights = stage[batch % 2];
 #pragma unroll
-        for (uint w = 0; w < BATCH / 4; ++w) {
+        for (uint w = 0; w < SHARE / 4; ++w) {
             const Halves value = halves(next.values[w] * pass.weights);
-            weights_large[lane * (BATCH / 4) + w] = value.large;
-            weights_small[lane * (BATCH / 4) + w] = value.small;
+            weights[place + w] = value.large;
+            weights[place + WEIGHTS_PART + w] = value.small;
         }
-        simdgroup_barrier(mem_flags::mem_threadgroup);
+#pragma unroll
+        for (uint v = 0; v < SPLIT; ++v) {
+            const uint at = lane * SPLIT + v;
+            // Past the last row, it repeats that one and stores nothing.
+            const uint row = min(first_row + at / (BATCH / 4), pass.count - 1);
+            const Halves value = halves(rows[row * (WIDTH / 4) + batch * (BATCH / 4) + at % (BATCH / 4)] * pass.rows);
+            own_rows[at] = value.large;
+            own_rows[ROWS_PART + at] = value.small;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
         if (batch + 1 < WIDTH / BATCH) next = load_batch(own, batch + 1);
-        RowsOperand left_large(rows_large + batch * BATCH, extents<int, BATCH, HEIGHT>(), array<int, 2>{1, int(WIDTH)});
-        RowsOperand left_small(rows_small + batch * BATCH, extents<int, BATCH, HEIGHT>(), array<int, 2>{1, int(WIDTH)});
-        WeightsOperand right_large((threadgroup half *)weights_large, extents<int, BATCH, 32>(), array<int, 2>{1, int(BATCH)});
-        WeightsOperand right_small((threadgroup half *)weights_small, extents<int, BATCH, 32>(), array<int, 2>{1, int(BATCH)});
+        auto left_large = rows_from(own_rows), left_small = rows_from(own_rows + ROWS_PART);
+        auto right_large = weights_from(weights), right_small = weights_from(weights + WEIGHTS_PART);
         op.run(left_small, right_large, rest);
         op.run(left_large, right_small, rest);
         op.run(left_large, right_large, sums);
+        // The runs have read the rows before the next batch writes over them.
+        simdgroup_barrier(mem_flags::mem_threadgroup);
         if (batch % (RUN / BATCH) == RUN / BATCH - 1) {
 #pragma unroll
             for (ushort e = 0; e < sums.get_capacity(); ++e) {
@@ -135,8 +149,8 @@ kernel void lwie_prompt_route_tiles(device const float4 *router [[buffer(0)]],
         }
     }
     // The scores of a row meet, so that a lane stores four neighbors at once.
-    threadgroup float *gathered = (threadgroup float *)stage;
-    simdgroup_barrier(mem_flags::mem_threadgroup);
+    threadgroup float *gathered = (threadgroup float *)stage + simd * HEIGHT * 32;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
 #pragma unroll
     for (ushort e = 0; e < sums.get_capacity(); ++e) {
         if (!sums.is_valid_element(e)) continue;
@@ -146,9 +160,9 @@ kernel void lwie_prompt_route_tiles(device const float4 *router [[buffer(0)]],
     simdgroup_barrier(mem_flags::mem_threadgroup);
 #pragma unroll
     for (uint v = lane; v < HEIGHT * 8; v += 32) {
-        const uint row = from + v / 8;
+        const uint row = first_row + v / 8;
         // The bits of four scores.
-        if (row >= first_row && row < pass.count)
+        if (row < pass.count)
             *(device packed_uint4 *)(scores + row * SCORES + first + v % 8 * 4) = packed_uint4(((threadgroup const uint4 *)gathered)[v]);
     }
 }
