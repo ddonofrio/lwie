@@ -17,7 +17,7 @@ use small::{engine, Small, VOCABULARY};
 /// Chunks of 64 rows in groups of two. The state goes row by row, so that a copy can
 /// stand at any multiple of four. `BLOCKS` has the default forms.
 const OPTIONS: Options = Options {
-    width: 64, group: 2, products: Selection::ByMatrix, rooms: 2, ahead_from: 100, probe: Probe::NONE, lead: 2, first: 0, rows_first: true,
+    width: 64, group: 2, products: Selection::ByMatrix, rooms: 2, ahead_from: 100, probe: Probe::NONE, lead: 2, rows_first: true,
     rows_early: true, row_readers: 8, borrow: false, grow_later: false, window: 100, prime: 0, hand_over: true,
     experts: ExpertForm::COPIED, apart: false, forms: Forms::BEST.without(Forms::STATE_JOINED), checks: false, mixes: Staged::BEST, room: ROOM,
     few: Few::NONE,
