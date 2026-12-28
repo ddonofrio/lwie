@@ -36,6 +36,7 @@ use std::io;
 use std::ops::Range;
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const ROUNDED: usize = size_of::<u16>();
@@ -740,8 +741,23 @@ struct Span {
 type ChunkRows = io::Result<(Vec<u8>, usize, Duration)>;
 
 /// The n-gram rows of a prompt. A thread reads chunk after chunk, and is one or two ahead
-/// of the pass. It ends early when this drops.
-struct RowsAhead(Receiver<ChunkRows>);
+/// of the pass.
+struct RowsAhead {
+    /// None once this drops.
+    chunks: Option<Receiver<ChunkRows>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for RowsAhead {
+    /// Ends the thread and waits for the chunk that it reads, because the library can be
+    /// unloaded after this.
+    fn drop(&mut self) {
+        self.chunks.take();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
 
 impl RowsAhead {
     /// `window` is that of the token before the first one.
@@ -770,13 +786,13 @@ impl RowsAhead {
                 }
             }
         };
-        std::thread::Builder::new().name("ngram-prompt".into()).spawn(read)?;
-        Ok(Self(arrivals))
+        let thread = std::thread::Builder::new().name("ngram-prompt".into()).spawn(read)?;
+        Ok(Self { chunks: Some(arrivals), thread: Some(thread) })
     }
 
     /// Writes the rows of the next chunk. Gives the groups read and the time that took.
     fn next(&self, packed: &mut [u8]) -> io::Result<(usize, Duration)> {
-        let (rows, count, time) = self.0.recv().map_err(|_| io::Error::other("The n-gram rows of a prompt end early"))??;
+        let (rows, count, time) = self.chunks.as_ref().and_then(|chunks| chunks.recv().ok()).ok_or_else(|| io::Error::other("The n-gram rows of a prompt end early"))??;
         packed.copy_from_slice(&rows);
         Ok((count, time))
     }
