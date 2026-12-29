@@ -193,9 +193,12 @@ fn generate(shared: &Shared, engine: &mut Engine, req: &Request) -> Answer<Value
     deliver(shared, req, |emit| engine.run(&req.body, &req.ids, emit))
 }
 
-/// Where the first of the stop texts starts.
-fn stop_at(text: &str, stops: &[&str]) -> Option<usize> {
-    stops.iter().filter_map(|stop| text.find(stop)).min()
+/// Where the first of the stop texts starts, and which one it is.
+fn stop_at<'a>(text: &str, stops: &[&'a str]) -> Option<(usize, &'a str)> {
+    let places = stops
+        .iter()
+        .filter_map(|stop| Some((text.find(stop)?, *stop)));
+    places.min_by_key(|&(place, _)| place)
 }
 
 /// Pass the tokens of `run` to the client and return the end of the reply.
@@ -209,7 +212,7 @@ pub fn deliver(
     let mut first = None;
     let mut pending = Vec::new();
     let mut held = String::new();
-    let mut stopped = false;
+    let mut stopped = None;
     let mut lost = false;
     let mut marked = req.body["mark_reasoning"] == true;
     let stops: Vec<&str> = req.body["stop"]
@@ -243,10 +246,10 @@ pub fn deliver(
         }
         if !stops.is_empty() {
             held.push_str(&text);
-            if let Some(n) = stop_at(&held, &stops) {
+            if let Some((n, stop)) = stop_at(&held, &stops) {
                 text = held[..n].to_string();
                 held.clear();
-                stopped = true;
+                stopped = Some(stop);
             } else {
                 let keep = held
                     .char_indices()
@@ -257,12 +260,12 @@ pub fn deliver(
             }
         }
         lost = req.tx.try_send(Event::Token(id, text)).is_err();
-        !lost && !stopped
+        !lost && stopped.is_none()
     });
     // A reply is whole only if its last piece reached the queue, whatever the module
     // answers.
     let unfinished = match &result {
-        Ok(stats) => stats["finish_reason"] == "cancelled" && !stopped,
+        Ok(stats) => stats["finish_reason"] == "cancelled" && stopped.is_none(),
         Err(_) => shared.stopping(),
     };
     if lost || unfinished {
@@ -287,17 +290,18 @@ pub fn deliver(
     // Nothing follows a stop text. Without one the reply ends with the text that no token
     // delivered: a possible start of a stop, an incomplete character, and what the module
     // withheld as a possible tool call. A stop text can be there too.
-    if !stopped {
+    if stopped.is_none() {
         held.push_str(&String::from_utf8_lossy(&pending));
         held.push_str(stats["unparsed_text"].as_str().unwrap_or(""));
-        if let Some(n) = stop_at(&held, &stops) {
+        if let Some((n, stop)) = stop_at(&held, &stops) {
             held.truncate(n);
-            stopped = true;
+            stopped = Some(stop);
         }
     }
     // A stop text cancels the engine too.
-    if stopped {
-        stats["finish_reason"] = json!("stop")
+    if let Some(stop) = stopped {
+        stats["finish_reason"] = json!("stop");
+        stats["stop_sequence"] = json!(stop);
     }
     stats["tail"] = json!(held);
     stats["timing"] = json!({"queue_ms":queue,"first_ms":first.duration_since(req.arrival).as_secs_f64()*1000.,
@@ -368,6 +372,12 @@ pub fn serve(shared: Shared, mut jobs: mpsc::Receiver<Job>, ready: oneshot::Send
                     state.model = engine.info().ok();
                     state.loading = None;
                 }
+                let model = engine.info().unwrap_or_default();
+                shared
+                    .counter
+                    .lock()
+                    .unwrap()
+                    .take_if(|c| !c.serves(&model));
                 if op != "inspect" {
                     shared.log(format!(
                         "{op} · {}",
@@ -382,12 +392,15 @@ pub fn serve(shared: Shared, mut jobs: mpsc::Receiver<Job>, ready: oneshot::Send
             }
             Job::Embed(req) => {
                 if !req.tx.is_closed() {
+                    let _work = shared.work.start();
                     let result = embed(&shared, &mut engine, &req);
                     let _ = req.tx.send(result);
                 }
             }
             Job::Generate(req) => {
+                let work = shared.work.start();
                 let outcome = generate(&shared, &mut engine, &req);
+                drop(work);
                 let _ = req.done.send(outcome);
             }
         }

@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 lwie = { path = "../sdk", features = ["service"] }
+lwie-fan.workspace = true
 serde_json.workspace = true
 serde.workspace = true
 axum = "0.8"

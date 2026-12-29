@@ -59,6 +59,8 @@ pub struct Settings {
     pub keep: usize,
     /// What [`Engine::odds`] needs for a sampler that can draw tokens after those.
     pub wider: Option<Wider>,
+    /// A [`Rule`](crate::output::Rule) admits the tokens of the reply, so any can be drawn.
+    pub held: bool,
     /// Blocks whose output a session keeps for the draft, as the next mixer reads it.
     pub captures: Vec<usize>,
     /// Computes in registers, without the matrix units, and in the same way for
@@ -81,7 +83,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { keep: 20, wider: None, captures: DRAFT_BLOCKS.to_vec(), registers: false, register_stages: Vec::new(), experts: Options::default(), uses: None, awake: Some(Duration::from_micros(100)) }
+        Self { keep: 20, wider: None, held: false, captures: DRAFT_BLOCKS.to_vec(), registers: false, register_stages: Vec::new(), experts: Options::default(), uses: None, awake: Some(Duration::from_micros(100)) }
     }
 }
 
@@ -389,9 +391,9 @@ pub struct Engine {
 }
 
 /// Whether a pass of the session cannot leave tokens with an estimate of their score:
-/// penalties can lift any of them, and a wider sampler can draw any of them.
+/// penalties can lift any of them, and a wider sampler or a rule can leave any of them to draw.
 fn needs_every_score(session: &Session, settings: &Settings) -> bool {
-    session.penalties.is_some() || settings.wider.is_some()
+    session.penalties.is_some() || settings.wider.is_some() || settings.held
 }
 
 /// What one text has left behind.
@@ -975,7 +977,13 @@ impl Engine {
         });
         // Other numbers than those of the draws, which start from the same seed.
         self.others = Uniforms::new(!seed);
+        self.settings.held = false;
         Ok(())
+    }
+
+    /// After `serve`: makes the next passes give what `odds_admitted` needs.
+    pub fn hold(&mut self) {
+        self.settings.held = true;
     }
 
     /// Makes the next passes of the session change their scores by `penalties`, over
@@ -1013,6 +1021,23 @@ impl Engine {
             Some(odds) => Ok(odds),
             None => sampler.odds_of(&self.scores_after(row)),
         }
+    }
+
+    /// As `odds` where only the tokens of `admitted` can come. `hold` came before that pass.
+    pub fn odds_admitted(
+        &self,
+        sampler: &sampler::Settings,
+        row: usize,
+        position: u32,
+        best: &[Candidate],
+        admitted: &[u32],
+    ) -> io::Result<Vec<sampler::Share>> {
+        sampler.odds_admitted(
+            best,
+            admitted,
+            || self.scores_after(row),
+            self.others.at(position, 0),
+        )
     }
 
     pub fn slots(&self) -> usize {

@@ -85,6 +85,8 @@ export PATH="$LWIE_BIN:$PATH"
 
 This folder is apart from an installation for other models. The SDK contains the profile of this model. **Leave `LWIE_PROFILE_DIR` unset, or keep the profile out of that folder**, because a second copy makes the model fail to load.
 
+Optional: [the fan helper](../../../fan/README.md) keeps the GPU cool in sustained work. It is installed once with an administrator password.
+
 ## 4. Start and talk to it
 
 Only one service can use port 8080, and only one model fits in memory. The service also opens port 8081 for embeddings, where this model does not appear. Stop a service that is already running with `lwie stop`, in the terminal that started it or with the same `LWIE_HOME`. A folder of its own keeps the settings of this one apart.

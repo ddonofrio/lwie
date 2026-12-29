@@ -232,3 +232,6 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Carry the kind of a failure across the module boundary](2026-12-29-kind-of-a-failure.md)
 - [Show the reasoning apart from the answer in the console](2026-12-29-console-reasoning.md)
 - [Prepare the last fidelity and memory runs](2026-12-29-fidelity-and-memory-runs.md)
+- [Serve the Anthropic format](2026-12-29-anthropic-messages.md)
+- [Hold a reply to its declared format](2026-12-29-declared-output.md)
+- [Hold the fan while the model works](2026-12-29-fan-helper.md)

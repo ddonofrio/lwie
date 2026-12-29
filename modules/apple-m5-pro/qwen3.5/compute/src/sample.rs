@@ -246,6 +246,63 @@ pub fn partial_survivors(params: &Params, known: &[Candidate], below: f32) -> Op
     None
 }
 
+/// Which tokens can follow, for a reply that has to keep to a format.
+pub trait Rule: Send {
+    /// The tokens that can come after `reply`, a bit for each, the lowest of the first word
+    /// for token 0, or `None` for all of them. `reply` is any beginning of the reply, and one
+    /// that breaks the rule itself has no token.
+    fn admitted(&mut self, reply: &[u32]) -> io::Result<Option<Vec<u32>>>;
+}
+
+/// The token at `position` where only those of `admitted` can come, as [`choose`] draws it
+/// from the scores without the others. `known` holds the exact candidates at or above
+/// `below`, in the sampler's order, or every token when `below` is `None`. `None` when the
+/// chain needs more candidates, or when none is admitted.
+pub fn choose_admitted(
+    params: &Params,
+    known: &[Candidate],
+    below: Option<f32>,
+    admitted: &[u32],
+    history: &[u32],
+    position: u64,
+) -> Option<u32> {
+    let kept: Vec<Candidate> = known
+        .iter()
+        .copied()
+        .filter(|c| {
+            admitted
+                .get(c.0 as usize / 32)
+                .is_some_and(|w| w >> (c.0 % 32) & 1 == 1)
+        })
+        .collect();
+    let needed = params.candidates();
+    match below {
+        Some(_) if kept.len() >= needed => (),
+        Some(below) => return draw(params, &partial_survivors(params, &kept, below)?, position),
+        None => (),
+    }
+    choose(params, &kept[..kept.len().min(needed)], history, position)
+}
+
+/// The tokens after each of `inputs`, the IDs that a pass read, under a rule. `choose` gives
+/// that of a position, or `None` where nothing can come, as after the end of a reply. The
+/// verdict goes no further than the first proposal that differs, and a caller no further
+/// than the end, so the positions after either repeat the last token.
+pub fn held_pass(inputs: &[u32], mut choose: impl FnMut(usize) -> io::Result<Option<u32>>) -> io::Result<Vec<u32>> {
+    let mut tokens: Vec<u32> = Vec::with_capacity(inputs.len());
+    for i in 0..inputs.len() {
+        if i > 0 && tokens[i - 1] != inputs[i] { break; }
+        match choose(i)? {
+            Some(id) => tokens.push(id),
+            None if i > 0 => break,
+            None => return Err(io::Error::other("The rule of the reply admits no token")),
+        }
+    }
+    let last = tokens.last().copied().unwrap_or_default();
+    tokens.resize(inputs.len(), last);
+    Ok(tokens)
+}
+
 /// The probability of each surviving ID, best first, as the draw sees them.
 pub fn distribution(params: &Params, candidates: &[Candidate], history: &[u32]) -> Vec<(u32, f64)> {
     let cur = survivors(params, candidates, history);
@@ -372,6 +429,98 @@ mod tests {
                 assert!((total - 1.0).abs() < 1e-9);
             }
         }
+    }
+
+    /// Whatever a rule admits, the token is the one that the whole vector
+    /// without the other scores gives, from few candidates or from all.
+    #[test]
+    fn an_admitted_token_is_that_of_the_masked_vector() {
+        let (mut early, mut late) = (0, 0);
+        for case in 0..40u64 {
+            let s = scores(case, 5000);
+            let best = candidates(&s, 200);
+            let history: Vec<u32> = (0..80)
+                .map(|i| best[(i * 7 + case as usize) % 200].0)
+                .collect();
+            for part in [1.0, 0.3, 0.004] {
+                let mut admitted = vec![0u32; 5000usize.div_ceil(32)];
+                for id in 0..5000u32 {
+                    if uniform(case + 9, u64::from(id)) < part || id == 7 {
+                        admitted[id as usize / 32] |= 1 << (id % 32);
+                    }
+                }
+                let masked: Vec<Candidate> = s
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &v)| (i as u32, v))
+                    .filter(|c| admitted[c.0 as usize / 32] >> (c.0 % 32) & 1 == 1)
+                    .collect();
+                let greedy = Params {
+                    temperature: 0.0,
+                    top_k: 1,
+                    top_p: 1.0,
+                    ..Params::recommended(1)
+                };
+                for params in settings().into_iter().chain([greedy]) {
+                    let expected = choose(
+                        &params,
+                        &top(masked.clone(), params.candidates()),
+                        &history,
+                        case,
+                    );
+                    for n in [4, 20, 128] {
+                        let known = candidates(&s, n);
+                        let found = choose_admitted(
+                            &params,
+                            &known,
+                            Some(known[n - 1].1),
+                            &admitted,
+                            &history,
+                            case,
+                        );
+                        if found.is_some() {
+                            assert_eq!(found, expected, "case {case} {params:?}");
+                            early += 1;
+                        } else {
+                            late += 1;
+                        }
+                    }
+                    let every = candidates(&s, 5000);
+                    assert_eq!(
+                        choose_admitted(&params, &every, None, &admitted, &history, case),
+                        expected
+                    );
+                }
+            }
+            assert_eq!(
+                choose_admitted(
+                    &Params::recommended(1),
+                    &candidates(&s, 5000),
+                    None,
+                    &[0; 157],
+                    &history,
+                    case
+                ),
+                None
+            );
+        }
+        assert!(early > 0 && late > 0, "{early} {late}");
+    }
+
+    /// A draft can guess the end of a reply, after which a rule admits nothing.
+    #[test]
+    fn a_held_pass_stops_at_a_difference_or_the_end() {
+        let chosen = [Some(5), Some(9), None, Some(7)];
+        let mut asked = 0;
+        let mut pass = |inputs: &[u32]| {
+            asked = 0;
+            let tokens = held_pass(inputs, |i| { asked = i + 1; Ok(chosen[i]) }).unwrap();
+            (tokens, asked)
+        };
+        assert_eq!(pass(&[1, 5, 9, 3]), (vec![5, 9, 9, 9], 3));
+        assert_eq!(pass(&[1, 5, 8, 3]), (vec![5, 9, 9, 9], 2));
+        assert_eq!(pass(&[1]), (vec![5], 1));
+        assert!(held_pass(&[1, 2], |_| Ok(None)).is_err());
     }
 
     #[test]

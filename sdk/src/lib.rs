@@ -7,12 +7,13 @@ pub use config::{profiles, Profile};
 use libloading::Library;
 use lwie_module_api::{Entry, Instance, SYMBOL};
 pub use lwie_module_api::{
-    Fault, FaultKind, Output, Result, CONTEXT_EXCEEDED, EMBEDDINGS_UNSUPPORTED,
+    Fault, FaultKind, Output, Result, CONTEXT_EXCEEDED, COUNTING_UNSUPPORTED,
+    EMBEDDINGS_UNSUPPORTED,
 };
 use serde_json::{json, Value};
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::Arc;
 
 enum Source {
     Library(PathBuf),
@@ -23,7 +24,7 @@ enum Source {
 // Fields drop in declaration order. The library must outlive the module-owned instance.
 struct Backend {
     instance: Instance,
-    _library: Option<Rc<Library>>,
+    _library: Option<Arc<Library>>,
     path: PathBuf,
 }
 impl Source {
@@ -37,7 +38,7 @@ impl Source {
                         .ok_or_else(|| Fault::internal("Missing module library"))?
                 } else {
                     // SAFETY: module paths are an explicitly trusted installation source.
-                    Rc::new(unsafe { Library::new(path) }.map_err(Fault::internal)?)
+                    Arc::new(unsafe { Library::new(path) }.map_err(Fault::internal)?)
                 };
                 // SAFETY: the module's V1 symbol has the shared Entry contract.
                 let entry = unsafe { *library.get::<Entry>(SYMBOL).map_err(Fault::internal)? };
@@ -53,6 +54,17 @@ impl Source {
             path,
         })
     }
+}
+
+/// The feature of a module that follows `response_format` and `tool_choice`.
+const DECLARED_OUTPUT: &str = "declared-output";
+
+/// Whether a module that ignores the fields for the output would break the request.
+fn declares_output(req: &Value) -> bool {
+    let format = &req["response_format"];
+    let choice = &req["tool_choice"];
+    !(format.is_null() || format["type"] == "text")
+        || !(choice.is_null() || choice == "auto" || choice == "none")
 }
 
 struct Resident {
@@ -78,6 +90,62 @@ impl Resident {
         self.backend.instance.control(&request)?;
         self.config = candidate;
         Ok(self.config.clone())
+    }
+}
+
+/// Counts the prompts of a loaded model beside its engine, on any thread. It keeps the
+/// tokenizer of the model and none of its weights.
+pub struct Counter {
+    backend: Backend,
+    path: Value,
+    template: Value,
+}
+
+// SAFETY: the counter is the only owner of its module handle, whose state the module
+// interface requires to be `Send`. Its methods that call the module take `&mut self`.
+unsafe impl Send for Counter {}
+
+impl Counter {
+    /// Open the module and the file that the configuration of a loaded model names, as
+    /// `Engine::info` returns it.
+    pub fn open(config: &Value) -> Result<Self> {
+        let library = config["library"]
+            .as_str()
+            .ok_or_else(|| Fault::invalid("Load a model first"))?;
+        Self::connect(&Source::Library(library.into()), config)
+    }
+    fn connect(source: &Source, config: &Value) -> Result<Self> {
+        let mut backend = source.connect(None)?;
+        let (path, template) = (config["path"].clone(), config["template"].clone());
+        backend
+            .instance
+            .control(&json!({"op":"counter","path":path,"template":template}))?;
+        Ok(Self {
+            backend,
+            path,
+            template,
+        })
+    }
+    /// Whether the counter was opened for the model of this configuration.
+    pub fn serves(&self, config: &Value) -> bool {
+        config["library"] == json!(self.backend.path)
+            && config["path"] == self.path
+            && config["template"] == self.template
+    }
+    /// The tokens of the prompt that `Engine::run` would read for `req` with the settings
+    /// of `config`. A prompt longer than the context counts too.
+    pub fn count(&mut self, config: &Value, req: &Value) -> Result<u64> {
+        let mut config = config.clone();
+        if let Some(changes) = req.get("overrides") {
+            apply(&mut config, changes, "request").map_err(Fault::invalid)?;
+        }
+        let mut body = req.clone();
+        body["op"] = json!("count");
+        let request = Resident::request(body, &config, None);
+        let counted = self.backend.instance.control(&request)?;
+        counted["prompt_tokens"]
+            .as_u64()
+            .ok_or_else(|| Fault::internal("The module returned no count"))
     }
 }
 
@@ -332,6 +400,11 @@ impl Engine {
             Some(changes) => self.resolve(changes)?,
             None => self.info()?,
         };
+        let listed = config["features"].as_array();
+        if declares_output(req) && !listed.is_some_and(|all| all.contains(&json!(DECLARED_OUTPUT)))
+        {
+            return Err(Fault::invalid("This module does not hold the output to a declared format. Use plain text, and tool_choice auto or none"));
+        }
         log::debug!("Starting generation with {}", config["profile"]);
         let mut body = req.clone();
         body["op"] = json!("run");

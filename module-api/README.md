@@ -13,6 +13,8 @@ A call borrows a frame for its duration. Its operation is one JSON record. The o
 | `check` | Check the settings of a request without a prompt |
 | `run` | Execute a request in the module, with optional borrowed token IDs |
 | `embed` | Pool one vector per input with the resident weights. A module without embeddings refuses with `EMBEDDINGS_UNSUPPORTED` |
+| `counter` | Read the tokenizer of a model into a handle of its own, without a weight |
+| `count` | Count the tokens of the prompt that a `run` request would read, on such a handle. A module without it refuses with `COUNTING_UNSUPPORTED` |
 | `close` | Release the module-owned instance and clear the handle |
 
 ## Failures
@@ -37,7 +39,11 @@ A module that provides embeddings lists `embeddings` in `describe` with its `dim
 
 The description of a numeric setting comes from one [`Domain`](src/lib.rs), and `Domain::admits` checks a value against the same numbers. `describe` writes `type`, `maximum` and either `minimum` or, when the bound itself is outside, `exclusive_minimum`. `disabled` is a value that turns the setting off and can be outside that range, and `nullable` says that null leaves the choice to the module. The SDK uses it for the generation settings and each module for its own.
 
+A host that counts prompts opens a second handle with `counter`, which takes the path and the template, and sends it `count` with the fields of a `run` request. `Module::counter` returns a closure that is `Send`. It shares nothing with the loaded instance, so the host can call it on another thread while the instance generates. A handle holds a counter or a model, never both.
+
 A manifest can list `features`. With `any-top-k` the SDK lets every `top_k` through, and 0 means the whole vocabulary. Without it a module gets 1 to 128. With `text-penalties` the presence and frequency penalties go from -2 to 2 and count the reply, `repeat_penalty` can be anything above 0 and counts the prompt too, and no `penalty_last_n` comes. Without it a penalty never favors a token.
+
+A module with the feature `declared-output` keeps to what a `run` request declares about its reply: `response_format`, `tool_choice` and `parallel_tool_calls` in the chat completions format, and `strict` in each of `tools`. The SDK refuses a format or a forced call for a module without it. [`lwie-grammar`](../modules/grammar/README.md) turns these fields into the tokens that can follow. A schema that cannot be held is an error of `run` before the first token.
 
 A host that wants the reasoning apart from the answer sets `mark_reasoning` in a `run` request. A module that knows it puts `<think>` before the first token of a reply that starts with reasoning, and `</think>` ends it. A module that does not know it changes nothing, and the host then passes the text on as it is.
 

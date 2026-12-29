@@ -209,6 +209,7 @@ The first target pairs Qwen3.5 with Apple M5 Pro, starting with OmniCoder-9B Q8_
 | [profiles](profiles/README.md) | Choosing chat templates and generation defaults |
 | [control](control/README.md) | Managing a local service from an application |
 | [daemon](daemon/README.md) | Serving HTTP and configuring access |
+| [fan](fan/README.md) | Holding the fan at its maximum while the model works |
 | [benchmarks](benchmarks/README.md) | Recording and reproducing matched measurements |
 | [Checks](scripts/README.md) | Verifying a change locally |
 | [Review template](.github/PULL_REQUEST_TEMPLATE.md) | Preparing a pull request |

@@ -171,7 +171,7 @@ pub(crate) fn encode_top_refine(
 ) -> io::Result<()> {
     let at = |byte_offset| Slice { byte_offset, ..arena };
     let other = Slice { byte_offset: weights.byte_offset + HIGH_BYTES, ..weights };
-    let (bounds, scores, indices, top) = (at(ROWS * 8), at(ROWS * 16), at(ROWS * 16 + TILES * 16), at(TOP_OFFSET));
+    let (scores, indices, top) = (at(ROWS * 16), at(ROWS * 16 + TILES * 16), at(TOP_OFFSET));
     let k = check_k(k)?;
     let kb = (k as u32).to_le_bytes();
     encoder.dispatch(Kernel::TopRank, 1, 1024, &[scores, indices, top], Some((3, &kb)))?;
@@ -180,8 +180,17 @@ pub(crate) fn encode_top_refine(
     encoder.buffer_barrier()?;
     encoder.dispatch(Kernel::TopCutoff, 1, 128, &[top], Some((1, &kb)))?;
     encoder.buffer_barrier()?;
+    encode_top_all(encoder, weights, work, arena)
+}
+
+/// The last step of `encode_top_refine` alone: the exact score of every row whose bound
+/// reaches the cutoff that the top area holds. The host can lower that one, and so has all.
+#[cfg(feature = "sampling")]
+pub(crate) fn encode_top_all(encoder: &mut impl Encoder, weights: Slice, work: &Workspace, arena: Slice) -> io::Result<()> {
+    let at = |byte_offset| Slice { byte_offset, ..arena };
+    let other = Slice { byte_offset: weights.byte_offset + HIGH_BYTES, ..weights };
     encoder.dispatch(Kernel::TopExactKept, (ROWS / 4) as u32, 128,
-        &[weights, other, work.normalized, bounds, top, work.logits], None)?;
+        &[weights, other, work.normalized, at(ROWS * 8), at(TOP_OFFSET), work.logits], None)?;
     encoder.buffer_barrier()
 }
 

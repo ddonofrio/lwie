@@ -57,6 +57,16 @@ impl Module for Fixture {
         }
         Ok(json!({"count":ids.len()}))
     }
+    fn counter(path: &str, _: &str) -> Result<Counter> {
+        let held = Self::prepare(path, &Value::Null, "", &Value::Null)?;
+        Ok(Box::new(move |request| {
+            Ok(held.0.len()
+                + request["prompt"]
+                    .as_str()
+                    .ok_or_else(|| Fault::invalid("no prompt"))?
+                    .len())
+        }))
+    }
 }
 export_module!(Fixture);
 
@@ -123,4 +133,28 @@ fn the_module_owns_and_releases_the_instance_and_the_caller_can_cancel() {
     m.control(&validate("synthetic")).unwrap();
     drop(m);
     assert_eq!(PREPARED.load(Ordering::SeqCst), 0);
+    // A counter holds no model, and a handle holds one or the other.
+    // SAFETY: as above.
+    let mut m = unsafe { Instance::new(lwie_module_v1) };
+    let count = json!({"op":"count","prompt":"four"});
+    let counter = json!({"op":"counter","path":"abc","template":"t"});
+    assert!(m.control(&count).is_err());
+    m.control(&counter).unwrap();
+    assert_eq!(m.control(&count).unwrap(), json!({"prompt_tokens":7}));
+    assert_eq!(
+        m.control(&json!({"op":"count"})),
+        Err(Fault::invalid("no prompt"))
+    );
+    assert!(m.control(&load).is_err());
+    assert_eq!(PREPARED.load(Ordering::SeqCst), 0);
+    m.control(&counter).unwrap();
+    assert!(m.control(&json!({"op":"run"})).is_err());
+    drop(m);
+    assert_eq!(PREPARED.load(Ordering::SeqCst), 0);
+    // SAFETY: as above.
+    let mut m = unsafe { Instance::new(lwie_module_v1) };
+    m.control(&validate("synthetic")).unwrap();
+    m.control(&load).unwrap();
+    assert!(m.control(&counter).is_err());
+    assert!(m.control(&count).is_err());
 }

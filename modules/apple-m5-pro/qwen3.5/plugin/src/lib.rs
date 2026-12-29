@@ -1,4 +1,4 @@
-use lwie_module_api::{Domain, Emit, Fault, Module, Range, Result};
+use lwie_module_api::{Counter, Domain, Emit, Fault, Module, Range, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::fs::File;
@@ -160,6 +160,13 @@ fn find_head(model: &Path, setting: &str) -> io::Result<std::result::Result<Path
     })
 }
 
+fn check_template(template: &str) -> Result<()> {
+    if !matches!(template, "qwen35" | "qwen35-merged-system") {
+        return Err(Fault::invalid("Select a supported Qwen3.5 chat template"));
+    }
+    Ok(())
+}
+
 struct Qwen {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     state: metal::State,
@@ -174,7 +181,7 @@ impl Module for Qwen {
         json!({"id":"apple-m5-pro/qwen3.5","hardware":"Apple M5 Pro","architecture":"qwen35",
             "version":env!("CARGO_PKG_VERSION"),"options":options(),
             "embeddings":{"dimensions":embeddings::DIMENSIONS,"pooling":[embeddings::POOLING]},
-            "features":["kv-fp16","vocab-prune","split-ffn","ffn-down-tile","recurrent-gates-fused","attention-matrix","kv-shared","prefill-fp16","prefix-reuse"]})
+            "features":["kv-fp16","vocab-prune","split-ffn","ffn-down-tile","recurrent-gates-fused","attention-matrix","kv-shared","prefill-fp16","prefix-reuse","declared-output"]})
     }
     fn probe(path: &str) -> Result<Value> {
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -194,9 +201,7 @@ impl Module for Qwen {
         template: &str,
         generation: &Value,
     ) -> Result<Self::Prepared> {
-        if !matches!(template, "qwen35" | "qwen35-merged-system") {
-            return Err(Fault::invalid("Select a supported Qwen3.5 chat template"));
-        }
+        check_template(template)?;
         let s = settings(options).map_err(Fault::invalid)?;
         let head = find_head(Path::new(path), &s.mtp_head).map_err(Fault::invalid)?;
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -265,6 +270,23 @@ impl Module for Qwen {
         {
             let _ = (s, inputs, emit);
             Err(Fault::internal("Run this module on Apple M5 Pro"))
+        }
+    }
+    fn counter(path: &str, template: &str) -> Result<Counter> {
+        check_template(template)?;
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            let text = metal::Text::open(path).map_err(Fault::invalid)?;
+            Ok(Box::new(move |request| {
+                let (ids, _) = text.tokenize(request)?;
+                Ok(ids.len())
+            }))
+        }
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        {
+            Err(Fault::internal(format!(
+                "{path} requires Apple M5 Pro on macOS"
+            )))
         }
     }
 }

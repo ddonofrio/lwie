@@ -1,5 +1,5 @@
 //! Explicit test library. The production library scanner only matches lwie_module_*.
-use lwie_module_api::{output_budget, Emit, Fault, Module, Result};
+use lwie_module_api::{output_budget, Counter, Emit, Fault, Module, Result};
 use serde_json::{json, Value};
 
 struct Fixture;
@@ -20,7 +20,7 @@ impl Module for Fixture {
         #[cfg(not(target_os = "macos"))]
         let hardware = std::env::consts::ARCH;
         json!({"hardware":hardware,"id":"test","architecture":"fixture","version":"0.0.1",
-        "embeddings":{"dimensions":4,"pooling":["last"]},
+        "features":["declared-output"],"embeddings":{"dimensions":4,"pooling":["last"]},
         "options":{"context":{"scope":"load","default":256,"help":"Fixture capacity"},"interval":{"scope":"session","default":4,"help":"Step interval"}}})
     }
     fn probe(path: &str) -> Result<Value> {
@@ -79,6 +79,11 @@ impl Module for Fixture {
             };
             return Ok(json!({"finish_reason":reason,"prompt_tokens":1,"completion_tokens":count}));
         }
+        // A declared format comes back as it arrived.
+        if let Some(format) = req.get("response_format") {
+            emit.token(0, format.to_string().as_bytes());
+            return Ok(json!({"finish_reason":"stop","prompt_tokens":1,"completion_tokens":1}));
+        }
         let mut count = 0;
         let mut reason = "stop";
         let pieces: [&[u8]; 4] = [b"Hi ", &[0xc3], &[0xa9], b"!"];
@@ -130,6 +135,19 @@ impl Module for Fixture {
             }
         }
         Ok(result)
+    }
+    /// One token for each byte of the messages.
+    fn counter(path: &str, _: &str) -> Result<Counter> {
+        Self::probe(path)?;
+        Ok(Box::new(|req| {
+            let messages = req["messages"]
+                .as_array()
+                .ok_or_else(|| Fault::invalid("Supply messages"))?;
+            Ok(messages
+                .iter()
+                .map(|m| m["content"].as_str().map_or(0, str::len))
+                .sum())
+        }))
     }
     /// One vector per input along (3, 4, 0, 0), scaled by its token count. A
     /// text input counts one token per byte. The input "slow" waits, and "narrow"

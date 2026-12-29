@@ -1,6 +1,6 @@
 //! Draws a token from the best scores of a row, as Splash does (`../../../head.md`).
 
-use super::{best_of, Candidate, MOST_KEPT};
+use super::{best_of, Candidate, BLOCK, MOST_KEPT};
 use std::io;
 
 /// What a request asks of the sampler.
@@ -113,6 +113,43 @@ impl Settings {
         }
         shares.truncate(count);
         Ok(Some(normal(shares)))
+    }
+
+    /// The odds of a row where only the tokens of `admitted` can come, a bit for each as in
+    /// `best_of`. They are those of a sort of the whole vocabulary without the others.
+    /// `best` holds the best tokens of the row, and `scores` gives all of its scores. It is
+    /// asked when too few of `best` are admitted, or this sampler `is_wider`. `uniform` is
+    /// that of `odds_with_one_other`.
+    pub fn odds_admitted(
+        &self,
+        best: &[Candidate],
+        admitted: &[u32],
+        scores: impl FnOnce() -> Vec<f32>,
+        uniform: f64,
+    ) -> io::Result<Vec<Share>> {
+        let admits = |id: usize| {
+            admitted
+                .get(id / BLOCK)
+                .is_some_and(|word| word >> (id % BLOCK) & 1 == 1)
+        };
+        let kept: Vec<_> = best
+            .iter()
+            .copied()
+            .filter(|one| admits(one.id as usize))
+            .collect();
+        if !self.is_wider() && kept.len() >= self.kept() {
+            return self.odds(&kept);
+        }
+        let mut scores = scores();
+        scores
+            .iter_mut()
+            .enumerate()
+            .filter(|(id, _)| !admits(*id))
+            .for_each(|(_, score)| *score = f32::NAN);
+        if self.is_uncut() && !kept.is_empty() {
+            return self.odds_with_one_other(&kept, &scores, uniform);
+        }
+        self.odds_of(&scores)
     }
 
     /// Whether every token of the vocabulary can be drawn but for min_p.

@@ -228,6 +228,9 @@ fn summary(status: &Value) {
         if let Some(line) = slower_step(&status["model"]["device"]["experts"]) {
             println!("{line}")
         }
+        if !status["fan"].is_null() {
+            println!("{}", lwie_fan::describe(&status["fan"]))
+        }
     } else {
         println!("Idle. Load a model with lwie -m model.gguf.")
     }

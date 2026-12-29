@@ -91,13 +91,16 @@ fn translate_tools_and_tool_history() {
         .get("tools")
         .is_none());
     for mut invalid in [
-        json!({"messages":[{"role":"user","content":"x"}],"tools":[tool.clone()],"tool_choice":"required"}),
+        json!({"messages":[{"role":"user","content":"x"}],"tools":[tool.clone()],"tool_choice":"some"}),
+        json!({"messages":[{"role":"user","content":"x"}],"tools":[tool.clone()],"tool_choice":{"type":"function","function":{"name":"write"}}}),
+        json!({"messages":[{"role":"user","content":"x"}],"tool_choice":"required"}),
+        json!({"messages":[{"role":"user","content":"x"}],"tools":[],"tool_choice":"required"}),
         json!({"messages":[{"role":"user","content":"x"}],"tools":[{"type":"web_search"}]}),
         json!({"messages":[{"role":"user","content":"x"}],"tools":[{"type":"function","function":{}}]}),
         json!({"messages":["x"]}),
         json!({"messages":[{"role":"user","content":7}]}),
         json!({"messages":[{"role":"user","content":[{"type":"image_url"}]}]}),
-        json!({"messages":[{"role":"user","content":"x"}],"response_format":{"type":"json_object"}}),
+        json!({"messages":[{"role":"user","content":"x"}],"response_format":{"type":"grammar"}}),
         json!({"messages":[{"role":"user","content":"x"}],"response_format":"text"}),
         json!({"messages":[{"role":"user","content":"x"}],"logit_bias":{"5":1}}),
         json!({"messages":[{"role":"user","content":"x"}],"best_of":2}),
@@ -106,6 +109,44 @@ fn translate_tools_and_tool_history() {
     ] {
         assert!(http::translate(&mut invalid, true).is_err(), "{invalid}");
     }
+}
+/// The three formats of a client reach the module in one form.
+#[test]
+fn a_declared_output_reaches_the_module() {
+    let messages = json!([{"role":"user","content":"x"}]);
+    let schema = json!({"type":"object","properties":{"a":{"type":"integer"}}});
+    let format =
+        json!({"type":"json_schema","json_schema":{"name":"n","strict":true,"schema":schema}});
+    let named = json!({"type":"function","function":{"name":"read"}});
+    let tool =
+        json!({"type":"function","function":{"name":"read","parameters":schema,"strict":true}});
+    let chat = json!({"messages":messages,"response_format":format,"tools":[tool],"tool_choice":named,"parallel_tool_calls":false});
+    let mut typed = json!({"input":"x","text":{"format":{"type":"json_schema","name":"n","strict":true,"schema":schema}},
+        "tools":[{"type":"function","name":"read","parameters":schema,"strict":true}],
+        "tool_choice":{"type":"function","name":"read"},"parallel_tool_calls":false});
+    responses::translate(&mut typed).unwrap();
+    let anthropic = json!({"messages":messages,"output_config":{"format":{"type":"json_schema","schema":schema}},
+        "tools":[{"name":"read","input_schema":schema,"strict":true}],
+        "tool_choice":{"type":"tool","name":"read","disable_parallel_tool_use":true}});
+    let mut names = vec!["n", "n", "output"].into_iter();
+    for mut body in [chat, typed, messages::translate(&anthropic).unwrap()] {
+        let (request, _) = http::translate(&mut body, true).unwrap();
+        let own = &request["response_format"]["json_schema"];
+        assert_eq!(own["name"], names.next().unwrap());
+        assert_eq!((&own["schema"], &own["strict"]), (&schema, &json!(true)));
+        assert_eq!(request["tools"], json!([tool]));
+        assert_eq!(request["tool_choice"], named);
+        assert_eq!(request["parallel_tool_calls"], false);
+    }
+    let mut body = json!({"input":"x","text":{"format":{"type":"json_object"}}});
+    responses::translate(&mut body).unwrap();
+    let (request, _) = http::translate(&mut body, true).unwrap();
+    assert_eq!(request["response_format"], json!({"type":"json_object"}));
+    for text in [json!("plain"), json!(1), json!([])] {
+        assert!(responses::translate(&mut json!({"input":"x","text":text})).is_err());
+    }
+    let mut text = json!({"prompt":"x","response_format":{"type":"json_object"}});
+    assert!(http::translate(&mut text, false).is_err());
 }
 /// What a client of vLLM or Splash may send without a wish to change anything.
 #[test]
@@ -193,6 +234,78 @@ fn responses_items_become_chat_messages() {
 }
 
 #[test]
+fn messages_become_a_chat_request() {
+    let tool = json!({"name":"read","description":"d","input_schema":{"type":"object"},"cache_control":{"type":"ephemeral"}});
+    let body = json!({"max_tokens":9,"temperature":0.5,"top_k":4,"stop_sequences":["x"],"stream":true,
+        "system":[{"type":"text","text":"x-anthropic-billing-header: cch=1;"},{"type":"text","text":"Be"},{"type":"text","text":" brief."}],
+        "tools":[tool],"tool_choice":{"type":"auto","disable_parallel_tool_use":true},
+        "thinking":{"type":"enabled","budget_tokens":2000},"output_config":{"effort":"low"},
+        "messages":[{"role":"user","content":"Read a"},
+        {"role":"assistant","content":[{"type":"thinking","thinking":"Hm","signature":"lwie"},{"type":"redacted_thinking","data":"z"},
+            {"type":"text","text":"Yes"},{"type":"tool_use","id":"t1","name":"read","input":{"path":"a"}}]},
+        {"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"text","text":"body"}]},
+            {"type":"tool_result","tool_use_id":"t2"},{"type":"text","text":"Go"},{"type":"text","text":" on"}]}]});
+    let mut chat = messages::translate(&body).unwrap();
+    assert_eq!(chat["parallel_tool_calls"], false);
+    assert_eq!(chat["stream"], true);
+    let (request, _) = http::translate(&mut chat, true).unwrap();
+    assert_eq!(
+        request["messages"],
+        json!([{"role":"system","content":"Be brief."},{"role":"user","content":"Read a"},
+            {"role":"assistant","content":"Yes","reasoning_content":"Hm","tool_calls":[{"id":"t1","type":"function","function":{"name":"read","arguments":{"path":"a"}}}]},
+            {"role":"tool","tool_call_id":"t1","content":"body"},{"role":"tool","tool_call_id":"t2","content":""},
+            {"role":"user","content":"Go on"}])
+    );
+    assert_eq!(
+        request["tools"],
+        json!([{"type":"function","function":{"name":"read","description":"d","parameters":{"type":"object"}}}])
+    );
+    assert_eq!(
+        request["overrides"],
+        json!({"max_tokens":9,"temperature":0.5,"top_k":4,"enable_thinking":true})
+    );
+    assert_eq!(
+        (&request["stop"], &request["reasoning_effort"]),
+        (&json!(["x"]), &json!("low"))
+    );
+    // Without a word about thinking there is none.
+    let hello = json!([{"role":"user","content":"x"}]);
+    let mut chat = messages::translate(&json!({"messages":hello})).unwrap();
+    let (request, _) = http::translate(&mut chat, true).unwrap();
+    assert_eq!(request["overrides"], json!({"enable_thinking":false}));
+    for (key, value) in [
+        ("messages", json!([])),
+        ("messages", json!([{"role":"assistant","content":"x"}])),
+        ("messages", json!([{"role":"system","content":"x"}])),
+        (
+            "messages",
+            json!([{"role":"user","content":[{"type":"image","source":{}}]}]),
+        ),
+        (
+            "messages",
+            json!([{"role":"user","content":[{"type":"tool_result"}]}]),
+        ),
+        (
+            "tools",
+            json!([{"type":"web_search_20250305","name":"web_search"}]),
+        ),
+        ("tools", json!([{"input_schema":{}}])),
+        ("tool_choice", json!({"type":"some"})),
+        ("tool_choice", json!("auto")),
+        ("stop_sequences", json!("x")),
+        ("stop_sequences", json!(["a", "b", "c", "d", "e"])),
+        ("thinking", json!({"type":"much"})),
+        ("output_config", json!({"format":{"type":"grammar"}})),
+    ] {
+        let mut body = json!({"messages":hello,"tools":[]});
+        body[key] = value;
+        let chat = messages::translate(&body);
+        let refused = chat.and_then(|mut chat| http::translate(&mut chat, true));
+        assert!(refused.is_err(), "{body}");
+    }
+}
+
+#[test]
 fn reasoning_controls_reach_the_module() {
     let messages = json!([{"role":"user","content":"x"}]);
     for mut body in [
@@ -265,6 +378,7 @@ fn shared() -> Shared {
         state: Arc::new(RwLock::new(State {
             model: Some(json!({"profile":"m"})),
             loading: None,
+            fan: Value::Null,
         })),
         policy: Arc::new(RwLock::new(Policy {
             config: Config {
@@ -275,6 +389,8 @@ fn shared() -> Shared {
         })),
         events: broadcast::channel(1).0,
         stop: watch::channel(false).0,
+        counter: Arc::default(),
+        work: Arc::default(),
     }
 }
 /// A generation with room for two tokens, and what its client reads.
