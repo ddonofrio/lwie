@@ -58,9 +58,16 @@ METAL = [
      "        for sequence in 1..s.sequences {\n            model.reset_sequence(sequence)?;\n        }\n"
      "        if s.sequences > 1 {\n            model.enable_speculation()?;\n        }"),
     # One budget check covers one prompt. The driver checks every lane.
-    ("        let max = output_budget(self.model.capacity(), input.len(), max).map_err(|e| bad(&e))?;\n", ""),
+    ("        let max = output_budget(self.model.capacity(), input.len(), max)?;\n", ""),
 ]
 DRIVER = [
+    ("use super::{bad, native_phase_clock, qwen35, Emit, State};",
+     "use super::{native_phase_clock, qwen35, Emit, State};"),
+    ("fn split(ids: &[u32], width: usize, cap: usize, budget: usize)",
+     "fn bad(message: &str) -> io::Error {\n    io::Error::new(io::ErrorKind::InvalidInput, message)\n}\n\n"
+     "fn split(ids: &[u32], width: usize, cap: usize, budget: usize)"),
+    ("let bpe = &self.bpe;", "let bpe = &self.text.bpe;"),
+    ("let specials = &self.specials;", "let specials = &self.text.specials;"),
     ("use compute::native_model::mtp::{fixed::Round, prefill_with_head_as, PrefillHead};",
      "use compute::native_model::{mtp::{prefill_with_head_as, PrefillHead}, sequences::speculate_emitting};"),
     ("        let reset_ns = if self.used {",
@@ -91,6 +98,10 @@ ROUNDS = ("        let mut rounds = Vec::new();\n", "        } else {\n         
           "            joint = Some(speculate_emitting(&mut self.model, &inputs, &next, &vec![budget; count],\n"
           "                bpe.eos(), Some(head), &mut |lane, ids| ids.iter().try_for_each(|&id| deliver(lane, id)))?);\n")
 CLIENT = [
+    ("use lwie::{Engine, Result};\n",
+     "use lwie::Engine;\n"),
+    ("fn job_shape(job: &Value)",
+     "type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;\n\nfn job_shape(job: &Value)"),
     ("    let info = engine.load(", "    engine.load("),
     ("    let load_ns = now() - load;\n",
      "    let load_ns = now() - load;\n"
@@ -129,9 +140,9 @@ def install(root):
     tail = between(metal.read_text(), '        let measured = req.get("native_timing")', "        Ok(result)\n    }\n", "        Ok(result)")
     change(metal, [*METAL, (tail,
         '        if params.temperature != 0.0 || req["native_timing"] != true || s.attention != "chunked" {\n'
-        '            return Err(bad("Use greedy native timing for the parallel driver"));\n'
+        '            return Err(Fault::invalid("Use greedy native timing for the parallel driver"));\n'
         "        }\n"
-        "        self.batch(input, max, emit)")])
+        "        Ok(self.batch(input, max, emit)?)")])
     for name in ("parallel.rs", "check.rs"):
         (plugin / name).write_text((BASE / "native" / name).read_text())
     driver = plugin / "parallel.rs"
