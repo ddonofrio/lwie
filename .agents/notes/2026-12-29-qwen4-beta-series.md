@@ -6,8 +6,8 @@ The HTTP service sends a client no counts. Its control socket does: `chat` answe
 
 The long prompts now have eight first replies at each length. At 129,000 tokens and temperature 0 some replies repeat themselves, which favors the engine that happens to have more of them. The report gives the rate with every reply and with new texts alone, by a rule set before the run: under half of a reply's runs of 12 words came before.
 
-A read-only check on the measuring Mac found every file of the series, and three things to settle before it starts:
+A check on the measuring Mac found every file of the series, and three things that are settled since:
 
 - `run.sh check` read Splash's commit beside `serve.sh`, where there is no repository. It now reads `src`.
-- The new texts need 36.7 million characters of Rust source by the check's rule. The crates on the Mac hold 24.0.
-- 15.2 GiB of disk were free, and the check asks for 16.
+- The crates on the Mac held 24.0 million characters of Rust source, and the new texts need 36.7 by the check's rule. The sources of `wasmtime` 52.0.1 and its dependencies bring them to about 75 million, without `linux-raw-sys`. That crate is generated bindings, so `new_texts.py` now leaves it out.
+- 15.2 GiB of disk were free, and the check asks for 16. Old build folders made room, and 18.6 GiB were free afterwards.

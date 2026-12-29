@@ -10,7 +10,7 @@ from pathlib import Path
 from tools import splash
 
 REGISTRY = Path.home() / ".cargo/registry/src"
-GENERATED = ("windows", "libc-", "typenum-")  # Bindings and tables, not what people write
+GENERATED = ("windows", "libc-", "typenum-", "linux-raw-sys-")  # Bindings and tables, not what people write
 HEAD = "Read this code.\n\n```rust\n"
 
 
