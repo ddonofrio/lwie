@@ -103,7 +103,6 @@ Measure time to first token with an equal predecessor for both arms and a reques
 - 2026-12-23 · Reopened by peer review. The review found that a loaded head made `attention=legacy` fail and turned off the prompt reader that greedy prompts use from 49,152 to 98,304 tokens. The code now runs the prompt as the plain path does, accepts `legacy` for whole requests, serves outputs of one or two tokens with plain steps, and stops drafting past the output budget.
 - 2026-12-23 · Repeated on the revised build, with prompts up to 97,452 tokens and outputs from two tokens. Every output is equal and every tested length from three output tokens gains. The time to first token in matched rounds stayed open.
 - 2026-12-23 · Confirmed at the scope above. Ten pairs with equal predecessors bound the growth of the time to first token at 0.6%, against a limit of 2%. The later first token of the throughput rounds keeps an unestablished cause.
-- 2026-12-29 · With a head, positions from 3,000 on take the matrix reader again, in plain steps as well as in passes ([ATTN-04](attn-04.md)).
 
 ## Next step
 
