@@ -14,6 +14,7 @@ A form that loses or gains nothing leaves the code, after an independent review 
 - The study of the model's own block as a second opinion: the program, its script, its forms on the reference and their tests. The block adds 0.39 ms to a cycle when sampling and 0.44 at temperature 0, against limits of 0.20 and 0.23 ([QWEN4-92](../investigations/qwen4-92.md), [issue #144](https://github.com/ddonofrio/lwie/issues/144)).
 - `Chaining::Always` of the expert step, a chained dispatch for the experts that a block misses. It takes 15.2 ms against 14.5 at 4 rows with 6,614 slots ([QWEN4-36](../investigations/qwen4-36.md), [issue #84](https://github.com/ddonofrio/lwie/issues/84)).
 - `Conversion::Later` of the expert step, products with a missing expert in the order of the file. Its time stayed within two visits of one arm, and the bits of a row then depend on what the store holds, so it can never be on (QWEN4-36, issue #84).
+- The guesses of the next block's experts in the expert step, behind a macro that no path turned on. They are a count without a use: 13 to 22 wrong reads for each right one in long contexts. `prompt::Guess`, which reads ahead inside a prompt, stays (QWEN4-36, [issue #107](https://github.com/ddonofrio/lwie/issues/107)).
 
 ## Validation
 
