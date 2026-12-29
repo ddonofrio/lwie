@@ -82,17 +82,6 @@ python benchmarks/guess_odds.py RECORD --sources temperature text block
 
 It judges one guess and not a tree. What it finds best can lose in the replay ([example](../modules/apple-m5-pro/qwen4/guessing.md#better-odds-for-the-guesses)).
 
-## Score cheaper forms of the model's own block
-
-A form runs fewer experts, keeps fewer of them in memory, or lets its attention see fewer rows. [`forms-block.json`](replay/forms-block.json) lists those of [QWEN4-92](../.agents/investigations/qwen4-92.md), and the head of [the program](../modules/apple-m5-pro/qwen4/compute/examples/second_opinion.rs) explains the fields. It needs the model and no device. It runs the trunk once for each text, about 25 tokens a second on the Mac mini, and then each form in seconds:
-
-```sh
-cargo run --release --example second_opinion -- MODEL TEXTS LATTICES FORMS.json OUT
-python ../../../../benchmarks/second_opinion.py RECORD OUT --write FOLDER
-```
-
-LATTICES is what `draft_lattices.py` wrote. The report has the points that each form adds to the first guess on the text left out, its weights, and how the gain spreads over how sure the draft is. `--write` makes a record for the replay from each form.
-
 ## Checks
 
 - With [passes that cost nothing more](replay/costs-free-rows.json) and [fixed shapes](replay/arms-fixed-shapes.json) it gives the tokens per pass of [drafts.py](drafts.py). The note has both.

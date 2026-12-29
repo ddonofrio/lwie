@@ -50,7 +50,7 @@ The 128, 64, 32 and 16 most used experts take 87%, 59%, 38% and 23% of the route
 
 Small differences between forms are noise: at temperature 0 `present-64-drop` keeps fewer guesses than `present-64-next` and has more speed.
 
-The run took nine minutes on the CPU of the M5 Pro Mac mini on 2026-12-25, and the scoring four. `forms.tgz` holds the scores of every form (SHA-256 `b7d6e37662c64fd12947bfd48cd446f7ac027bf4b987571cf4a07aa06ab579c0`) and stays on that Mac. Method: [second_opinion.py](../../second_opinion.py) and [the forms](../../replay/forms-block.json).
+The run took nine minutes on the CPU of the M5 Pro Mac mini on 2026-12-25, and the scoring four. `forms.tgz` holds the scores of every form (SHA-256 `b7d6e37662c64fd12947bfd48cd446f7ac027bf4b987571cf4a07aa06ab579c0`) and stays on that Mac. Method: [second_opinion.py](https://github.com/ddonofrio/lwie/blob/95430c05/benchmarks/second_opinion.py) and [the forms](https://github.com/ddonofrio/lwie/blob/95430c05/benchmarks/replay/forms-block.json).
 
 ## Its time beside the draft
 
