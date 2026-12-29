@@ -147,22 +147,42 @@ fn assert_close(found: &Guesses, expected: &Guesses, name: &str) {
     }
 }
 
-/// Any Mac can compile the source, also one that cannot run it. The header of
-/// the matrix units comes with macOS 26.
+/// Whether the compiler lacks a header of the matrix units, which come with
+/// macOS 26. Any other missing file is a mistake in this repository.
+fn lacks_the_matrix_units(diagnostic: &str) -> bool {
+    ["metal_tensor", "MetalPerformancePrimitives/MetalPerformancePrimitives.h"]
+        .iter()
+        .any(|header| diagnostic.contains(&format!("'{header}' file not found")))
+}
+
+#[test]
+fn only_a_missing_system_header_makes_a_source_unavailable() {
+    for (diagnostic, unavailable) in [
+        ("program_source:2:10: fatal error: 'metal_tensor' file not found", true),
+        ("program_source:3:10: fatal error: 'MetalPerformancePrimitives/MetalPerformancePrimitives.h' file not found", true),
+        ("program_source:4:10: fatal error: 'draft/rows.h' file not found", false),
+        ("program_source:9:5: error: use of undeclared identifier 'metal_tensor'", false),
+    ] {
+        assert_eq!(lacks_the_matrix_units(diagnostic), unavailable, "{diagnostic}");
+    }
+}
+
+/// Any Mac can compile the source, also one that cannot run it.
 #[test]
 fn the_kernels_compile() {
     let device = Device::open().unwrap();
-    for macros in [
+    for (form, macros) in [
         vec![],
         vec![("CACHE_BITS", 16), ("PIECES", 1), ("HEAD_PIECES", 1), ("STEP_COLUMNS", 32), ("REMAINDER", 0), ("CAUSAL", 0)],
         vec![("PIECES", 4), ("HEAD_PIECES", 8), ("LAYERS", 1)],
         vec![("CACHE_BITS", 8), ("UNITS", 1), ("PIECES", 8), ("REMAINDER", 0)],
         vec![("CACHE_BITS", 16), ("UNITS", 1), ("PARTS", 2), ("CAUSAL", 0)],
-    ] {
+    ].into_iter().enumerate() {
         match device.library(SOURCE, &macros) {
             Ok(_) => (),
-            Err(error) if error.to_string().contains("file not found") => {
-                eprintln!("skipped: {error}");
+            // Once a form compiled, the headers are there.
+            Err(error) if form == 0 && lacks_the_matrix_units(&error.to_string()) => {
+                eprintln!("unavailable, no form was compiled: {error}");
                 return;
             }
             Err(error) => panic!("{macros:?}: {error}"),

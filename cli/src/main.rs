@@ -502,4 +502,36 @@ mod tests {
         );
         assert!(Args::try_parse_from(["lwie", "--interactive"]).is_err());
     }
+    #[test]
+    fn a_setting_is_supplied_once_under_any_name() {
+        let settings = |arguments: &[&str]| {
+            Args::try_parse_from([&["lwie"], arguments].concat())
+                .unwrap()
+                .settings()
+        };
+        // An alias, a flag and a null each count as the setting.
+        for arguments in [
+            ["--set", "temp=null", "--set", "temperature=0.2"],
+            ["--temp", "0.2", "--set", "temperature=0.4"],
+            ["--predict", "8", "--set", "max-tokens=9"],
+            ["--ctx-size", "512", "--set", "context=1024"],
+        ] {
+            let error = settings(&arguments).unwrap_err();
+            let key = match arguments[0] {
+                "--predict" => "max_tokens",
+                "--ctx-size" => "context",
+                _ => "temperature",
+            };
+            assert_eq!(error, format!("Supply {key} once"), "{arguments:?}");
+        }
+        // Only the first equals sign separates the key.
+        assert_eq!(
+            settings(&["--set", "tag=a=b"]).unwrap(),
+            json!({"tag":"a=b"})
+        );
+        for blank in ["=1", " =1", "tag=", "tag= ", "tag"] {
+            let error = settings(&["--set", blank]).unwrap_err();
+            assert!(error.contains("key=value"), "{blank:?}: {error}");
+        }
+    }
 }

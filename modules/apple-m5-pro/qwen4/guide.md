@@ -2,7 +2,7 @@
 
 [Back to the module](README.md) · Settings and request rules are in [the module's reference](plugin/README.md)
 
-This guide takes a Mac from the model files to a first reply. It is for people who try the module while LWIE is in [beta](../../../DEVELOPMENT.md#version-stages). **Every step but the downloads has run on one Mac mini.** [What has run](#what-has-run) says which commands were tried and where, and [Speed and memory](#speed-and-memory) gives the figures measured so far.
+This guide takes a Mac from the model files to a first reply. It is for people who try the module while LWIE is in [beta](../../../DEVELOPMENT.md#version-stages). **Steps 1 to 4 have run on one Mac mini, except the downloads, which ran on Linux.** [What has run](#what-has-run) says which commands were tried and where, and [Speed and memory](#speed-and-memory) gives the figures measured so far.
 
 ## 1. Check the Mac
 
@@ -60,9 +60,21 @@ Continue only after three `OK`. If you already have a file, put a symbolic link 
 
 ## 3. Build and install
 
-The build script and the `./lwie` launcher leave this module out until it passes its comparison. Build it by name, from the root of a checkout.
+The build script and the `./lwie` launcher leave this module out until it passes its comparison. Build it by name, from the root of a checkout. Use the commit of [step 3 of the installation guide](../../../docs/install.md#3-build-from-the-pinned-source). If you did not follow that guide, get it first.
 
 ```sh
+mkdir -p "$HOME/src"
+cd "$HOME/src"
+git clone https://github.com/ddonofrio/lwie.git lwie-beta
+cd lwie-beta
+git switch --detach 5c0292e3626ae7d3bcada3b6f83cc95c09b9aa16
+```
+
+Then build and install.
+
+```sh
+cd "$HOME/src/lwie-beta"
+unset CARGO_TARGET_DIR LWIE_MODULE_PATH LWIE_PROFILE_DIR
 cargo build --release --locked -p lwie-cli -p lwied -p lwie-module-qwen4
 export LWIE_BIN="$HOME/.local/opt/lwie-qwen4/bin"
 install -d -m 755 "$LWIE_BIN"
@@ -75,7 +87,7 @@ This folder is apart from an installation for other models. The SDK contains the
 
 ## 4. Start and talk to it
 
-Only one service can use port 8080, and only one model fits in memory. Stop a service that is already running with `lwie stop`. A folder of its own keeps the settings of this one apart.
+Only one service can use port 8080, and only one model fits in memory. The service also opens port 8081 for embeddings, where this model does not appear. Stop a service that is already running with `lwie stop`, in the terminal that started it or with the same `LWIE_HOME`. A folder of its own keeps the settings of this one apart.
 
 ```sh
 export LWIE_HOME="$HOME/.lwie-qwen4"
@@ -203,7 +215,9 @@ On 2026-12-27, on the Mac mini, with links to the files that were already there:
 - Requests with `top_k` 0, -1 and 1000, with each penalty, and with a `seed` sent twice, which gave the same reply. The refusal of an image, of `response_format` JSON and of a penalty of 3.
 - A load with `draft=off` and `memory-ceiling=18000000000` together. The same `seed` gave another reply there than with the defaults.
 
-Nobody has run these there:
+On 2026-12-29, at the commit of step 3:
 
-1. The downloads from the publishers, with their real sums.
-2. The newer first file of the publisher. Its first 11,006,560 bytes tell whether it has the header of the tested one.
+- On the Mac mini, steps 1 to 4 from start to finish, the console too, with links to the files that were already there. The checkout came from the installation guide.
+- On Linux, the downloads of step 2 from the publishers. The three sums matched, and a download that had stopped continued from where it was.
+
+Nobody has run the newer first file of the publisher. Its first 11,006,560 bytes tell whether it has the header of the tested one.

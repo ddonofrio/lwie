@@ -183,7 +183,7 @@ fn a_failure_after_the_release_leaves_the_engine_empty() {
 }
 
 #[test]
-fn an_inspection_reports_settings_that_would_not_load() {
+fn an_inspection_names_the_profile_and_asks_the_module_for_no_check() {
     let e = engine();
     assert_eq!(e.inspect("second.gguf").unwrap()["profile"], "qwen3.5-9b");
     assert!(events().is_empty());
@@ -355,12 +355,12 @@ fn every_number_is_accepted_as_described() {
         profile.settings["seed"] = if open { Value::Null } else { json!(0) };
         let mut config = configuration(&manifest, &profile).unwrap();
         apply(&mut config, &neutral, "request").unwrap();
-        let mut count = 0;
+        let mut checked = Vec::new();
         for (name, option) in config["options"].as_object().unwrap() {
             let Some(most) = option["maximum"].as_f64() else {
                 continue;
             };
-            count += 1;
+            checked.push(name.as_str());
             let least = option["minimum"].as_f64();
             let least = least.unwrap_or_else(|| option["exclusive_minimum"].as_f64().unwrap());
             let mut tried = vec![json!(0), json!(0.5), Value::Null];
@@ -386,7 +386,21 @@ fn every_number_is_accepted_as_described() {
                 );
             }
         }
-        assert_eq!(count, 10);
+        // A new numeric setting is checked too. These have to be among them.
+        for required in [
+            "temperature",
+            "top_k",
+            "top_p",
+            "min_p",
+            "presence_penalty",
+            "frequency_penalty",
+            "repeat_penalty",
+            "penalty_last_n",
+            "seed",
+            "max_tokens",
+        ] {
+            assert!(checked.contains(&required), "{features} {required}");
+        }
         let repeat = &config["options"]["repeat_penalty"];
         if features
             .as_array()

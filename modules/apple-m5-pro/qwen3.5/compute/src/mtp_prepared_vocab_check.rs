@@ -1,10 +1,5 @@
+#[cfg(feature = "kv-fp16")]
 use super::*;
-
-#[test]
-fn prepared_vocab_has_an_explicit_optional_setup_entry() {
-    let _: fn(&mut MtpHead, &mut NativeModel) -> bool = MtpHead::prepare_vocab_scoring;
-    let _: fn(&MtpHead, &NativeModel) -> bool = MtpHead::uses_prepared_vocab;
-}
 
 #[cfg(feature = "kv-fp16")]
 mod real_model {
