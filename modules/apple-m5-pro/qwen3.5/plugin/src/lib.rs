@@ -1,4 +1,4 @@
-use lwie_module_api::{Emit, Module, Result};
+use lwie_module_api::{Domain, Emit, Module, Range, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::fs::File;
@@ -19,6 +19,10 @@ mod metal;
 pub mod template;
 pub mod tools;
 
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "aarch64")),
+    allow(dead_code)
+)]
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Settings {
@@ -35,21 +39,36 @@ struct Settings {
     prefix_snapshots: usize,
 }
 
+/// The numeric settings. Their help names the same numbers.
+const NUMBERS: [(&str, Domain); 3] = [
+    ("context", Domain::new(Range::Whole(2, 262_144))),
+    ("prefill_shared_blocks", Domain::new(Range::Whole(0, 16))),
+    ("prefix_snapshots", Domain::new(Range::Whole(0, 8))),
+];
+
 fn options() -> Value {
-    json!({
-        "context":{"default":102400,"minimum":2,"maximum":262144,"scope":"load","help":"Context capacity in tokens (2 to 262144)"},
+    let mut options = json!({
+        "context":{"default":102400,"scope":"load","help":"Context capacity in tokens (2 to 262144)"},
         "mtp_head":{"default":"auto","choices":["auto","off","PATH"],"scope":"load","help":"Prediction head: auto (nextn-only.gguf beside the model), off, or a GGUF path"},
         "prefill":{"default":"fp16","enum":["fp16","hybrid","blocked","scalar"],"scope":"load","help":"Prompt processing: fp16, hybrid, blocked or scalar"},
         "prefill_width":{"default":0,"enum":[0,1024,2048,4096],"scope":"load","help":"Wide prompt block in tokens: 0 selects automatically, or 1024, 2048, 4096"},
-        "prefill_shared_blocks":{"default":0,"minimum":0,"maximum":16,"scope":"load","help":"FP16 prompt blocks per weight expansion: 0 selects automatically, 1 turns sharing off, up to 16. More blocks save time and use more memory while a prompt runs"},
+        "prefill_shared_blocks":{"default":0,"scope":"load","help":"FP16 prompt blocks per weight expansion: 0 selects automatically, 1 turns sharing off, up to 16. More blocks save time and use more memory while a prompt runs"},
         "chunked_reader":{"default":"auto","enum":["auto","split","serial"],"scope":"session","help":"Chunked attention reader: auto, split or serial"},
         "prefill_attention":{"default":"auto","choices":["auto","auto:N","query","block"],"threshold_minimum":1,"scope":"session","help":"Prompt attention: auto, auto:N, query or block"},
         "attention":{"default":"chunked","enum":["chunked","legacy"],"scope":"session","help":"Decode attention: chunked or legacy"},
         "attention_matrix":{"default":"auto","choices":["auto","lanes:N","from:N","always","off"],"threshold_minimum":1,"scope":"session","help":"Matrix reader: auto, lanes:N, from:N, always or off"},
         "kv_sharing":{"default":"auto","choices":["auto","auto:N","always","off"],"threshold_minimum":1,"scope":"session","help":"Legacy K/V reader: auto, auto:N, always or off"},
-        "prefix_snapshots":{"default":3,"minimum":0,"maximum":8,"scope":"session","help":"Copies of the recurrent state (about 53 MB each) kept so that the next prompt resumes after a shared prefix: 0 to 8, 0 processes every prompt in full"}
-    })
+        "prefix_snapshots":{"default":3,"scope":"session","help":"Copies of the recurrent state (about 53 MB each) kept so that the next prompt resumes after a shared prefix: 0 to 8, 0 processes every prompt in full"}
+    });
+    for (name, domain) in NUMBERS {
+        options[name]
+            .as_object_mut()
+            .unwrap()
+            .extend(domain.describe());
+    }
+    options
 }
+
 fn settings(v: &Value) -> Result<Settings> {
     let mut defaults = options();
     for x in defaults.as_object_mut().unwrap().values_mut() {
@@ -58,13 +77,19 @@ fn settings(v: &Value) -> Result<Settings> {
     for (key, value) in v.as_object().ok_or("Expected module settings")? {
         defaults[key] = value.clone();
     }
+    let invalid = |name: &str| {
+        let help = &options()[name]["help"];
+        Err(format!(
+            "Invalid {name}. {}",
+            help.as_str().unwrap_or_default()
+        ))
+    };
+    for (name, domain) in NUMBERS {
+        if !domain.admits(&defaults[name]) {
+            return invalid(name);
+        }
+    }
     let s: Settings = serde_json::from_value(defaults).map_err(|e| e.to_string())?;
-    if !(2..=262144).contains(&s.context) {
-        return Err("Use a context between 2 and 262144 tokens".into());
-    }
-    if s.prefix_snapshots > 8 {
-        return Err("Use 0 to 8 prefix snapshots".into());
-    }
     if s.mtp_head.is_empty() {
         return Err("Use auto, off or a GGUF path for mtp_head".into());
     }
@@ -79,9 +104,6 @@ fn settings(v: &Value) -> Result<Settings> {
     }
     if !matches!(s.prefill_width, 0 | 1024 | 2048 | 4096) {
         return Err("Use 0, 1024, 2048 or 4096 for prefill_width".into());
-    }
-    if s.prefill_shared_blocks > 16 {
-        return Err("Use 0 to 16 for prefill_shared_blocks".into());
     }
     let threshold = |s: &str, prefix: &str| {
         s.strip_prefix(prefix)
@@ -109,7 +131,7 @@ fn settings(v: &Value) -> Result<Settings> {
         ),
     ] {
         if !(choices.contains(&v) || prefixes.iter().any(|p| threshold(v, p))) {
-            return Err(format!("Invalid {name}. {}", options()[name]["help"]));
+            return invalid(name);
         }
     }
     Ok(s)
@@ -312,6 +334,35 @@ mod tests {
         let error = module.control(&request).unwrap_err();
         assert!(error.contains("missing-head.gguf"), "{error}");
         assert!(module.control(&json!({"op":"load"})).is_err());
+    }
+    #[test]
+    fn every_number_is_accepted_as_described() {
+        let mut count = 0;
+        for (name, option) in Qwen::describe()["options"].as_object().unwrap() {
+            let bound = |key: &str| option[key].as_u64();
+            let (Some(least), Some(most)) = (bound("minimum"), bound("maximum")) else {
+                continue;
+            };
+            count += 1;
+            // Both ends, one step outside, what turns the setting off and the gap after it.
+            let off = bound("disabled");
+            let mut tried = vec![json!(-1), json!(0.5), json!(0)];
+            tried.extend(
+                [least.saturating_sub(1), least, least + 1, most, most + 1].map(|n| json!(n)),
+            );
+            tried.extend(off.into_iter().flat_map(|n| [json!(n), json!(n + 1)]));
+            for value in tried {
+                let number = value.as_u64();
+                let inside = number.is_some_and(|n| (least..=most).contains(&n));
+                let stated = inside || off.is_some() && number == off;
+                assert_eq!(
+                    settings(&json!({name:value})).is_ok(),
+                    stated,
+                    "{name} {value}"
+                );
+            }
+        }
+        assert_eq!(count, 3);
     }
     #[test]
     fn only_execution_defaults_live_here() {

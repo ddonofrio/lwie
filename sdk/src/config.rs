@@ -1,4 +1,4 @@
-use lwie_module_api::Result;
+use lwie_module_api::{Domain, Range, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::hash::{BuildHasher, Hasher, RandomState};
@@ -37,7 +37,7 @@ fn generation_help(name: &str) -> Result<&'static str> {
         "repeat_penalty" => "Repetition factor. 1 or greater, or above 0 with the feature text-penalties",
         "penalty_last_n" => "Penalty window, 0 to 64 tokens. A module with the feature text-penalties has none",
         "seed" => "Sampling seed. -1 draws a new one for each request, and other negative numbers count modulo 2^64. Without one each request draws its own, where the profile sets none",
-        "max_tokens" => "Maximum output length in tokens",
+        "max_tokens" => "Maximum output length in tokens, 1 or more",
         _ => return Err(format!("Unknown generation setting {name}")),
     })
 }
@@ -75,37 +75,20 @@ pub(crate) fn configuration(manifest: &Value, profile: &Profile) -> Result<Value
         .clone();
     // A profile that names no seed leaves the choice to the module, for each request.
     own.entry("seed").or_insert(Value::Null);
+    let limits = Limits::of(own["seed"].is_null(), &manifest["features"]);
+    let domains = domains(&limits);
     for (name, value) in &own {
         if options.get(name).is_some() {
             return Err(format!("Duplicate setting {name}"));
         }
         options[name] = json!({"owner":"profile","scope":"request","default":value,"help":generation_help(name)?});
-        let constraints = match name.as_str() {
-            "enable_thinking" => json!({"type":"boolean"}),
-            "top_k" => json!({"type":"integer","minimum":1,"maximum":128}),
-            "penalty_last_n" => json!({"type":"integer","minimum":0,"maximum":64}),
-            "seed" => json!({"type":"integer","minimum":0,"maximum":u64::MAX}),
-            "max_tokens" => json!({"type":"integer","minimum":1,"maximum":u32::MAX}),
-            "top_p" | "min_p" => json!({"type":"number","minimum":0,"maximum":1}),
-            "repeat_penalty" => json!({"type":"number","minimum":1,"maximum":f32::MAX}),
-            _ => json!({"type":"number","minimum":0,"maximum":f32::MAX}),
-        };
-        for (k, v) in constraints.as_object().unwrap() {
-            options[name][k] = v.clone();
+        let option = options[name].as_object_mut().unwrap();
+        match domains.iter().find(|(known, _)| known == name) {
+            Some((_, domain)) => option.extend(domain.describe()),
+            None => option.extend([("type".into(), json!("boolean"))]),
         }
         values[name] = value.clone();
         sources[name] = json!("profile");
-    }
-    let limits = Limits::of(own["seed"].is_null(), &manifest["features"]);
-    if limits.any_top_k {
-        options["top_k"]["minimum"] = json!(0);
-        options["top_k"]["maximum"] = json!(u32::MAX);
-    }
-    if limits.text_penalties {
-        for name in ["presence_penalty", "frequency_penalty"] {
-            (options[name]["minimum"], options[name]["maximum"]) = (json!(-2), json!(2));
-        }
-        options["repeat_penalty"]["minimum"] = json!(0);
     }
     validate(&values, &limits)?;
     Ok(
@@ -172,49 +155,55 @@ pub(crate) fn apply(config: &mut Value, changes: &Value, scope: &str) -> Result<
     validate(&config["settings"], &Limits::of(open, &config["features"]))
 }
 
-fn validate(v: &Value, limits: &Limits) -> Result<()> {
-    for name in [
-        "temperature",
-        "top_p",
-        "min_p",
-        "presence_penalty",
-        "frequency_penalty",
-        "repeat_penalty",
-    ] {
-        let n = v[name]
-            .as_f64()
-            .ok_or_else(|| format!("{name} expects a number"))?;
-        let allowed = match name {
-            "top_p" | "min_p" => (0. ..=1.).contains(&n),
-            "presence_penalty" | "frequency_penalty" if limits.text_penalties => {
-                (-2. ..=2.).contains(&n)
-            }
-            "repeat_penalty" if limits.text_penalties => n > 0. && n <= f32::MAX as f64,
-            "repeat_penalty" => (1. ..=f32::MAX as f64).contains(&n),
-            _ => (0. ..=f32::MAX as f64).contains(&n),
+/// Every generation setting that is a number.
+fn domains(limits: &Limits) -> [(&'static str, Domain); 10] {
+    let whole = |low, high| Domain::new(Range::Whole(low, high));
+    let real = |low, high| Domain::new(Range::Real(low, high));
+    let most = f64::from(f32::MAX);
+    let (penalty, repeat) = if limits.text_penalties {
+        let above_zero = Domain {
+            exclusive_minimum: true,
+            ..real(0., most)
         };
-        if !allowed {
-            return Err(format!("Invalid {name}. {}", generation_help(name)?));
-        }
-    }
-    let (least, most) = if limits.any_top_k {
-        (0, u32::MAX.into())
+        (real(-2., 2.), above_zero)
     } else {
-        (1, 128)
+        (real(0., most), real(1., most))
     };
-    for (k, min, max) in [
-        ("max_tokens", 1, u32::MAX as u64),
-        ("seed", 0, u64::MAX),
-        ("top_k", least, most),
-        ("penalty_last_n", 0, 64),
-    ] {
-        if v[k].is_null()
-            && (k == "seed" && limits.open || k == "penalty_last_n" && limits.text_penalties)
-        {
-            continue;
-        }
-        if !v[k].as_u64().is_some_and(|n| (min..=max).contains(&n)) {
-            return Err(format!("Set {k} between {min} and {max}"));
+    let top_k = if limits.any_top_k {
+        whole(0, u32::MAX.into())
+    } else {
+        whole(1, 128)
+    };
+    [
+        ("temperature", real(0., most)),
+        ("top_p", real(0., 1.)),
+        ("min_p", real(0., 1.)),
+        ("presence_penalty", penalty),
+        ("frequency_penalty", penalty),
+        ("repeat_penalty", repeat),
+        ("max_tokens", whole(1, u32::MAX.into())),
+        (
+            "seed",
+            Domain {
+                nullable: limits.open,
+                ..whole(0, u64::MAX)
+            },
+        ),
+        ("top_k", top_k),
+        (
+            "penalty_last_n",
+            Domain {
+                nullable: limits.text_penalties,
+                ..whole(0, 64)
+            },
+        ),
+    ]
+}
+
+fn validate(v: &Value, limits: &Limits) -> Result<()> {
+    for (name, domain) in domains(limits) {
+        if !domain.admits(&v[name]) {
+            return Err(format!("Invalid {name}. {}", generation_help(name)?));
         }
     }
     let penalized = v["presence_penalty"].as_f64().unwrap() > 0.0

@@ -212,3 +212,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Tell every client how its reply ended](2026-12-29-reply-outcome.md)
 - [Give each failure of the daemon a kind](2026-12-29-failure-kinds.md)
 - [Check a replacement before the loaded model goes](2026-12-29-checked-replacement.md)
+- [Describe a number where it is checked](2026-12-29-one-domain.md)

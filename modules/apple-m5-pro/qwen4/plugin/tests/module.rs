@@ -62,6 +62,42 @@ fn the_module_describes_itself() {
     }
 }
 
+/// Without a model, a load with settings that pass fails for the missing file.
+#[test]
+fn every_number_is_accepted_as_described() {
+    let options = call(json!({"op":"describe"})).unwrap()["options"].take();
+    let mut count = 0;
+    for (name, option) in options.as_object().unwrap() {
+        let bound = |key: &str| option[key].as_u64();
+        let (Some(least), Some(most)) = (bound("minimum"), bound("maximum")) else {
+            continue;
+        };
+        count += 1;
+        // Both ends, one step outside, what turns the setting off and the gap after it.
+        let off = bound("disabled");
+        let mut tried = vec![json!(-1), json!(0.5), json!(0)];
+        tried.extend([least.saturating_sub(1), least, least + 1, most, most + 1].map(|n| json!(n)));
+        tried.extend(off.into_iter().flat_map(|n| [json!(n), json!(n + 1)]));
+        for value in tried {
+            let number = value.as_u64();
+            let inside = number.is_some_and(|n| (least..=most).contains(&n));
+            let stated = inside || off.is_some() && number == off;
+            let error = call(validate(Path::new("missing.gguf"), json!({name:value}))).unwrap_err();
+            assert_eq!(
+                error.contains("missing.gguf"),
+                stated,
+                "{name} {value}: {error}"
+            );
+        }
+    }
+    assert_eq!(count, 6);
+    // What the listing of the settings prints.
+    let lookup = &options["lookup"];
+    assert_eq!([&lookup["minimum"], &lookup["disabled"]], [3, 0]);
+    let help = lookup["help"].as_str().unwrap();
+    assert!(help.contains("(3 to 64). 0 copies none"), "{help}");
+}
+
 #[test]
 fn a_probe_fingerprints_the_header_of_the_first_file() {
     let files = Files::new(&model());
@@ -215,15 +251,15 @@ fn the_uses_stay_in_the_directory_of_the_service() {
 #[test]
 fn settings_are_checked_first() {
     for (settings, needle) in [
-        (json!({"context":1}), "context between 2 and 1048576"),
-        (json!({"context":1048577}), "context between 2 and 1048576"),
-        (json!({"context":"long"}), "string \"long\""),
-        (json!({"memory_ceiling":0}), "memory_ceiling between 1"),
-        (json!({"image_reserve":-1}), "integer `-1`"),
+        (json!({"context":1}), "2 to 1048576"),
+        (json!({"context":1048577}), "2 to 1048576"),
+        (json!({"context":"long"}), "Invalid context"),
+        (json!({"memory_ceiling":0}), "Invalid memory_ceiling"),
+        (json!({"image_reserve":-1}), "Invalid image_reserve"),
         (json!({"draft":""}), "auto, off or a folder"),
         (json!({"expert_uses":""}), "auto, off or a file"),
-        (json!({"lookup":2}), "0 or 3 to 64 for lookup"),
-        (json!({"lookup":65}), "0 or 3 to 64 for lookup"),
+        (json!({"lookup":2}), "(3 to 64). 0 copies none"),
+        (json!({"lookup":65}), "(3 to 64). 0 copies none"),
         (json!({"typo":1}), "typo"),
         (json!(null), "Expected module settings"),
     ] {
