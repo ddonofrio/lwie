@@ -29,6 +29,8 @@ class AnthropicClient(service_test.LocalService):
             with client.messages.stream(**ask, tools=[TOOL]) as stream:
                 reply = stream.get_final_message()
             self.assertEqual((reply.stop_reason, reply.content[1].input), ('tool_use', {'path': 'a.txt', 'n': 2}))
+            forced = client.messages.create(**ask, tools=[TOOL], tool_choice={'type': 'tool', 'name': 'read'})
+            self.assertEqual(forced.stop_reason, 'tool_use')
             ask['messages'] += [{'role': 'assistant', 'content': reply.content}, {'role': 'user', 'content': [
                 {'type': 'tool_result', 'tool_use_id': reply.content[1].id, 'content': 'text'}]}]
             self.assertEqual(client.messages.create(**ask, tools=[TOOL]).stop_reason, 'tool_use')

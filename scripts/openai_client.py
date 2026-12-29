@@ -1,4 +1,5 @@
 """Run against the isolated service fixture with the installed OpenAI Python client."""
+import json
 import unittest
 from openai import AuthenticationError, NotFoundError, OpenAI
 import service_test
@@ -36,6 +37,9 @@ class OpenAIClient(service_test.LocalService):
                 self.assertAlmostEqual(sum(x * x for x in vector.embedding), 1, places=6)
             params = {'model': model, 'input': 'hello', 'store': False}
             self.assertEqual(client.responses.create(**params).output_text, 'Hi é!')
+            held = {'type': 'json_schema', 'name': 'n', 'strict': True, 'schema': {'type': 'object'}}
+            reply = client.responses.create(**params, text={'format': held})
+            self.assertEqual(json.loads(reply.output_text)['json_schema']['name'], 'n')
             events = list(client.responses.create(**params, stream=True))
             self.assertEqual(events[-1].type, 'response.completed')
             self.assertEqual(events[-1].response.output_text, 'Hi é!')

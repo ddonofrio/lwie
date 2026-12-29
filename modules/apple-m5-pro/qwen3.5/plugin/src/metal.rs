@@ -15,8 +15,9 @@ use compute::{
         NativeModel, Planned,
     },
     qwen35,
-    sample::Params,
+    sample::{Params, Rule},
 };
+use lwie_grammar::{Marks, Outline, Vocabulary};
 use lwie_module_api::{output_budget, Emit};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -24,6 +25,7 @@ use std::borrow::Cow;
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek};
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 /// Output rows every draft scores, before the request's own tokens.
 const DRAFT_ROWS: u32 = 16_384;
@@ -49,6 +51,18 @@ pub fn probe(path: &str) -> io::Result<Value> {
 pub struct Text {
     bpe: ByteBpe,
     specials: Specials,
+    /// The tokens as the grammars of the replies read them. The first request that declares
+    /// its output prepares them.
+    vocabulary: OnceLock<std::result::Result<Vocabulary, String>>,
+}
+
+/// The rule of one reply, as the sampler asks it.
+struct Held(lwie_grammar::Rule);
+
+impl Rule for Held {
+    fn admitted(&mut self, reply: &[u32]) -> io::Result<Option<Vec<u32>>> {
+        self.0.admitted(reply).map_err(io::Error::other)
+    }
 }
 
 impl Text {
@@ -63,7 +77,46 @@ impl Text {
         let data = gguf::read_tokenizer(reader, len)?;
         let specials = Specials::from_gguf(&data);
         let bpe = ByteBpe::from_gguf(data)?;
-        Ok(Self { bpe, specials })
+        Ok(Self {
+            bpe,
+            specials,
+            vocabulary: OnceLock::new(),
+        })
+    }
+
+    /// The rule that a request asks for, if it leaves its reply less than free.
+    fn rule(&self, req: &Value) -> io::Result<Option<Held>> {
+        if !req["messages"].is_array() {
+            return Ok(None);
+        }
+        let Some(outline) = Outline::read(req).map_err(|e| bad(&e))? else {
+            return Ok(None);
+        };
+        let vocabulary = self.vocabulary.get_or_init(|| self.read_vocabulary());
+        let vocabulary = vocabulary.as_ref().map_err(|e| bad(e))?;
+        let rule = vocabulary.rule(&outline, thinks(req));
+        Ok(Some(Held(rule.map_err(|e| bad(&e))?)))
+    }
+
+    fn read_vocabulary(&self) -> std::result::Result<Vocabulary, String> {
+        let count = qwen35::VOCABULARY as usize;
+        let find = |name: &str| {
+            let id = (0..count as u32).find(|&id| self.specials.spelling(id) == Some(name));
+            id.ok_or_else(|| format!("The model has no token {name}"))
+        };
+        let eos = self.bpe.eos();
+        let others = (0..count as u32).filter(|&id| id != eos && qwen35::ends_generation(id, eos));
+        let marks = Marks {
+            think_end: find("</think>")?,
+            tool_call: find("<tool_call>")?,
+            tool_call_end: find("</tool_call>")?,
+            ends: [eos].into_iter().chain(others).collect(),
+            calls_in_reasoning: false,
+        };
+        Vocabulary::new(count, marks, |id| match self.specials.spelling(id) {
+            Some(name) => Err(name.into()),
+            None => self.bpe.decode_bytes(id).map_err(|_| Vec::new()),
+        })
     }
 
     /// The prompt's IDs and the lengths that later prompts are likely to share.
@@ -127,6 +180,25 @@ pub struct State {
     head: Option<MtpHead>,
     /// The head's file, or why requests run plain steps.
     speculation: Value,
+}
+
+/// Whether the reply starts inside the reasoning.
+fn thinks(req: &Value) -> bool {
+    req["generation"]["enable_thinking"] != false
+}
+
+/// The highest admitted score, for a reply that keeps to a rule.
+fn highest(params: Params) -> Params {
+    Params {
+        temperature: 0.,
+        top_k: 1,
+        top_p: 1.,
+        min_p: 0.,
+        presence_penalty: 0.,
+        frequency_penalty: 0.,
+        repeat_penalty: 1.,
+        ..params
+    }
 }
 
 fn bad(msg: &str) -> io::Error {
@@ -305,13 +377,24 @@ impl State {
             return Err(bad("Set max_tokens to a positive integer"));
         }
         let max = output_budget(self.model.capacity(), input.len(), max).map_err(|e| bad(&e))?;
+        let rule = if ids.is_empty() {
+            self.text.rule(req)?
+        } else {
+            None
+        };
+        let held = rule.is_some();
+        let sampled = (params.temperature > 0.).then_some(params);
         self.model
-            .set_sampling((params.temperature > 0.).then_some(params))?;
+            .set_sampling(sampled.or(held.then(|| highest(params))))?;
+        if let Some(rule) = rule {
+            self.model.set_rule(Box::new(rule), input.len())?;
+        }
         self.apply(s)?;
         let measured = req.get("native_timing").and_then(Value::as_bool) == Some(true);
         let reset_start = native_phase_clock(measured && self.model.position() != 0);
         // The benchmark build measures a fixed depth on greedy timed requests.
         let fixed_depth = cfg!(feature = "bench-mtp")
+            && !held
             && self.head.is_some()
             && measured
             && params.temperature == 0.0
@@ -368,12 +451,12 @@ impl State {
             );
         }
         let calls = if req["messages"].is_array() && ids.is_empty() {
-            Calls::new(&req["tools"], req["generation"]["enable_thinking"] != false)
+            Calls::new(&req["tools"], thinks(req), held)
         } else {
             None
         };
         let head = self.head.as_mut().filter(|_| drafts(max, &s.attention));
-        let Text { bpe, specials } = &self.text;
+        let Text { bpe, specials, .. } = &self.text;
         let mut sink = |id: u32, bytes: &[u8]| emit.token(id, bytes);
         let mut delivery = Delivery::new(max, calls, &mut sink);
         let mut deliver = |id: u32| -> io::Result<bool> {

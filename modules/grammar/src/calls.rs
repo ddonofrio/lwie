@@ -9,7 +9,11 @@
 //! </function>
 //! ```
 
+use crate::schema::{kinds, plain};
 use serde_json::{json, Map, Value};
+
+/// What ends a value in a call that a grammar holds. No value contains it.
+pub const VALUE_END: &str = "\n</parameter>\n";
 
 /// The declared type of each parameter of each function.
 #[derive(Debug, Default)]
@@ -21,7 +25,15 @@ impl Schema {
         let tools = tools.as_array().filter(|tools| !tools.is_empty())?;
         let functions = tools.iter().filter_map(|tool| {
             let function = &tool["function"];
-            let properties = function["parameters"]["properties"].clone();
+            let parameters = &function["parameters"];
+            let mut properties = parameters["properties"].clone();
+            for schema in properties
+                .as_object_mut()
+                .into_iter()
+                .flat_map(Map::values_mut)
+            {
+                *schema = plain(schema, parameters);
+            }
             Some((function["name"].as_str()?.to_owned(), properties))
         });
         Some(Self(functions.collect()))
@@ -48,25 +60,29 @@ impl Schema {
         }
         Some(json!({"name":name,"arguments":arguments}))
     }
-}
 
-/// The types that a parameter's schema allows, also through `anyOf` and `oneOf`.
-fn kinds<'a>(schema: &'a Value, found: &mut Vec<&'a str>) {
-    match &schema["type"] {
-        Value::String(kind) => found.push(kind),
-        Value::Array(list) => found.extend(list.iter().filter_map(Value::as_str)),
-        _ => (),
-    }
-    for key in ["anyOf", "oneOf"] {
-        for choice in schema[key].as_array().into_iter().flatten() {
-            kinds(choice, found);
+    /// The call at the start of `text`, after its `<tool_call>`, and what follows its last
+    /// line. Only a grammar writes calls so exactly, and there a value can contain any other
+    /// text, such as `</parameter>` inside a line.
+    pub fn held<'a>(&self, text: &'a str) -> Option<(Value, &'a str)> {
+        let (name, mut text) = text.strip_prefix("\n<function=")?.split_once(">\n")?;
+        let properties = self.0.get(name).unwrap_or(&Value::Null);
+        let mut arguments = Map::new();
+        loop {
+            if let Some(rest) = text.strip_prefix("</function>\n") {
+                return Some((json!({"name":name,"arguments":arguments}), rest));
+            }
+            let (key, rest) = text.strip_prefix("<parameter=")?.split_once(">\n")?;
+            let (value, rest) = rest.split_once(VALUE_END)?;
+            arguments.insert(key.to_owned(), convert(value, &properties[key]));
+            text = rest;
         }
     }
 }
 
 /// The value of a parameter. The prompt shows the model strings as they are and other
 /// values as JSON, so the declared type tells the string `7` from the number.
-fn convert(text: &str, schema: &Value) -> Value {
+pub(crate) fn convert(text: &str, schema: &Value) -> Value {
     let mut allowed = Vec::new();
     kinds(schema, &mut allowed);
     let plain = text.trim();

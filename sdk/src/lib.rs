@@ -52,6 +52,17 @@ impl Source {
     }
 }
 
+/// The feature of a module that follows `response_format` and `tool_choice`.
+const DECLARED_OUTPUT: &str = "declared-output";
+
+/// Whether a module that ignores the fields for the output would break the request.
+fn declares_output(req: &Value) -> bool {
+    let format = &req["response_format"];
+    let choice = &req["tool_choice"];
+    !(format.is_null() || format["type"] == "text")
+        || !(choice.is_null() || choice == "auto" || choice == "none")
+}
+
 struct Resident {
     backend: Backend,
     config: Value,
@@ -377,6 +388,11 @@ impl Engine {
             Some(changes) => self.resolve(changes)?,
             None => self.info()?,
         };
+        let listed = config["features"].as_array();
+        if declares_output(req) && !listed.is_some_and(|all| all.contains(&json!(DECLARED_OUTPUT)))
+        {
+            return Err("This module does not hold the output to a declared format. Use plain text, and tool_choice auto or none".into());
+        }
         log::debug!("Starting generation with {}", config["profile"]);
         let mut body = req.clone();
         body["op"] = json!("run");

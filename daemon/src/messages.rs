@@ -170,6 +170,9 @@ fn tools(list: &Value) -> Result<Value> {
                 function["description"] = tool["description"].clone();
             }
             function["parameters"] = tool["input_schema"].clone();
+            if tool["strict"] == true {
+                function["strict"] = json!(true);
+            }
             Ok(json!({"type":"function","function":function}))
         })
         .collect()

@@ -181,7 +181,7 @@ impl Module for Qwen {
         json!({"id":"apple-m5-pro/qwen3.5","hardware":"Apple M5 Pro","architecture":"qwen35",
             "version":env!("CARGO_PKG_VERSION"),"options":options(),
             "embeddings":{"dimensions":embeddings::DIMENSIONS,"pooling":[embeddings::POOLING]},
-            "features":["kv-fp16","vocab-prune","split-ffn","ffn-down-tile","recurrent-gates-fused","attention-matrix","kv-shared","prefill-fp16","prefix-reuse"]})
+            "features":["kv-fp16","vocab-prune","split-ffn","ffn-down-tile","recurrent-gates-fused","attention-matrix","kv-shared","prefill-fp16","prefix-reuse","declared-output"]})
     }
     fn probe(path: &str) -> Result<Value> {
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

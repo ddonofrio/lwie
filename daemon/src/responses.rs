@@ -26,11 +26,17 @@ pub fn translate(body: &mut Value) -> Result<()> {
             ));
         }
     }
-    if body["text"]["format"]
-        .get("type")
-        .is_some_and(|t| t != "text")
-    {
-        return Err("Select plain text output".into());
+    // The chat format keeps the schema and its options one level deeper.
+    let format = body["text"]["format"].take();
+    if format["type"] == "json_schema" {
+        body["response_format"] = json!({"type":"json_schema","json_schema":{
+            "name":format["name"],"strict":format["strict"],"schema":format["schema"]}});
+    } else if !format.is_null() {
+        body["response_format"] = format;
+    }
+    if body["tool_choice"]["type"] == "function" {
+        body["tool_choice"] =
+            json!({"type":"function","function":{"name":body["tool_choice"]["name"]}});
     }
     if !body["tools"].is_null() {
         let tools = body["tools"].as_array().ok_or("Pass tools as a list")?;
@@ -44,6 +50,9 @@ pub fn translate(body: &mut Value) -> Result<()> {
                 if !tool[key].is_null() {
                     function[key] = tool[key].clone();
                 }
+            }
+            if tool["strict"] == true {
+                function["strict"] = json!(true);
             }
             functions.push(json!({"type":"function","function":function}));
         }

@@ -20,7 +20,7 @@ impl Module for Fixture {
         #[cfg(not(target_os = "macos"))]
         let hardware = std::env::consts::ARCH;
         json!({"hardware":hardware,"id":"test","architecture":"fixture","version":"0.0.1",
-        "embeddings":{"dimensions":4,"pooling":["last"]},
+        "features":["declared-output"],"embeddings":{"dimensions":4,"pooling":["last"]},
         "options":{"context":{"scope":"load","default":256,"help":"Fixture capacity"},"interval":{"scope":"session","default":4,"help":"Step interval"}}})
     }
     fn probe(path: &str) -> Result<Value> {
@@ -72,6 +72,11 @@ impl Module for Fixture {
                 "stop"
             };
             return Ok(json!({"finish_reason":reason,"prompt_tokens":1,"completion_tokens":count}));
+        }
+        // A declared format comes back as it arrived.
+        if let Some(format) = req.get("response_format") {
+            emit.token(0, format.to_string().as_bytes());
+            return Ok(json!({"finish_reason":"stop","prompt_tokens":1,"completion_tokens":1}));
         }
         let mut count = 0;
         let mut reason = "stop";

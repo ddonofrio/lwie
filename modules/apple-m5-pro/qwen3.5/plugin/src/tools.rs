@@ -17,12 +17,16 @@
 //! everything from the first `<tool_call>` after the reasoning. At the end it
 //! parses the withheld text into OpenAI tool calls. Reasoning text, which ends
 //! at `</think>` when thinking is enabled, is never parsed.
+use lwie_grammar::calls::Schema;
 use serde_json::{json, Map, Value};
 
 const OPEN: &[u8] = b"<tool_call>";
 const THINK_END: &[u8] = b"</think>";
 
 pub struct Calls {
+    /// Reads the calls of a reply that a grammar holds, whose values can
+    /// contain any text.
+    exact: Option<Schema>,
     /// Parameter types by function and parameter name.
     schema: Map<String, Value>,
     thinking: bool,
@@ -47,7 +51,9 @@ fn partial(bytes: &[u8], marker: &[u8]) -> usize {
 impl Calls {
     /// Track tool calls for a request that declares `tools`. `thinking`
     /// states that generation starts inside the reasoning block.
-    pub fn new(tools: &Value, thinking: bool) -> Option<Self> {
+    /// `held` says that a grammar holds the calls.
+    pub fn new(tools: &Value, thinking: bool, held: bool) -> Option<Self> {
+        let exact = held.then(|| Schema::new(tools)).flatten();
         let tools = tools.as_array().filter(|t| !t.is_empty())?;
         let mut schema = Map::new();
         for tool in tools {
@@ -59,6 +65,7 @@ impl Calls {
             }
         }
         Some(Self {
+            exact,
             schema,
             thinking,
             held: Vec::new(),
@@ -107,7 +114,11 @@ impl Calls {
             return (Vec::new(), self.held);
         }
         let text = String::from_utf8_lossy(&self.withheld).into_owned();
-        match parse(&text, &self.schema) {
+        let calls = match &self.exact {
+            Some(schema) => parse_held(&text, schema),
+            None => parse(&text, &self.schema),
+        };
+        match calls {
             Some(calls) if !calls.is_empty() => (calls, Vec::new()),
             _ => {
                 self.held.append(&mut self.withheld);
@@ -183,6 +194,18 @@ pub fn parse(text: &str, schema: &Map<String, Value>) -> Option<Vec<Value>> {
     Some(calls)
 }
 
+/// As [`parse`] for calls that a grammar wrote.
+fn parse_held(text: &str, schema: &Schema) -> Option<Vec<Value>> {
+    let mut calls = Vec::new();
+    let mut rest = text.trim();
+    while !rest.is_empty() {
+        let (call, after) = schema.held(rest.strip_prefix("<tool_call>")?)?;
+        calls.push(call);
+        rest = after.strip_prefix("</tool_call>")?.trim_start();
+    }
+    Some(calls)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,7 +225,7 @@ mod tests {
 
     #[test]
     fn visible_text_streams_and_calls_are_withheld() {
-        let mut calls = Calls::new(&tools(), true).unwrap();
+        let mut calls = Calls::new(&tools(), true, false).unwrap();
         let shown = run(&mut calls, &[
             "Plan <tool_call> in thought", "</think>", "\n\nWriting it.\n\n", "<tool_call>",
             "\n<function=write_file>\n<parameter=path>\n", "a.txt\n</parameter>\n<parameter=count>\n3\n</parameter>\n",
@@ -226,7 +249,7 @@ mod tests {
 
     #[test]
     fn markers_split_across_tokens_are_held_back() {
-        let mut calls = Calls::new(&tools(), false).unwrap();
+        let mut calls = Calls::new(&tools(), false, false).unwrap();
         assert_eq!(
             run(
                 &mut calls,
@@ -238,14 +261,14 @@ mod tests {
             "ok "
         );
         assert_eq!(calls.finish().0, vec![json!({"name":"f","arguments":{}})]);
-        let mut calls = Calls::new(&tools(), false).unwrap();
+        let mut calls = Calls::new(&tools(), false, false).unwrap();
         assert_eq!(run(&mut calls, &["a <to", "y"]), "a <toy");
         assert!(calls.finish().0.is_empty());
     }
 
     #[test]
     fn incomplete_calls_return_as_text() {
-        let mut calls = Calls::new(&tools(), false).unwrap();
+        let mut calls = Calls::new(&tools(), false, false).unwrap();
         assert_eq!(
             run(
                 &mut calls,
@@ -262,7 +285,7 @@ mod tests {
             tail,
             b"<tool_call>\n<function=write_file>\n<parameter=path>\nx"
         );
-        assert!(Calls::new(&json!([]), false).is_none());
+        assert!(Calls::new(&json!([]), false, false).is_none());
     }
 
     #[test]
@@ -272,5 +295,17 @@ mod tests {
             parsed[0]["arguments"],
             json!({"a":12,"b":"hello\nworld","c":{"k":1}})
         );
+    }
+
+    #[test]
+    fn held_calls_keep_the_markers_in_their_values() {
+        let text = "<tool_call>\n<function=write_file>\n<parameter=path>\na</parameter>\nb</tool_call>\n</parameter>\n<parameter=count>\n3\n</parameter>\n</function>\n</tool_call>\n<tool_call>\n<function=write_file>\n</function>\n</tool_call>";
+        let mut calls = Calls::new(&tools(), false, true).unwrap();
+        assert_eq!(run(&mut calls, &["\n\n", text]), "\n\n");
+        let expected = json!([
+            {"name":"write_file","arguments":{"path":"a</parameter>\nb</tool_call>","count":3}},
+            {"name":"write_file","arguments":{}}
+        ]);
+        assert_eq!(json!(calls.finish().0), expected);
     }
 }

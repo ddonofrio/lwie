@@ -220,7 +220,11 @@ class LocalService(unittest.TestCase):
             return error['error']['message']
         refuse(404, 'not_found_error', model='other')
         refuse(400, 'invalid_request_error', max_tokens=None)
-        refuse(400, 'invalid_request_error', tool_choice={'type': 'any'}, tools=tools)
+        refuse(400, 'invalid_request_error', tool_choice={'type': 'any'})
+        self.assertEqual(ask(tool_choice={'type': 'any'}, tools=tools)['stop_reason'], 'tool_use')
+        format = {'type': 'json_schema', 'schema': {'type': 'object'}}
+        held = json.loads(ask(output_config={'format': format})['content'][0]['text'])
+        self.assertEqual(held['json_schema']['schema'], format['schema'])
         body = {'model': 'first', 'max_tokens': 5, 'messages': [{'role': 'user', 'content': 'hello'}]}
         self.assertEqual(self.http('messages', body, key='wrong', code=401)['error']['type'], 'authentication_error')
 
@@ -523,7 +527,13 @@ class LocalService(unittest.TestCase):
         chunks = self.http('chat/completions', dict(half, stream=True))
         self.assertEqual(chunks[-1]['choices'][0]['finish_reason'], 'tool_calls')
         self.assertEqual(sum('tool_calls' in c['choices'][0]['delta'] for c in chunks), 1)
-        self.http('chat/completions', dict(req, tool_choice='required'), code=400)
+        self.http('chat/completions', dict(req, tool_choice='some'), code=400)
+        forced = self.http('chat/completions', dict(req, tool_choice='required'))['choices'][0]
+        self.assertEqual(forced['finish_reason'], 'tool_calls')
+        format = dict(type='json_object')
+        question = dict(model='first', messages=[dict(role='user', content='x')], response_format=format)
+        held = self.http('chat/completions', question)['choices'][0]
+        self.assertEqual(json.loads(held['message']['content']), format)
 
         tools = [dict(type='function', name='write_file', parameters=dict(type='object'))]
         items = [dict(role='user', content='Write a'),

@@ -29,6 +29,8 @@ A host that counts prompts opens a second handle with `counter`, which takes the
 
 A manifest can list `features`. With `any-top-k` the SDK lets every `top_k` through, and 0 means the whole vocabulary. Without it a module gets 1 to 128. With `text-penalties` the presence and frequency penalties go from -2 to 2 and count the reply, `repeat_penalty` can be anything above 0 and counts the prompt too, and no `penalty_last_n` comes. Without it a penalty never favors a token.
 
+A module with the feature `declared-output` keeps to what a `run` request declares about its reply: `response_format`, `tool_choice` and `parallel_tool_calls` in the chat completions format, and `strict` in each of `tools`. The SDK refuses a format or a forced call for a module without it. [`lwie-grammar`](../modules/grammar/README.md) turns these fields into the tokens that can follow. A schema that cannot be held is an error of `run` before the first token.
+
 A host that wants the reasoning apart from the answer sets `mark_reasoning` in a `run` request. A module that knows it puts `<think>` before the first token of a reply that starts with reasoning, and `</think>` ends it. A module that does not know it changes nothing, and the host then passes the text on as it is.
 
 The SDK sets `seeded` in a `run` request: true when the application or its client chose the seed, and false for the seed of the profile, for a new one that the SDK drew, or for none. `generation.seed` is null when the profile sets no seed and nobody chose one. The module then draws its own. A module whose fastest path does not repeat a reply uses the one that does only when it is true.

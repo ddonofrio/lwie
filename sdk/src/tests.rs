@@ -440,6 +440,26 @@ fn every_number_is_accepted_as_described() {
     }
 }
 
+#[test]
+fn a_declared_output_needs_a_module_that_holds_it() {
+    for (request, declares) in [
+        (json!({}), false),
+        (
+            json!({"response_format":{"type":"text"},"tool_choice":"auto"}),
+            false,
+        ),
+        (json!({"tool_choice":"none"}), false),
+        (json!({"response_format":{"type":"json_object"}}), true),
+        (json!({"tool_choice":"required"}), true),
+        (
+            json!({"tool_choice":{"type":"function","function":{"name":"f"}}}),
+            true,
+        ),
+    ] {
+        assert_eq!(declares_output(&request), declares, "{request}");
+    }
+}
+
 struct Other(TestModel);
 impl Module for Other {
     type Prepared = <TestModel as Module>::Prepared;

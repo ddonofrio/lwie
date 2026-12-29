@@ -58,7 +58,7 @@ Each model entry reports the context capacity in tokens, as `context_length` and
 
 ### Tool calls
 
-Declare function tools with `tools` in the [chat completions format](https://developers.openai.com/api/docs/guides/function-calling). The model decides when to call them. Use `tool_choice` `auto` or omit it; `none` hides the tools for that request. Other choices return HTTP 400 because the engine does not constrain generation. A reply with calls has `finish_reason: "tool_calls"`, `message.tool_calls` with JSON string arguments and any text the model wrote before the first call as `content`. Streaming sends that text as it is generated and then one `tool_calls` delta per call. Set `parallel_tool_calls: false` to keep only the first call.
+Declare function tools with `tools` in the [chat completions format](https://developers.openai.com/api/docs/guides/function-calling). The model decides when to call them. Use `tool_choice` `auto` or omit it; `none` hides the tools for that request. `required` or a named function makes the reply [a call](#declared-output). A reply with calls has `finish_reason: "tool_calls"`, `message.tool_calls` with JSON string arguments and any text the model wrote before the first call as `content`. Streaming sends that text as it is generated and then one `tool_calls` delta per call. Set `parallel_tool_calls: false` to keep only the first call.
 
 Return each result as a `tool` message after the assistant message that carries its `tool_calls`, then send the conversation again. A call of the history whose arguments are no JSON object, as an output limit can leave one, goes to the module as it is: Qwen4 shows it to the model as incomplete, and Qwen3.5 refuses it. The module never reads calls inside that reasoning. If the output ends inside an incomplete call, the reply returns that markup as text, up to a stop string if it has one.
 
@@ -78,6 +78,30 @@ reply = client.chat.completions.create(model=model, messages=messages, tools=too
 ```
 
 The Responses route accepts `function` tools, `function_call` and `function_call_output` input items and returns `function_call` output items. In a stream each call produces `response.function_call_arguments.delta` and `response.function_call_arguments.done`. Input `reasoning` items are ignored.
+
+### Declared output
+
+LWIE [holds the reply](../modules/grammar/README.md) to what a request declares, token by token, while the model writes it.
+
+| Request | Reply |
+| --- | --- |
+| `response_format: {"type": "json_object"}` | One JSON object |
+| `response_format: {"type": "json_schema", ...}` | JSON that follows the schema |
+| `tool_choice: "required"` | One or more calls of the declared functions |
+| `tool_choice: {"type": "function", "function": {"name": ...}}` | One call of that function |
+| `strict: true` in a function | Calls whose arguments follow its parameters |
+
+```python
+schema = {"type": "object", "properties": {"city": {"type": "string"}, "people": {"type": "integer"}},
+          "required": ["city", "people"], "additionalProperties": False}
+reply = client.chat.completions.create(
+    model=model, messages=[{"role": "user", "content": "Which city is the largest in Japan?"}],
+    response_format={"type": "json_schema", "json_schema": {"name": "city", "strict": True, "schema": schema}},
+)
+print(json.loads(reply.choices[0].message.content))
+```
+
+A model that reasons does so freely, and the answer after that follows the format. `/v1/responses` takes the format in `text.format`, and `/v1/messages` in `output_config.format`. `/v1/completions` takes none. With `strict: true` a schema with a keyword that LWIE cannot hold returns HTTP 400 and its name. Without it that keyword is ignored. An output limit can end the JSON early, and the reply then finishes with `length`. Say in the prompt what the JSON is for, because the model does not see the schema of a format. The first request of this kind after a load reads the vocabulary once more, which stays in memory until the model goes.
 
 ### Reasoning
 
@@ -114,7 +138,7 @@ claude
 - `max_tokens` and `messages` are required, and the last message is one of the user. `model` names the resident model or is absent.
 - `system`, text, `thinking`, `tool_use` and `tool_result` blocks, custom `tools`, up to four `stop_sequences`, `temperature`, `top_p`, `top_k` and `stream` work. Images, documents and the tools that Anthropic runs return HTTP 400.
 - The model reasons only if `thinking` is `enabled` or `adaptive`. `output_config.effort` is the `reasoning_effort` of the chat route. `budget_tokens` is ignored.
-- `tool_choice` is `auto` or `none`. `any`, `tool` and `output_config.format` return HTTP 400, because the engine does not constrain generation. `disable_parallel_tool_use` keeps only the first use.
+- `tool_choice` is `auto`, `none`, `any` or `tool`. The last two and `output_config.format` [hold the reply](#declared-output). `disable_parallel_tool_use` keeps only the first use.
 - `usage.input_tokens` leaves out the tokens reused from the previous request, which are in `cache_read_input_tokens`. In a stream both come with the last `message_delta`. `cache_control` is ignored: the reuse is automatic.
 - The line `x-anthropic-billing-header:` that Claude Code puts before its instructions is left out of the prompt. It is no instruction, and where it changes between requests no prompt could reuse the start of the last one.
 - Messages have the role `user` or `assistant`. Another one returns HTTP 400. Claude Code tries `system` at the start of a session, and sends its request again without it.

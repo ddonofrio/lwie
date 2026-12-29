@@ -265,12 +265,16 @@ pub(crate) fn translate(body: &mut Value, chat: bool) -> Result<(Value, Vec<u32>
             ));
         }
     }
-    if !matches!(
-        body["response_format"]["type"].as_str(),
-        None | Some("text")
-    ) || !matches!(body["response_format"], Value::Null | Value::Object(_))
-    {
-        return Err("Use plain text generation. This route does not constrain the output to a response_format".into());
+    match body["response_format"]["type"].as_str() {
+        None if body["response_format"].is_null() => (),
+        Some("text") => (),
+        Some("json_object" | "json_schema") if chat => {
+            req["response_format"] = body["response_format"].take();
+        }
+        _ if chat => {
+            return Err("Use response_format of type text, json_object or json_schema".into())
+        }
+        _ => return Err("Use plain text generation. This route does not constrain the output to a response_format".into()),
     }
     if !(body["best_of"].is_null() || body["best_of"] == 1) {
         return Err("Use best_of=1".into());
@@ -367,6 +371,11 @@ pub(crate) fn translate(body: &mut Value, chat: bool) -> Result<(Value, Vec<u32>
         if let Some(tools) = tools(body)? {
             req["tools"] = tools;
         }
+        for key in ["tool_choice", "parallel_tool_calls"] {
+            if !body[key].is_null() {
+                req[key] = body[key].clone();
+            }
+        }
     } else {
         match body["prompt"].take() {
             v @ Value::String(_) => req["prompt"] = v,
@@ -390,7 +399,11 @@ pub(crate) fn translate(body: &mut Value, chat: bool) -> Result<(Value, Vec<u32>
 /// declare to the model.
 fn tools(body: &Value) -> Result<Option<Value>> {
     let list = match &body["tools"] {
-        Value::Null => return Ok(None),
+        Value::Null if matches!(body["tool_choice"].as_str(), Some("auto" | "none")) => {
+            return Ok(None)
+        }
+        Value::Null if body["tool_choice"].is_null() => return Ok(None),
+        Value::Null => return Err("Declare the tools that tool_choice asks for".into()),
         Value::Array(list) => list,
         _ => return Err("Pass tools as a list".into()),
     };
@@ -410,10 +423,20 @@ fn tools(body: &Value) -> Result<Option<Value>> {
         Value::Null => (),
         Value::String(s) if s == "auto" => (),
         Value::String(s) if s == "none" => return Ok(None),
-        _ => {
-            return Err(
-                "Use tool_choice auto or none. The model decides when to call a tool".into(),
-            )
+        choice => {
+            let name = &choice["function"]["name"];
+            let named = choice["type"] == "function" && name.is_string();
+            if !(named || choice == "required") {
+                return Err(
+                    "Use tool_choice auto, none, required or a function by its name".into(),
+                );
+            }
+            if !list
+                .iter()
+                .any(|tool| !named || tool["function"]["name"] == *name)
+            {
+                return Err("Declare the function that tool_choice asks for in tools".into());
+            }
         }
     }
     Ok((!list.is_empty()).then(|| json!(list)))

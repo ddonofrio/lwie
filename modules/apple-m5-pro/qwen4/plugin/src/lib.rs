@@ -10,13 +10,12 @@ use generate::Loaded;
 use lwie_module_api::{Counter, Domain, Emit, Module, Range, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use serve::Sampling;
+use serve::{Grammars, Sampling};
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-mod calls;
 pub mod delivery;
 pub mod generate;
 pub mod prompt;
@@ -277,13 +276,14 @@ fn inspect(path: &str) -> io::Result<Value> {
 struct Qwen4 {
     engine: Loaded,
     tokenizer: Tokenizer,
+    grammars: Grammars,
 }
 
 impl Module for Qwen4 {
     type Prepared = Prepared;
     fn describe() -> Value {
         json!({"id":"apple-m5-pro/qwen4","hardware":"Apple M5 Pro","architecture":ARCHITECTURE,
-            "version":env!("CARGO_PKG_VERSION"),"options":options(),"features":["any-top-k","text-penalties"]})
+            "version":env!("CARGO_PKG_VERSION"),"options":options(),"features":["any-top-k","text-penalties","declared-output"]})
     }
     fn probe(path: &str) -> Result<Value> {
         inspect(path).map_err(|e| e.to_string())
@@ -319,7 +319,11 @@ impl Module for Qwen4 {
                 );
                 let (snapshots, lookup) = (settings.prefix_snapshots, settings.lookup);
                 let engine = Loaded::load(directory, plan, found, snapshots, uses, lookup)?;
-                io::Result::Ok(Self { engine, tokenizer })
+                io::Result::Ok(Self {
+                    engine,
+                    tokenizer,
+                    grammars: Grammars::default(),
+                })
             };
             load().map_err(|e| e.to_string())
         }
@@ -342,6 +346,7 @@ impl Module for Qwen4 {
         serve::run(
             &mut self.engine,
             &self.tokenizer,
+            &self.grammars,
             request,
             ids,
             &mut |id, bytes| emit.token(id, bytes),

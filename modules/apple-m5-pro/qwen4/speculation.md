@@ -83,6 +83,12 @@ The time of a cycle leaves out the time in which the caller has the tokens, so a
 
 `Costs` holds the table, the first rate and an extra cost for each size of pass. It also says how much more or less a row costs with and without a sibling before it: a second child of a row brings 16% to 37% fewer new experts than a deeper row at the same place (counted for issue #138). The modeled gain is 0.2% to 0.4% when sampling, and it is not measured. The table has the median cycle for each number of rows in [the comparison with Splash](../../../benchmarks/results/qwen4-speculation/README.md#a-cycle), with the experts that it missed. By the replay it gives 0.6% more speed than the times of passes alone when sampling, and 1.3% more at temperature 0. That is modeled, and less than the Mac resolves. Above eight rows it rests on a few cycles each. The first rate comes from the replay too.
 
+## A reply with a rule
+
+A request that declares its output has [a rule](../../grammar/README.md), which says which tokens can follow. `Joined::held` takes it. The draft guesses as before, and each row that the test of the guesses reaches asks the rule with its own path. The odds of the row are those of the admitted tokens alone, so a guess that the rule refuses has none and falls. The draw stays exact ([test](compute/tests/output.rs)).
+
+The best tokens of a row are enough while at least top_k of them are admitted. Otherwise the host reads all scores of that row, so such a request computes them all, as one with [penalties](head.md#penalties) does. The guesses that the rule refuses still take their rows. **Not measured yet:** the time of a cycle with a rule on the M5 Pro.
+
 ## Repeat a reply
 
 The time of a cycle changes between runs, and it decides rows, which decide what is drawn. A request whose client chose a seed sets `repeatable`. The loop takes the two apart: a request without a seed draws a fresh one, which only starts the random numbers. The floor of a repeatable request stays at the start values and no choice reads the clock. The chances of the guesses start from their start values in every request and learn from its own cycles, so nothing comes from earlier requests, and a pass that the engine gives up runs the same tree again. This costs speed when those values are not right, so other requests do not use it. On the four texts of the baseline [no cost shows](../../../benchmarks/results/qwen4-speculation/README.md#which-choices-win). Two processes gave the same 1,024 tokens for each text.

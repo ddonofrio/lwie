@@ -12,6 +12,8 @@ Declared tools appear in the system block. Assistant `tool_calls` take objects a
 
 With tools declared, [the call reader](src/tools.rs) delivers visible text as it is generated and withholds the output from the first `<tool_call>` after the reasoning. At completion the result lists the parsed calls in `tool_calls`. Parameter values follow the declared JSON schema types. Values without a declared type are read as JSON where possible and otherwise kept as strings. Output that does not form complete calls returns in `unparsed_text`.
 
+A `response_format`, a forced call or a strict function gives the reply [a rule](../../../grammar/README.md), which says which tokens can follow. [The sampler](../compute/src/native_sampling.rs) then draws from the admitted tokens alone, at temperature 0 too. It starts from the candidates that it always selects, goes to 128 when those are too few, and reads the scores of the whole vocabulary when no 128 settle the draw. `Counts::whole` counts the last case. [A test](../compute/src/sample.rs) compares every draw with that of the whole masked vector.
+
 ## Multi-token prediction
 
 The `mtp_head` load setting controls drafting. `auto`, the default, loads `nextn-only.gguf` from the model's directory, or from the directory a model symlink points to. The [preparation script](../../../../scripts/prediction_head.py) creates that file. A path selects another head, and a path that cannot be loaded fails the load. A damaged `nextn-only.gguf` also fails it. `off` serves plain steps. With `auto`, a missing head or a memory requirement above the device's recommended working set also serves plain steps. SDK `info` reports the choice and its reason under `device.speculation`, and `lwie status` prints it.
