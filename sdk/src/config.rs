@@ -1,7 +1,6 @@
 use lwie_module_api::{Domain, Range, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::hash::{BuildHasher, Hasher, RandomState};
 
 #[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
@@ -36,7 +35,7 @@ fn generation_help(name: &str) -> Result<&'static str> {
         "frequency_penalty" => "Penalty per prior occurrence. 0 or more, or -2 to 2 with the feature text-penalties",
         "repeat_penalty" => "Repetition factor. 1 or greater, or above 0 with the feature text-penalties",
         "penalty_last_n" => "Penalty window, 0 to 64 tokens. A module with the feature text-penalties has none",
-        "seed" => "Sampling seed. -1 draws a new one for each request, and other negative numbers count modulo 2^64. Without one each request draws its own, where the profile sets none",
+        "seed" => "Sampling seed. -1 or null draws a new one for each request, and other negative numbers count modulo 2^64",
         "max_tokens" => "Maximum output length in tokens, 1 or more",
         _ => return Err(format!("Unknown generation setting {name}")),
     })
@@ -73,9 +72,9 @@ pub(crate) fn configuration(manifest: &Value, profile: &Profile) -> Result<Value
         .as_object()
         .ok_or("Expected profile options")?
         .clone();
-    // A profile that names no seed leaves the choice to the module, for each request.
+    // A profile that names no seed leaves the draw to the module, for each request.
     own.entry("seed").or_insert(Value::Null);
-    let limits = Limits::of(own["seed"].is_null(), &manifest["features"]);
+    let limits = Limits::of(&manifest["features"]);
     let domains = domains(&limits);
     for (name, value) in &own {
         if options.get(name).is_some() {
@@ -101,8 +100,6 @@ pub(crate) fn configuration(manifest: &Value, profile: &Profile) -> Result<Value
 
 /// What the settings of a request may say, beside what every module takes.
 struct Limits {
-    /// No seed is needed, because the profile names none.
-    open: bool,
     /// The sampler can keep any number of tokens.
     any_top_k: bool,
     /// The penalties count the whole text without a window, and can favor a token too.
@@ -110,13 +107,12 @@ struct Limits {
 }
 
 impl Limits {
-    fn of(open: bool, features: &Value) -> Self {
+    fn of(features: &Value) -> Self {
         let has = |feature: &str| {
             let list = features.as_array();
             list.is_some_and(|list| list.iter().any(|name| name == feature))
         };
         Self {
-            open,
             any_top_k: has("any-top-k"),
             text_penalties: has("text-penalties"),
         }
@@ -124,22 +120,20 @@ impl Limits {
 }
 
 /// The value that a setting keeps for what an application may write: -1 for the whole
-/// vocabulary, and negative seeds. `open` allows settings without a seed.
-fn normal(name: &str, value: &Value, open: bool) -> Value {
+/// vocabulary, and negative seeds. Null stands for a new seed in each request: a setting
+/// keeps that choice, and only a generation draws the number.
+fn normal(name: &str, value: &Value) -> Value {
     match (name, value.as_i64()) {
         ("top_k", Some(-1)) => json!(0),
-        ("seed", Some(-1)) if open => Value::Null,
-        // A hasher of the standard library starts from random keys.
-        ("seed", Some(-1)) => json!(RandomState::new().build_hasher().finish()),
+        ("seed", Some(-1)) => Value::Null,
         ("seed", Some(seed @ ..0)) => json!(seed as u64),
         _ => value.clone(),
     }
 }
 
 pub(crate) fn apply(config: &mut Value, changes: &Value, scope: &str) -> Result<()> {
-    let open = config["options"]["seed"]["default"].is_null();
     for (name, value) in changes.as_object().ok_or("Expected a settings object")? {
-        let value = &normal(name, value, open);
+        let value = &normal(name, value);
         let opt = config["options"]
             .get(name)
             .ok_or_else(|| format!("Unknown setting {name}"))?;
@@ -152,7 +146,7 @@ pub(crate) fn apply(config: &mut Value, changes: &Value, scope: &str) -> Result<
         config["settings"][name] = value.clone();
         config["sources"][name] = json!(scope);
     }
-    validate(&config["settings"], &Limits::of(open, &config["features"]))
+    validate(&config["settings"], &Limits::of(&config["features"]))
 }
 
 /// Every generation setting that is a number.
@@ -185,7 +179,7 @@ fn domains(limits: &Limits) -> [(&'static str, Domain); 10] {
         (
             "seed",
             Domain {
-                nullable: limits.open,
+                nullable: true,
                 ..whole(0, u64::MAX)
             },
         ),
@@ -229,4 +223,23 @@ pub(crate) fn select(config: &Value, owner: &str) -> Value {
         }
     }
     out
+}
+
+/// Whether each generation needs a new seed from the SDK. Where the profile names none,
+/// the module draws it.
+pub(crate) fn draws_seed(config: &Value) -> bool {
+    config["settings"]["seed"].is_null() && !config["options"]["seed"]["default"].is_null()
+}
+
+/// The generation settings for a module. `drawn` is the seed of a generation that needs a
+/// new one. A check has none and shows the seed of the profile in its place.
+pub(crate) fn generation(config: &Value, drawn: Option<u64>) -> Value {
+    let mut settings = select(config, "profile");
+    if draws_seed(config) {
+        settings["seed"] = match drawn {
+            Some(seed) => json!(seed),
+            None => config["options"]["seed"]["default"].clone(),
+        };
+    }
+    settings
 }
