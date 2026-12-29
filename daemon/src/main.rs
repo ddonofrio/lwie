@@ -114,8 +114,8 @@ impl App {
         body: Value,
         ids: Vec<u32>,
         arrival: Instant,
-    ) -> Result<mpsc::Receiver<worker::Event>> {
-        let (tx, rx) = mpsc::channel(256);
+    ) -> Result<worker::Events> {
+        let (tx, done, events) = worker::channel(256);
         self.worker
             .try_send(worker::Job::Generate(worker::Request {
                 model,
@@ -123,10 +123,11 @@ impl App {
                 ids,
                 arrival,
                 tx,
+                done,
             }))
             .map_err(|_| "The request queue is full. Try again shortly".to_string())?;
         self.shared.log("Received inference request".into());
-        Ok(rx)
+        Ok(events)
     }
 }
 

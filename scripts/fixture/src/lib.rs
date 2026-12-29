@@ -76,7 +76,16 @@ impl Module for Fixture {
         let mut count = 0;
         let mut reason = "stop";
         let pieces: [&[u8]; 4] = [b"Hi ", &[0xc3], &[0xa9], b"!"];
-        for i in 0..if req["prompt"] == "slow" { 1000 } else { 4 } {
+        // "slow" waits before each token. "flood" fills the socket of a client that
+        // does not read.
+        let steps = if req["prompt"] == "slow" {
+            1000
+        } else if req["prompt"] == "flood" || asked == "flood" {
+            100_000
+        } else {
+            4
+        };
+        for i in 0..steps {
             if req["prompt"] == "slow" {
                 std::thread::sleep(std::time::Duration::from_millis(5))
             }

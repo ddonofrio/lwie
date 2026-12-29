@@ -1,6 +1,9 @@
 //! Stateless text requests and typed Responses events.
 use crate::reasoning::{Piece, Split};
-use crate::{worker::Event, Result};
+use crate::{
+    worker::{Event, Events},
+    Result,
+};
 use axum::{
     response::{
         sse::{Event as SseEvent, KeepAlive},
@@ -9,7 +12,6 @@ use axum::{
     Json,
 };
 use serde_json::{json, Value};
-use tokio::sync::mpsc::Receiver;
 
 pub fn translate(body: &mut Value) -> Result<()> {
     for name in [
@@ -321,7 +323,7 @@ pub async fn send(
     stream: bool,
     declared: &Value,
     first: Option<Event>,
-    mut rx: Receiver<Event>,
+    mut rx: Events,
 ) -> Response {
     let mut state = Text::new(model, id, time, declared);
     let id = id.to_owned();
@@ -330,7 +332,7 @@ pub async fn send(
         let events = async_stream::stream! {
             yield state.event("created",json!({"response":state.response}));
             yield state.event("in_progress",json!({"response":state.response}));
-            let mut current=match first{Some(first)=>Some(first),None=>rx.recv().await};
+            let mut current=match first{Some(first)=>Some(first),None=>rx.next().await};
             while let Some(event)=current{
                 match event{
                     Event::Thinking=>state.split.open(),
@@ -368,7 +370,7 @@ pub async fn send(
                         return;
                     }
                 }
-                current=rx.recv().await;
+                current=rx.next().await;
             }
         };
         return Sse::new(events)
@@ -387,7 +389,7 @@ pub async fn send(
             }
             Event::Error(e) => return crate::http::error(500, &e),
         }
-        current = rx.recv().await;
+        current = rx.next().await;
     }
     crate::http::error(500, "Incomplete generation")
 }
