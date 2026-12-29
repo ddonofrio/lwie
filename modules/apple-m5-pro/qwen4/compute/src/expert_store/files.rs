@@ -47,7 +47,10 @@ pub struct Reading {
 impl Default for Reading {
     /// A piece takes a whole span. More threads gain nothing, and fewer lose from two experts on.
     fn default() -> Self {
-        Self { threads: 8, piece: 1024 << 10 }
+        Self {
+            threads: 8,
+            piece: 1024 << 10,
+        }
     }
 }
 
@@ -66,13 +69,33 @@ pub struct ExpertFiles {
 
 impl ExpertFiles {
     pub fn open(directory: &Directory, trunk: &Trunk<'_>, reading: Reading) -> io::Result<Self> {
-        let tensors: Vec<_> = trunk.layers.iter()
-            .map(|layer| [layer.experts.gate, layer.experts.up, layer.experts.down].map(Tensor::clone)).collect();
-        if tensors.iter().flatten().zip(SIZES.iter().cycle()).any(|(tensor, &size)| tensor.bytes != EXPERTS * size as u64) {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "The experts of the file have another size"));
+        let tensors: Vec<_> = trunk
+            .layers
+            .iter()
+            .map(|layer| {
+                [layer.experts.gate, layer.experts.up, layer.experts.down].map(Tensor::clone)
+            })
+            .collect();
+        if tensors
+            .iter()
+            .flatten()
+            .zip(SIZES.iter().cycle())
+            .any(|(tensor, &size)| tensor.bytes != EXPERTS * size as u64)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "The experts of the file have another size",
+            ));
         }
-        let source = Arc::new(Source { files: ModelFiles::open(directory)?, tensors });
-        Ok(Self { source, readers: Readers::new(reading.threads)?, piece: Self::pages(reading.piece) })
+        let source = Arc::new(Source {
+            files: ModelFiles::open(directory)?,
+            tensors,
+        });
+        Ok(Self {
+            source,
+            readers: Readers::new(reading.threads)?,
+            piece: Self::pages(reading.piece),
+        })
     }
 
     /// Changes how the next requests are divided.
@@ -96,7 +119,9 @@ impl ExpertFiles {
             // Whole pages that lie inside the tensor.
             let pages = tensor.bytes / PAGE as u64 - 1;
             let offset = (tensor.offset / PAGE as u64 + 1 + (place >> 32) % pages) * PAGE as u64;
-            source.files.read_pages(tensor.part, offset, &mut memory[start..][..PAGE], PAGE)
+            source
+                .files
+                .read_pages(tensor.part, offset, &mut memory[start..][..PAGE], PAGE)
         })
     }
 
@@ -106,7 +131,9 @@ impl ExpertFiles {
 
     /// Where [`read`](Self::read) puts the three spans of an expert, from the start of its room.
     pub fn place(&self, key: u32) -> Place {
-        std::array::from_fn(|matrix| STARTS[matrix] + (self.source.offset(key, matrix) % PAGE as u64) as usize)
+        std::array::from_fn(|matrix| {
+            STARTS[matrix] + (self.source.offset(key, matrix) % PAGE as u64) as usize
+        })
     }
 
     /// Reads each expert into its own room of `STAGE_BYTES` from `room` on, and
@@ -126,7 +153,12 @@ impl ExpertFiles {
     ///
     /// # Safety
     /// As for `read`, but others may use the room of an expert that has arrived.
-    pub unsafe fn read_each(&self, keys: &[u32], room: *mut u8, arrived: Arrived) -> io::Result<Vec<Duration>> {
+    pub unsafe fn read_each(
+        &self,
+        keys: &[u32],
+        room: *mut u8,
+        arrived: Arrived,
+    ) -> io::Result<Vec<Duration>> {
         assert_eq!(room as usize % PAGE, 0, "a room starts on a page");
         let start = Instant::now();
         let mut pieces = Vec::new();
@@ -152,21 +184,30 @@ impl ExpertFiles {
         }
         let mut left = vec![0; keys.len()];
         pieces.iter().for_each(|piece| left[piece.expert] += 1);
-        let ends = Arc::new(left.into_iter().map(|left| (AtomicUsize::new(left), Mutex::new(Duration::ZERO))).collect::<Vec<_>>());
+        let ends = Arc::new(
+            left.into_iter()
+                .map(|left| (AtomicUsize::new(left), Mutex::new(Duration::ZERO)))
+                .collect::<Vec<_>>(),
+        );
         let (source, marks) = (self.source.clone(), ends.clone());
         let count = pieces.len();
-        self.readers.run(count, Box::new(move |index| {
-            let piece = &pieces[index];
-            // SAFETY: the pieces do not overlap, and `run` returns after the last one.
-            let output = unsafe { std::slice::from_raw_parts_mut(piece.to.0, piece.length) };
-            source.files.read_pages(piece.part, piece.offset, output, piece.needed)?;
-            let (left, time) = &marks[piece.expert];
-            if left.fetch_sub(1, Ordering::AcqRel) == 1 {
-                *lock(time) = start.elapsed();
-                arrived(piece.expert);
-            }
-            Ok(())
-        }))?;
+        self.readers.run(
+            count,
+            Box::new(move |index| {
+                let piece = &pieces[index];
+                // SAFETY: the pieces do not overlap, and `run` returns after the last one.
+                let output = unsafe { std::slice::from_raw_parts_mut(piece.to.0, piece.length) };
+                source
+                    .files
+                    .read_pages(piece.part, piece.offset, output, piece.needed)?;
+                let (left, time) = &marks[piece.expert];
+                if left.fetch_sub(1, Ordering::AcqRel) == 1 {
+                    *lock(time) = start.elapsed();
+                    arrived(piece.expert);
+                }
+                Ok(())
+            }),
+        )?;
         Ok(ends.iter().map(|(_, time)| *lock(time)).collect())
     }
 }
@@ -258,11 +299,22 @@ struct Readers {
 
 impl Readers {
     fn new(threads: usize) -> io::Result<Self> {
-        let mut readers = Self { shared: Arc::default(), threads: Vec::new() };
+        let mut readers = Self {
+            shared: Arc::default(),
+            threads: Vec::new(),
+        };
         for _ in 0..threads {
             let shared = readers.shared.clone();
-            let work = move || while let Some(batch) = shared.next() { batch.work() };
-            readers.threads.push(std::thread::Builder::new().name("lwie-expert-reader".into()).spawn(work)?);
+            let work = move || {
+                while let Some(batch) = shared.next() {
+                    batch.work()
+                }
+            };
+            readers.threads.push(
+                std::thread::Builder::new()
+                    .name("lwie-expert-reader".into())
+                    .spawn(work)?,
+            );
         }
         Ok(readers)
     }
@@ -274,7 +326,11 @@ impl Readers {
             return Ok(());
         }
         let batch = Arc::new(Batch {
-            count, next: AtomicUsize::new(0), task, ended: Mutex::new((0, None)), all_ended: Condvar::new(),
+            count,
+            next: AtomicUsize::new(0),
+            task,
+            ended: Mutex::new((0, None)),
+            all_ended: Condvar::new(),
         });
         let helpers = self.threads.len().min(count - 1);
         if helpers > 0 {
@@ -284,10 +340,15 @@ impl Readers {
         batch.work();
         let mut ended = lock(&batch.ended);
         while ended.0 < count {
-            ended = batch.all_ended.wait(ended).unwrap_or_else(|poisoned| poisoned.into_inner());
+            ended = batch
+                .all_ended
+                .wait(ended)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
         }
         // Nothing of the task stays behind.
-        lock(&self.shared.queue).batches.retain(|other| !Arc::ptr_eq(other, &batch));
+        lock(&self.shared.queue)
+            .batches
+            .retain(|other| !Arc::ptr_eq(other, &batch));
         ended.1.take().map_or(Ok(()), Err)
     }
 }
@@ -297,14 +358,19 @@ impl Shared {
     fn next(&self) -> Option<Arc<Batch>> {
         let mut queue = lock(&self.queue);
         loop {
-            queue.batches.retain(|batch| batch.next.load(Ordering::Relaxed) < batch.count);
+            queue
+                .batches
+                .retain(|batch| batch.next.load(Ordering::Relaxed) < batch.count);
             if let Some(batch) = queue.batches.front() {
                 return Some(batch.clone());
             }
             if queue.stopping {
                 return None;
             }
-            queue = self.wake.wait(queue).unwrap_or_else(|poisoned| poisoned.into_inner());
+            queue = self
+                .wake
+                .wait(queue)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
         }
     }
 }
@@ -321,7 +387,9 @@ impl Drop for Readers {
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 #[cfg(test)]
@@ -333,17 +401,25 @@ mod tests {
         let readers = Readers::new(3).unwrap();
         let ran = Arc::new(AtomicUsize::new(0));
         let count = ran.clone();
-        let error = readers.run(64, Box::new(move |index| {
-            count.fetch_add(1, Ordering::Relaxed);
-            assert!(index % 7 != 3, "this message belongs to the test");
-            Ok(())
-        })).unwrap_err();
+        let error = readers
+            .run(
+                64,
+                Box::new(move |index| {
+                    count.fetch_add(1, Ordering::Relaxed);
+                    assert!(index % 7 != 3, "this message belongs to the test");
+                    Ok(())
+                }),
+            )
+            .unwrap_err();
         assert!(error.to_string().contains("panicked"));
         assert_eq!(ran.load(Ordering::Relaxed), 64);
         // A thread can still be about to drop the batch whose last task it ended.
         let start = Instant::now();
         while Arc::strong_count(&ran) > 1 {
-            assert!(start.elapsed() < Duration::from_secs(10), "no batch stays in the queue");
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "no batch stays in the queue"
+            );
             std::thread::yield_now();
         }
         readers.run(64, Box::new(|_| Ok(()))).unwrap();

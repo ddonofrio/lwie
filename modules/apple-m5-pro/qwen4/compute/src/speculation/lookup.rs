@@ -25,7 +25,11 @@ impl Match {
     pub fn copy(&self, text: &[u32], count: usize) -> Vec<u32> {
         let mut copied = Vec::with_capacity(count);
         for index in self.end + 1..self.end + 1 + count {
-            copied.push(text.get(index).copied().unwrap_or_else(|| copied[index - text.len()]));
+            copied.push(
+                text.get(index)
+                    .copied()
+                    .unwrap_or_else(|| copied[index - text.len()]),
+            );
         }
         copied
     }
@@ -60,9 +64,16 @@ pub struct Lookup {
 impl Lookup {
     /// Reads the tokens that `text` has gained, and gives the match of its end.
     pub fn read(&mut self, text: &[u32]) -> Option<Match> {
-        assert!(self.read <= text.len() && text.len() < LEAF as usize, "a text only grows");
+        assert!(
+            self.read <= text.len() && text.len() < LEAF as usize,
+            "a text only grows"
+        );
         for place in self.read..text.len() {
-            self.found = if place + 1 < SHORTEST { None } else { self.extend(text, place) };
+            self.found = if place + 1 < SHORTEST {
+                None
+            } else {
+                self.extend(text, place)
+            };
         }
         self.read = text.len();
         self.found
@@ -70,7 +81,10 @@ impl Lookup {
 
     fn extend(&mut self, text: &[u32], place: usize) -> Option<Match> {
         let own = LEAF | place as u32;
-        let mut link = match self.starts.entry([text[place], text[place - 1], text[place - 2]]) {
+        let mut link = match self
+            .starts
+            .entry([text[place], text[place - 1], text[place - 2]])
+        {
             Entry::Vacant(link) => {
                 link.insert(own);
                 return None;
@@ -83,16 +97,25 @@ impl Lookup {
             let child = *link;
             let (depth, end) = match self.nodes.get(child as usize) {
                 Some(node) => (node.depth as usize, node.end as usize),
-                None => (LONGEST.min((child ^ LEAF) as usize + 1), (child ^ LEAF) as usize),
+                None => (
+                    LONGEST.min((child ^ LEAF) as usize + 1),
+                    (child ^ LEAF) as usize,
+                ),
             };
             while common < depth && text[place - common] == text[end - common] {
                 common += 1;
             }
-            let found = Some(Match { length: common, end });
+            let found = Some(Match {
+                length: common,
+                end,
+            });
             if common < depth {
                 let node = self.nodes.len() as u32;
                 *link = node;
-                self.nodes.push(Node { depth: common as u32, end: place as u32 });
+                self.nodes.push(Node {
+                    depth: common as u32,
+                    end: place as u32,
+                });
                 self.branches.insert((node, text[end - common]), child);
                 self.branches.insert((node, text[place - common]), own);
                 return found;
@@ -123,7 +146,9 @@ struct Mix(u64);
 
 impl Hasher for Mix {
     fn write(&mut self, bytes: &[u8]) {
-        bytes.iter().for_each(|&byte| self.write_u32(u32::from(byte)));
+        bytes
+            .iter()
+            .for_each(|&byte| self.write_u32(u32::from(byte)));
     }
 
     fn write_u32(&mut self, value: u32) {

@@ -125,7 +125,11 @@ impl Head {
             let scale = scale(block, BLOCK_BYTES - 2).expect("`new` checked every scale");
             codes.extend(q6_k_codes(block));
             // Exact: 11 and 8 significant bits.
-            scales.extend(block[192..192 + GROUPS].iter().map(|&multiplier| scale * f32::from(multiplier as i8)));
+            scales.extend(
+                block[192..192 + GROUPS]
+                    .iter()
+                    .map(|&multiplier| scale * f32::from(multiplier as i8)),
+            );
         }
         Row { codes, scales }
     }
@@ -147,7 +151,11 @@ impl Row {
         let low = CODE_BITS - bits;
         let middle = ((1 << low) - 1) as f32 / 2.0 - 32.0;
         let known = |code: u8| f32::from(code >> low << low) + middle;
-        self.codes.iter().enumerate().map(|(i, &code)| self.scales[i / GROUP] * known(code)).collect()
+        self.codes
+            .iter()
+            .enumerate()
+            .map(|(i, &code)| self.scales[i / GROUP] * known(code))
+            .collect()
     }
 }
 
@@ -167,7 +175,10 @@ fn norm(values: &[f64]) -> f64 {
 }
 
 fn subtract(values: &mut [f64], factor: f64, other: &[f64]) {
-    values.iter_mut().zip(other).for_each(|(value, other)| *value -= factor * other);
+    values
+        .iter_mut()
+        .zip(other)
+        .for_each(|(value, other)| *value -= factor * other);
 }
 
 fn widen(values: &[f32]) -> Vec<f64> {
@@ -177,7 +188,11 @@ fn widen(values: &[f32]) -> Vec<f64> {
 /// The nearest f32 that is not below `value`.
 fn up(value: f64) -> f32 {
     let near = value as f32;
-    if f64::from(near) < value { near.next_up() } else { near }
+    if f64::from(near) < value {
+        near.next_up()
+    } else {
+        near
+    }
 }
 
 /// Orthonormal directions, best first.
@@ -189,7 +204,10 @@ pub struct Directions {
 
 impl Directions {
     pub fn none(width: usize) -> Self {
-        Self { values: Vec::new(), width }
+        Self {
+            values: Vec::new(),
+            width,
+        }
     }
 
     /// The `count` directions that hold most of the energy of the hidden rows, by
@@ -198,15 +216,23 @@ impl Directions {
     pub fn fit(hidden: &[f32], width: usize, count: usize) -> io::Result<Self> {
         const ROUNDS: usize = 12;
         if count > width || hidden.is_empty() || !hidden.len().is_multiple_of(width) {
-            return Err(invalid("The directions need whole hidden rows and at most one for each value"));
+            return Err(invalid(
+                "The directions need whole hidden rows and at most one for each value",
+            ));
         }
-        let rows: Vec<_> = hidden.chunks_exact(width).map(|row| {
-            let row = widen(row);
-            let length = norm(&row).max(f64::MIN_POSITIVE);
-            row.iter().map(|value| value / length).collect::<Vec<_>>()
-        }).collect();
+        let rows: Vec<_> = hidden
+            .chunks_exact(width)
+            .map(|row| {
+                let row = widen(row);
+                let length = norm(&row).max(f64::MIN_POSITIVE);
+                row.iter().map(|value| value / length).collect::<Vec<_>>()
+            })
+            .collect();
         let mut seed = 1;
-        let mut found = Self { values: (0..count * width).map(|_| noise(&mut seed)).collect(), width };
+        let mut found = Self {
+            values: (0..count * width).map(|_| noise(&mut seed)).collect(),
+            width,
+        };
         found.orthonormalize(&mut seed);
         for _ in 0..ROUNDS {
             parallel(&mut found.values, width, |_, direction| {
@@ -255,11 +281,15 @@ impl Directions {
     /// Splits `values` into its products with the first `count` directions and the rest.
     fn split(&self, count: usize, values: &[f64]) -> (Vec<f64>, Vec<f64>) {
         let mut rest = values.to_vec();
-        let products = self.iter().take(count).map(|direction| {
-            let product = dot64(direction, values);
-            subtract(&mut rest, product, direction);
-            product
-        }).collect();
+        let products = self
+            .iter()
+            .take(count)
+            .map(|direction| {
+                let product = dot64(direction, values);
+                subtract(&mut rest, product, direction);
+                product
+            })
+            .collect();
         (products, rest)
     }
 }
@@ -281,7 +311,10 @@ fn parallel<T: Send>(items: &mut [T], width: usize, work: impl Fn(usize, &mut [T
         for (index, items) in items.chunks_mut(share * width).enumerate() {
             let work = &work;
             scope.spawn(move || {
-                items.chunks_exact_mut(width).enumerate().for_each(|(piece, items)| work(index * share + piece, items));
+                items
+                    .chunks_exact_mut(width)
+                    .enumerate()
+                    .for_each(|(piece, items)| work(index * share + piece, items));
             });
         }
     });
@@ -298,13 +331,28 @@ impl Norms {
     fn new(values: &[f64], piece: usize) -> Self {
         let norms: Vec<_> = values.chunks_exact(piece).map(norm).collect();
         let unit = up(norms.iter().copied().fold(0.0, f64::max) / 255.0);
-        let code = |norm: f64| if unit == 0.0 { 0 } else { (norm / f64::from(unit)).ceil().min(255.0) as u8 };
-        Self { unit, codes: norms.into_iter().map(code).collect() }
+        let code = |norm: f64| {
+            if unit == 0.0 {
+                0
+            } else {
+                (norm / f64::from(unit)).ceil().min(255.0) as u8
+            }
+        };
+        Self {
+            unit,
+            codes: norms.into_iter().map(code).collect(),
+        }
     }
 
     /// The most that the values behind these norms can add to a score.
     fn bound(&self, input: &[f64]) -> f64 {
-        f64::from(self.unit) * self.codes.iter().zip(input).map(|(&code, norm)| f64::from(code) * norm).sum::<f64>()
+        f64::from(self.unit)
+            * self
+                .codes
+                .iter()
+                .zip(input)
+                .map(|(&code, norm)| f64::from(code) * norm)
+                .sum::<f64>()
     }
 }
 
@@ -340,14 +388,26 @@ struct Input {
 
 impl<'a> Prepared<'a> {
     pub fn new(head: &Head, scheme: Scheme, directions: &'a Directions) -> io::Result<Self> {
-        if let Scheme::Planes { bits, directions: count } = scheme {
+        if let Scheme::Planes {
+            bits,
+            directions: count,
+        } = scheme
+        {
             if bits >= CODE_BITS || count > directions.count() || directions.width != head.width {
-                return Err(invalid("A scheme takes fewer than 6 bits and directions that were found"));
+                return Err(invalid(
+                    "A scheme takes fewer than 6 bits and directions that were found",
+                ));
             }
         }
         let mut rows = vec![Extra::default(); head.rows()];
-        parallel(&mut rows, 1, |row, extra| extra[0] = Self::extra(&head.row(row), scheme, directions));
-        Ok(Self { scheme, directions, rows })
+        parallel(&mut rows, 1, |row, extra| {
+            extra[0] = Self::extra(&head.row(row), scheme, directions)
+        });
+        Ok(Self {
+            scheme,
+            directions,
+            rows,
+        })
     }
 
     pub fn scheme(&self) -> Scheme {
@@ -358,17 +418,34 @@ impl<'a> Prepared<'a> {
         let weights = widen(&row.known(CODE_BITS));
         match scheme {
             Scheme::Scales => Extra::default(),
-            Scheme::Norms => Extra { norms: Norms::new(&weights, GROUP), ..Extra::default() },
-            Scheme::Planes { bits, directions: count } => {
+            Scheme::Norms => Extra {
+                norms: Norms::new(&weights, GROUP),
+                ..Extra::default()
+            },
+            Scheme::Planes {
+                bits,
+                directions: count,
+            } => {
                 let mut left = weights.clone();
                 subtract(&mut left, 1.0, &widen(&row.known(bits)));
                 let (products, rest) = directions.split(count, &left);
-                let largest = products.iter().fold(0.0_f64, |most, product| most.max(product.abs()));
+                let largest = products
+                    .iter()
+                    .fold(0.0_f64, |most, product| most.max(product.abs()));
                 let unit = up(largest / 127.0);
-                let codes: Vec<_> = products.iter()
-                    .map(|product| if unit == 0.0 { 0 } else { (product / f64::from(unit)).round() as i8 })
+                let codes: Vec<_> = products
+                    .iter()
+                    .map(|product| {
+                        if unit == 0.0 {
+                            0
+                        } else {
+                            (product / f64::from(unit)).round() as i8
+                        }
+                    })
                     .collect();
-                let errors: Vec<_> = products.iter().zip(&codes)
+                let errors: Vec<_> = products
+                    .iter()
+                    .zip(&codes)
                     .map(|(product, &code)| product - f64::from(unit) * f64::from(code))
                     .collect();
                 Extra {
@@ -383,17 +460,36 @@ impl<'a> Prepared<'a> {
 
     fn input(&self, hidden: &[f32]) -> Input {
         let hidden = widen(hidden);
-        let count = if let Scheme::Planes { directions, .. } = self.scheme { directions } else { 0 };
+        let count = if let Scheme::Planes { directions, .. } = self.scheme {
+            directions
+        } else {
+            0
+        };
         let (products, rest) = self.directions.split(count, &hidden);
         Input {
             norm: norm(&hidden),
-            sums: hidden.as_chunks::<GROUP>().0.iter().map(|values| {
-                let positive = values.iter().filter(|value| **value > 0.0).sum::<f64>();
-                [positive, positive - values.iter().sum::<f64>()]
-            }).collect(),
-            groups: hidden.as_chunks::<GROUP>().0.iter().map(|values| norm(values)).collect(),
+            sums: hidden
+                .as_chunks::<GROUP>()
+                .0
+                .iter()
+                .map(|values| {
+                    let positive = values.iter().filter(|value| **value > 0.0).sum::<f64>();
+                    [positive, positive - values.iter().sum::<f64>()]
+                })
+                .collect(),
+            groups: hidden
+                .as_chunks::<GROUP>()
+                .0
+                .iter()
+                .map(|values| norm(values))
+                .collect(),
             products,
-            blocks: rest.as_chunks::<BLOCK>().0.iter().map(|values| norm(values)).collect(),
+            blocks: rest
+                .as_chunks::<BLOCK>()
+                .0
+                .iter()
+                .map(|values| norm(values))
+                .collect(),
         }
     }
 
@@ -405,20 +501,41 @@ impl<'a> Prepared<'a> {
             Scheme::Scales => {
                 // The codes go from -32 to 31.
                 let most = |(&scale, &[positive, negative]): (&f32, &[f64; 2])| {
-                    let (with, against) = if scale > 0.0 { (positive, negative) } else { (negative, positive) };
+                    let (with, against) = if scale > 0.0 {
+                        (positive, negative)
+                    } else {
+                        (negative, positive)
+                    };
                     f64::from(scale.abs()) * (31.0 * with + 32.0 * against)
                 };
-                (0.0, row.scales.iter().zip(&input.sums).map(most).sum::<f64>() * (1.0 + 2.0 * ROUNDING))
+                (
+                    0.0,
+                    row.scales.iter().zip(&input.sums).map(most).sum::<f64>()
+                        * (1.0 + 2.0 * ROUNDING),
+                )
             }
-            Scheme::Norms => (0.0, extra.norms.bound(&input.groups) * (1.0 + 2.0 * ROUNDING)),
+            Scheme::Norms => (
+                0.0,
+                extra.norms.bound(&input.groups) * (1.0 + 2.0 * ROUNDING),
+            ),
             Scheme::Planes { .. } => {
-                let products = extra.products.iter().zip(&input.products)
-                    .map(|(&code, product)| f64::from(code) * product).sum::<f64>();
+                let products = extra
+                    .products
+                    .iter()
+                    .zip(&input.products)
+                    .map(|(&code, product)| f64::from(code) * product)
+                    .sum::<f64>();
                 let estimate = f64::from(known) + f64::from(extra.unit) * products;
-                (estimate, extra.norms.bound(&input.blocks) + f64::from(extra.margin) * input.norm)
+                (
+                    estimate,
+                    extra.norms.bound(&input.blocks) + f64::from(extra.margin) * input.norm,
+                )
             }
         };
-        Bound { estimate: estimate as f32, upper: up(estimate + radius) }
+        Bound {
+            estimate: estimate as f32,
+            upper: up(estimate + radius),
+        }
     }
 }
 
@@ -433,7 +550,9 @@ pub struct Bound {
 /// Orders tokens as Splash does: the higher score first, then the lower ID.
 /// Zeros of both signs are equal.
 fn best_first(scores: &[f32], a: u32, b: u32) -> Ordering {
-    let order = scores[b as usize].partial_cmp(&scores[a as usize]).expect("scores are finite");
+    let order = scores[b as usize]
+        .partial_cmp(&scores[a as usize])
+        .expect("scores are finite");
     order.then(a.cmp(&b))
 }
 
@@ -458,11 +577,15 @@ pub struct Scores {
 
 impl Scores {
     pub fn new(head: &Head, schemes: &[Prepared], hidden: &[f32]) -> io::Result<Self> {
-        if hidden.is_empty() || !hidden.len().is_multiple_of(head.width) || hidden.iter().any(|value| !value.is_finite()) {
+        if hidden.is_empty()
+            || !hidden.len().is_multiple_of(head.width)
+            || hidden.iter().any(|value| !value.is_finite())
+        {
             return Err(invalid("The hidden rows are not whole and finite"));
         }
         let hidden: Vec<_> = hidden.chunks_exact(head.width).collect();
-        let inputs: Vec<Vec<_>> = schemes.iter()
+        let inputs: Vec<Vec<_>> = schemes
+            .iter()
             .map(|scheme| hidden.iter().map(|hidden| scheme.input(hidden)).collect())
             .collect();
         // One line for each head row, so that a row is decoded once.
@@ -473,17 +596,32 @@ impl Scores {
             let (exact, bounds) = line.split_at_mut(hidden.len());
             let score = |bits| {
                 let weights = row.known(bits);
-                hidden.iter().map(|hidden| dot(&weights, hidden)).collect::<Vec<_>>()
+                hidden
+                    .iter()
+                    .map(|hidden| dot(&weights, hidden))
+                    .collect::<Vec<_>>()
             };
             for (bound, score) in exact.iter_mut().zip(score(CODE_BITS)) {
                 bound.estimate = score;
             }
             // Schemes with the same high bits share their products.
             let mut known: [Option<Vec<f32>>; CODE_BITS as usize] = Default::default();
-            for ((scheme, inputs), bounds) in schemes.iter().zip(&inputs).zip(bounds.chunks_exact_mut(hidden.len())) {
-                let bits = if let Scheme::Planes { bits, .. } = scheme.scheme { bits } else { 0 };
+            for ((scheme, inputs), bounds) in schemes
+                .iter()
+                .zip(&inputs)
+                .zip(bounds.chunks_exact_mut(hidden.len()))
+            {
+                let bits = if let Scheme::Planes { bits, .. } = scheme.scheme {
+                    bits
+                } else {
+                    0
+                };
                 let known = known[bits as usize].get_or_insert_with(|| {
-                    if bits == 0 { vec![0.0; hidden.len()] } else { score(bits) }
+                    if bits == 0 {
+                        vec![0.0; hidden.len()]
+                    } else {
+                        score(bits)
+                    }
                 });
                 for ((bound, &known), input) in bounds.iter_mut().zip(known.iter()).zip(inputs) {
                     *bound = scheme.bound(index, &row, known, input);
@@ -492,9 +630,15 @@ impl Scores {
         });
         let column = |at: usize| lines.iter().skip(at).step_by(line).copied();
         Ok(Self {
-            exact: (0..hidden.len()).map(|at| column(at).map(|bound| bound.estimate).collect()).collect(),
+            exact: (0..hidden.len())
+                .map(|at| column(at).map(|bound| bound.estimate).collect())
+                .collect(),
             bounds: (1..=schemes.len())
-                .map(|scheme| (0..hidden.len()).map(|at| column(scheme * hidden.len() + at).collect()).collect())
+                .map(|scheme| {
+                    (0..hidden.len())
+                        .map(|at| column(scheme * hidden.len() + at).collect())
+                        .collect()
+                })
                 .collect(),
         })
     }
@@ -504,7 +648,18 @@ impl Scores {
     pub fn first_pass_best(&self, scheme: usize, position: usize) -> Vec<u32> {
         let bounds = &self.bounds[scheme][position];
         let estimated = bounds.iter().any(|bound| bound.estimate != 0.0);
-        best(&bounds.iter().map(|bound| if estimated { bound.estimate } else { bound.upper }).collect::<Vec<_>>())
+        best(
+            &bounds
+                .iter()
+                .map(|bound| {
+                    if estimated {
+                        bound.estimate
+                    } else {
+                        bound.upper
+                    }
+                })
+                .collect::<Vec<_>>(),
+        )
     }
 
     /// The rows that can be among the best when the exact scores of `seeds` are
@@ -513,11 +668,26 @@ impl Scores {
     /// seed would set the cutoff too high, so it is refused.
     pub fn survivors(&self, scheme: usize, position: usize, seeds: &[u32]) -> Vec<u32> {
         let exact = &self.exact[position];
-        assert!(seeds.iter().enumerate().all(|(at, seed)| !seeds[..at].contains(seed)), "a seed is repeated");
-        let cutoff = seeds.iter().map(|&row| exact[row as usize]).fold(f32::INFINITY, f32::min);
+        assert!(
+            seeds
+                .iter()
+                .enumerate()
+                .all(|(at, seed)| !seeds[..at].contains(seed)),
+            "a seed is repeated"
+        );
+        let cutoff = seeds
+            .iter()
+            .map(|&row| exact[row as usize])
+            .fold(f32::INFINITY, f32::min);
         // Fewer seeds than the selection keeps give no cutoff.
-        let cutoff = if seeds.len() < BEST.min(exact.len()) { f32::NEG_INFINITY } else { cutoff };
-        self.bounds[scheme][position].iter().zip(0..)
+        let cutoff = if seeds.len() < BEST.min(exact.len()) {
+            f32::NEG_INFINITY
+        } else {
+            cutoff
+        };
+        self.bounds[scheme][position]
+            .iter()
+            .zip(0..)
             .filter(|(bound, _)| bound.upper >= cutoff)
             .map(|(_, row)| row)
             .collect()

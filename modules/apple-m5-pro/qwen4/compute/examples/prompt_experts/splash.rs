@@ -47,9 +47,30 @@ struct Projection {
 
 const GATE_BYTES: usize = INNER * 1088;
 const ROUTED: [Projection; 3] = [
-    Projection { start: 0, outputs: INNER, inputs: WIDTH, format: IQ4_XS, row: 1088, codes: 1024 },
-    Projection { start: GATE_BYTES, outputs: INNER, inputs: WIDTH, format: IQ4_XS, row: 1088, codes: 1024 },
-    Projection { start: 2 * GATE_BYTES, outputs: WIDTH, inputs: INNER, format: Q4_K, row: 288, codes: 256 },
+    Projection {
+        start: 0,
+        outputs: INNER,
+        inputs: WIDTH,
+        format: IQ4_XS,
+        row: 1088,
+        codes: 1024,
+    },
+    Projection {
+        start: GATE_BYTES,
+        outputs: INNER,
+        inputs: WIDTH,
+        format: IQ4_XS,
+        row: 1088,
+        codes: 1024,
+    },
+    Projection {
+        start: 2 * GATE_BYTES,
+        outputs: WIDTH,
+        inputs: INNER,
+        format: Q4_K,
+        row: 288,
+        codes: 256,
+    },
 ];
 
 /// A matrix of every expert in Splash's order: all codes, then all headers.
@@ -59,22 +80,44 @@ struct Planes {
 }
 
 impl Planes {
-    fn new(device: &Device, repack: &Pipeline, projection: &Projection, experts: &[Vec<u8>]) -> io::Result<Self> {
-        let &Projection { start, outputs, inputs, format, row, codes } = projection;
+    fn new(
+        device: &Device,
+        repack: &Pipeline,
+        projection: &Projection,
+        experts: &[Vec<u8>],
+    ) -> io::Result<Self> {
+        let &Projection {
+            start,
+            outputs,
+            inputs,
+            format,
+            row,
+            codes,
+        } = projection;
         let (count, length) = (experts.len(), outputs * row);
         let rows = count * outputs;
-        let [source, target] = [device.buffer(rows * row)?, device.buffer(rows * row)?].map(|buffer: Buffer| buffer.whole());
+        let [source, target] = [device.buffer(rows * row)?, device.buffer(rows * row)?]
+            .map(|buffer: Buffer| buffer.whole());
         for (index, expert) in experts.iter().enumerate() {
             // SAFETY: no command has this memory yet.
             unsafe { source.write(index * length, &expert[start..start + length]) };
         }
         // No format here has a second plane, so its place is that of the headers.
         let headers = rows * codes;
-        let parameters = [rows, inputs, format as usize, row, headers, headers].map(|value| value as u32);
+        let parameters =
+            [rows, inputs, format as usize, row, headers, headers].map(|value| value as u32);
         let mut command = device.command()?;
-        command.dispatch(repack, &[&source, &target], &parameters, (rows * inputs / 32).div_ceil(REPACK_THREADS));
+        command.dispatch(
+            repack,
+            &[&source, &target],
+            &parameters,
+            (rows * inputs / 32).div_ceil(REPACK_THREADS),
+        );
         command.commit().wait()?;
-        Ok(Self { codes: target.part(0, headers)?, headers: target.part(headers, rows * (row - codes))? })
+        Ok(Self {
+            codes: target.part(0, headers)?,
+            headers: target.part(headers, rows * (row - codes))?,
+        })
     }
 }
 
@@ -110,7 +153,13 @@ impl Splash {
     /// `metallib` is the path of splash.metallib. Each of `experts` has gate, up and
     /// down as the file has them.
     pub fn new(device: &Device, metallib: &str, experts: &[Vec<u8>]) -> io::Result<Self> {
-        assert!(!experts.is_empty() && experts.iter().all(|expert| expert.len() as u64 == EXPERT_BYTES), "These are no whole experts");
+        assert!(
+            !experts.is_empty()
+                && experts
+                    .iter()
+                    .all(|expert| expert.len() as u64 == EXPERT_BYTES),
+            "These are no whole experts"
+        );
         let library = device.compiled_library(metallib)?;
         let repack = library.pipeline("gguf_repack", REPACK_THREADS)?;
         let [gate, up, down] = &ROUTED;
@@ -123,16 +172,23 @@ impl Splash {
         for Planes { codes, headers } in &planes {
             addresses.extend([codes.address()?, headers.address()?, headers.address()?]);
         }
-        let [width, inner, count, used] = [WIDTH, INNER, experts.len(), USED].map(|value| value as u32);
+        let [width, inner, count, used] =
+            [WIDTH, INNER, experts.len(), USED].map(|value| value as u32);
         // All tiles, in one chunk of slots. The kernel finds a row through its route, and
         // asks of the number of rows only that it is not zero.
-        let gate_up_words = [width, inner, count, IQ4_XS, Q8_0, IQ4_XS, Q8_0, count, count, 0, 1, used];
+        let gate_up_words = [
+            width, inner, count, IQ4_XS, Q8_0, IQ4_XS, Q8_0, count, count, 0, 1, used,
+        ];
         let down_words = [inner, width, count, Q4_K, Q8_0, count, count, 0];
         // The formats of a pass once each in ascending order, the last one repeated.
         let gate_up_formats = [IQ4_XS, Q8_0, Q8_0, Q8_0];
         let down_formats = [Q4_K, Q8_0, 0, 0, 0, 0, DOWN_TILES as u32];
         Ok(Self {
-            gate_up: library.pipeline_with("moe_expert_gguf_matrix_gate_up", &gate_up_formats, THREADS)?,
+            gate_up: library.pipeline_with(
+                "moe_expert_gguf_matrix_gate_up",
+                &gate_up_formats,
+                THREADS,
+            )?,
             down: library.pipeline_with("moe_expert_gguf_matrix_down", &down_formats, THREADS)?,
             experts: experts.len(),
             _planes: planes,
@@ -147,7 +203,10 @@ impl Splash {
     /// `chosen` has the 8 experts of each row. Splash writes these lists on the device,
     /// and its time for that is not measured.
     pub fn routes(&self, device: &Device, chosen: &[u16]) -> io::Result<Routes> {
-        assert!(!chosen.is_empty() && chosen.len().is_multiple_of(USED), "These are no whole rows");
+        assert!(
+            !chosen.is_empty() && chosen.len().is_multiple_of(USED),
+            "These are no whole rows"
+        );
         let mut own = vec![Vec::new(); self.experts];
         for (route, &expert) in chosen.iter().enumerate() {
             own[usize::from(expert)].push(route as u32);
@@ -174,24 +233,75 @@ impl Splash {
 
     /// Gate with up. `input` has the rows of the chunk, and `hidden` a row for each
     /// route, in the order of `Routes::order`. Both are BF16.
-    pub fn encode_inputs(&self, command: &mut Command, input: &View, routes: &Routes, hidden: &View) {
-        let Routes { tiles, list, counts, routes, .. } = routes;
+    pub fn encode_inputs(
+        &self,
+        command: &mut Command,
+        input: &View,
+        routes: &Routes,
+        hidden: &View,
+    ) {
+        let Routes {
+            tiles,
+            list,
+            counts,
+            routes,
+            ..
+        } = routes;
         let none = &self.slots;
         command.dispatch_grid(
             &self.gate_up,
-            &[input, list, counts, none, none, none, none, none, none, hidden, &self.slots, &self.scales, routes, &self.gate_up_words],
-            &self.addresses, [INNER / GATE_UP_COLUMNS, *tiles],
+            &[
+                input,
+                list,
+                counts,
+                none,
+                none,
+                none,
+                none,
+                none,
+                none,
+                hidden,
+                &self.slots,
+                &self.scales,
+                routes,
+                &self.gate_up_words,
+            ],
+            &self.addresses,
+            [INNER / GATE_UP_COLUMNS, *tiles],
         );
     }
 
     /// Down after it. `output` has the order and the format of `hidden`.
-    pub fn encode_outputs(&self, command: &mut Command, routes: &Routes, hidden: &View, output: &View) {
-        let Routes { tiles, list, counts, .. } = routes;
+    pub fn encode_outputs(
+        &self,
+        command: &mut Command,
+        routes: &Routes,
+        hidden: &View,
+        output: &View,
+    ) {
+        let Routes {
+            tiles,
+            list,
+            counts,
+            ..
+        } = routes;
         let none = &self.slots;
         command.dispatch_grid(
             &self.down,
-            &[hidden, list, counts, none, none, none, output, &self.slots, &self.scales, &self.down_words],
-            &self.addresses, [WIDTH / DOWN_COLUMNS / DOWN_TILES, *tiles],
+            &[
+                hidden,
+                list,
+                counts,
+                none,
+                none,
+                none,
+                output,
+                &self.slots,
+                &self.scales,
+                &self.down_words,
+            ],
+            &self.addresses,
+            [WIDTH / DOWN_COLUMNS / DOWN_TILES, *tiles],
         );
     }
 }

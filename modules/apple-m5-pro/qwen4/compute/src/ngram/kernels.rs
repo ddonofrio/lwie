@@ -87,7 +87,11 @@ impl State {
     pub(crate) unsafe fn committed(&self) -> [Vec<f32>; 2] {
         // SAFETY: the caller has the memory alone.
         [(&self.values, ROW), (&self.factors, FACTORS)].map(|(view, width)| unsafe {
-            self.history.committed().iter().flat_map(|&slot| view.read(slot as usize * width, width)).collect()
+            self.history
+                .committed()
+                .iter()
+                .flat_map(|&slot| view.read(slot as usize * width, width))
+                .collect()
         })
     }
 
@@ -107,9 +111,22 @@ impl State {
 
     /// The memory for a chunk of a prompt, whose rows follow each other. The value
     /// rows and the factors of the `REACH` tokens before the chunk come before its own.
-    pub(crate) fn chunk([packed, slots, embedded, keys, values, factors]: [&View; 6], rows: usize) -> Self {
-        let [packed, slots, embedded, keys, values, factors] = [packed, slots, embedded, keys, values, factors].map(View::clone);
-        Self { history: History::new(rows), packed, slots, embedded, keys, values, factors, rows }
+    pub(crate) fn chunk(
+        [packed, slots, embedded, keys, values, factors]: [&View; 6],
+        rows: usize,
+    ) -> Self {
+        let [packed, slots, embedded, keys, values, factors] =
+            [packed, slots, embedded, keys, values, factors].map(View::clone);
+        Self {
+            history: History::new(rows),
+            packed,
+            slots,
+            embedded,
+            keys,
+            values,
+            factors,
+            rows,
+        }
     }
 
     /// Places the rows of a pass, as `History::place` does. The commands of the
@@ -141,7 +158,10 @@ impl Kernels {
 
     /// With the same product kernel for passes of every size, which then have the same bits.
     pub fn alike(device: &Device) -> io::Result<Self> {
-        Self::with(device, [PRODUCT_ROWS[PRODUCT_ROWS.len() - 1]; PRODUCT_ROWS.len()])
+        Self::with(
+            device,
+            [PRODUCT_ROWS[PRODUCT_ROWS.len() - 1]; PRODUCT_ROWS.len()],
+        )
     }
 
     /// `rows` are those that the kernel for each of `PRODUCT_ROWS` is compiled for.
@@ -149,9 +169,14 @@ impl Kernels {
         let library = device.library(SOURCE, &[])?;
         Ok(Self {
             decode: library.pipeline("lwie_ngram_decode", 64)?,
-            products: rows.iter().map(|&rows| {
-                device.library(SOURCE, &[("ROWS", rows as i64)])?.pipeline("lwie_ngram_product", 128)
-            }).collect::<io::Result<_>>()?,
+            products: rows
+                .iter()
+                .map(|&rows| {
+                    device
+                        .library(SOURCE, &[("ROWS", rows as i64)])?
+                        .pipeline("lwie_ngram_product", 128)
+                })
+                .collect::<io::Result<_>>()?,
             gate: library.pipeline("lwie_ngram_gate", 256)?,
             add: library.pipeline("lwie_ngram_add", 256)?,
         })
@@ -169,33 +194,73 @@ impl Kernels {
         let most = PRODUCT_ROWS[PRODUCT_ROWS.len() - 1];
         for first in (0..rows).step_by(most) {
             let count = most.min(rows - first);
-            let size = PRODUCT_ROWS.iter().position(|&size| size >= count).expect("`most` is the largest");
+            let size = PRODUCT_ROWS
+                .iter()
+                .position(|&size| size >= count)
+                .expect("`most` is the largest");
             for (matrix, output, outputs, in_slots) in [
                 (&tensors.key, &state.keys, WIDE, 0),
                 (&tensors.value, &state.values, ROW, 1),
             ] {
                 command.dispatch(
-                    &self.products[size], &[matrix, &state.embedded, &state.slots, output],
-                    &[first as u32, count as u32, outputs as u32, in_slots], outputs / GROUP_ROWS,
+                    &self.products[size],
+                    &[matrix, &state.embedded, &state.slots, output],
+                    &[first as u32, count as u32, outputs as u32, in_slots],
+                    outputs / GROUP_ROWS,
                 );
             }
         }
     }
 
     /// The gate of each stream. Reads the streams before the stage.
-    pub fn gate(&self, command: &mut Command, tensors: &Tensors, state: &State, streams: &View, rows: usize) {
+    pub fn gate(
+        &self,
+        command: &mut Command,
+        tensors: &Tensors,
+        state: &State,
+        streams: &View,
+        rows: usize,
+    ) {
         self.check(state, streams, rows);
-        command.dispatch::<u32>(&self.gate, &[
-            &state.keys, streams, &tensors.key_norm, &tensors.query_norm, &state.values, &state.slots, &state.factors,
-        ], &[], rows);
+        command.dispatch::<u32>(
+            &self.gate,
+            &[
+                &state.keys,
+                streams,
+                &tensors.key_norm,
+                &tensors.query_norm,
+                &state.values,
+                &state.slots,
+                &state.factors,
+            ],
+            &[],
+            rows,
+        );
     }
 
     /// Adds the gated values and their convolution into the streams.
-    pub fn add(&self, command: &mut Command, tensors: &Tensors, state: &State, streams: &View, rows: usize) {
+    pub fn add(
+        &self,
+        command: &mut Command,
+        tensors: &Tensors,
+        state: &State,
+        streams: &View,
+        rows: usize,
+    ) {
         self.check(state, streams, rows);
-        command.dispatch::<u32>(&self.add, &[
-            &state.values, &state.factors, &state.slots, &tensors.convolution, &tensors.convolution_norm, streams,
-        ], &[], rows);
+        command.dispatch::<u32>(
+            &self.add,
+            &[
+                &state.values,
+                &state.factors,
+                &state.slots,
+                &tensors.convolution,
+                &tensors.convolution_norm,
+                streams,
+            ],
+            &[],
+            rows,
+        );
     }
 
     fn check(&self, state: &State, streams: &View, rows: usize) {

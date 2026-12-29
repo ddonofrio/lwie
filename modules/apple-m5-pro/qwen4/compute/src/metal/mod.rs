@@ -61,25 +61,56 @@ unsafe extern "C" {
     fn lwie_qwen4_contents(buffer: Raw) -> *mut u8;
     fn lwie_qwen4_address(buffer: Raw) -> u64;
     fn lwie_qwen4_library(
-        device: Raw, source: *const u8, length: usize,
-        names: *const *const u8, lengths: *const usize, values: *const i64, count: usize, safe: bool,
-        error: *mut c_char, capacity: usize,
+        device: Raw,
+        source: *const u8,
+        length: usize,
+        names: *const *const u8,
+        lengths: *const usize,
+        values: *const i64,
+        count: usize,
+        safe: bool,
+        error: *mut c_char,
+        capacity: usize,
     ) -> Raw;
     fn lwie_qwen4_compiled_library(
-        device: Raw, path: *const u8, length: usize, error: *mut c_char, capacity: usize,
+        device: Raw,
+        path: *const u8,
+        length: usize,
+        error: *mut c_char,
+        capacity: usize,
     ) -> Raw;
     fn lwie_qwen4_pipeline(
-        device: Raw, library: Raw, name: *const u8, length: usize, threads: usize,
-        error: *mut c_char, capacity: usize, values: *const u32, count: usize,
+        device: Raw,
+        library: Raw,
+        name: *const u8,
+        length: usize,
+        threads: usize,
+        error: *mut c_char,
+        capacity: usize,
+        values: *const u32,
+        count: usize,
     ) -> Raw;
     fn lwie_qwen4_code_bytes(
-        device: Raw, library: Raw, name: *const u8, length: usize,
-        error: *mut c_char, capacity: usize, values: *const u32, count: usize,
+        device: Raw,
+        library: Raw,
+        name: *const u8,
+        length: usize,
+        error: *mut c_char,
+        capacity: usize,
+        values: *const u32,
+        count: usize,
     ) -> u64;
     fn lwie_qwen4_begin(queue: Raw, command: *mut Raw, encoder: *mut Raw) -> bool;
     fn lwie_qwen4_dispatch(
-        encoder: Raw, pipeline: Raw, bindings: *const Binding, count: usize,
-        constants: *const u8, length: usize, groups: Binding, threads: usize, lines: usize,
+        encoder: Raw,
+        pipeline: Raw,
+        bindings: *const Binding,
+        count: usize,
+        constants: *const u8,
+        length: usize,
+        groups: Binding,
+        threads: usize,
+        lines: usize,
     );
     fn lwie_qwen4_use_all(encoder: Raw, buffers: *const Raw, count: usize);
     fn lwie_qwen4_barrier(encoder: Raw);
@@ -89,7 +120,13 @@ unsafe extern "C" {
     fn lwie_qwen4_event(device: Raw) -> Raw;
     fn lwie_qwen4_event_value(event: Raw) -> u64;
     fn lwie_qwen4_signal(command: Raw, event: Raw, value: u64);
-    fn lwie_qwen4_wait(command: Raw, start: *mut f64, end: *mut f64, error: *mut c_char, capacity: usize) -> bool;
+    fn lwie_qwen4_wait(
+        command: Raw,
+        start: *mut f64,
+        end: *mut f64,
+        error: *mut c_char,
+        capacity: usize,
+    ) -> bool;
     fn lwie_qwen4_scheduling(command: Raw, start: *mut f64, end: *mut f64);
     fn lwie_qwen4_now() -> f64;
     fn lwie_qwen4_footprint() -> u64;
@@ -108,7 +145,9 @@ pub fn now() -> f64 {
 pub fn footprint() -> io::Result<u64> {
     // SAFETY: the call reads the counters of this process.
     match unsafe { lwie_qwen4_footprint() } {
-        0 => Err(io::Error::other("The system does not report the footprint of the process")),
+        0 => Err(io::Error::other(
+            "The system does not report the footprint of the process",
+        )),
         bytes => Ok(bytes),
     }
 }
@@ -117,7 +156,9 @@ pub fn footprint() -> io::Result<u64> {
 pub fn energy() -> io::Result<f64> {
     // SAFETY: the call reads the counters of this process.
     match unsafe { lwie_qwen4_energy() } {
-        0 => Err(io::Error::other("The system does not report the energy of the process")),
+        0 => Err(io::Error::other(
+            "The system does not report the energy of the process",
+        )),
         nanojoules => Ok(nanojoules as f64 * 1e-9),
     }
 }
@@ -147,7 +188,15 @@ pub fn memory_use() -> io::Result<MemoryUse> {
         return Err(io::Error::other("The system does not report its memory"));
     }
     let [compressed, free, files, compressor, wired, anonymous, swapped_out] = values;
-    Ok(MemoryUse { compressed, free, files, compressor, wired, anonymous, swapped_out })
+    Ok(MemoryUse {
+        compressed,
+        free,
+        files,
+        compressor,
+        wired,
+        anonymous,
+        swapped_out,
+    })
 }
 
 /// One owned reference to an Objective-C object.
@@ -163,7 +212,11 @@ unsafe impl Sync for Object {}
 
 impl Object {
     fn new(raw: Raw, failure: impl FnOnce() -> String) -> io::Result<Self> {
-        if raw.is_null() { Err(io::Error::other(failure())) } else { Ok(Self(raw)) }
+        if raw.is_null() {
+            Err(io::Error::other(failure()))
+        } else {
+            Ok(Self(raw))
+        }
     }
 }
 
@@ -184,7 +237,9 @@ impl Message {
 
     fn text(&self) -> String {
         // SAFETY: the bridge ends every message inside the array.
-        unsafe { CStr::from_ptr(self.0.as_ptr()) }.to_string_lossy().into_owned()
+        unsafe { CStr::from_ptr(self.0.as_ptr()) }
+            .to_string_lossy()
+            .into_owned()
     }
 }
 
@@ -230,7 +285,8 @@ impl Keeper {
     }
 
     fn idle(&self) -> bool {
-        self.beat.load(Ordering::Relaxed) == 0 || now() - f64::from_bits(self.used.load(Ordering::SeqCst)) >= KEPT
+        self.beat.load(Ordering::Relaxed) == 0
+            || now() - f64::from_bits(self.used.load(Ordering::SeqCst)) >= KEPT
     }
 }
 
@@ -250,7 +306,11 @@ fn keep_resident(opened: &Weak<Opened>) {
         let sleeps = idle && device.keeper.idle();
         let beat = Duration::from_millis(device.keeper.beat.load(Ordering::Relaxed));
         drop(device);
-        if sleeps { thread::park() } else { thread::park_timeout(beat) }
+        if sleeps {
+            thread::park()
+        } else {
+            thread::park_timeout(beat)
+        }
     }
 }
 
@@ -283,22 +343,40 @@ impl Device {
     pub fn open() -> io::Result<Self> {
         // SAFETY: each call returns an owned object or null, and takes live objects.
         unsafe {
-            let device = Object::new(lwie_qwen4_device(), || "This machine has no Metal device".into())?;
-            let queue = Object::new(lwie_qwen4_queue(device.0), || "Metal gave no command queue".into())?;
+            let device = Object::new(lwie_qwen4_device(), || {
+                "This machine has no Metal device".into()
+            })?;
+            let queue = Object::new(lwie_qwen4_queue(device.0), || {
+                "Metal gave no command queue".into()
+            })?;
             let set = lwie_qwen4_residency(device.0, queue.0);
             let residency = (!set.is_null()).then(|| Mutex::new(Object(set)));
             let attached = AtomicBool::new(residency.is_some());
             let keeper = Keeper {
-                thread: OnceLock::new(), used: AtomicU64::new(now().to_bits()), beats: AtomicBool::new(true), beat: AtomicU64::new(BEAT.as_millis() as u64),
+                thread: OnceLock::new(),
+                used: AtomicU64::new(now().to_bits()),
+                beats: AtomicBool::new(true),
+                beat: AtomicU64::new(BEAT.as_millis() as u64),
             };
             let opened = Arc::new(Opened {
-                residency, attached, keeper, addressed: Mutex::default(), bytes: AtomicU64::new(0),
-                queue, device,
+                residency,
+                attached,
+                keeper,
+                addressed: Mutex::default(),
+                bytes: AtomicU64::new(0),
+                queue,
+                device,
             });
             if opened.residency.is_some() {
                 let weak = Arc::downgrade(&opened);
-                let started = thread::Builder::new().name("lwie-residency".into()).spawn(move || keep_resident(&weak))?;
-                opened.keeper.thread.set(started.thread().clone()).expect("the device is new");
+                let started = thread::Builder::new()
+                    .name("lwie-residency".into())
+                    .spawn(move || keep_resident(&weak))?;
+                opened
+                    .keeper
+                    .thread
+                    .set(started.thread().clone())
+                    .expect("the device is new");
             }
             Ok(Self(opened))
         }
@@ -316,9 +394,12 @@ impl Device {
     /// resident either way. No command may be open or run. Gives what holds now:
     /// without a set the queue cannot have one.
     pub fn attach(&self, attached: bool) -> bool {
-        if self.0.residency.is_some() && self.0.attached.swap(attached, Ordering::Relaxed) != attached {
+        if self.0.residency.is_some()
+            && self.0.attached.swap(attached, Ordering::Relaxed) != attached
+        {
             // SAFETY: the queue and the set are live, and the lock is held.
-            self.0.with_residency(|set| unsafe { lwie_qwen4_attach(self.0.queue.0, set, attached) });
+            self.0
+                .with_residency(|set| unsafe { lwie_qwen4_attach(self.0.queue.0, set, attached) });
         }
         self.0.attached.load(Ordering::Relaxed)
     }
@@ -326,7 +407,10 @@ impl Device {
     /// Sets how often the device asks for the buffers to stay resident through pauses,
     /// or never. For measurements.
     pub fn keep_through_pauses(&self, beat: Option<Duration>) {
-        self.0.keeper.beat.store(beat.map_or(0, |beat| beat.as_millis() as u64), Ordering::Relaxed);
+        self.0.keeper.beat.store(
+            beat.map_or(0, |beat| beat.as_millis() as u64),
+            Ordering::Relaxed,
+        );
         self.0.keeper.use_now();
     }
 
@@ -351,9 +435,13 @@ impl Device {
     pub fn buffer(&self, length: usize) -> io::Result<Buffer> {
         // SAFETY: the device is live.
         let largest = unsafe { lwie_qwen4_largest_buffer(self.0.device.0) };
-        let failure = || format!("Metal could not allocate {length} bytes. A buffer holds at most {largest}");
+        let failure =
+            || format!("Metal could not allocate {length} bytes. A buffer holds at most {largest}");
         if length == 0 {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "A buffer needs at least one byte"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "A buffer needs at least one byte",
+            ));
         }
         // SAFETY: the device is live, and the new buffer owns its contents.
         let (object, contents) = unsafe {
@@ -369,7 +457,12 @@ impl Device {
             unsafe { lwie_qwen4_residency_add(set, object.0) }
         });
         self.0.bytes.fetch_add(length as u64, Ordering::Relaxed);
-        Ok(Buffer(Arc::new(Allocation { object, contents, length, device: self.0.clone() })))
+        Ok(Buffer(Arc::new(Allocation {
+            object,
+            contents,
+            length,
+            device: self.0.clone(),
+        })))
     }
 
     /// A buffer that holds `values`.
@@ -409,10 +502,19 @@ impl Device {
         let mut error = Message::new();
         // SAFETY: the device is live, and the path and the message outlive the call.
         let raw = unsafe {
-            lwie_qwen4_compiled_library(self.0.device.0, path.as_ptr(), path.len(), error.0.as_mut_ptr(), MESSAGE)
+            lwie_qwen4_compiled_library(
+                self.0.device.0,
+                path.as_ptr(),
+                path.len(),
+                error.0.as_mut_ptr(),
+                MESSAGE,
+            )
         };
         let object = Object::new(raw, || format!("Library {path}: {}", error.text()))?;
-        Ok(Library { object, device: self.0.clone() })
+        Ok(Library {
+            object,
+            device: self.0.clone(),
+        })
     }
 
     fn compile(&self, source: &str, macros: &[(&str, i64)], safe: bool) -> io::Result<Library> {
@@ -423,19 +525,34 @@ impl Device {
         // SAFETY: the arrays have `macros.len()` items and outlive the call.
         let raw = unsafe {
             lwie_qwen4_library(
-                self.0.device.0, source.as_ptr(), source.len(),
-                names.as_ptr(), lengths.as_ptr(), values.as_ptr(), macros.len(), safe,
-                error.0.as_mut_ptr(), MESSAGE,
+                self.0.device.0,
+                source.as_ptr(),
+                source.len(),
+                names.as_ptr(),
+                lengths.as_ptr(),
+                values.as_ptr(),
+                macros.len(),
+                safe,
+                error.0.as_mut_ptr(),
+                MESSAGE,
             )
         };
-        let object = Object::new(raw, || format!("Metal source does not compile: {}", error.text()))?;
-        Ok(Library { object, device: self.0.clone() })
+        let object = Object::new(raw, || {
+            format!("Metal source does not compile: {}", error.text())
+        })?;
+        Ok(Library {
+            object,
+            device: self.0.clone(),
+        })
     }
 
     /// An event whose value is zero.
     pub fn event(&self) -> io::Result<Event> {
         // SAFETY: the device is live.
-        Object::new(unsafe { lwie_qwen4_event(self.0.device.0) }, || "Metal gave no event".into()).map(Event)
+        Object::new(unsafe { lwie_qwen4_event(self.0.device.0) }, || {
+            "Metal gave no event".into()
+        })
+        .map(Event)
     }
 
     pub fn command(&self) -> io::Result<Command> {
@@ -445,8 +562,16 @@ impl Device {
             return Err(io::Error::other("Metal gave no command"));
         }
         Ok(Command {
-            encoder: Encoder(Object(encoder)), command: Object(command), device: self.0.clone(),
-            dispatches: 0, barriers: 0, stage: "", waits: true, held: None, named: 0, thread: PhantomData,
+            encoder: Encoder(Object(encoder)),
+            command: Object(command),
+            device: self.0.clone(),
+            dispatches: 0,
+            barriers: 0,
+            stage: "",
+            waits: true,
+            held: None,
+            named: 0,
+            thread: PhantomData,
         })
     }
 }
@@ -459,7 +584,9 @@ impl Opened {
     }
 
     fn addressed(&self) -> MutexGuard<'_, AddressedBuffers> {
-        self.addressed.lock().unwrap_or_else(PoisonError::into_inner)
+        self.addressed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -493,8 +620,13 @@ unsafe impl Sync for Allocation {}
 
 impl Drop for Allocation {
     fn drop(&mut self) {
-        self.device.bytes.fetch_sub(self.length as u64, Ordering::Relaxed);
-        self.device.addressed().buffers.retain(|&buffer| buffer != self.object.0);
+        self.device
+            .bytes
+            .fetch_sub(self.length as u64, Ordering::Relaxed);
+        self.device
+            .addressed()
+            .buffers
+            .retain(|&buffer| buffer != self.object.0);
         self.device.with_residency(|set| {
             // SAFETY: both objects are live, and the lock is held. A running
             // command holds its own reference to the buffer.
@@ -514,7 +646,12 @@ impl Buffer {
     }
 
     pub fn whole(&self) -> View {
-        View { buffer: self.clone(), offset: 0, length: self.0.length, order: None }
+        View {
+            buffer: self.clone(),
+            offset: 0,
+            length: self.0.length,
+            order: None,
+        }
     }
 
     pub fn view(&self, offset: usize, length: usize) -> io::Result<View> {
@@ -543,13 +680,19 @@ pub struct Pool<'a> {
 impl<'a> Pool<'a> {
     /// Every view is a new buffer.
     pub fn of(device: &'a Device) -> Self {
-        Self { device, left: RefCell::new(None) }
+        Self {
+            device,
+            left: RefCell::new(None),
+        }
     }
 
     /// Nothing else uses `memory`, which starts on a page, as long as one of the views lives.
     /// The views start on pages too, and have the bytes that were there.
     pub fn inside(device: &'a Device, memory: View) -> Self {
-        Self { device, left: RefCell::new(Some(memory)) }
+        Self {
+            device,
+            left: RefCell::new(Some(memory)),
+        }
     }
 
     pub fn view(&self, bytes: usize) -> io::Result<View> {
@@ -578,13 +721,18 @@ impl View {
     /// Marks the bytes as a matrix in the order of the file, so that a kernel for
     /// another order can refuse it.
     pub fn in_file_order(self) -> Self {
-        Self { order: Some(Arc::new(AtomicU8::new(ByteOrder::File as u8))), ..self }
+        Self {
+            order: Some(Arc::new(AtomicU8::new(ByteOrder::File as u8))),
+            ..self
+        }
     }
 
     /// The order that the matrix has. A view that never got a mark cannot tell.
     pub fn order(&self) -> Option<ByteOrder> {
         let mark = self.order.as_ref()?.load(Ordering::Relaxed);
-        [ByteOrder::File, ByteOrder::Tiles, ByteOrder::Parts].into_iter().find(|&order| order as u8 == mark)
+        [ByteOrder::File, ByteOrder::Tiles, ByteOrder::Parts]
+            .into_iter()
+            .find(|&order| order as u8 == mark)
     }
 
     /// Records the order that the bytes have now.
@@ -600,17 +748,31 @@ impl View {
 
     /// Whether both are the same bytes of the same buffer.
     pub fn is(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.buffer.0, &other.buffer.0) && (self.offset, self.length) == (other.offset, other.length)
+        Arc::ptr_eq(&self.buffer.0, &other.buffer.0)
+            && (self.offset, self.length) == (other.offset, other.length)
     }
 
     /// A span inside this one.
     pub fn part(&self, offset: usize, length: usize) -> io::Result<Self> {
-        if length == 0 || offset.checked_add(length).is_none_or(|end| end > self.length) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!(
-                "{length} bytes from byte {offset} are not in a view of {} bytes", self.length
-            )));
+        if length == 0
+            || offset
+                .checked_add(length)
+                .is_none_or(|end| end > self.length)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "{length} bytes from byte {offset} are not in a view of {} bytes",
+                    self.length
+                ),
+            ));
         }
-        Ok(Self { buffer: self.buffer.clone(), offset: self.offset + offset, length, order: self.order.clone() })
+        Ok(Self {
+            buffer: self.buffer.clone(),
+            offset: self.offset + offset,
+            length,
+            order: self.order.clone(),
+        })
     }
 
     fn contents(&self) -> *mut u8 {
@@ -627,7 +789,10 @@ impl View {
     pub fn address(&self) -> io::Result<u64> {
         // SAFETY: the buffer is live.
         match unsafe { lwie_qwen4_address(self.buffer.0.object.0) } {
-            0 => Err(io::Error::new(io::ErrorKind::Unsupported, "The system gives no address for a buffer")),
+            0 => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "The system gives no address for a buffer",
+            )),
             start => {
                 let Allocation { object, device, .. } = &*self.buffer.0;
                 let mut addressed = device.addressed();
@@ -655,7 +820,13 @@ impl View {
     pub unsafe fn write<T: Plain>(&self, first: usize, values: &[T]) {
         let start = self.span::<T>(first, values.len());
         // SAFETY: `span` checked the range, and `Plain` allows a copy by bytes.
-        unsafe { ptr::copy_nonoverlapping(values.as_ptr().cast(), self.contents().add(start), mem::size_of_val(values)) }
+        unsafe {
+            ptr::copy_nonoverlapping(
+                values.as_ptr().cast(),
+                self.contents().add(start),
+                mem::size_of_val(values),
+            )
+        }
     }
 
     /// Reads `count` values from value `first` on. Panics past the end.
@@ -668,7 +839,11 @@ impl View {
         // SAFETY: `span` checked the range, the vector has room for it, and any
         // bytes are a value of a `Plain` type.
         unsafe {
-            ptr::copy_nonoverlapping(self.contents().add(start), values.as_mut_ptr().cast::<u8>(), count * size_of::<T>());
+            ptr::copy_nonoverlapping(
+                self.contents().add(start),
+                values.as_mut_ptr().cast::<u8>(),
+                count * size_of::<T>(),
+            );
             values.set_len(count);
         }
         values
@@ -678,7 +853,10 @@ impl View {
     /// Panics if they are not whole words.
     pub fn words(&self) -> &[AtomicU32] {
         let start = self.contents().cast::<AtomicU32>();
-        assert!(start.is_aligned() && self.length.is_multiple_of(4), "The view has no whole words");
+        assert!(
+            start.is_aligned() && self.length.is_multiple_of(4),
+            "The view has no whole words"
+        );
         // SAFETY: the span is aligned and inside the allocation, and the host
         // changes it through atomics only while the result lives.
         unsafe { slice::from_raw_parts(start, self.length / 4) }
@@ -686,9 +864,15 @@ impl View {
 
     /// The first byte of `count` values.
     fn span<T>(&self, first: usize, count: usize) -> usize {
-        let inside = first.checked_add(count).and_then(|end| end.checked_mul(size_of::<T>()))
+        let inside = first
+            .checked_add(count)
+            .and_then(|end| end.checked_mul(size_of::<T>()))
             .is_some_and(|end| end <= self.length);
-        assert!(inside, "{count} values from value {first} are not in a view of {} bytes", self.length);
+        assert!(
+            inside,
+            "{count} values from value {first} are not in a view of {} bytes",
+            self.length
+        );
         first * size_of::<T>()
     }
 }
@@ -706,16 +890,32 @@ impl Library {
     }
 
     /// `pipeline` for a kernel whose function constants 0 and on take `values`.
-    pub fn pipeline_with(&self, name: &str, values: &[u32], threads: usize) -> io::Result<Pipeline> {
+    pub fn pipeline_with(
+        &self,
+        name: &str,
+        values: &[u32],
+        threads: usize,
+    ) -> io::Result<Pipeline> {
         let mut error = Message::new();
         // SAFETY: both objects are live, and the name, the values and the message outlive the call.
         let raw = unsafe {
             lwie_qwen4_pipeline(
-                self.device.device.0, self.object.0, name.as_ptr(), name.len(), threads,
-                error.0.as_mut_ptr(), MESSAGE, values.as_ptr(), values.len(),
+                self.device.device.0,
+                self.object.0,
+                name.as_ptr(),
+                name.len(),
+                threads,
+                error.0.as_mut_ptr(),
+                MESSAGE,
+                values.as_ptr(),
+                values.len(),
             )
         };
-        Ok(Pipeline { object: Object::new(raw, || format!("Kernel {name}: {}", error.text()))?, threads, name: name.into() })
+        Ok(Pipeline {
+            object: Object::new(raw, || format!("Kernel {name}: {}", error.text()))?,
+            threads,
+            name: name.into(),
+        })
     }
 
     /// The bytes of a file that holds the device's code of a kernel. The file has parts
@@ -725,11 +925,21 @@ impl Library {
         // SAFETY: both objects are live, and the name, the values and the message outlive the call.
         let bytes = unsafe {
             lwie_qwen4_code_bytes(
-                self.device.device.0, self.object.0, name.as_ptr(), name.len(),
-                error.0.as_mut_ptr(), MESSAGE, values.as_ptr(), values.len(),
+                self.device.device.0,
+                self.object.0,
+                name.as_ptr(),
+                name.len(),
+                error.0.as_mut_ptr(),
+                MESSAGE,
+                values.as_ptr(),
+                values.len(),
             )
         };
-        if bytes == 0 { Err(io::Error::other(format!("Kernel {name}: {}", error.text()))) } else { Ok(bytes) }
+        if bytes == 0 {
+            Err(io::Error::other(format!("Kernel {name}: {}", error.text())))
+        } else {
+            Ok(bytes)
+        }
     }
 }
 
@@ -754,7 +964,7 @@ struct Encoder(Object);
 impl Drop for Encoder {
     fn drop(&mut self) {
         // SAFETY: the encoder is live and has not ended.
-        unsafe { lwie_qwen4_end(self.0.0) }
+        unsafe { lwie_qwen4_end(self.0 .0) }
     }
 }
 
@@ -818,38 +1028,103 @@ impl Command {
     /// Runs `groups` groups of the kernel. The views take the kernel's buffer
     /// places from 0 on, and `constants` the place after them if there are any.
     /// Panics on more views or constants than Metal takes.
-    pub fn dispatch<T: Plain>(&mut self, pipeline: &Pipeline, views: &[&View], constants: &[T], groups: usize) {
+    pub fn dispatch<T: Plain>(
+        &mut self,
+        pipeline: &Pipeline,
+        views: &[&View],
+        constants: &[T],
+        groups: usize,
+    ) {
         self.dispatch_grid(pipeline, views, constants, [groups, 1]);
     }
 
     /// `dispatch` for a kernel that reads its place in columns and rows of groups.
-    pub fn dispatch_grid<T: Plain>(&mut self, pipeline: &Pipeline, views: &[&View], constants: &[T], [columns, rows]: [usize; 2]) {
+    pub fn dispatch_grid<T: Plain>(
+        &mut self,
+        pipeline: &Pipeline,
+        views: &[&View],
+        constants: &[T],
+        [columns, rows]: [usize; 2],
+    ) {
         assert!(columns > 0 && rows > 0, "Metal does not take this dispatch");
-        self.encode(pipeline, views, constants, Binding { buffer: ptr::null(), offset: columns }, rows);
+        self.encode(
+            pipeline,
+            views,
+            constants,
+            Binding {
+                buffer: ptr::null(),
+                offset: columns,
+            },
+            rows,
+        );
     }
 
     /// As `dispatch`, with the number of groups that the device finds in `groups`
     /// when the dispatch starts: three u32, of which the last two are one. The
     /// first may be zero.
-    pub fn dispatch_indirect<T: Plain>(&mut self, pipeline: &Pipeline, views: &[&View], constants: &[T], groups: &View) {
-        assert!(groups.length >= 12 && groups.offset.is_multiple_of(4), "Metal does not take this dispatch");
-        self.encode(pipeline, views, constants, Binding { buffer: groups.buffer.0.object.0, offset: groups.offset }, 1);
+    pub fn dispatch_indirect<T: Plain>(
+        &mut self,
+        pipeline: &Pipeline,
+        views: &[&View],
+        constants: &[T],
+        groups: &View,
+    ) {
+        assert!(
+            groups.length >= 12 && groups.offset.is_multiple_of(4),
+            "Metal does not take this dispatch"
+        );
+        self.encode(
+            pipeline,
+            views,
+            constants,
+            Binding {
+                buffer: groups.buffer.0.object.0,
+                offset: groups.offset,
+            },
+            1,
+        );
     }
 
-    fn encode<T: Plain>(&mut self, pipeline: &Pipeline, views: &[&View], constants: &[T], groups: Binding, lines: usize) {
+    fn encode<T: Plain>(
+        &mut self,
+        pipeline: &Pipeline,
+        views: &[&View],
+        constants: &[T],
+        groups: Binding,
+        lines: usize,
+    ) {
         let length = mem::size_of_val(constants);
-        assert!(views.len() <= MAX_VIEWS && length <= MAX_CONSTANTS, "Metal does not take this dispatch");
-        let mut bindings = [Binding { buffer: ptr::null(), offset: 0 }; MAX_VIEWS];
+        assert!(
+            views.len() <= MAX_VIEWS && length <= MAX_CONSTANTS,
+            "Metal does not take this dispatch"
+        );
+        let mut bindings = [Binding {
+            buffer: ptr::null(),
+            offset: 0,
+        }; MAX_VIEWS];
         for (binding, view) in bindings.iter_mut().zip(views) {
-            *binding = Binding { buffer: view.buffer.0.object.0, offset: view.offset };
+            *binding = Binding {
+                buffer: view.buffer.0.object.0,
+                offset: view.offset,
+            };
         }
         if let Some(held) = &mut self.held {
-            held.last_mut().expect("`hold` opens a group").dispatches.push(Dispatch {
-                pipeline: pipeline.object.0, name: pipeline.name.clone(), threads: pipeline.threads, groups, lines,
-                bindings: bindings[..views.len()].to_vec(),
-                // SAFETY: a `Plain` value is its bytes.
-                constants: unsafe { slice::from_raw_parts(constants.as_ptr().cast::<u8>(), length) }.to_vec(),
-            });
+            held.last_mut()
+                .expect("`hold` opens a group")
+                .dispatches
+                .push(Dispatch {
+                    pipeline: pipeline.object.0,
+                    name: pipeline.name.clone(),
+                    threads: pipeline.threads,
+                    groups,
+                    lines,
+                    bindings: bindings[..views.len()].to_vec(),
+                    // SAFETY: a `Plain` value is its bytes.
+                    constants: unsafe {
+                        slice::from_raw_parts(constants.as_ptr().cast::<u8>(), length)
+                    }
+                    .to_vec(),
+                });
             return;
         }
         self.name_addressed();
@@ -858,8 +1133,15 @@ impl Command {
         // command keeps its own references, and Metal copies the constants.
         unsafe {
             lwie_qwen4_dispatch(
-                self.encoder.0.0, pipeline.object.0, bindings.as_ptr(), views.len(),
-                constants.as_ptr().cast(), length, groups, pipeline.threads, lines,
+                self.encoder.0 .0,
+                pipeline.object.0,
+                bindings.as_ptr(),
+                views.len(),
+                constants.as_ptr().cast(),
+                length,
+                groups,
+                pipeline.threads,
+                lines,
             );
         }
     }
@@ -872,7 +1154,13 @@ impl Command {
                 self.named = addressed.joined;
                 // SAFETY: a buffer leaves the list before it goes away, the lock
                 // is held, and the command keeps its own references.
-                unsafe { lwie_qwen4_use_all(self.encoder.0.0, addressed.buffers.as_ptr(), addressed.buffers.len()) }
+                unsafe {
+                    lwie_qwen4_use_all(
+                        self.encoder.0 .0,
+                        addressed.buffers.as_ptr(),
+                        addressed.buffers.len(),
+                    )
+                }
             }
         }
     }
@@ -884,12 +1172,15 @@ impl Command {
         }
         if let Some(held) = &mut self.held {
             let block = held.last().expect("`hold` opens a group").block;
-            held.push(Group { block, dispatches: Vec::new() });
+            held.push(Group {
+                block,
+                dispatches: Vec::new(),
+            });
             return;
         }
         self.barriers += 1;
         // SAFETY: the encoder is live.
-        unsafe { lwie_qwen4_barrier(self.encoder.0.0) }
+        unsafe { lwie_qwen4_barrier(self.encoder.0 .0) }
     }
 
     /// Says what the command does, for `Times::stage`.
@@ -909,14 +1200,20 @@ impl Command {
     /// Until then every pipeline and buffer of these dispatches lives, and nothing
     /// writes the numbers of groups that they find in a buffer.
     pub unsafe fn hold(&mut self) {
-        self.held = Some(vec![Group { block: 0, dispatches: Vec::new() }]);
+        self.held = Some(vec![Group {
+            block: 0,
+            dispatches: Vec::new(),
+        }]);
     }
 
     /// Starts the next block of the dispatches that the command holds.
     pub fn next_block(&mut self) {
         if let Some(held) = &mut self.held {
             let block = held.last().expect("`hold` opens a group").block + 1;
-            held.push(Group { block, dispatches: Vec::new() });
+            held.push(Group {
+                block,
+                dispatches: Vec::new(),
+            });
         }
     }
 
@@ -925,13 +1222,26 @@ impl Command {
     pub fn play(&mut self, played: Played) -> Vec<Kernel> {
         let mut groups = self.held.take().unwrap_or_default();
         if played.apart {
-            groups = groups.into_iter().flat_map(|Group { block, dispatches }| {
-                dispatches.into_iter().map(move |one| Group { block, dispatches: vec![one] })
-            }).collect();
+            groups = groups
+                .into_iter()
+                .flat_map(|Group { block, dispatches }| {
+                    dispatches.into_iter().map(move |one| Group {
+                        block,
+                        dispatches: vec![one],
+                    })
+                })
+                .collect();
         }
         groups.retain(|group| !group.dispatches.is_empty());
-        let kernels: Vec<(usize, Vec<Raw>)> =
-            groups.iter().map(|group| (group.block, group.dispatches.iter().map(|one| one.pipeline).collect())).collect();
+        let kernels: Vec<(usize, Vec<Raw>)> = groups
+            .iter()
+            .map(|group| {
+                (
+                    group.block,
+                    group.dispatches.iter().map(|one| one.pipeline).collect(),
+                )
+            })
+            .collect();
         let mut ran = Vec::new();
         for (place, index) in played.order.arrange(&kernels).into_iter().enumerate() {
             if place > 0 {
@@ -943,11 +1253,21 @@ impl Command {
                 // SAFETY: `hold` says that every object lives, and `encode` checked the rest.
                 unsafe {
                     lwie_qwen4_dispatch(
-                        self.encoder.0.0, one.pipeline, one.bindings.as_ptr(), one.bindings.len(),
-                        one.constants.as_ptr(), one.constants.len(), one.groups, one.threads, one.lines,
+                        self.encoder.0 .0,
+                        one.pipeline,
+                        one.bindings.as_ptr(),
+                        one.bindings.len(),
+                        one.constants.as_ptr(),
+                        one.constants.len(),
+                        one.groups,
+                        one.threads,
+                        one.lines,
                     );
                 }
-                ran.push(Kernel { pipeline: one.pipeline, name: one.name.clone() });
+                ran.push(Kernel {
+                    pipeline: one.pipeline,
+                    name: one.name.clone(),
+                });
             }
         }
         ran
@@ -963,17 +1283,32 @@ impl Command {
     }
 
     fn end(self, signal: Option<(&Event, u64)>) -> Running {
-        let Self { encoder, command, device, dispatches, barriers, stage, .. } = self;
+        let Self {
+            encoder,
+            command,
+            device,
+            dispatches,
+            barriers,
+            stage,
+            ..
+        } = self;
         drop(encoder);
         if let Some((event, value)) = signal {
             // SAFETY: both objects are live, and the encoder has ended.
-            unsafe { lwie_qwen4_signal(command.0, event.0.0, value) };
+            unsafe { lwie_qwen4_signal(command.0, event.0 .0, value) };
         }
         let committed = now();
         device.keeper.use_now();
         // SAFETY: the encoder has ended, and this is the only commit.
         unsafe { lwie_qwen4_commit(command.0) };
-        Running { command, committed, dispatches, barriers, stage, _device: device }
+        Running {
+            command,
+            committed,
+            dispatches,
+            barriers,
+            stage,
+            _device: device,
+        }
     }
 }
 
@@ -984,7 +1319,7 @@ pub struct Event(Object);
 impl Event {
     pub fn value(&self) -> u64 {
         // SAFETY: the event is live.
-        unsafe { lwie_qwen4_event_value(self.0.0) }
+        unsafe { lwie_qwen4_event_value(self.0 .0) }
     }
 }
 
@@ -1029,17 +1364,38 @@ impl Running {
 
     pub fn wait(self) -> io::Result<Times> {
         let mut times = Times {
-            start: 0.0, end: 0.0, committed: self.committed, scheduling: 0.0, scheduled: 0.0,
-            dispatches: self.dispatches, barriers: self.barriers, stage: self.stage,
+            start: 0.0,
+            end: 0.0,
+            committed: self.committed,
+            scheduling: 0.0,
+            scheduled: 0.0,
+            dispatches: self.dispatches,
+            barriers: self.barriers,
+            stage: self.stage,
         };
         let mut error = Message::new();
         // SAFETY: the command is committed, and the places outlive the call.
         let completed = unsafe {
-            lwie_qwen4_wait(self.command.0, &mut times.start, &mut times.end, error.0.as_mut_ptr(), MESSAGE)
+            lwie_qwen4_wait(
+                self.command.0,
+                &mut times.start,
+                &mut times.end,
+                error.0.as_mut_ptr(),
+                MESSAGE,
+            )
         };
         // SAFETY: the command has ended, and the places outlive the call.
-        unsafe { lwie_qwen4_scheduling(self.command.0, &mut times.scheduling, &mut times.scheduled) };
-        if completed { Ok(times) } else { Err(io::Error::other(format!("Metal command failed: {}", error.text()))) }
+        unsafe {
+            lwie_qwen4_scheduling(self.command.0, &mut times.scheduling, &mut times.scheduled)
+        };
+        if completed {
+            Ok(times)
+        } else {
+            Err(io::Error::other(format!(
+                "Metal command failed: {}",
+                error.text()
+            )))
+        }
     }
 }
 

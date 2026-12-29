@@ -3,7 +3,9 @@ mod fixture;
 
 use fixture::{synthetic, Draws};
 use lwie_qwen4_metal::routing::store::{run, Ahead, Load, Policy, Replay, Use, PARTS};
-use lwie_qwen4_metal::routing::{covered, covering, distinct, ranked, read, recalled, repeated, uses};
+use lwie_qwen4_metal::routing::{
+    covered, covering, distinct, ranked, read, recalled, repeated, uses,
+};
 use lwie_qwen4_metal::routing::{Predictions, Session, BLOCKS, EXPERTS, KEYS, PREDICTED, USED};
 use std::fs;
 
@@ -15,7 +17,13 @@ fn session(tokens: usize, prompt: usize, chosen: impl Fn(usize, usize) -> usize)
             experts.extend((0..USED).map(|at| ((chosen(token, block) + at) % EXPERTS) as u16));
         }
     }
-    Session { name: "text".into(), prompt, tokens: (0..tokens as u32).collect(), experts, predictions: None }
+    Session {
+        name: "text".into(),
+        prompt,
+        tokens: (0..tokens as u32).collect(),
+        experts,
+        predictions: None,
+    }
 }
 
 #[test]
@@ -23,11 +31,17 @@ fn adaptive_replacement_reads_what_splash_reads() {
     let sessions = synthetic();
     let mut lines = 0;
     for line in include_str!("fixtures/routing/adaptive.tsv").lines() {
-        let numbers: Vec<u64> = line.split('\t').map(|number| number.parse().unwrap()).collect();
+        let numbers: Vec<u64> = line
+            .split('\t')
+            .map(|number| number.parse().unwrap())
+            .collect();
         let (slots, rows) = (numbers[0] as usize, numbers[1] as usize);
         let replay = Replay::new(&sessions, 0, rows, 100);
         let outcome = run(&replay, &sessions, &Policy::Adaptive, slots);
-        assert_eq!(outcome.other_reads, numbers[2], "{slots} slots, {rows} rows");
+        assert_eq!(
+            outcome.other_reads, numbers[2],
+            "{slots} slots, {rows} rows"
+        );
         let misses: Vec<_> = outcome.parts.iter().map(|part| part.1).collect();
         assert_eq!(misses, numbers[3..], "{slots} slots, {rows} rows");
         assert_eq!((outcome.tokens, outcome.misses), (960, misses.iter().sum()));
@@ -42,13 +56,21 @@ fn fewest(loads: &[(u32, bool)], slots: u32) -> u64 {
     for &(needed, counted) in loads {
         let mut after = std::collections::HashMap::new();
         for (held, misses) in states {
-            let misses = misses + if counted { u64::from((needed & !held).count_ones()) } else { 0 };
+            let misses = misses
+                + if counted {
+                    u64::from((needed & !held).count_ones())
+                } else {
+                    0
+                };
             let others = held & !needed;
             // Every subset of the other experts that still fits.
             let mut kept = others;
             loop {
                 if (kept | needed).count_ones() <= slots {
-                    after.entry(kept | needed).and_modify(|best: &mut u64| *best = misses.min(*best)).or_insert(misses);
+                    after
+                        .entry(kept | needed)
+                        .and_modify(|best: &mut u64| *best = misses.min(*best))
+                        .or_insert(misses);
                 }
                 if kept == 0 {
                     break;
@@ -67,7 +89,10 @@ fn no_choice_of_experts_misses_less_than_the_optimum() {
     let mut better = 0;
     for _ in 0..400 {
         let (keys, slots, count) = (4 + draws.below(4), 2 + draws.below(3), 4 + draws.below(20));
-        let mut replay = Replay { uses: Vec::new(), loads: Vec::new() };
+        let mut replay = Replay {
+            uses: Vec::new(),
+            loads: Vec::new(),
+        };
         let mut loads = Vec::new();
         for token in 0..count {
             let mut needed = 0;
@@ -77,17 +102,39 @@ fn no_choice_of_experts_misses_less_than_the_optimum() {
             let counted = draws.below(3) > 0;
             loads.push((needed, counted));
             let start = replay.uses.len();
-            replay.uses.extend((0..keys as u32).filter(|key| needed >> key & 1 == 1).map(|key| Use { key, rows: 1 }));
+            replay.uses.extend(
+                (0..keys as u32)
+                    .filter(|key| needed >> key & 1 == 1)
+                    .map(|key| Use { key, rows: 1 }),
+            );
             replay.loads.push(Load {
-                uses: start..replay.uses.len(), session: 0, token, rows: 1, block: 0, counted, clock: token,
+                uses: start..replay.uses.len(),
+                session: 0,
+                token,
+                rows: 1,
+                block: 0,
+                counted,
+                clock: token,
             });
         }
         let sessions = [session(count, 0, |_, _| 0)];
         let least = fewest(&loads, slots as u32);
-        assert_eq!(run(&replay, &sessions, &Policy::Optimum, slots).misses, least, "{slots} slots, {loads:?}");
-        for policy in [Policy::Adaptive, Policy::Recent, Policy::Frequent(4.0), Policy::Switching(4.0)] {
+        assert_eq!(
+            run(&replay, &sessions, &Policy::Optimum, slots).misses,
+            least,
+            "{slots} slots, {loads:?}"
+        );
+        for policy in [
+            Policy::Adaptive,
+            Policy::Recent,
+            Policy::Frequent(4.0),
+            Policy::Switching(4.0),
+        ] {
             let misses = run(&replay, &sessions, &policy, slots).misses;
-            assert!(misses >= least, "{policy:?} misses {misses}, fewer than {least}");
+            assert!(
+                misses >= least,
+                "{policy:?} misses {misses}, fewer than {least}"
+            );
             better += misses - least;
         }
     }
@@ -98,9 +145,17 @@ fn no_choice_of_experts_misses_less_than_the_optimum() {
 fn misses(policy: &Policy, slots: usize, keys: &[u32]) -> u64 {
     let replay = Replay {
         uses: keys.iter().map(|&key| Use { key, rows: 1 }).collect(),
-        loads: (0..keys.len()).map(|at| Load {
-            uses: at..at + 1, session: 0, token: at, rows: 1, block: 0, counted: true, clock: at,
-        }).collect(),
+        loads: (0..keys.len())
+            .map(|at| Load {
+                uses: at..at + 1,
+                session: 0,
+                token: at,
+                rows: 1,
+                block: 0,
+                counted: true,
+                clock: at,
+            })
+            .collect(),
     };
     run(&replay, &[session(keys.len(), 0, |_, _| 0)], policy, slots).misses
 }
@@ -136,18 +191,46 @@ fn switching_follows_the_side_that_missed_less() {
 #[test]
 fn a_replay_splits_prompts_and_replies_into_passes() {
     // Two tokens in a row share four experts of each block.
-    let sessions = [session(4, 0, |_, _| 0), session(110, 100, |token, _| token * 4)];
+    let sessions = [
+        session(4, 0, |_, _| 0),
+        session(110, 100, |token, _| token * 4),
+    ];
     let replay = Replay::new(&sessions, 1, 4, 98);
-    let passes: Vec<_> = replay.loads.iter().step_by(BLOCKS)
-        .map(|load| (load.session, load.token, load.rows, load.counted, load.scan(), load.clock)).collect();
-    assert_eq!(passes, [
-        (0, 0, 4, false, false, 0), (1, 0, 98, false, true, 4), (1, 98, 2, false, false, 102),
-        (1, 100, 4, true, false, 104), (1, 104, 4, true, false, 108), (1, 108, 2, true, false, 112),
-    ]);
+    let passes: Vec<_> = replay
+        .loads
+        .iter()
+        .step_by(BLOCKS)
+        .map(|load| {
+            (
+                load.session,
+                load.token,
+                load.rows,
+                load.counted,
+                load.scan(),
+                load.clock,
+            )
+        })
+        .collect();
+    assert_eq!(
+        passes,
+        [
+            (0, 0, 4, false, false, 0),
+            (1, 0, 98, false, true, 4),
+            (1, 98, 2, false, false, 102),
+            (1, 100, 4, true, false, 104),
+            (1, 104, 4, true, false, 108),
+            (1, 108, 2, true, false, 112),
+        ]
+    );
     // Tokens 98 and 99 of block 3 start at expert 392 - 256 = 136 and at 140.
     let load = &replay.loads[2 * BLOCKS + 3];
-    let experts: Vec<_> = replay.uses[load.uses.clone()].iter().map(|one| (one.key as usize - 3 * EXPERTS, one.rows)).collect();
-    let expected: Vec<_> = (136..148).map(|expert| (expert, if (140..144).contains(&expert) { 2 } else { 1 })).collect();
+    let experts: Vec<_> = replay.uses[load.uses.clone()]
+        .iter()
+        .map(|one| (one.key as usize - 3 * EXPERTS, one.rows))
+        .collect();
+    let expected: Vec<_> = (136..148)
+        .map(|expert| (expert, if (140..144).contains(&expert) { 2 } else { 1 }))
+        .collect();
     assert_eq!(experts, expected);
     assert_eq!(replay.widest(), EXPERTS);
 }
@@ -162,14 +245,28 @@ fn a_store_that_holds_every_expert_reads_each_one_once() {
         for range in [0..session.prompt, session.generated()] {
             let counted = range.start > 0;
             let counts = uses(session, range);
-            first += (0..KEYS).filter(|&key| counted && before[key] == 0 && counts[key] > 0).count() as u64;
-            before.iter_mut().zip(counts).for_each(|(all, one)| *all += one);
+            first += (0..KEYS)
+                .filter(|&key| counted && before[key] == 0 && counts[key] > 0)
+                .count() as u64;
+            before
+                .iter_mut()
+                .zip(counts)
+                .for_each(|(all, one)| *all += one);
         }
     }
-    for policy in [Policy::Adaptive, Policy::Recent, Policy::Frequent(64.0), Policy::Switching(64.0), Policy::Optimum] {
+    for policy in [
+        Policy::Adaptive,
+        Policy::Recent,
+        Policy::Frequent(64.0),
+        Policy::Switching(64.0),
+        Policy::Optimum,
+    ] {
         let outcome = run(&replay, &sessions, &policy, KEYS);
         assert_eq!(outcome.misses, first, "{policy:?}");
-        assert!(outcome.parts[..PARTS].iter().all(|part| *part == (0, 0)), "the earlier session is not counted");
+        assert!(
+            outcome.parts[..PARTS].iter().all(|part| *part == (0, 0)),
+            "the earlier session is not counted"
+        );
         assert_eq!(outcome.tokens, 640);
     }
 }
@@ -194,17 +291,27 @@ fn repeats_and_distinct_experts_follow_the_text() {
     assert_eq!(repeated(&sessions, 3), 1.0);
     let all = [&sessions[0]];
     assert_eq!(distinct([vec![(0, 3)], vec![(0, 5)]], &all), Some(8.0));
-    assert_eq!(distinct([vec![(0, 3), (0, 4)], vec![(0, 5), (0, 6)]], &all), Some(14.0));
+    assert_eq!(
+        distinct([vec![(0, 3), (0, 4)], vec![(0, 5), (0, 6)]], &all),
+        Some(14.0)
+    );
     assert_eq!(distinct([], &all), None);
 }
 
 /// Predicts, for every block, the 16 experts from `first(token, block)` on, with falling scores.
 fn predict(session: &mut Session, first: impl Fn(usize, usize) -> usize, step: f32) {
-    let mut predictions = Predictions { experts: Vec::new(), scores: Vec::new() };
+    let mut predictions = Predictions {
+        experts: Vec::new(),
+        scores: Vec::new(),
+    };
     for token in 0..session.tokens.len() {
         for block in 0..BLOCKS - 1 {
-            predictions.experts.extend((0..PREDICTED).map(|at| ((first(token, block) + at) % EXPERTS) as u16));
-            predictions.scores.extend((0..PREDICTED).map(|at| -(at as f32) * step));
+            predictions
+                .experts
+                .extend((0..PREDICTED).map(|at| ((first(token, block) + at) % EXPERTS) as u16));
+            predictions
+                .scores
+                .extend((0..PREDICTED).map(|at| -(at as f32) * step));
         }
     }
     session.predictions = Some(predictions);
@@ -217,7 +324,11 @@ fn predictions_are_compared_with_the_next_block() {
     // Row b names block b + 1 exactly.
     predict(&mut sessions[0], |token, block| token * 8 + block + 1, 1.0);
     assert_eq!(recalled(&sessions, 8), Some(1.0));
-    predict(&mut sessions[0], |token, block| token * 8 + block + EXPERTS - 5, 1.0);
+    predict(
+        &mut sessions[0],
+        |token, block| token * 8 + block + EXPERTS - 5,
+        1.0,
+    );
     assert_eq!(recalled(&sessions, 8), Some(2.0 / 8.0));
     assert_eq!(recalled(&sessions, 12), Some(6.0 / 8.0));
     assert_eq!(recalled(&sessions, 16), Some(1.0));
@@ -230,36 +341,82 @@ fn reading_ahead_takes_the_likeliest_absent_experts() {
     let replay = Replay::new(&sessions, 0, 1, 1);
     // The prediction starts 6 experts early: with 8 weights, only the last two are right.
     predict(&mut sessions[0], |token, _| token * 8 + EXPERTS - 6, 1.0);
-    let ahead = |sessions: &[Session], replay: &Replay| run(replay, sessions, &Policy::Recent, KEYS).ahead.unwrap();
+    let ahead = |sessions: &[Session], replay: &Replay| {
+        run(replay, sessions, &Policy::Recent, KEYS).ahead.unwrap()
+    };
     // Token 0 predicts six experts that are never held. Tokens 1 to 3 predict six that the token before left.
     let blocks = BLOCKS as u64 - 1;
     // Block 0 has no prediction, so its 4 loads always wait.
-    assert_eq!(ahead(&sessions, &replay), [
-        Ahead { reads: 4 * blocks, right: 3 * blocks, waits: 4 * blocks + 4 },
-        Ahead { reads: 8 * blocks, right: 6 * blocks, waits: 4 * blocks + 4 },
-        Ahead { reads: 10 * blocks, right: 6 * blocks, waits: 4 * blocks + 4 },
-        Ahead { reads: 14 * blocks, right: 8 * blocks, waits: 4 * blocks + 4 },
-    ]);
+    assert_eq!(
+        ahead(&sessions, &replay),
+        [
+            Ahead {
+                reads: 4 * blocks,
+                right: 3 * blocks,
+                waits: 4 * blocks + 4
+            },
+            Ahead {
+                reads: 8 * blocks,
+                right: 6 * blocks,
+                waits: 4 * blocks + 4
+            },
+            Ahead {
+                reads: 10 * blocks,
+                right: 6 * blocks,
+                waits: 4 * blocks + 4
+            },
+            Ahead {
+                reads: 14 * blocks,
+                right: 8 * blocks,
+                waits: 4 * blocks + 4
+            },
+        ]
+    );
 
     // Each score is one below the last, so the likeliest expert leads the ninth by 8. After token 0 the
     // two likeliest are held from the token before, and the first absent one leads by 6.
     let mut sure = |step| {
         predict(&mut sessions[0], |token, _| token * 8 + EXPERTS - 2, step);
-        run(&replay, &sessions, &Policy::Recent, KEYS).sure.unwrap().map(|ahead| (ahead.reads, ahead.right))
+        run(&replay, &sessions, &Policy::Recent, KEYS)
+            .sure
+            .unwrap()
+            .map(|ahead| (ahead.reads, ahead.right))
     };
     assert_eq!(sure(1.0), [(4 * blocks, 3 * blocks); 5]);
     // Now the leads are 1 and 0.75.
-    assert_eq!(sure(0.125), [(4 * blocks, 3 * blocks), (4 * blocks, 3 * blocks), (4 * blocks, 3 * blocks), (blocks, 0), (0, 0)]);
+    assert_eq!(
+        sure(0.125),
+        [
+            (4 * blocks, 3 * blocks),
+            (4 * blocks, 3 * blocks),
+            (4 * blocks, 3 * blocks),
+            (blocks, 0),
+            (0, 0)
+        ]
+    );
 
     // Two rows predict experts 0 to 7 and 7 to 14 with equal weights. The sum puts expert 7, the only
     // one that the next blocks use, before the others.
     let mut sessions = [session(2, 0, |_, block| if block == 0 { 0 } else { 100 })];
-    for row in sessions[0].experts.as_chunks_mut::<USED>().0.iter_mut().filter(|row| row[0] == 100) {
+    for row in sessions[0]
+        .experts
+        .as_chunks_mut::<USED>()
+        .0
+        .iter_mut()
+        .filter(|row| row[0] == 100)
+    {
         row[0] = 7;
     }
     predict(&mut sessions[0], |token, _| token * 7, 0.0);
     let replay = Replay::new(&sessions, 0, 2, 1);
-    assert_eq!(ahead(&sessions, &replay)[0], Ahead { reads: blocks, right: blocks, waits: blocks + 1 });
+    assert_eq!(
+        ahead(&sessions, &replay)[0],
+        Ahead {
+            reads: blocks,
+            right: blocks,
+            waits: blocks + 1
+        }
+    );
 }
 
 #[test]
@@ -267,34 +424,74 @@ fn a_record_folder_is_read_and_checked() {
     let folder = std::env::temp_dir().join(format!("lwie-routing-{}", std::process::id()));
     let _ = fs::remove_dir_all(&folder);
     fs::create_dir(&folder).unwrap();
-    let mut texts = [session(3, 0, |token, block| token + block), session(2, 0, |token, block| 90 + token + block)];
-    texts.iter_mut().for_each(|text| predict(text, |token, block| token * 3 + block, 0.5));
-    let bytes = |rows: &dyn Fn(&Session) -> Vec<u8>| texts.iter().flat_map(rows).collect::<Vec<u8>>();
+    let mut texts = [
+        session(3, 0, |token, block| token + block),
+        session(2, 0, |token, block| 90 + token + block),
+    ];
+    texts
+        .iter_mut()
+        .for_each(|text| predict(text, |token, block| token * 3 + block, 0.5));
+    let bytes =
+        |rows: &dyn Fn(&Session) -> Vec<u8>| texts.iter().flat_map(rows).collect::<Vec<u8>>();
     let write = |name: &str, bytes: &[u8]| fs::write(folder.join(name), bytes).unwrap();
-    let error = || read(&folder).err().expect("the folder must be refused").to_string();
+    let error = || {
+        read(&folder)
+            .err()
+            .expect("the folder must be refused")
+            .to_string()
+    };
     let ahead = |text: &Session| -> Vec<u8> {
-        text.predictions.as_ref().unwrap().experts.iter().flat_map(|expert| expert.to_le_bytes()).collect()
+        text.predictions
+            .as_ref()
+            .unwrap()
+            .experts
+            .iter()
+            .flat_map(|expert| expert.to_le_bytes())
+            .collect()
     };
     let scores = |text: &Session| -> Vec<u8> {
-        text.predictions.as_ref().unwrap().scores.iter().flat_map(|score| score.to_le_bytes()).collect()
+        text.predictions
+            .as_ref()
+            .unwrap()
+            .scores
+            .iter()
+            .flat_map(|score| score.to_le_bytes())
+            .collect()
     };
 
     write("sequences.txt", b"0 1 2\n0 1\n");
     assert!(error().contains("experts.u16"));
-    let mut experts = bytes(&|text| text.experts.iter().flat_map(|expert| expert.to_le_bytes()).collect());
+    let mut experts = bytes(&|text| {
+        text.experts
+            .iter()
+            .flat_map(|expert| expert.to_le_bytes())
+            .collect()
+    });
     write("experts.u16", &experts);
     let sessions = read(&folder).unwrap();
     assert!(sessions[0].predictions.is_none());
     write("next-experts.u16", &bytes(&ahead));
-    assert!(error().contains("next-scores.f32"), "both files of the predictions are needed");
+    assert!(
+        error().contains("next-scores.f32"),
+        "both files of the predictions are needed"
+    );
     write("next-scores.f32", &bytes(&scores));
 
     let sessions = read(&folder).unwrap();
     assert_eq!(sessions.len(), 2);
     for (session, text) in sessions.iter().zip(&texts) {
-        assert_eq!((&session.tokens, &session.experts), (&text.tokens, &text.experts));
-        let (read, written) = (session.predictions.as_ref().unwrap(), text.predictions.as_ref().unwrap());
-        assert_eq!((&read.experts, &read.scores), (&written.experts, &written.scores));
+        assert_eq!(
+            (&session.tokens, &session.experts),
+            (&text.tokens, &text.experts)
+        );
+        let (read, written) = (
+            session.predictions.as_ref().unwrap(),
+            text.predictions.as_ref().unwrap(),
+        );
+        assert_eq!(
+            (&read.experts, &read.scores),
+            (&written.experts, &written.scores)
+        );
     }
     assert!(sessions[1].name.ends_with("/1"));
 

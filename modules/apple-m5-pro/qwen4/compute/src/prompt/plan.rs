@@ -17,7 +17,10 @@ pub const ATTENTION_BATCH: usize = 32 << 20;
 pub fn chunks(rows: usize, width: usize) -> Vec<Range<usize>> {
     let count = rows.div_ceil(width).max(1);
     let size = rows.div_ceil(count).next_multiple_of(64).max(64);
-    (0..rows).step_by(size).map(|first| first..rows.min(first + size)).collect()
+    (0..rows)
+        .step_by(size)
+        .map(|first| first..rows.min(first + size))
+        .collect()
 }
 
 /// Where the experts of one part of a block are. A part has the experts of a room,
@@ -38,11 +41,18 @@ impl Part {
         let mut sources = slots.map(|slot| slot.unwrap_or(NOT_NOW));
         let mut places = [[0; 3]; ROOM];
         for (index, &(expert, place)) in room.iter().enumerate() {
-            assert_eq!(sources[expert], NOT_NOW, "Expert {expert} is in the store too");
+            assert_eq!(
+                sources[expert], NOT_NOW,
+                "Expert {expert} is in the store too"
+            );
             sources[expert] = IN_ROOM | index as u32;
             places[index] = place.map(|start| start as u32);
         }
-        Self { first, sources, places }
+        Self {
+            first,
+            sources,
+            places,
+        }
     }
 
     /// Whether an expert runs from the store.
@@ -72,13 +82,25 @@ mod tests {
     #[test]
     fn chunks_are_few_and_even() {
         assert_eq!(chunks(5, 2048).as_slice(), std::slice::from_ref(&(0..5)));
-        assert_eq!(chunks(2048, 2048).as_slice(), std::slice::from_ref(&(0..2048)));
+        assert_eq!(
+            chunks(2048, 2048).as_slice(),
+            std::slice::from_ref(&(0..2048))
+        );
         // Two chunks of about the same size, and not one row alone.
         assert_eq!(chunks(2049, 2048), [0..1088, 1088..2049]);
-        for (rows, width) in [(1, 64), (64, 64), (65, 64), (8191, 2048), (100_000, 2048), (4097, 1024)] {
+        for (rows, width) in [
+            (1, 64),
+            (64, 64),
+            (65, 64),
+            (8191, 2048),
+            (100_000, 2048),
+            (4097, 1024),
+        ] {
             let all = chunks(rows, width);
             assert_eq!(all.iter().map(Range::len).sum::<usize>(), rows);
-            assert!(all.windows(2).all(|pair| pair[0].end == pair[1].start && pair[0].len().is_multiple_of(64)));
+            assert!(all
+                .windows(2)
+                .all(|pair| pair[0].end == pair[1].start && pair[0].len().is_multiple_of(64)));
             assert!(all.iter().all(|chunk| (1..=width).contains(&chunk.len())));
             assert!(all.len() <= rows.div_ceil(width));
         }
@@ -99,6 +121,12 @@ mod tests {
         assert!(part.stored());
         let room = Part::new(false, &[None; EXPERTS], &[(3, [0; 3])]);
         assert!(!room.stored() && room.words(1, 1)[1] == 0);
-        assert_eq!(room.words(1, 1)[3..259].iter().filter(|&&source| source != NOT_NOW).count(), 1);
+        assert_eq!(
+            room.words(1, 1)[3..259]
+                .iter()
+                .filter(|&&source| source != NOT_NOW)
+                .count(),
+            1
+        );
     }
 }

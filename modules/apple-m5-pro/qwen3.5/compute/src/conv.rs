@@ -12,11 +12,15 @@ pub fn convolve_silu(
     oldest_slot: usize,
 ) -> io::Result<()> {
     let channels = qkv.len();
-    if channels == 0 || oldest_slot >= 3
+    if channels == 0
+        || oldest_slot >= 3
         || channels.checked_mul(3) != Some(history.len())
         || channels.checked_mul(4) != Some(weights.len())
     {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid convolution buffers"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Invalid convolution buffers",
+        ));
     }
     let middle_slot = (oldest_slot + 1) % 3;
     let latest_slot = (oldest_slot + 2) % 3;

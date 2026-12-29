@@ -1,6 +1,8 @@
 use lwie::conv::convolve_silu;
 
-fn expected(x: f32) -> f32 { x / (1.0 + (-x).exp()) }
+fn expected(x: f32) -> f32 {
+    x / (1.0 + (-x).exp())
+}
 
 #[test]
 fn second_token_reads_the_first_raw_projection_not_its_activation() {

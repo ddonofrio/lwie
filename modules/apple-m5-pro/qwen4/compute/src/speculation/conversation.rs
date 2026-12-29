@@ -61,18 +61,40 @@ pub struct Conversation {
 impl Conversation {
     /// Keeps up to `limit` copies. 0 reuses nothing of a text, only its memory.
     pub fn new(limit: usize) -> Self {
-        Self { session: None, text: Vec::new(), whole: 0, few: false, copies: Vec::new(), spare: None, limit, ended: false }
+        Self {
+            session: None,
+            text: Vec::new(),
+            whole: 0,
+            few: false,
+            copies: Vec::new(),
+            spare: None,
+            limit,
+            ended: false,
+        }
     }
 
     /// Reads a prompt, but for what it shares with the text before. `end` has to
     /// follow after the reply, or the next prompt starts from nothing.
     pub fn read(
-        &mut self, device: &Device, engine: &mut Engine, guesser: &mut impl Guesser, prompt: Prompt<'_>, options: &Options,
+        &mut self,
+        device: &Device,
+        engine: &mut Engine,
+        guesser: &mut impl Guesser,
+        prompt: Prompt<'_>,
+        options: &Options,
     ) -> io::Result<Read> {
         let start = Instant::now();
-        let Prompt { tokens, stable, exact, penalties } = prompt;
+        let Prompt {
+            tokens,
+            stable,
+            exact,
+            penalties,
+        } = prompt;
         if tokens.is_empty() {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "a prompt needs a token"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a prompt needs a token",
+            ));
         }
         if !std::mem::take(&mut self.ended) {
             // Before the next session, so that both do not hold memory at once.
@@ -83,13 +105,32 @@ impl Conversation {
             None => engine.session()?,
         };
         let positions: Vec<_> = self.copies.iter().map(|copy| copy.position).collect();
-        let held = Held { text: &self.text, whole: self.whole, few: self.few, copies: &positions, window: guesser.held() };
-        let request = prefix::Request { prompt: tokens, stable, exact, window: WINDOW, step: options.copy_step(), few: options.own_bits(), limit: self.limit };
+        let held = Held {
+            text: &self.text,
+            whole: self.whole,
+            few: self.few,
+            copies: &positions,
+            window: guesser.held(),
+        };
+        let request = prefix::Request {
+            prompt: tokens,
+            stable,
+            exact,
+            window: WINDOW,
+            step: options.copy_step(),
+            few: options.own_bits(),
+            limit: self.limit,
+        };
         let plan = prefix::plan(&held, &request);
         let count = tokens.len() as u64;
         match plan.start {
             Start::Empty => engine.restart(&mut session, count),
-            Start::Copy(index) => engine.resume(&mut session, &self.copies[index], &tokens[..plan.reused], count)?,
+            Start::Copy(index) => engine.resume(
+                &mut session,
+                &self.copies[index],
+                &tokens[..plan.reused],
+                count,
+            )?,
             Start::End => (),
         }
         engine.penalize(&mut session, penalties, tokens)?;
@@ -98,7 +139,12 @@ impl Conversation {
         // prompt, and the rest goes back.
         let (mut kept, mut free) = (Vec::new(), Vec::from_iter(self.spare.take()));
         for (index, copy) in self.copies.drain(..).enumerate() {
-            if plan.keep.contains(&index) { &mut kept } else { &mut free }.push(copy);
+            if plan.keep.contains(&index) {
+                &mut kept
+            } else {
+                &mut free
+            }
+            .push(copy);
         }
         let spare = free.drain(plan.make.len().min(free.len())..).next();
         let more = plan.make.len() - free.len();
@@ -107,17 +153,44 @@ impl Conversation {
         }
         // With less room than planned, the first positions go without.
         let positions = &plan.make[plan.make.len() - free.len()..];
-        free.iter_mut().zip(positions).for_each(|(copy, &position)| copy.position = position);
+        free.iter_mut()
+            .zip(positions)
+            .for_each(|(copy, &position)| copy.position = position);
 
         // The form of the kernels does not count the last token, which can take a step.
         let last = tokens.len() - 1;
-        let options = if exact { options.as_whole(last, last - plan.reused) } else { *options };
+        let options = if exact {
+            options.as_whole(last, last - plan.reused)
+        } else {
+            *options
+        };
         let before = start.elapsed();
-        let begun = start_prompt(device, engine, &mut session, guesser, &tokens[plan.reused..], Some(&options), &free)?;
+        let begun = start_prompt(
+            device,
+            engine,
+            &mut session,
+            guesser,
+            &tokens[plan.reused..],
+            Some(&options),
+            &free,
+        )?;
         kept.append(&mut free);
-        (self.copies, self.whole, self.few, self.session, self.spare) = (kept, plan.whole, plan.few, Some(session), spare);
-        let Begun { best, unread, pass, steps } = begun;
-        Ok(Read { best, reused: plan.reused, before, pass, steps, unread })
+        (self.copies, self.whole, self.few, self.session, self.spare) =
+            (kept, plan.whole, plan.few, Some(session), spare);
+        let Begun {
+            best,
+            unread,
+            pass,
+            steps,
+        } = begun;
+        Ok(Read {
+            best,
+            reused: plan.reused,
+            before,
+            pass,
+            steps,
+            unread,
+        })
     }
 
     /// The session of the last prompt, for its reply.
@@ -128,7 +201,10 @@ impl Conversation {
     /// The reply has ended without an error. `text` is the prompt with the reply, and
     /// can have tokens at its end that the session has not read.
     pub fn end(&mut self, mut text: Vec<u32>) {
-        let read = self.session.as_ref().map_or(0, |session| session.tokens() as usize);
+        let read = self
+            .session
+            .as_ref()
+            .map_or(0, |session| session.tokens() as usize);
         self.ended = read > 0 && read <= text.len();
         text.truncate(read);
         self.text = text;
@@ -137,7 +213,11 @@ impl Conversation {
     /// The tokens that a prompt without a seed can go on from. None after an error, or
     /// when nothing is reused.
     pub fn text(&self) -> &[u32] {
-        if self.ended && self.limit > 0 { &self.text } else { &[] }
+        if self.ended && self.limit > 0 {
+            &self.text
+        } else {
+            &[]
+        }
     }
 
     /// The copies whose memory the conversation holds, with one that no text needs.

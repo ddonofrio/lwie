@@ -13,7 +13,17 @@ use lwie_qwen4_metal::output::penalties::{History, Penalties};
 
 /// Two branches from the first row, one of them with a branch of its own, and a
 /// second row after the text.
-const PARENTS: [Option<usize>; 9] = [None, Some(0), Some(0), Some(1), Some(2), Some(2), None, Some(6), Some(4)];
+const PARENTS: [Option<usize>; 9] = [
+    None,
+    Some(0),
+    Some(0),
+    Some(1),
+    Some(2),
+    Some(2),
+    None,
+    Some(6),
+    Some(4),
+];
 const TOKENS: [u32; 9] = [7, 90, 11, 4095, 5, 0, 2048, 11, 7];
 
 #[test]
@@ -24,27 +34,47 @@ fn a_tree_has_the_positions_and_windows_of_its_paths() {
     for row in 0..TOKENS.len() {
         let path = tree.attended.path(row);
         assert_eq!(tree.attended.position(row) as usize, 2 + path.len());
-        assert_eq!(tree.windows[row], path.iter().fold(last, |window, &row| window.then(TOKENS[row])), "row {row}");
+        assert_eq!(
+            tree.windows[row],
+            path.iter()
+                .fold(last, |window, &row| window.then(TOKENS[row])),
+            "row {row}"
+        );
     }
     assert_eq!(tree.attended.path(8), [0, 2, 4, 8]);
 }
 
 #[test]
 fn a_row_counts_its_own_token_and_those_before_it() {
-    let presence = Penalties { presence: 0.5, ..Penalties::NONE };
+    let presence = Penalties {
+        presence: 0.5,
+        ..Penalties::NONE
+    };
     let mut history = History::new(presence, &[7]);
     history.add(0, 7);
     history.add(1, 90);
     // The second row repeats a token of the reply, and the fourth one of its path.
-    let chain = Tree::new(2, Window::START, &[5, 90, 11, 5], &[None, Some(0), Some(1), Some(2)]).unwrap();
-    assert_eq!(chain.along(&history), [
-        vec![[5, 1]],
-        vec![[5, 1], [90, 2]],
-        vec![[5, 1], [90, 2], [11, 1]],
-        vec![[5, 2], [90, 2], [11, 1]],
-    ]);
+    let chain = Tree::new(
+        2,
+        Window::START,
+        &[5, 90, 11, 5],
+        &[None, Some(0), Some(1), Some(2)],
+    )
+    .unwrap();
+    assert_eq!(
+        chain.along(&history),
+        [
+            vec![[5, 1]],
+            vec![[5, 1], [90, 2]],
+            vec![[5, 1], [90, 2], [11, 1]],
+            vec![[5, 2], [90, 2], [11, 1]],
+        ]
+    );
     let siblings = Tree::new(2, Window::START, &[5, 90, 11], &[None, Some(0), Some(0)]).unwrap();
-    assert_eq!(siblings.along(&history)[1..], [vec![[5, 1], [90, 2]], vec![[5, 1], [11, 1]]]);
+    assert_eq!(
+        siblings.along(&history)[1..],
+        [vec![[5, 1], [90, 2]], vec![[5, 1], [11, 1]]]
+    );
 }
 
 #[test]
@@ -61,7 +91,9 @@ fn only_a_path_from_the_text_on_can_be_kept() {
 
 #[test]
 fn a_pass_without_a_place_for_its_rows_is_refused() {
-    let new = |committed, parents: &[Option<usize>]| Tree::new(committed, Window::START, &vec![5; parents.len()], parents);
+    let new = |committed, parents: &[Option<usize>]| {
+        Tree::new(committed, Window::START, &vec![5; parents.len()], parents)
+    };
     assert!(new(0, &[]).is_err());
     assert!(new(0, &[None; 17]).is_err());
     assert!(new(0, &[Some(0)]).is_err());
@@ -81,12 +113,12 @@ mod device {
     use lwie_qwen4_metal::check::difference;
     use lwie_qwen4_metal::engine::{Engine, Form, Rounded, Session, Settings};
     use lwie_qwen4_metal::expert_step::{Mechanism, Options};
-    use lwie_qwen4_metal::qwen4::Mixer;
-    use lwie_qwen4_metal::recurrent::ROWS;
     use lwie_qwen4_metal::metal::Device;
     use lwie_qwen4_metal::output::penalties::{History, Penalties};
     use lwie_qwen4_metal::output::sampler::Settings as Sampler;
     use lwie_qwen4_metal::output::{best_of, Scored};
+    use lwie_qwen4_metal::qwen4::Mixer;
+    use lwie_qwen4_metal::recurrent::ROWS;
 
     const TEXT: [u32; 6] = [11, 4095, 11, 4095, 7, 90];
     const WIDTH: usize = 2048;
@@ -113,9 +145,18 @@ mod device {
     impl Row {
         /// Where two rows differ, and by how much, from the first captured block to the head.
         fn apart(&self, other: &Self) -> String {
-            let blocks = self.captures.chunks(WIDTH).zip(other.captures.chunks(WIDTH));
-            let parts = blocks.chain([(&self.hidden[..], &other.hidden[..]), (&self.scores[..], &other.scores[..])]);
-            parts.map(|(one, other)| format!("{:.1e}", difference(one, other).mean)).collect::<Vec<_>>().join(" ")
+            let blocks = self
+                .captures
+                .chunks(WIDTH)
+                .zip(other.captures.chunks(WIDTH));
+            let parts = blocks.chain([
+                (&self.hidden[..], &other.hidden[..]),
+                (&self.scores[..], &other.scores[..]),
+            ]);
+            parts
+                .map(|(one, other)| format!("{:.1e}", difference(one, other).mean))
+                .collect::<Vec<_>>()
+                .join(" ")
         }
     }
 
@@ -131,22 +172,46 @@ mod device {
     impl Rows {
         fn new() -> Self {
             Self {
-                captures: vec![Vec::new(); CAPTURES.len()], hidden: Vec::new(), scores: Vec::new(),
-                experts: vec![Vec::new(); BLOCKS], routed: vec![Vec::new(); BLOCKS],
+                captures: vec![Vec::new(); CAPTURES.len()],
+                hidden: Vec::new(),
+                scores: Vec::new(),
+                experts: vec![Vec::new(); BLOCKS],
+                routed: vec![Vec::new(); BLOCKS],
             }
         }
 
         fn push(&mut self, row: &Row) {
-            self.captures.iter_mut().zip(row.captures.chunks(WIDTH)).for_each(|(all, one)| all.extend(one));
+            self.captures
+                .iter_mut()
+                .zip(row.captures.chunks(WIDTH))
+                .for_each(|(all, one)| all.extend(one));
             self.hidden.extend(&row.hidden);
             self.scores.extend(&row.scores);
-            self.experts.iter_mut().zip(&row.experts).for_each(|(all, one)| all.extend(one));
-            self.routed.iter_mut().zip(&row.routed).for_each(|(all, one)| all.extend(one));
+            self.experts
+                .iter_mut()
+                .zip(&row.experts)
+                .for_each(|(all, one)| all.extend(one));
+            self.routed
+                .iter_mut()
+                .zip(&row.routed)
+                .for_each(|(all, one)| all.extend(one));
         }
 
         fn agree(&self, expected: &Expected<'_>) -> bool {
-            let Self { captures, hidden, scores, experts, routed } = self;
-            expected.agrees(Found { experts, routed, captures, hidden, scores })
+            let Self {
+                captures,
+                hidden,
+                scores,
+                experts,
+                routed,
+            } = self;
+            expected.agrees(Found {
+                experts,
+                routed,
+                captures,
+                hidden,
+                scores,
+            })
         }
     }
 
@@ -164,18 +229,26 @@ mod device {
         fn row(&self, session: &Session, row: usize, place: usize) -> Row {
             let width = CAPTURES.len() * WIDTH;
             let experts = self.engine.experts();
-            let blocks = if experts.scratches() >= BLOCKS { BLOCKS } else { 0 };
+            let blocks = if experts.scratches() >= BLOCKS {
+                BLOCKS
+            } else {
+                0
+            };
             Row {
-                experts: (0..blocks).map(|block| {
-                    // SAFETY: the pass has ended, and each block has a scratch of its own.
-                    let all = unsafe { experts.routes(block, row + 1) }.0;
-                    all[all.len() / (row + 1) * row..].to_vec()
-                }).collect(),
-                routed: (0..blocks).map(|block| {
-                    // SAFETY: as above.
-                    let all = unsafe { experts.scores(block, row + 1) };
-                    all[all.len() / (row + 1) * row..].to_vec()
-                }).collect(),
+                experts: (0..blocks)
+                    .map(|block| {
+                        // SAFETY: the pass has ended, and each block has a scratch of its own.
+                        let all = unsafe { experts.routes(block, row + 1) }.0;
+                        all[all.len() / (row + 1) * row..].to_vec()
+                    })
+                    .collect(),
+                routed: (0..blocks)
+                    .map(|block| {
+                        // SAFETY: as above.
+                        let all = unsafe { experts.scores(block, row + 1) };
+                        all[all.len() / (row + 1) * row..].to_vec()
+                    })
+                    .collect(),
                 // SAFETY: the pass has ended.
                 captures: unsafe { session.captures().read(place * width, width) },
                 hidden: self.engine.hidden_after(row),
@@ -193,15 +266,25 @@ mod device {
             last
         }
 
-        fn verify(&mut self, session: &mut Session, tokens: &[u32], parents: &[Option<usize>]) -> Vec<Row> {
+        fn verify(
+            &mut self,
+            session: &mut Session,
+            tokens: &[u32],
+            parents: &[Option<usize>],
+        ) -> Vec<Row> {
             let stepped = self.engine.verify(session, tokens, parents).unwrap();
             assert!(!stepped.repeated);
             assert_eq!(stepped.best.len(), tokens.len());
-            stepped.best.iter().enumerate().map(|(row, best)| {
-                let found = self.row(session, row, row);
-                assert_eq!(*best, best_of(&found.scores, None, 20), "row {row}");
-                found
-            }).collect()
+            stepped
+                .best
+                .iter()
+                .enumerate()
+                .map(|(row, best)| {
+                    let found = self.row(session, row, row);
+                    assert_eq!(*best, best_of(&found.scores, None, 20), "row {row}");
+                    found
+                })
+                .collect()
         }
 
         fn keep(&self, session: &mut Session, kept: &[usize]) {
@@ -216,7 +299,9 @@ mod device {
             let stored = session.stored(0).unwrap();
             Left {
                 state: (0..3).flat_map(|index| session.state(index)).collect(),
-                keys: stored.keys, values: stored.values, block_keys: stored.block_keys,
+                keys: stored.keys,
+                values: stored.values,
+                block_keys: stored.block_keys,
             }
         }
 
@@ -238,10 +323,17 @@ mod device {
     fn passes_of_several_rows_give_what_plain_steps_give() {
         // The n-gram rows of tokens that follow each other only here are zeros,
         // except those of the longest path.
-        let text: Vec<u32> = TEXT.into_iter().chain(path(8).into_iter().map(|row| TOKENS[row])).chain(TEXT).collect();
+        let text: Vec<u32> = TEXT
+            .into_iter()
+            .chain(path(8).into_iter().map(|row| TOKENS[row]))
+            .chain(TEXT)
+            .collect();
         let small = Small::new(&text);
         let device = Device::open().unwrap();
-        let mut bench = Bench { engine: engine(&device, &small, apart(Options::default())), device };
+        let mut bench = Bench {
+            engine: engine(&device, &small, apart(Options::default())),
+            device,
+        };
 
         let expected = |text: &[u32]| {
             let mut expected = Expected::new(small.reference(), text, &CAPTURES);
@@ -251,13 +343,39 @@ mod device {
         let whole = expected(&text);
         chains(&mut bench, &whole, &text, &(1..=16).collect::<Vec<_>>());
         a_block_without_a_part_is_noticed(&bench.device, &small, &whole, &text);
-        let texts: Vec<Vec<u32>> = (0..TOKENS.len()).map(|row| {
-            TEXT.into_iter().chain(path(row).into_iter().map(|row| TOKENS[row])).chain(TEXT).collect()
-        }).collect();
+        let texts: Vec<Vec<u32>> = (0..TOKENS.len())
+            .map(|row| {
+                TEXT.into_iter()
+                    .chain(path(row).into_iter().map(|row| TOKENS[row]))
+                    .chain(TEXT)
+                    .collect()
+            })
+            .collect();
         let expected: Vec<_> = texts.iter().map(|text| expected(text)).collect();
-        for form in [form(), Form { early: false, ..form() },
-                     Form { early: true, blocks: 1, ..form() }, Form { patience: 0, ..form() },
-                     Form { host_step: true, ..form() }, Form { apart: true, ..form() }] {
+        for form in [
+            form(),
+            Form {
+                early: false,
+                ..form()
+            },
+            Form {
+                early: true,
+                blocks: 1,
+                ..form()
+            },
+            Form {
+                patience: 0,
+                ..form()
+            },
+            Form {
+                host_step: true,
+                ..form()
+            },
+            Form {
+                apart: true,
+                ..form()
+            },
+        ] {
             bench.engine.form = form;
             for (row, expected) in expected.iter().enumerate() {
                 println!("{form:?}, the path of row {row}");
@@ -277,7 +395,10 @@ mod device {
 
         bench.engine = engine(&bench.device, &small, apart(Options::default()));
         // Rows of BF16 from the first size on, and rows of f32 in every size.
-        for (rounded, sizes) in [(Rounded::from(1), &[1, 2][..]), (Rounded::NEVER, &[1, 2, 3, 4, 8, 16])] {
+        for (rounded, sizes) in [
+            (Rounded::from(1), &[1, 2][..]),
+            (Rounded::NEVER, &[1, 2, 3, 4, 8, 16]),
+        ] {
             println!("{rounded:?}");
             bench.engine.form.rounded = rounded;
             chains(&mut bench, &whole, &text, sizes);
@@ -285,7 +406,14 @@ mod device {
         bench.engine.form = form();
 
         // Without the matrix units, the rows beside a path do not change a bit of it.
-        bench.engine = engine(&bench.device, &small, Settings { registers: true, ..apart(Options::default()) });
+        bench.engine = engine(
+            &bench.device,
+            &small,
+            Settings {
+                registers: true,
+                ..apart(Options::default())
+            },
+        );
         // Without the write, more kept rows would wait after the longer passes.
         bench.engine.form.patience = 0;
         longer_chains_begin_alike(&mut bench, &text);
@@ -295,16 +423,26 @@ mod device {
     /// The scores of every row are those without penalties, changed by the reply up to
     /// that row: the prompt, what was kept, and the path.
     fn penalties_follow_the_text_of_each_row(bench: &mut Bench) {
-        let penalties = Penalties { presence: 0.5, frequency: 0.25, repetition: 1.5 };
+        let penalties = Penalties {
+            presence: 0.5,
+            frequency: 0.25,
+            repetition: 1.5,
+        };
         // The prompt ends inside the plain steps, so some of them belong to the reply.
         let prompt = 3;
         let kept = path(8);
         let mut run = |penalties: Penalties| {
             let mut session = bench.engine.session().unwrap();
             // The text of an earlier request in the same session leaves nothing.
-            let earlier = Penalties { presence: 2.0, ..Penalties::NONE };
+            let earlier = Penalties {
+                presence: 2.0,
+                ..Penalties::NONE
+            };
             bench.engine.penalize(&mut session, earlier, &[5]).unwrap();
-            bench.engine.penalize(&mut session, penalties, &TEXT[..prompt]).unwrap();
+            bench
+                .engine
+                .penalize(&mut session, penalties, &TEXT[..prompt])
+                .unwrap();
             let mut rows = vec![bench.steps(&mut session, &TEXT).unwrap()];
             rows.extend(bench.verify(&mut session, &TOKENS, &PARENTS));
             bench.keep(&mut session, &kept);
@@ -314,16 +452,30 @@ mod device {
         let (plain, found) = (run(Penalties::NONE), run(penalties));
         let kept: Vec<_> = kept.iter().map(|&row| TOKENS[row]).collect();
         let mut texts = vec![TEXT.to_vec()];
-        texts.extend((0..TOKENS.len()).map(|row| TEXT.into_iter().chain(path(row).into_iter().map(|row| TOKENS[row])).collect()));
-        texts.extend(TEXT[..2].iter().map(|&token| [&TEXT[..], &kept, &[token]].concat()));
+        texts.extend((0..TOKENS.len()).map(|row| {
+            TEXT.into_iter()
+                .chain(path(row).into_iter().map(|row| TOKENS[row]))
+                .collect()
+        }));
+        texts.extend(
+            TEXT[..2]
+                .iter()
+                .map(|&token| [&TEXT[..], &kept, &[token]].concat()),
+        );
         assert_eq!(plain.len(), texts.len());
         for (row, ((plain, found), text)) in plain.into_iter().zip(found).zip(texts).enumerate() {
             let mut scores = plain.scores;
             assert_ne!(scores, found.scores);
             let mut history = History::new(penalties, &text[..prompt]);
-            (0..).zip(&text).for_each(|(position, &token)| history.add(position, token));
+            (0..)
+                .zip(&text)
+                .for_each(|(position, &token)| history.add(position, token));
             history.penalize(&mut scores, &[]);
-            let error = scores.iter().zip(&found.scores).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            let error = scores
+                .iter()
+                .zip(&found.scores)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f32::max);
             assert!(error < 1e-5, "row {row}: {error:e}");
         }
     }
@@ -331,26 +483,72 @@ mod device {
     /// Requests as the service makes them, in the form that skips tokens. Their odds
     /// are those of the same pass in the form that scores all.
     fn a_wider_sampler_reads_every_score(bench: &mut Bench) {
-        let uncut = Sampler { temperature: 1.0, top_k: 0, top_p: 1.0, min_p: 0.0 };
-        let some = Penalties { presence: 0.5, frequency: 0.25, repetition: 1.5 };
-        for sampler in [uncut, Sampler { top_p: 0.9, ..uncut }, Sampler { top_k: 1000, ..uncut }, Sampler { top_k: 20, ..uncut }] {
+        let uncut = Sampler {
+            temperature: 1.0,
+            top_k: 0,
+            top_p: 1.0,
+            min_p: 0.0,
+        };
+        let some = Penalties {
+            presence: 0.5,
+            frequency: 0.25,
+            repetition: 1.5,
+        };
+        for sampler in [
+            uncut,
+            Sampler {
+                top_p: 0.9,
+                ..uncut
+            },
+            Sampler {
+                top_k: 1000,
+                ..uncut
+            },
+            Sampler { top_k: 20, ..uncut },
+        ] {
             for penalties in [Penalties::NONE, some] {
                 println!("{sampler:?}, {penalties:?}");
                 let mut run = |scored| {
-                    bench.engine.form = Form { scored, ..Form::default() };
+                    bench.engine.form = Form {
+                        scored,
+                        ..Form::default()
+                    };
                     bench.engine.serve(&sampler, 7).unwrap();
                     let mut session = bench.engine.session().unwrap();
-                    bench.engine.penalize(&mut session, penalties, &TEXT[..3]).unwrap();
+                    bench
+                        .engine
+                        .penalize(&mut session, penalties, &TEXT[..3])
+                        .unwrap();
                     let mut odds = Vec::new();
                     for &token in &TEXT {
                         let best = bench.engine.step(&mut session, token).unwrap().best;
-                        odds.push(bench.engine.odds(&sampler, 0, session.tokens(), &best).unwrap());
+                        odds.push(
+                            bench
+                                .engine
+                                .odds(&sampler, 0, session.tokens(), &best)
+                                .unwrap(),
+                        );
                     }
-                    let passes = bench.engine.verify(&mut session, &TOKENS, &PARENTS).unwrap().best;
+                    let passes = bench
+                        .engine
+                        .verify(&mut session, &TOKENS, &PARENTS)
+                        .unwrap()
+                        .best;
                     for (row, best) in passes.iter().enumerate() {
-                        odds.push(bench.engine.odds(&sampler, row, session.tokens() + row as u32, best).unwrap());
+                        odds.push(
+                            bench
+                                .engine
+                                .odds(&sampler, row, session.tokens() + row as u32, best)
+                                .unwrap(),
+                        );
                     }
-                    odds.into_iter().map(|row| row.into_iter().map(|share| (share.id, share.odds.to_bits())).collect()).collect::<Vec<Vec<_>>>()
+                    odds.into_iter()
+                        .map(|row| {
+                            row.into_iter()
+                                .map(|share| (share.id, share.odds.to_bits()))
+                                .collect()
+                        })
+                        .collect::<Vec<Vec<_>>>()
                 };
                 assert!(run(Scored::Reachable) == run(Scored::All));
             }
@@ -362,7 +560,13 @@ mod device {
 
     /// Each block keeps its routes, so that the test can read them.
     fn apart(experts: Options) -> Settings {
-        Settings { experts: Options { scratches: BLOCKS, ..experts }, ..Settings::default() }
+        Settings {
+            experts: Options {
+                scratches: BLOCKS,
+                ..experts
+            },
+            ..Settings::default()
+        }
     }
 
     fn chain(rows: usize) -> Vec<Option<usize>> {
@@ -373,7 +577,10 @@ mod device {
         let mut session = bench.engine.session().unwrap();
         let mut read = Rows::new();
         for tokens in text.chunks(rows) {
-            bench.verify(&mut session, tokens, &chain(tokens.len())).iter().for_each(|row| read.push(row));
+            bench
+                .verify(&mut session, tokens, &chain(tokens.len()))
+                .iter()
+                .for_each(|row| read.push(row));
             bench.keep(&mut session, &(0..tokens.len()).collect::<Vec<_>>());
         }
         read
@@ -387,7 +594,12 @@ mod device {
     }
 
     /// The limit has to tell rounding from a stage that adds nothing in a single block.
-    fn a_block_without_a_part_is_noticed(device: &Device, small: &Small, expected: &Expected<'_>, text: &[u32]) {
+    fn a_block_without_a_part_is_noticed(
+        device: &Device,
+        small: &Small,
+        expected: &Expected<'_>,
+        text: &[u32],
+    ) {
         let trunk = small.trunk();
         for (block, layer) in trunk.layers.iter().enumerate() {
             let mixer = match &layer.mixer {
@@ -395,15 +607,24 @@ mod device {
                 Mixer::Attention(own) => own.output,
             };
             for (part, tensor) in [
-                ("mixer", mixer), ("router", layer.experts.router), ("shared expert", layer.experts.shared_down),
-                ("mix before the mixer", layer.mixer_mix.up), ("mix before the experts", layer.expert_mix.up),
+                ("mixer", mixer),
+                ("router", layer.experts.router),
+                ("shared expert", layer.experts.shared_down),
+                ("mix before the mixer", layer.mixer_mix.up),
+                ("mix before the experts", layer.expert_mix.up),
             ] {
                 let before = small.erase(tensor);
                 let engine = engine(device, small, apart(Options::default()));
                 small.restore(tensor, &before);
-                let mut bench = Bench { device: device.clone(), engine };
+                let mut bench = Bench {
+                    device: device.clone(),
+                    engine,
+                };
                 println!("Block {block} without its {part}");
-                assert!(!read_in_chains(&mut bench, text, 8).agree(expected), "block {block} without its {part}");
+                assert!(
+                    !read_in_chains(&mut bench, text, 8).agree(expected),
+                    "block {block} without its {part}"
+                );
             }
         }
     }
@@ -414,15 +635,22 @@ mod device {
         let kept = path(row);
         let mut session = bench.engine.session().unwrap();
         let mut read = Rows::new();
-        TEXT.iter().for_each(|&token| read.push(&bench.steps(&mut session, &[token]).unwrap()));
+        TEXT.iter()
+            .for_each(|&token| read.push(&bench.steps(&mut session, &[token]).unwrap()));
         let tree = bench.verify(&mut session, &TOKENS, &PARENTS);
-        kept.iter().for_each(|&at| read.push(&tree[if at == row { last } else { at }]));
+        kept.iter()
+            .for_each(|&at| read.push(&tree[if at == row { last } else { at }]));
         bench.keep(&mut session, &kept);
         assert_eq!(session.tokens() as usize, TEXT.len() + kept.len());
         // The passes after a commit go on from the kept path, plain or not.
-        bench.verify(&mut session, &TEXT[..2], &[None, Some(0)]).iter().for_each(|row| read.push(row));
+        bench
+            .verify(&mut session, &TEXT[..2], &[None, Some(0)])
+            .iter()
+            .for_each(|row| read.push(row));
         bench.keep(&mut session, &[0, 1]);
-        TEXT[2..].iter().for_each(|&token| read.push(&bench.steps(&mut session, &[token]).unwrap()));
+        TEXT[2..]
+            .iter()
+            .for_each(|&token| read.push(&bench.steps(&mut session, &[token]).unwrap()));
         read
     }
 
@@ -435,8 +663,15 @@ mod device {
         // The first of these passes read experts, and the second finds them in memory.
         let mut different = Vec::new();
         for rows in (1..=16).rev() {
-            for (row, found) in first(rows).iter().enumerate().filter(|(row, found)| **found != longest[*row]) {
-                different.push(format!("row {row} of a chain of {rows}, {}", found.apart(&longest[row])));
+            for (row, found) in first(rows)
+                .iter()
+                .enumerate()
+                .filter(|(row, found)| **found != longest[*row])
+            {
+                different.push(format!(
+                    "row {row} of a chain of {rows}, {}",
+                    found.apart(&longest[row])
+                ));
             }
         }
         assert!(different.is_empty(), "{different:#?}");
@@ -449,11 +684,18 @@ mod device {
         let mut different = Vec::new();
         for row in 0..TOKENS.len() {
             let kept = path(row);
-            let order: Vec<_> = kept.iter().copied().chain((0..TOKENS.len()).filter(|row| !kept.contains(row))).collect();
+            let order: Vec<_> = kept
+                .iter()
+                .copied()
+                .chain((0..TOKENS.len()).filter(|row| !kept.contains(row)))
+                .collect();
             let tokens: Vec<_> = order.iter().map(|&row| TOKENS[row]).collect();
-            let parents: Vec<_> = order.iter().map(|&row| PARENTS[row].map(|parent| {
-                order.iter().position(|&row| row == parent).unwrap()
-            })).collect();
+            let parents: Vec<_> = order
+                .iter()
+                .map(|&row| {
+                    PARENTS[row].map(|parent| order.iter().position(|&row| row == parent).unwrap())
+                })
+                .collect();
             let ends = [kept.len(), tokens.len()].map(|rows| {
                 let (mut session, _) = bench.after(&TEXT);
                 let mut read = bench.verify(&mut session, &tokens[..rows], &parents[..rows]);
@@ -464,7 +706,12 @@ mod device {
                 read.extend(bench.steps(&mut session, &TEXT[2..]));
                 (read, bench.left(&mut session))
             });
-            let apart: Vec<_> = ends[0].0.iter().zip(&ends[1].0).map(|(alone, beside)| alone.apart(beside)).collect();
+            let apart: Vec<_> = ends[0]
+                .0
+                .iter()
+                .zip(&ends[1].0)
+                .map(|(alone, beside)| alone.apart(beside))
+                .collect();
             if ends[0] != ends[1] {
                 different.push(format!("the path of row {row}, {apart:?}"));
             }
@@ -480,7 +727,11 @@ mod device {
         let (mut session, _) = bench.after(&TEXT);
         let shared = bench.verify(&mut session, &TOKENS, &PARENTS);
         for (row, (apart, shared)) in apart.iter().zip(&shared).enumerate() {
-            assert!((&apart.captures, &apart.hidden, &apart.scores) == (&shared.captures, &shared.hidden, &shared.scores), "row {row}");
+            assert!(
+                (&apart.captures, &apart.hidden, &apart.scores)
+                    == (&shared.captures, &shared.hidden, &shared.scores),
+                "row {row}"
+            );
         }
     }
 
@@ -491,7 +742,8 @@ mod device {
             bench.verify(&mut session, &[token], &[None]);
             bench.keep(&mut session, &[0]);
         }
-        let ends = [&mut plain, &mut session].map(|session| (bench.steps(session, &[5]), bench.left(session)));
+        let ends = [&mut plain, &mut session]
+            .map(|session| (bench.steps(session, &[5]), bench.left(session)));
         assert!(ends[0] == ends[1]);
     }
 
@@ -505,7 +757,8 @@ mod device {
             bench.keep(&mut session, &[]);
             bench.steps(&mut session, &[*token]);
         }
-        let ends = [&mut plain, &mut session].map(|session| (bench.steps(session, &[5]), bench.left(session)));
+        let ends = [&mut plain, &mut session]
+            .map(|session| (bench.steps(session, &[5]), bench.left(session)));
         assert!(ends[0] == ends[1]);
         bench.engine.form = form();
     }
@@ -515,7 +768,14 @@ mod device {
     /// no pass. Then this tries again.
     fn losing(device: &Device, small: &Small, block: usize) -> Engine {
         for _ in 0..5 {
-            let engine = engine(device, small, apart(Options { loses_at: Some(block), ..Options::default() }));
+            let engine = engine(
+                device,
+                small,
+                apart(Options {
+                    loses_at: Some(block),
+                    ..Options::default()
+                }),
+            );
             if engine.experts().mechanism() == Mechanism::Spin {
                 return engine;
             }
@@ -528,7 +788,10 @@ mod device {
     /// written the state with the kept rows that waited, and wrong rows everywhere else.
     fn a_lost_pass_leaves_no_trace(bench: &mut Bench, small: &Small) {
         if bench.engine.experts().mechanism() != Mechanism::Spin {
-            println!("No pass can be lost here: {:?}", bench.engine.experts().reason());
+            println!(
+                "No pass can be lost here: {:?}",
+                bench.engine.experts().reason()
+            );
             return;
         }
         // Both arms compute their results with the host between the blocks.
@@ -549,7 +812,10 @@ mod device {
                     bench.engine.step(&mut plain, token).unwrap();
                     let expected = bench.row(&plain, 0, place);
                     let stepped = losing.step(&mut session, token).unwrap();
-                    assert!(stepped.repeated || token != TOKENS[0], "{name}: the step has to be lost");
+                    assert!(
+                        stepped.repeated || token != TOKENS[0],
+                        "{name}: the step has to be lost"
+                    );
                     std::mem::swap(&mut bench.engine, &mut losing);
                     let found = bench.row(&session, 0, place);
                     std::mem::swap(&mut bench.engine, &mut losing);
@@ -561,13 +827,17 @@ mod device {
                 assert!(stepped.repeated, "{name}: the tree has to be lost");
                 std::mem::swap(&mut bench.engine, &mut losing);
                 for (row, expected) in expected.iter().enumerate() {
-                    assert!(*expected == bench.row(&session, row, row), "{name}, row {row} of the tree");
+                    assert!(
+                        *expected == bench.row(&session, row, row),
+                        "{name}, row {row} of the tree"
+                    );
                 }
                 std::mem::swap(&mut bench.engine, &mut losing);
                 for session in [&mut plain, &mut session] {
                     bench.keep(session, &path(8));
                 }
-                let ends = [&mut plain, &mut session].map(|session| (bench.steps(session, &TEXT), bench.left(session)));
+                let ends = [&mut plain, &mut session]
+                    .map(|session| (bench.steps(session, &TEXT), bench.left(session)));
                 assert!(ends[0] == ends[1], "{name}, after the tree");
             }
         }
@@ -578,12 +848,24 @@ mod device {
         let (mut session, _) = bench.after(&TEXT);
         let mut command = bench.device.command().unwrap();
         // SAFETY: a call that fails leaves nothing in the command.
-        assert!(unsafe { bench.engine.keep(&mut command, &mut session, &[0]) }.is_err(), "no pass came before");
-        assert!(bench.engine.verify(&mut session, &[5, VOCABULARY], &[None, Some(0)]).is_err());
+        assert!(
+            unsafe { bench.engine.keep(&mut command, &mut session, &[0]) }.is_err(),
+            "no pass came before"
+        );
+        assert!(bench
+            .engine
+            .verify(&mut session, &[5, VOCABULARY], &[None, Some(0)])
+            .is_err());
         bench.verify(&mut session, &TOKENS, &PARENTS);
-        assert!(bench.engine.step(&mut session, 5).is_err(), "the pass waits for its kept rows");
+        assert!(
+            bench.engine.step(&mut session, 5).is_err(),
+            "the pass waits for its kept rows"
+        );
         // SAFETY: as above.
-        assert!(unsafe { bench.engine.keep(&mut command, &mut session, &[0, 3]) }.is_err(), "not a path");
+        assert!(
+            unsafe { bench.engine.keep(&mut command, &mut session, &[0, 3]) }.is_err(),
+            "not a path"
+        );
         bench.keep(&mut session, &[0, 1]);
         assert_eq!(session.tokens() as usize, TEXT.len() + 2);
         bench.steps(&mut session, &[5]);

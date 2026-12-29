@@ -1,4 +1,4 @@
-use lwie::q8::{Q8_BYTES, Q8_VALUES, Q8Row};
+use lwie::q8::{Q8Row, Q8_BYTES, Q8_VALUES};
 
 fn block(scale: u16, values: &[i8]) -> [u8; Q8_BYTES] {
     let mut result = [0; Q8_BYTES];
@@ -30,7 +30,10 @@ fn handles_binary16_subnormal_negative_and_zero_scales() {
     for (scale, expected) in [(0x0001, 2f32.powi(-23)), (0xbc00, -2.), (0, 0.)] {
         let packed = block(scale, &[2]);
         let mut output = [0.; Q8_VALUES];
-        Q8Row::new(&packed, Q8_VALUES).unwrap().decode_into(&mut output).unwrap();
+        Q8Row::new(&packed, Q8_VALUES)
+            .unwrap()
+            .decode_into(&mut output)
+            .unwrap();
         assert_eq!(output[0], expected);
         assert!(output[1..].iter().all(|&x| x == 0.));
     }

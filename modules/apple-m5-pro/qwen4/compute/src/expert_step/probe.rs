@@ -26,18 +26,32 @@ fn pattern(round: usize, vector: usize) -> [u32; 4] {
 /// host writes the room again and answers. The kernels of the same command then
 /// have to find the new bytes. An error says what did not work,
 /// and has the kind `Interrupted` if `stop` cut the wait for the kernels short.
-pub fn host_writes_reach_a_running_kernel(device: &Device, library: &Library, polls: u32, stop: &AtomicBool) -> io::Result<()> {
+pub fn host_writes_reach_a_running_kernel(
+    device: &Device,
+    library: &Library,
+    polls: u32,
+    stop: &AtomicBool,
+) -> io::Result<()> {
     let kernel = library.pipeline("lwie_expert_probe", 128)?;
     let bytes = VECTORS * 16;
     // The two cells lie on lines of their own.
-    let (room, cells, found) = (device.buffer(bytes)?, device.buffer(1024)?, device.buffer((ROUNDS + 1) * bytes)?);
+    let (room, cells, found) = (
+        device.buffer(bytes)?,
+        device.buffer(1024)?,
+        device.buffer((ROUNDS + 1) * bytes)?,
+    );
     let (arrival, called, stalled) = (cells.view(0, 4)?, cells.view(256, 4)?, cells.view(512, 4)?);
     let mut command = device.command()?;
     for round in 0..ROUNDS {
         for waits in 0..2 {
             let output = found.view(if waits == 1 { round } else { ROUNDS } * bytes, bytes)?;
             let constants = [round as u32 + 1, polls, VECTORS as u32, waits];
-            command.dispatch(&kernel, &[&room.whole(), &arrival, &called, &output, &stalled], &constants, GROUPS);
+            command.dispatch(
+                &kernel,
+                &[&room.whole(), &arrival, &called, &output, &stalled],
+                &constants,
+                GROUPS,
+            );
             command.barrier();
         }
     }
@@ -59,13 +73,20 @@ pub fn host_writes_reach_a_running_kernel(device: &Device, library: &Library, po
             break;
         }
         std::thread::sleep(DELAY);
-        let words: Vec<_> = (0..VECTORS).flat_map(|vector| pattern(round, vector)).collect();
+        let words: Vec<_> = (0..VECTORS)
+            .flat_map(|vector| pattern(round, vector))
+            .collect();
         // SAFETY: the kernels wait for the answer before they read the room.
         unsafe { room.whole().write(0, &words) };
         arrival.words()[0].store(round as u32 + 1, Ordering::Release);
     }
     running.wait()?;
-    let fail = |message: &str| Err(io::Error::new(io::ErrorKind::Unsupported, message.to_owned()));
+    let fail = |message: &str| {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            message.to_owned(),
+        ))
+    };
     if cut {
         return Err(io::ErrorKind::Interrupted.into());
     }
@@ -79,7 +100,13 @@ pub fn host_writes_reach_a_running_kernel(device: &Device, library: &Library, po
     for (round, wrong) in wrong.iter_mut().enumerate() {
         // SAFETY: the command has ended.
         let words = unsafe { found.whole().read::<u32>(round * VECTORS * 4, VECTORS * 4) };
-        *wrong = words.as_chunks::<4>().0.iter().enumerate().filter(|(vector, words)| **words != pattern(round, *vector)).count();
+        *wrong = words
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+            .filter(|(vector, words)| **words != pattern(round, *vector))
+            .count();
     }
     if wrong != [0; ROUNDS] {
         return fail(&format!("a running kernel reads old bytes after the host has changed them, {wrong:?} of {VECTORS} vectors a round"));

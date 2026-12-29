@@ -50,17 +50,30 @@ fn row<T>(values: &[T], row: usize) -> &[T] {
 pub fn exact(rows: &Rows<'_>, state: &mut [f64]) -> Vec<f64> {
     let count = rows.decays.len();
     let mut lines = vec![0.0; count * HEAD];
-    let wide = |values: &[f32]| values.iter().map(|&value| f64::from(value)).collect::<Vec<_>>();
+    let wide = |values: &[f32]| {
+        values
+            .iter()
+            .map(|&value| f64::from(value))
+            .collect::<Vec<_>>()
+    };
     for (at, lines) in lines.chunks_mut(HEAD).enumerate() {
         let (key, query) = (wide(row(rows.keys, at)), wide(row(rows.queries, at)));
         let (decay, beta) = (f64::from(rows.decays[at]), f64::from(rows.betas[at]));
-        for ((line, state), &value) in lines.iter_mut().zip(state.chunks_mut(HEAD)).zip(row(rows.values, at)) {
+        for ((line, state), &value) in lines
+            .iter_mut()
+            .zip(state.chunks_mut(HEAD))
+            .zip(row(rows.values, at))
+        {
             let read: f64 = state.iter().zip(&key).map(|(state, key)| state * key).sum();
             let change = beta * (f64::from(value) - decay * read);
             for (state, key) in state.iter_mut().zip(&key) {
                 *state = *state * decay + change * key;
             }
-            *line = state.iter().zip(&query).map(|(state, query)| state * query).sum();
+            *line = state
+                .iter()
+                .zip(&query)
+                .map(|(state, query)| state * query)
+                .sum();
         }
     }
     lines
@@ -69,7 +82,12 @@ pub fn exact(rows: &Rows<'_>, state: &mut [f64]) -> Vec<f64> {
 /// A row of the state times a key or a query, in the order of recurrent.metal.
 fn across(state: &[f32], row: &[f32]) -> f32 {
     let mut sums = [0.0_f32; 16];
-    for (state, row) in state.as_chunks::<16>().0.iter().zip(row.as_chunks::<16>().0) {
+    for (state, row) in state
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .zip(row.as_chunks::<16>().0)
+    {
         for ((sum, state), row) in sums.iter_mut().zip(state).zip(row) {
             *sum = state.mul_add(*row, *sum);
         }
@@ -85,7 +103,11 @@ pub fn by_rows(rows: &Rows<'_>, state: &mut [f32]) -> Vec<f32> {
     for (at, lines) in lines.chunks_mut(HEAD).enumerate() {
         let (key, query, decay) = (row(rows.keys, at), row(rows.queries, at), rows.decays[at]);
         let cross: f32 = dot(query, key);
-        for ((line, state), &value) in lines.iter_mut().zip(state.chunks_mut(HEAD)).zip(row(rows.values, at)) {
+        for ((line, state), &value) in lines
+            .iter_mut()
+            .zip(state.chunks_mut(HEAD))
+            .zip(row(rows.values, at))
+        {
             let change = (-decay).mul_add(across(state, key), value) * rows.betas[at];
             *line = decay.mul_add(across(state, query), change * cross);
             for (state, key) in state.iter_mut().zip(key) {
@@ -97,7 +119,10 @@ pub fn by_rows(rows: &Rows<'_>, state: &mut [f32]) -> Vec<f32> {
 }
 
 fn dot(a: &[f32], b: &[f32]) -> f32 {
-    a.chunks(4).zip(b.chunks(4)).map(|(a, b)| a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>()).sum()
+    a.chunks(4)
+        .zip(b.chunks(4))
+        .map(|(a, b)| a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>())
+        .sum()
 }
 
 /// The factors of a block, for a unit residual in each row (the first index).
@@ -113,12 +138,25 @@ struct Factors {
 }
 
 /// The recurrence itself, over the rows of the block in place of the state.
-fn factors(keys: &[[f32; HEAD]], queries: &[[f32; HEAD]], decays: &[f32], betas: &[f32]) -> Factors {
-    let mut factors = Factors { updates: [[0.0; BLOCK]; BLOCK], reads: [[0.0; BLOCK]; BLOCK], decays: [1.0; BLOCK], rest: 0.0 };
+fn factors(
+    keys: &[[f32; HEAD]],
+    queries: &[[f32; HEAD]],
+    decays: &[f32],
+    betas: &[f32],
+) -> Factors {
+    let mut factors = Factors {
+        updates: [[0.0; BLOCK]; BLOCK],
+        reads: [[0.0; BLOCK]; BLOCK],
+        decays: [1.0; BLOCK],
+        rest: 0.0,
+    };
     let (mut reached, mut rest) = (1.0_f32, 0.0_f32);
     for at in 0..BLOCK {
         // A short block ends with rows that change nothing.
-        let (decay, beta) = (decays.get(at).copied().unwrap_or(1.0), betas.get(at).copied().unwrap_or(0.0));
+        let (decay, beta) = (
+            decays.get(at).copied().unwrap_or(1.0),
+            betas.get(at).copied().unwrap_or(0.0),
+        );
         let product = reached * decay;
         let lost = rest.mul_add(decay, reached.mul_add(decay, -product));
         reached = product + lost;
@@ -162,7 +200,11 @@ fn scale(most: f32) -> f32 {
 
 /// A product of the matrix units: the operands in parts, the small ones first. The
 /// product of the two small parts is under the last place of the sum, and left out.
-fn product(sum: &mut f32, left: impl Iterator<Item = [f32; 2]> + Clone, right: impl Iterator<Item = [f32; 2]> + Clone) {
+fn product(
+    sum: &mut f32,
+    left: impl Iterator<Item = [f32; 2]> + Clone,
+    right: impl Iterator<Item = [f32; 2]> + Clone,
+) {
     for (a, b) in [(0, 1), (1, 0), (1, 1)] {
         for (left, right) in left.clone().zip(right.clone()) {
             *sum = left[a].mul_add(right[b], *sum);
@@ -174,7 +216,13 @@ fn product(sum: &mut f32, left: impl Iterator<Item = [f32; 2]> + Clone, right: i
 pub fn by_blocks(rows: &Rows<'_>, state: &mut [f32], form: Keys) -> Vec<f32> {
     let count = rows.decays.len();
     let mut lines = vec![0.0; count * HEAD];
-    let rounded = |value: f32| if form == Keys::Rounded { from_bf16(to_bf16(value)) } else { value };
+    let rounded = |value: f32| {
+        if form == Keys::Rounded {
+            from_bf16(to_bf16(value))
+        } else {
+            value
+        }
+    };
     // What the products of the decays have lost, as a part of the state.
     let mut carry = 0.0_f32;
     for first in (0..count).step_by(BLOCK) {
@@ -189,7 +237,12 @@ pub fn by_blocks(rows: &Rows<'_>, state: &mut [f32], form: Keys) -> Vec<f32> {
             block
         };
         let (keys, queries) = (operands(rows.keys), operands(rows.queries));
-        let own = factors(&keys, &queries, &rows.decays[first..first + taken], &rows.betas[first..first + taken]);
+        let own = factors(
+            &keys,
+            &queries,
+            &rows.decays[first..first + taken],
+            &rows.betas[first..first + taken],
+        );
         // A key's values are at most one. 2^14 lifts them to the top of FP16.
         const LIFT: f32 = 16384.0;
         let parted = |value: f32| match form {
@@ -203,18 +256,29 @@ pub fn by_blocks(rows: &Rows<'_>, state: &mut [f32], form: Keys) -> Vec<f32> {
         let end = own.decays[BLOCK - 1];
         let rest = own.rest + carry * end;
         let decay = end + rest;
-        carry = if decay > 0.0 { (rest - (decay - end)) / decay } else { 0.0 };
+        carry = if decay > 0.0 {
+            (rest - (decay - end)) / decay
+        } else {
+            0.0
+        };
         for (dimension, state) in state.chunks_mut(HEAD).enumerate() {
             let most = scale(largest(state));
             let left = state.iter().map(|&state| split(state, most));
             let read = |row: &[f32; HEAD]| {
                 let mut sum = 0.0;
-                product(&mut sum, left.clone(), row.iter().map(|&value| parted(value)));
+                product(
+                    &mut sum,
+                    left.clone(),
+                    row.iter().map(|&value| parted(value)),
+                );
                 sum
             };
             let mut residuals = [0.0_f32; BLOCK];
             for at in 0..taken {
-                residuals[at] = (-own.decays[at]).mul_add(read(&keys[at]), rounded(row(rows.values, first + at)[dimension]));
+                residuals[at] = (-own.decays[at]).mul_add(
+                    read(&keys[at]),
+                    rounded(row(rows.values, first + at)[dimension]),
+                );
             }
             let most = scale(largest(&residuals));
             let left = residuals.iter().map(|&residual| split(residual, most));
@@ -222,18 +286,27 @@ pub fn by_blocks(rows: &Rows<'_>, state: &mut [f32], form: Keys) -> Vec<f32> {
                 let column = factors.map(|factors| factors[at]);
                 let most = scale(largest(&column));
                 let mut sum = 0.0;
-                product(&mut sum, left.clone(), column.into_iter().map(|factor| split(factor, most)));
+                product(
+                    &mut sum,
+                    left.clone(),
+                    column.into_iter().map(|factor| split(factor, most)),
+                );
                 sum
             };
             for at in 0..taken {
-                lines[(first + at) * HEAD + dimension] = rounded(own.decays[at].mul_add(read(&queries[at]), solve(&own.reads, at)));
+                lines[(first + at) * HEAD + dimension] =
+                    rounded(own.decays[at].mul_add(read(&queries[at]), solve(&own.reads, at)));
             }
             let updates: [f32; BLOCK] = std::array::from_fn(|at| solve(&own.updates, at));
             let most = scale(largest(&updates).max(largest(state)));
             let left = updates.iter().map(|&update| split(update, most));
             for (column, state) in state.iter_mut().enumerate() {
                 *state *= decay;
-                product(state, left.clone(), keys.iter().map(|key| parted(key[column])));
+                product(
+                    state,
+                    left.clone(),
+                    keys.iter().map(|key| parted(key[column])),
+                );
             }
         }
     }
@@ -247,7 +320,15 @@ fn largest(values: &[f32]) -> f32 {
 /// The root mean square of the errors over that of the expected values, in 2^-24.
 pub fn distance(expected: &[f64], found: &[f32]) -> f64 {
     assert_eq!(expected.len(), found.len());
-    let errors: f64 = expected.iter().zip(found).map(|(expected, &found)| (expected - f64::from(found)).powi(2)).sum();
+    let errors: f64 = expected
+        .iter()
+        .zip(found)
+        .map(|(expected, &found)| (expected - f64::from(found)).powi(2))
+        .sum();
     let size: f64 = expected.iter().map(|value| value * value).sum();
-    if errors == 0.0 { 0.0 } else { (errors / size).sqrt() * f64::from(1 << 24) }
+    if errors == 0.0 {
+        0.0
+    } else {
+        (errors / size).sqrt() * f64::from(1 << 24)
+    }
 }

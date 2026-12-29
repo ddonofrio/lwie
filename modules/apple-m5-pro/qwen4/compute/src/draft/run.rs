@@ -3,10 +3,10 @@
 use super::links::Links;
 use super::list::{List, Span, LISTED, NOBODY};
 use super::pack::{pack_tile, packed_bytes, round_bf16, widen, GROUP, TILE};
-use super::sizes::{split_bytes, Work, Window, ALIGNMENT, ROPE_ROWS, STEP_WORDS, TILES};
+use super::sizes::{split_bytes, Window, Work, ALIGNMENT, ROPE_ROWS, STEP_WORDS, TILES};
 use super::{
-    Folder, Sizes, Vocabulary, ATTENTION, BLOCK, CANDIDATES, DYNAMIC, HEAD, HEADS, INNER, KV, KV_HEADS, LEVELS, MOST_ROWS,
-    QKV, RANK, SOURCE, WIDTH, WINDOW,
+    Folder, Sizes, Vocabulary, ATTENTION, BLOCK, CANDIDATES, DYNAMIC, HEAD, HEADS, INNER, KV,
+    KV_HEADS, LEVELS, MOST_ROWS, QKV, RANK, SOURCE, WIDTH, WINDOW,
 };
 use crate::decode::Format;
 use crate::embedding::Table;
@@ -47,7 +47,18 @@ pub struct Tuning {
 
 impl Default for Tuning {
     fn default() -> Self {
-        Self { window: Window::default(), parts: 8, step_columns: 32, pieces: 8, gate_pieces: 4, row_tiles: 1, head_pieces: 4, low_bits: true, remainder: true, stream_books: false }
+        Self {
+            window: Window::default(),
+            parts: 8,
+            step_columns: 32,
+            pieces: 8,
+            gate_pieces: 4,
+            row_tiles: 1,
+            head_pieces: 4,
+            low_bits: true,
+            remainder: true,
+            stream_books: false,
+        }
     }
 }
 
@@ -188,7 +199,13 @@ impl Draft {
     /// `embedding` is that of the target.
     /// `head` is its `output.weight` in that of `output::parts`, which it
     /// has to have before the first run.
-    pub fn load(device: &Device, folder: &Folder, embedding: &Table, head: &View, tuning: Tuning) -> io::Result<Self> {
+    pub fn load(
+        device: &Device,
+        folder: &Folder,
+        embedding: &Table,
+        head: &View,
+        tuning: Tuning,
+    ) -> io::Result<Self> {
         let sizes = Sizes::new(folder, tuning.window);
         let weights = Weights::load(device, folder, &sizes)?;
         let (cache, listed) = (device.buffer(sizes.cache)?, device.buffer(sizes.listed)?);
@@ -196,21 +213,29 @@ impl Draft {
             Books::Streamed(Box::new(Mutex::new(Links::open(folder)?)))
         } else {
             let (books, half) = (device.buffer(sizes.books)?, sizes.books / 2);
-            for (index, name) in ["predecessor_codebook", "successor_codebook"].iter().enumerate() {
+            for (index, name) in ["predecessor_codebook", "successor_codebook"]
+                .iter()
+                .enumerate()
+            {
                 let view = books.view(index * half, half)?;
                 // SAFETY: no command uses the new buffer yet.
-                folder.fill(&format!("candidate_selector.{name}"), unsafe { view.bytes_mut() })?;
+                folder.fill(&format!("candidate_selector.{name}"), unsafe {
+                    view.bytes_mut()
+                })?;
             }
             Books::Resident(books)
         };
         let memory = device.buffer(sizes.work)?;
         let mut end = 0;
-        let work = Work::ALL.iter().map(|part| {
-            let bytes = part.bytes(folder.layers, folder.targets.len());
-            let view = memory.view(end, bytes);
-            end += bytes.next_multiple_of(ALIGNMENT);
-            view
-        }).collect::<io::Result<Vec<_>>>()?;
+        let work = Work::ALL
+            .iter()
+            .map(|part| {
+                let bytes = part.bytes(folder.layers, folder.targets.len());
+                let view = memory.view(end, bytes);
+                end += bytes.next_multiple_of(ALIGNMENT);
+                view
+            })
+            .collect::<io::Result<Vec<_>>>()?;
 
         let mut draft = Self {
             pipelines: pipelines(device, folder, head.length() / HEAD_ROW, tuning)?,
@@ -229,9 +254,20 @@ impl Draft {
             epsilon: folder.epsilon,
             targets: folder.targets.len(),
             held: 0..0,
-            taken: if tuning.window.in_matrix_units() { BLOCK } else { 0 },
+            taken: if tuning.window.in_matrix_units() {
+                BLOCK
+            } else {
+                0
+            },
         };
-        (draft.plan, draft.last) = draft.plan(folder.layers, &weights, head, &listed.whole(), &cache, tuning)?;
+        (draft.plan, draft.last) = draft.plan(
+            folder.layers,
+            &weights,
+            head,
+            &listed.whole(),
+            &cache,
+            tuning,
+        )?;
         // The rows of the guesses begin with the same token in every run.
         for row in 1..BLOCK {
             // SAFETY: no command uses the new buffers yet.
@@ -247,83 +283,218 @@ impl Draft {
     }
 
     fn plan(
-        &self, layers: usize, weights: &Weights, head: &View, listed: &View, cache: &Buffer, tuning: Tuning,
+        &self,
+        layers: usize,
+        weights: &Weights,
+        head: &View,
+        listed: &View,
+        cache: &Buffer,
+        tuning: Tuning,
     ) -> io::Result<(Vec<Vec<Planned>>, View)> {
-        let one = |name, kernel, views: Vec<View>, constants: Vec<u32>, groups| Planned { name, kernel, views, constants, groups };
-        let rows = |name, matrix: &View, split: View, output: View, outputs: usize, context: bool| {
-            let groups = outputs / (TILE * tuning.row_tiles);
-            let groups = if context { Groups::Block(groups) } else { Groups::Fixed(groups) };
-            let views = vec![matrix.clone(), split, output, self.at(Work::Step)];
-            one(name, Kernel::Rows, views, vec![outputs as u32, u32::from(context)], groups)
+        let one = |name, kernel, views: Vec<View>, constants: Vec<u32>, groups| Planned {
+            name,
+            kernel,
+            views,
+            constants,
+            groups,
         };
+        let rows =
+            |name, matrix: &View, split: View, output: View, outputs: usize, context: bool| {
+                let groups = outputs / (TILE * tuning.row_tiles);
+                let groups = if context {
+                    Groups::Block(groups)
+                } else {
+                    Groups::Fixed(groups)
+                };
+                let views = vec![matrix.clone(), split, output, self.at(Work::Step)];
+                one(
+                    name,
+                    Kernel::Rows,
+                    views,
+                    vec![outputs as u32, u32::from(context)],
+                    groups,
+                )
+            };
         let (step, rope) = (self.at(Work::Step), self.at(Work::Rope));
         let stream_bytes = BLOCK * WIDTH * F32;
         let open = self.at(Work::Open);
-        let (mut stream, mut input) = (open.part(0, stream_bytes)?, open.part(stream_bytes, split_bytes(WIDTH))?);
+        let (mut stream, mut input) = (
+            open.part(0, stream_bytes)?,
+            open.part(stream_bytes, split_bytes(WIDTH))?,
+        );
         let mut spare = [self.at(Work::InputA), self.at(Work::InputB)];
 
         // The rows that join the window go beside the first steps of the first layer.
         let mut beside = Vec::new();
-        beside.push(vec![one("gather", Kernel::Gather, vec![self.at(Work::Captures), step.clone()], vec![], Groups::Row)]);
-        beside.push(vec![one("context", Kernel::Context, vec![
-            weights.context.clone(), self.at(Work::Captures), self.at(Work::Context), weights.context_norm.clone(), step.clone(),
-        ], vec![], Groups::Block(WIDTH / PART))]);
-        beside.push(weights.layers.iter().enumerate().map(|(layer, own)| {
-            let bytes = MOST_ROWS * KV * F32;
-            let output = self.at(Work::ContextKv).part(layer * bytes, bytes)?;
-            let skipped = packed_bytes(ATTENTION, WIDTH);
-            let matrix = own.qkv.part(skipped, own.qkv.length() - skipped)?;
-            Ok(rows("context keys, values", &matrix, self.at(Work::Context), output, KV, true))
-        }).collect::<io::Result<_>>()?);
-        beside.push(vec![one("window", Kernel::Store, vec![
-            self.at(Work::ContextKv), self.at(Work::Context), weights.head_norms.clone(), rope.clone(), cache.whole(), step.clone(),
-        ], vec![], Groups::Row)]);
+        beside.push(vec![one(
+            "gather",
+            Kernel::Gather,
+            vec![self.at(Work::Captures), step.clone()],
+            vec![],
+            Groups::Row,
+        )]);
+        beside.push(vec![one(
+            "context",
+            Kernel::Context,
+            vec![
+                weights.context.clone(),
+                self.at(Work::Captures),
+                self.at(Work::Context),
+                weights.context_norm.clone(),
+                step.clone(),
+            ],
+            vec![],
+            Groups::Block(WIDTH / PART),
+        )]);
+        beside.push(
+            weights
+                .layers
+                .iter()
+                .enumerate()
+                .map(|(layer, own)| {
+                    let bytes = MOST_ROWS * KV * F32;
+                    let output = self.at(Work::ContextKv).part(layer * bytes, bytes)?;
+                    let skipped = packed_bytes(ATTENTION, WIDTH);
+                    let matrix = own.qkv.part(skipped, own.qkv.length() - skipped)?;
+                    Ok(rows(
+                        "context keys, values",
+                        &matrix,
+                        self.at(Work::Context),
+                        output,
+                        KV,
+                        true,
+                    ))
+                })
+                .collect::<io::Result<_>>()?,
+        );
+        beside.push(vec![one(
+            "window",
+            Kernel::Store,
+            vec![
+                self.at(Work::ContextKv),
+                self.at(Work::Context),
+                weights.head_norms.clone(),
+                rope.clone(),
+                cache.whole(),
+                step.clone(),
+            ],
+            vec![],
+            Groups::Row,
+        )]);
 
         let mut plan = Vec::new();
         let (middle, dynamic) = (self.at(Work::Middle), self.at(Work::Dynamic));
         for (layer, own) in weights.layers.iter().enumerate() {
             let cache_bytes = cache.length() / layers;
             for (part, half) in own.halves.iter().enumerate() {
-                plan.push(vec![rows("convolution weights", &half.dynamic, input.clone(), dynamic.clone(), DYNAMIC, false)]);
-                plan.push(vec![one("convolution", Kernel::Convolve, vec![
-                    input.clone(), dynamic.clone(), half.taps.clone(), middle.clone(), step.clone(),
-                ], vec![], Groups::Fixed(WIDTH / PART))]);
+                plan.push(vec![rows(
+                    "convolution weights",
+                    &half.dynamic,
+                    input.clone(),
+                    dynamic.clone(),
+                    DYNAMIC,
+                    false,
+                )]);
+                plan.push(vec![one(
+                    "convolution",
+                    Kernel::Convolve,
+                    vec![
+                        input.clone(),
+                        dynamic.clone(),
+                        half.taps.clone(),
+                        middle.clone(),
+                        step.clone(),
+                    ],
+                    vec![],
+                    Groups::Fixed(WIDTH / PART),
+                )]);
                 let (kernel, name, last_input) = if part == 0 {
-                    plan.push(vec![rows("queries, keys, values", &own.qkv, middle.clone(), self.at(Work::Qkv), QKV, false)]);
-                    let turned = [self.at(Work::Qkv), own.head_norms.clone(), rope.clone()].into_iter();
+                    plan.push(vec![rows(
+                        "queries, keys, values",
+                        &own.qkv,
+                        middle.clone(),
+                        self.at(Work::Qkv),
+                        QKV,
+                        false,
+                    )]);
+                    let turned =
+                        [self.at(Work::Qkv), own.head_norms.clone(), rope.clone()].into_iter();
                     let own_cache = cache.view(layer * cache_bytes, cache_bytes)?;
                     let sums = [self.at(Work::Partial), self.at(Work::Marks), step.clone()];
                     if tuning.window.in_matrix_units() {
                         // Beside the store of the rows that join, which takes other slots.
-                        plan.push(vec![one("queries turned", Kernel::Turn, turned.chain([
-                            own_cache.clone(), self.at(Work::Queries), step.clone(),
-                        ]).collect(), vec![], Groups::Fixed(KV_HEADS * BLOCK))]);
-                        let views = [self.at(Work::Queries), own_cache].into_iter().chain(sums).collect();
+                        plan.push(vec![one(
+                            "queries turned",
+                            Kernel::Turn,
+                            turned
+                                .chain([own_cache.clone(), self.at(Work::Queries), step.clone()])
+                                .collect(),
+                            vec![],
+                            Groups::Fixed(KV_HEADS * BLOCK),
+                        )]);
+                        let views = [self.at(Work::Queries), own_cache]
+                            .into_iter()
+                            .chain(sums)
+                            .collect();
                         let groups = Groups::Fixed(KV_HEADS * BLOCK / 2 * tuning.parts);
-                        plan.push(vec![one("attention", Kernel::Attention, views, vec![], groups)]);
+                        plan.push(vec![one(
+                            "attention",
+                            Kernel::Attention,
+                            views,
+                            vec![],
+                            groups,
+                        )]);
                     } else {
                         if layer == 0 {
                             // Attention waits for the window.
                             plan.push(Vec::new());
                         }
                         let views = turned.chain([own_cache]).chain(sums).collect();
-                        plan.push(vec![one("attention", Kernel::Attention, views, vec![], Groups::Fixed(HEADS / 4 * TILES))]);
+                        plan.push(vec![one(
+                            "attention",
+                            Kernel::Attention,
+                            views,
+                            vec![],
+                            Groups::Fixed(HEADS / 4 * TILES),
+                        )]);
                     }
-                    plan.push(vec![one("attention, joined", Kernel::AttentionOut, vec![
-                        self.at(Work::Partial), self.at(Work::Marks), middle.clone(),
-                    ], vec![], Groups::Fixed(ATTENTION / PART))]);
+                    plan.push(vec![one(
+                        "attention, joined",
+                        Kernel::AttentionOut,
+                        vec![self.at(Work::Partial), self.at(Work::Marks), middle.clone()],
+                        vec![],
+                        Groups::Fixed(ATTENTION / PART),
+                    )]);
                     (Kernel::CloseAttention, "attention output", middle.clone())
                 } else {
-                    plan.push(vec![one("gate and up", Kernel::GateUp, vec![
-                        own.gate_up.clone(), middle.clone(), self.at(Work::Hidden),
-                    ], vec![], Groups::Fixed(INNER / PART))]);
+                    plan.push(vec![one(
+                        "gate and up",
+                        Kernel::GateUp,
+                        vec![own.gate_up.clone(), middle.clone(), self.at(Work::Hidden)],
+                        vec![],
+                        Groups::Fixed(INNER / PART),
+                    )]);
                     (Kernel::CloseFeedForward, "down", self.at(Work::Hidden))
                 };
                 let output = self.at(Work::Stream);
-                plan.push(vec![one(name, kernel, vec![
-                    half.output.clone(), last_input, input.clone(), dynamic.clone(), half.taps.clone(), half.next_norm.clone(),
-                    stream, output.clone(), spare[0].clone(), step.clone(),
-                ], vec![], Groups::Fixed(WIDTH / PART))]);
+                plan.push(vec![one(
+                    name,
+                    kernel,
+                    vec![
+                        half.output.clone(),
+                        last_input,
+                        input.clone(),
+                        dynamic.clone(),
+                        half.taps.clone(),
+                        half.next_norm.clone(),
+                        stream,
+                        output.clone(),
+                        spare[0].clone(),
+                        step.clone(),
+                    ],
+                    vec![],
+                    Groups::Fixed(WIDTH / PART),
+                )]);
                 stream = output;
                 input = spare[0].clone();
                 spare.swap(0, 1);
@@ -332,24 +503,71 @@ impl Draft {
         for (level, dispatches) in beside.into_iter().enumerate() {
             plan[level].extend(dispatches);
         }
-        plan[0].push(one("listed rows", Kernel::List, vec![head.clone(), listed.clone(), self.at(Work::Changed)], vec![], Groups::Fixed(LISTED / TILE)));
+        plan[0].push(one(
+            "listed rows",
+            Kernel::List,
+            vec![head.clone(), listed.clone(), self.at(Work::Changed)],
+            vec![],
+            Groups::Fixed(LISTED / TILE),
+        ));
 
         plan.push(vec![
-            rows("selector keys", &weights.keys, input.clone(), self.at(Work::Keys), RANK, false),
-            one("head", Kernel::Head, vec![
-                head.clone(), input.clone(), self.at(Work::Logits), self.at(Work::TileBests), step.clone(),
-                listed.clone(), self.at(Work::Listed),
-            ], vec![], Groups::HeadTile),
+            rows(
+                "selector keys",
+                &weights.keys,
+                input.clone(),
+                self.at(Work::Keys),
+                RANK,
+                false,
+            ),
+            one(
+                "head",
+                Kernel::Head,
+                vec![
+                    head.clone(),
+                    input.clone(),
+                    self.at(Work::Logits),
+                    self.at(Work::TileBests),
+                    step.clone(),
+                    listed.clone(),
+                    self.at(Work::Listed),
+                ],
+                vec![],
+                Groups::HeadTile,
+            ),
         ]);
-        plan.push(vec![one("best tokens", Kernel::Select, vec![
-            self.at(Work::Logits), self.at(Work::TileBests), self.at(Work::Ids), self.at(Work::Scores), self.at(Work::Listed),
-        ], vec![], Groups::Fixed(LEVELS))]);
+        plan.push(vec![one(
+            "best tokens",
+            Kernel::Select,
+            vec![
+                self.at(Work::Logits),
+                self.at(Work::TileBests),
+                self.at(Work::Ids),
+                self.at(Work::Scores),
+                self.at(Work::Listed),
+            ],
+            vec![],
+            Groups::Fixed(LEVELS),
+        )]);
         if let Books::Resident(books) = &self.books {
             let half = books.length() / 2;
-            plan.push(vec![one("odds", Kernel::Follow, vec![
-                self.at(Work::Ids), self.at(Work::Scores), self.at(Work::Keys), input.clone(), books.view(0, half)?,
-                books.view(half, half)?, self.at(Work::Table), self.at(Work::Odds), step,
-            ], vec![], Groups::Fixed(LEVELS))]);
+            plan.push(vec![one(
+                "odds",
+                Kernel::Follow,
+                vec![
+                    self.at(Work::Ids),
+                    self.at(Work::Scores),
+                    self.at(Work::Keys),
+                    input.clone(),
+                    books.view(0, half)?,
+                    books.view(half, half)?,
+                    self.at(Work::Table),
+                    self.at(Work::Odds),
+                    step,
+                ],
+                vec![],
+                Groups::Fixed(LEVELS),
+            )]);
         }
         Ok((plan, input))
     }
@@ -358,43 +576,69 @@ impl Draft {
     /// the window. `captures` holds rows in f32, the target's blocks one after
     /// the other. The dispatches of an inner list may run at the same time, and
     /// each list waits for the one before.
-    pub fn dispatches<'a>(&'a self, captures: &'a View, most_rows: usize, span: impl Into<Span>) -> Vec<Vec<Dispatch<'a>>> {
-        assert!(most_rows <= MOST_ROWS && most_rows * self.targets * WIDTH * F32 <= captures.length());
-        let Span { range, tiles: listed } = span.into();
+    pub fn dispatches<'a>(
+        &'a self,
+        captures: &'a View,
+        most_rows: usize,
+        span: impl Into<Span>,
+    ) -> Vec<Vec<Dispatch<'a>>> {
+        assert!(
+            most_rows <= MOST_ROWS && most_rows * self.targets * WIDTH * F32 <= captures.length()
+        );
+        let Span {
+            range,
+            tiles: listed,
+        } = span.into();
         assert!(listed <= LISTED / TILE);
         let leading = range.limit() / TILE as u32;
         let tiles = range.rows() / TILE + listed;
-        self.plan.iter().map(|level| {
-            level.iter().map(|own| {
-                let groups = match own.groups {
-                    // Without a table nothing reads its rows. They stay to be copied.
-                    _ if matches!(own.kernel, Kernel::List) && listed == 0 => 0,
-                    Groups::Fixed(groups) => groups,
-                    Groups::Row => most_rows,
-                    Groups::Block(groups) => most_rows.div_ceil(BLOCK) * groups,
-                    Groups::HeadTile => tiles,
-                };
-                Dispatch {
-                    name: own.name,
-                    window: matches!(own.groups, Groups::Row | Groups::Block(_)),
-                    pipeline: &self.pipelines[own.kernel as usize],
-                    views: own.views.as_slice().into(),
-                    captures: matches!(own.kernel, Kernel::Gather).then_some(captures),
-                    constants: match own.kernel {
-                        Kernel::Head | Kernel::Select => vec![tiles as u32, leading, listed as u32, Vocabulary::SPECIAL].into(),
-                        _ => own.constants.as_slice().into(),
-                    },
-                    groups,
-                }
-            }).filter(|dispatch| dispatch.groups > 0).collect()
-        }).collect()
+        self.plan
+            .iter()
+            .map(|level| {
+                level
+                    .iter()
+                    .map(|own| {
+                        let groups = match own.groups {
+                            // Without a table nothing reads its rows. They stay to be copied.
+                            _ if matches!(own.kernel, Kernel::List) && listed == 0 => 0,
+                            Groups::Fixed(groups) => groups,
+                            Groups::Row => most_rows,
+                            Groups::Block(groups) => most_rows.div_ceil(BLOCK) * groups,
+                            Groups::HeadTile => tiles,
+                        };
+                        Dispatch {
+                            name: own.name,
+                            window: matches!(own.groups, Groups::Row | Groups::Block(_)),
+                            pipeline: &self.pipelines[own.kernel as usize],
+                            views: own.views.as_slice().into(),
+                            captures: matches!(own.kernel, Kernel::Gather).then_some(captures),
+                            constants: match own.kernel {
+                                Kernel::Head | Kernel::Select => {
+                                    vec![tiles as u32, leading, listed as u32, Vocabulary::SPECIAL]
+                                        .into()
+                                }
+                                _ => own.constants.as_slice().into(),
+                            },
+                            groups,
+                        }
+                    })
+                    .filter(|dispatch| dispatch.groups > 0)
+                    .collect()
+            })
+            .collect()
     }
 
     /// Adds a run to `command`. The first dispatches may run beside those already
     /// in it, and the run has its own barriers after them. `most_rows` is the most
     /// rows that the request can name, so a run can be encoded before they are
     /// known. `span` is that of the list, or the range of the request's text alone.
-    pub fn encode(&self, command: &mut Command, captures: &View, most_rows: usize, span: impl Into<Span>) {
+    pub fn encode(
+        &self,
+        command: &mut Command,
+        captures: &View,
+        most_rows: usize,
+        span: impl Into<Span>,
+    ) {
         encode(command, &self.dispatches(captures, most_rows, span));
     }
 
@@ -404,9 +648,14 @@ impl Draft {
         encode(command, &self.window_dispatches(captures, most_rows));
     }
 
-    fn window_dispatches<'a>(&'a self, captures: &'a View, most_rows: usize) -> Vec<Vec<Dispatch<'a>>> {
+    fn window_dispatches<'a>(
+        &'a self,
+        captures: &'a View,
+        most_rows: usize,
+    ) -> Vec<Vec<Dispatch<'a>>> {
         let mut plan = self.dispatches(captures, most_rows, Vocabulary::Narrow);
-        plan.iter_mut().for_each(|level| level.retain(|dispatch| dispatch.window));
+        plan.iter_mut()
+            .for_each(|level| level.retain(|dispatch| dispatch.window));
         plan.retain(|level| !level.is_empty());
         plan
     }
@@ -418,7 +667,13 @@ impl Draft {
     ///
     /// # Safety
     /// No committed command of this draft is still running.
-    pub unsafe fn read_window(&mut self, device: &Device, captures: &View, known: usize, rows: &[u32]) -> io::Result<()> {
+    pub unsafe fn read_window(
+        &mut self,
+        device: &Device,
+        captures: &View,
+        known: usize,
+        rows: &[u32],
+    ) -> io::Result<()> {
         assert!(rows.len() <= known);
         let table = ROPE_ROWS * HEAD * F32;
         // Two commands have the rows of one table.
@@ -426,31 +681,45 @@ impl Draft {
         let step_bytes = (STEP_WORDS * F32).next_multiple_of(ALIGNMENT);
         let memory = device.buffer(tables * (table + 2 * step_bytes))?;
         let mut running = Vec::new();
-        let sent = rows.chunks(MOST_ROWS).enumerate().try_for_each(|(index, part)| {
-            let first = known - rows.len() + index * MOST_ROWS;
-            let step = memory.view(tables * table + index * step_bytes, STEP_WORDS * F32)?;
-            let rope = memory.view(index / 2 * table, table)?;
-            let words = self.join(first + part.len(), part);
-            // SAFETY: no command has these bytes yet. The one before has the other rows of
-            // the table, because the two have fewer positions than it has rows.
-            unsafe {
-                step.write(0, &words);
-                for position in first..first + part.len() {
-                    rope.write(position % ROPE_ROWS * HEAD, &self.waves(position));
+        let sent = rows
+            .chunks(MOST_ROWS)
+            .enumerate()
+            .try_for_each(|(index, part)| {
+                let first = known - rows.len() + index * MOST_ROWS;
+                let step = memory.view(tables * table + index * step_bytes, STEP_WORDS * F32)?;
+                let rope = memory.view(index / 2 * table, table)?;
+                let words = self.join(first + part.len(), part);
+                // SAFETY: no command has these bytes yet. The one before has the other rows of
+                // the table, because the two have fewer positions than it has rows.
+                unsafe {
+                    step.write(0, &words);
+                    for position in first..first + part.len() {
+                        rope.write(position % ROPE_ROWS * HEAD, &self.waves(position));
+                    }
                 }
-            }
-            running.push(self.send_window(device, captures, part.len(), &step, &rope)?);
-            Ok(())
-        });
+                running.push(self.send_window(device, captures, part.len(), &step, &rope)?);
+                Ok(())
+            });
         // Also after an error, so none of them runs on.
         let ended: Vec<_> = running.into_iter().map(Running::wait).collect();
         sent.and_then(|()| ended.into_iter().try_for_each(|times| times.map(drop)))
     }
 
     /// Commits `encode_window` with another step and other angles.
-    fn send_window(&self, device: &Device, captures: &View, rows: usize, step: &View, rope: &View) -> io::Result<Running> {
+    fn send_window(
+        &self,
+        device: &Device,
+        captures: &View,
+        rows: usize,
+        step: &View,
+        rope: &View,
+    ) -> io::Result<Running> {
         let mut plan = self.window_dispatches(captures, rows);
-        for view in plan.iter_mut().flatten().flat_map(|dispatch| dispatch.views.to_mut()) {
+        for view in plan
+            .iter_mut()
+            .flatten()
+            .flat_map(|dispatch| dispatch.views.to_mut())
+        {
             for (shared, own) in [(Work::Step, step), (Work::Rope, rope)] {
                 if view.is(&self.work[shared as usize]) {
                     *view = own.clone();
@@ -512,7 +781,11 @@ impl Draft {
     pub unsafe fn prepare(&mut self, request: &Request<'_>) -> io::Result<()> {
         assert!(u64::from(request.token) < VOCABULARY);
         let mut step = self.join(request.known, request.rows);
-        let cut = if request.temperature > 0.0 { request.cut } else { 1.0 };
+        let cut = if request.temperature > 0.0 {
+            request.cut
+        } else {
+            1.0
+        };
         (step[2], step[4], step[5]) = (request.token, request.temperature.to_bits(), cut.to_bits());
         // SAFETY: the caller has the buffers alone.
         unsafe {
@@ -534,9 +807,17 @@ impl Draft {
             self.held = first..first;
         }
         self.keep(first);
-        self.held = self.held.start.max((known + self.taken).saturating_sub(WINDOW))..known;
+        self.held = self
+            .held
+            .start
+            .max((known + self.taken).saturating_sub(WINDOW))..known;
         let mut step = [0; STEP_WORDS];
-        (step[0], step[1], step[3], step[6]) = (known as u32, rows.len() as u32, self.epsilon.to_bits(), self.held.len() as u32);
+        (step[0], step[1], step[3], step[6]) = (
+            known as u32,
+            rows.len() as u32,
+            self.epsilon.to_bits(),
+            self.held.len() as u32,
+        );
         step[8..][..rows.len()].copy_from_slice(rows);
         step
     }
@@ -576,7 +857,10 @@ impl Draft {
         }
         let mut high = vec![0_u16; WIDTH];
         let mut rest = vec![0_u16; WIDTH];
-        let (sums, squares) = (WIDTH * BLOCK + 8 * WIDTH, WIDTH * BLOCK + 8 * WIDTH + WIDTH / GROUP * BLOCK);
+        let (sums, squares) = (
+            WIDTH * BLOCK + 8 * WIDTH,
+            WIDTH * BLOCK + 8 * WIDTH + WIDTH / GROUP * BLOCK,
+        );
         for run in 0..WIDTH / GROUP {
             let (mut sum, mut square) = (0.0, 0.0);
             for column in run * GROUP..(run + 1) * GROUP {
@@ -626,8 +910,12 @@ impl Draft {
         // SAFETY: the caller states that nothing writes the buffers.
         unsafe {
             for level in 0..LEVELS {
-                found.ids[level].copy_from_slice(&self.work[Work::Ids as usize].read(level * CANDIDATES, CANDIDATES));
-                found.scores[level].copy_from_slice(&self.work[Work::Scores as usize].read(level * CANDIDATES, CANDIDATES));
+                found.ids[level].copy_from_slice(
+                    &self.work[Work::Ids as usize].read(level * CANDIDATES, CANDIDATES),
+                );
+                found.scores[level].copy_from_slice(
+                    &self.work[Work::Scores as usize].read(level * CANDIDATES, CANDIDATES),
+                );
             }
             match &self.books {
                 Books::Resident(_) => {
@@ -638,7 +926,12 @@ impl Draft {
                     let anchor = self.work[Work::Step as usize].read::<u32>(2, 1)[0];
                     let keys: Vec<_> = (0..LEVELS).map(|level| self.keys(level)).collect();
                     let keys = keys.try_into().expect("a level each");
-                    found.table = links.lock().expect("a read does not panic").table(anchor, &found.ids, &found.scores, &keys)?;
+                    found.table = links.lock().expect("a read does not panic").table(
+                        anchor,
+                        &found.ids,
+                        &found.scores,
+                        &keys,
+                    )?;
                 }
             }
         }
@@ -653,7 +946,10 @@ impl Draft {
         let squares_at = 8 * WIDTH + WIDTH / GROUP * BLOCK;
         // SAFETY: the caller states that nothing writes the buffers.
         let (keys, squares) = unsafe {
-            (self.work[Work::Keys as usize].read::<f32>((level + 1) * RANK, RANK), self.last.read::<f32>(squares_at, WIDTH / GROUP * BLOCK))
+            (
+                self.work[Work::Keys as usize].read::<f32>((level + 1) * RANK, RANK),
+                self.last.read::<f32>(squares_at, WIDTH / GROUP * BLOCK),
+            )
         };
         let square: f32 = squares.iter().skip(level + 1).step_by(BLOCK).sum();
         let factor = 1.0 / (square / WIDTH as f32 + self.epsilon).sqrt();
@@ -665,45 +961,79 @@ impl Draft {
     ///
     /// # Safety
     /// As `guesses`.
-    pub unsafe fn scores_after(&self, guesses: &Guesses, level: usize, token: u32) -> io::Result<[f32; CANDIDATES]> {
+    pub unsafe fn scores_after(
+        &self,
+        guesses: &Guesses,
+        level: usize,
+        token: u32,
+    ) -> io::Result<[f32; CANDIDATES]> {
         let ids = &guesses.ids[level];
         // SAFETY: the caller's promise, here and below.
         let keys = unsafe { self.keys(level) };
         let (before, after) = match &self.books {
             Books::Resident(books) => {
-                let row = |row: usize| unsafe { books.whole().read::<u16>(row * RANK, RANK) }.into_iter().map(widen);
-                (row(token as usize).collect::<Vec<_>>(), ids.iter().flat_map(|&id| row(VOCABULARY as usize + id as usize)).collect())
+                let row = |row: usize| {
+                    unsafe { books.whole().read::<u16>(row * RANK, RANK) }
+                        .into_iter()
+                        .map(widen)
+                };
+                (
+                    row(token as usize).collect::<Vec<_>>(),
+                    ids.iter()
+                        .flat_map(|&id| row(VOCABULARY as usize + id as usize))
+                        .collect(),
+                )
             }
-            Books::Streamed(links) => links.lock().expect("a read does not panic").rows(token, ids)?,
+            Books::Streamed(links) => links
+                .lock()
+                .expect("a read does not panic")
+                .rows(token, ids)?,
         };
         Ok(std::array::from_fn(|place| {
-            let edge: f32 = keys.iter().zip(&before).zip(&after[place * RANK..]).map(|((key, left), right)| left * key * right).sum();
+            let edge: f32 = keys
+                .iter()
+                .zip(&before)
+                .zip(&after[place * RANK..])
+                .map(|((key, left), right)| left * key * right)
+                .sum();
             guesses.scores[level][place] + edge
         }))
     }
 }
 
-fn pipelines(device: &Device, folder: &Folder, head_tokens: usize, tuning: Tuning) -> io::Result<Vec<Pipeline>> {
-    let library = device.library(SOURCE, &[
-        ("LAYERS", folder.layers as i64),
-        ("TARGETS", folder.targets.len() as i64),
-        ("CAUSAL", folder.causal.into()),
-        ("CACHE_BITS", tuning.window.bits() as i64),
-        ("UNITS", tuning.window.in_matrix_units().into()),
-        ("PARTS", tuning.parts as i64),
-        ("STEP_COLUMNS", tuning.step_columns as i64),
-        ("PIECES", tuning.pieces as i64),
-        ("GATE_PIECES", tuning.gate_pieces as i64),
-        ("ROW_TILES", tuning.row_tiles as i64),
-        ("HEAD_PIECES", tuning.head_pieces as i64),
-        ("HEAD_TOKENS", head_tokens as i64),
-        ("LISTED", LISTED as i64),
-        ("LOW_BITS", tuning.low_bits.into()),
-        ("REMAINDER", tuning.remainder.into()),
-    ])?;
+fn pipelines(
+    device: &Device,
+    folder: &Folder,
+    head_tokens: usize,
+    tuning: Tuning,
+) -> io::Result<Vec<Pipeline>> {
+    let library = device.library(
+        SOURCE,
+        &[
+            ("LAYERS", folder.layers as i64),
+            ("TARGETS", folder.targets.len() as i64),
+            ("CAUSAL", folder.causal.into()),
+            ("CACHE_BITS", tuning.window.bits() as i64),
+            ("UNITS", tuning.window.in_matrix_units().into()),
+            ("PARTS", tuning.parts as i64),
+            ("STEP_COLUMNS", tuning.step_columns as i64),
+            ("PIECES", tuning.pieces as i64),
+            ("GATE_PIECES", tuning.gate_pieces as i64),
+            ("ROW_TILES", tuning.row_tiles as i64),
+            ("HEAD_PIECES", tuning.head_pieces as i64),
+            ("HEAD_TOKENS", head_tokens as i64),
+            ("LISTED", LISTED as i64),
+            ("LOW_BITS", tuning.low_bits.into()),
+            ("REMAINDER", tuning.remainder.into()),
+        ],
+    )?;
     let pair = 64 * tuning.pieces;
     let units = tuning.window.in_matrix_units();
-    let attention = if units { "lwie_draft_attention_units" } else { "lwie_draft_attention" };
+    let attention = if units {
+        "lwie_draft_attention_units"
+    } else {
+        "lwie_draft_attention"
+    };
     // In the order of `Kernel`.
     let kernels = [
         ("lwie_draft_rows", 32 * tuning.row_tiles * tuning.pieces),
@@ -722,7 +1052,11 @@ fn pipelines(device: &Device, folder: &Folder, head_tokens: usize, tuning: Tunin
         ("lwie_draft_follow", 256),
         ("lwie_draft_turn", 32 * (HEADS / KV_HEADS + 1)),
     ];
-    kernels.iter().take(kernels.len() - usize::from(!units)).map(|(name, threads)| library.pipeline(name, *threads)).collect()
+    kernels
+        .iter()
+        .take(kernels.len() - usize::from(!units))
+        .map(|(name, threads)| library.pipeline(name, *threads))
+        .collect()
 }
 
 /// The parts of a layer, attention and feed-forward, have the same frame.
@@ -777,13 +1111,26 @@ impl Weights {
         let context_width = folder.targets.len() * WIDTH;
         let vector = |name: &str| -> io::Result<Vec<f32>> {
             let bytes = folder.bytes(name)?;
-            Ok(bytes.as_chunks::<2>().0.iter().map(|&pair| widen(u16::from_le_bytes(pair))).collect())
+            Ok(bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&pair| widen(u16::from_le_bytes(pair)))
+                .collect())
         };
         let mut matrix = |names: &[String], inputs: usize, order: fn(usize, usize) -> usize| {
-            let stored = names.iter().map(|name| folder.bytes(name)).collect::<io::Result<Vec<_>>>()?;
-            let rows: Vec<_> = stored.iter().flat_map(|bytes| bytes.chunks_exact(inputs * 2)).collect();
+            let stored = names
+                .iter()
+                .map(|name| folder.bytes(name))
+                .collect::<io::Result<Vec<_>>>()?;
+            let rows: Vec<_> = stored
+                .iter()
+                .flat_map(|bytes| bytes.chunks_exact(inputs * 2))
+                .collect();
             let view = matrices.next(packed_bytes(rows.len(), inputs))?;
-            let ordered: Vec<_> = (0..rows.len()).map(|place| rows[order(place, rows.len())]).collect();
+            let ordered: Vec<_> = (0..rows.len())
+                .map(|place| rows[order(place, rows.len())])
+                .collect();
             // SAFETY: the span is new, so no command uses it yet.
             pack(&ordered, inputs, unsafe { view.bytes_mut() });
             io::Result::Ok(view)
@@ -800,9 +1147,17 @@ impl Weights {
         for layer in 0..folder.layers {
             let name = |own: &str| format!("layers.{layer}.{own}");
             let weight = |own: &str| [name(&format!("{own}.weight"))];
-            let next = if layer + 1 < folder.layers { format!("layers.{}.input_layernorm.weight", layer + 1) } else { "norm.weight".into() };
+            let next = if layer + 1 < folder.layers {
+                format!("layers.{}.input_layernorm.weight", layer + 1)
+            } else {
+                "norm.weight".into()
+            };
             let dynamic = matrix(&weight("attention_conv.kernel_projection"), WIDTH, in_order)?;
-            let qkv = matrix(&["q", "k", "v"].map(|own| name(&format!("self_attn.{own}_proj.weight"))), WIDTH, in_order)?;
+            let qkv = matrix(
+                &["q", "k", "v"].map(|own| name(&format!("self_attn.{own}_proj.weight"))),
+                WIDTH,
+                in_order,
+            )?;
             let attention = Half {
                 dynamic,
                 taps: vectors.values(&vector(&name("attention_conv.base_kernel"))?)?,
@@ -810,7 +1165,11 @@ impl Weights {
                 next_norm: vectors.values(&vector(&name("post_attention_layernorm.weight"))?)?,
             };
             let dynamic = matrix(&weight("mlp_conv.kernel_projection"), WIDTH, in_order)?;
-            let gate_up = matrix(&["gate", "up"].map(|own| name(&format!("mlp.{own}_proj.weight"))), WIDTH, alternating)?;
+            let gate_up = matrix(
+                &["gate", "up"].map(|own| name(&format!("mlp.{own}_proj.weight"))),
+                WIDTH,
+                alternating,
+            )?;
             let feed_forward = Half {
                 dynamic,
                 taps: vectors.values(&vector(&name("mlp_conv.base_kernel"))?)?,
@@ -819,13 +1178,29 @@ impl Weights {
             };
             let bytes = 2 * HEAD * F32;
             let own_norms = head_norms.part(layer * bytes, bytes)?;
-            layers.push(Layer { halves: [attention, feed_forward], qkv, gate_up, head_norms: own_norms });
+            layers.push(Layer {
+                halves: [attention, feed_forward],
+                qkv,
+                gate_up,
+                head_norms: own_norms,
+            });
         }
-        let keys = matrix(&["candidate_selector.hidden_projection.weight".into()], WIDTH, in_order)?;
+        let keys = matrix(
+            &["candidate_selector.hidden_projection.weight".into()],
+            WIDTH,
+            in_order,
+        )?;
         let context_norm = vectors.values(&vector("hidden_norm.weight")?)?;
         let first_norm = vector("layers.0.input_layernorm.weight")?;
         debug_assert!(matrices.1 == sizes.matrices && vectors.1 == sizes.vectors);
-        Ok(Self { context, context_norm, layers, head_norms, keys, first_norm })
+        Ok(Self {
+            context,
+            context_norm,
+            layers,
+            head_norms,
+            keys,
+            first_norm,
+        })
     }
 }
 
@@ -840,7 +1215,11 @@ fn alternating(place: usize, rows: usize) -> usize {
 }
 
 fn pack(rows: &[&[u8]], inputs: usize, output: &mut [u8]) {
-    let tiles = rows.as_chunks::<TILE>().0.iter().zip(output.chunks_exact_mut(packed_bytes(TILE, inputs)));
+    let tiles = rows
+        .as_chunks::<TILE>()
+        .0
+        .iter()
+        .zip(output.chunks_exact_mut(packed_bytes(TILE, inputs)));
     let tiles = Mutex::new(tiles);
     std::thread::scope(|scope| {
         for _ in 0..PACKERS {

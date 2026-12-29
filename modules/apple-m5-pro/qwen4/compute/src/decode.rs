@@ -17,8 +17,9 @@ use std::io;
 use std::ops::Range;
 
 /// The non-linear 4-bit code values of IQ4_NL and IQ4_XS, `kvalues_iq4nl` in llama.cpp.
-pub(crate) const IQ4_VALUES: [i8; 16] =
-    [-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113];
+pub(crate) const IQ4_VALUES: [i8; 16] = [
+    -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113,
+];
 
 /// Values in the largest block.
 const MAX_BLOCK: usize = 256;
@@ -88,8 +89,10 @@ impl Format {
             return Err(invalid_input("Row range is reversed"));
         }
         let row = (width / block).checked_mul(self.block_bytes() as u64);
-        let at = |index| row.and_then(|bytes| bytes.checked_mul(index))
-            .ok_or_else(|| invalid_input("Row range overflows"));
+        let at = |index| {
+            row.and_then(|bytes| bytes.checked_mul(index))
+                .ok_or_else(|| invalid_input("Row range overflows"))
+        };
         Ok(at(rows.start)?..at(rows.end)?)
     }
 
@@ -107,9 +110,12 @@ impl Format {
     pub fn decode_from(self, packed: &[u8], first: usize, output: &mut [f32]) -> io::Result<()> {
         let (values, bytes) = (self.block_values(), self.block_bytes());
         if !packed.len().is_multiple_of(bytes) {
-            return Err(invalid_input("Packed length is not a whole number of blocks"));
+            return Err(invalid_input(
+                "Packed length is not a whole number of blocks",
+            ));
         }
-        let held = (packed.len() / bytes).checked_mul(values)
+        let held = (packed.len() / bytes)
+            .checked_mul(values)
             .ok_or_else(|| invalid_input("Packed length overflows"))?;
         if first.checked_add(output.len()).is_none_or(|end| end > held) {
             return Err(invalid_input("Value range extends past the packed blocks"));
@@ -149,7 +155,11 @@ impl Format {
                 for (j, out) in output.as_chunks_mut::<32>().0.iter_mut().enumerate() {
                     let low = block[4 + j / 2] >> (4 * (j % 2)) & 15;
                     let multiplier = i16::from(low) + ((high >> (2 * j) & 3) << 4) as i16 - 32;
-                    decode_iq4(scale * f32::from(multiplier), &block[8 + 16 * j..][..16], out);
+                    decode_iq4(
+                        scale * f32::from(multiplier),
+                        &block[8 + 16 * j..][..16],
+                        out,
+                    );
                 }
             }
             Self::Q4_K => decode_min(block, None, &block[16..], output)?,
@@ -187,7 +197,10 @@ fn word(bytes: &[u8], at: usize) -> u16 {
 pub(crate) fn scale(bytes: &[u8], at: usize) -> io::Result<f32> {
     let half = word(bytes, at);
     if half & 0x7c00 == 0x7c00 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "Non-finite block scale"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Non-finite block scale",
+        ));
     }
     Ok(half_to_f32(half))
 }
@@ -218,7 +231,12 @@ fn decode_iq4(scale: f32, codes: &[u8], output: &mut [f32]) {
 }
 
 /// Q4_K and Q5_K: eight sub-blocks of 32 values, each with a 6-bit scale and a 6-bit minimum.
-fn decode_min(block: &[u8], fifth: Option<&[u8]>, codes: &[u8], output: &mut [f32]) -> io::Result<()> {
+fn decode_min(
+    block: &[u8],
+    fifth: Option<&[u8]>,
+    codes: &[u8],
+    output: &mut [f32],
+) -> io::Result<()> {
     let (scale, minimum) = (scale(block, 0)?, scale(block, 2)?);
     let packed = &block[4..16];
     for (j, out) in output.as_chunks_mut::<32>().0.iter_mut().enumerate() {
@@ -228,7 +246,10 @@ fn decode_min(block: &[u8], fifth: Option<&[u8]>, codes: &[u8], output: &mut [f3
         let (scale_code, min_code) = if j < 4 {
             (packed[j] & 63, packed[j + 4] & 63)
         } else {
-            (packed[j + 4] & 15 | packed[j - 4] >> 6 << 4, packed[j + 4] >> 4 | packed[j] >> 6 << 4)
+            (
+                packed[j + 4] & 15 | packed[j - 4] >> 6 << 4,
+                packed[j + 4] >> 4 | packed[j] >> 6 << 4,
+            )
         };
         let (scale, minimum) = (scale * f32::from(scale_code), minimum * f32::from(min_code));
         for (l, out) in out.iter_mut().enumerate() {

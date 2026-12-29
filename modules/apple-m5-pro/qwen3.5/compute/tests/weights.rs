@@ -1,7 +1,16 @@
-use lwie::{gguf::{Tensor, TensorType}, weights::WeightPlan};
+use lwie::{
+    gguf::{Tensor, TensorType},
+    weights::WeightPlan,
+};
 
 fn tensor(name: &str, offset: u64, bytes: u64) -> Tensor {
-    Tensor { name: name.into(), offset, bytes, kind: TensorType::Q8_0, dimensions: vec![32, 1] }
+    Tensor {
+        name: name.into(),
+        offset,
+        bytes,
+        kind: TensorType::Q8_0,
+        dimensions: vec![32, 1],
+    }
 }
 
 #[test]
@@ -22,8 +31,14 @@ fn keeps_tensor_blocks_unchanged_and_retains_absolute_source_offsets() {
 fn the_device_limit_is_exact_and_a_tensor_cannot_cross_buffers() {
     let a = tensor("a", 0, 256);
     let b = tensor("b", 256, 34);
-    assert_eq!(WeightPlan::new([&a, &b], 290).unwrap().buffer_lengths(), &[290]);
-    assert_eq!(WeightPlan::new([&a, &b], 289).unwrap().buffer_lengths(), &[256, 34]);
+    assert_eq!(
+        WeightPlan::new([&a, &b], 290).unwrap().buffer_lengths(),
+        &[290]
+    );
+    assert_eq!(
+        WeightPlan::new([&a, &b], 289).unwrap().buffer_lengths(),
+        &[256, 34]
+    );
     assert!(WeightPlan::new([&a], 255).is_err());
     assert!(WeightPlan::new([&a], 0).is_err());
 }

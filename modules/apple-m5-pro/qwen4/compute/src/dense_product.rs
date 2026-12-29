@@ -20,11 +20,23 @@ pub fn matrices<'a>(trunk: &Trunk<'a>) -> Vec<&'a Tensor> {
         all.extend(mix(&layer.mixer_mix));
         match &layer.mixer {
             Mixer::Recurrent(own) => all.extend([own.qkv_gate, own.beta_alpha, own.output]),
-            Mixer::Attention(own) => all.extend([own.q, own.k, own.v, own.indexer_q, own.indexer_k, own.output]),
+            Mixer::Attention(own) => all.extend([
+                own.q,
+                own.k,
+                own.v,
+                own.indexer_q,
+                own.indexer_k,
+                own.output,
+            ]),
         }
         all.extend(mix(&layer.expert_mix));
         let experts = &layer.experts;
-        all.extend([experts.router, experts.shared_gate, experts.shared_up, experts.shared_down]);
+        all.extend([
+            experts.router,
+            experts.shared_gate,
+            experts.shared_up,
+            experts.shared_down,
+        ]);
     }
     all.extend(mix(&trunk.output_mix));
     all.push(trunk.output);
@@ -45,7 +57,11 @@ impl Shape {
         let &[inputs, outputs] = tensor.dimensions.as_slice() else {
             panic!("Tensor {} is not a matrix", tensor.name)
         };
-        Self { format: tensor.format, inputs: inputs as usize, outputs: outputs as usize }
+        Self {
+            format: tensor.format,
+            inputs: inputs as usize,
+            outputs: outputs as usize,
+        }
     }
 
     pub const fn bytes(&self) -> usize {
@@ -127,7 +143,11 @@ pub enum Decode {
 impl Decode {
     /// What registers can take of it. It changes no value there.
     const fn in_registers(self) -> Self {
-        if matches!(self, Self::Mantissa) { self } else { Self::Centred }
+        if matches!(self, Self::Mantissa) {
+            self
+        } else {
+            Self::Centred
+        }
     }
 
     /// What the timing programs add to the name of a choice.
@@ -165,17 +185,37 @@ pub struct Operands {
 impl Choice {
     /// In registers, with rows of f32.
     pub const fn lanes(simds: usize, parts: usize) -> Self {
-        Self { tiles: true, matrix: false, simds, parts, spread: false, rounded: false, direct: false, ahead: 0, short: false, blocks: false, slim: false, decode: Decode::Centred, bits: Bits::Together }
+        Self {
+            tiles: true,
+            matrix: false,
+            simds,
+            parts,
+            spread: false,
+            rounded: false,
+            direct: false,
+            ahead: 0,
+            short: false,
+            blocks: false,
+            slim: false,
+            decode: Decode::Centred,
+            bits: Bits::Together,
+        }
     }
 
     /// In the matrix units, with rows of f32.
     pub const fn units(simds: usize, parts: usize) -> Self {
-        Self { matrix: true, ..Self::lanes(simds, parts) }
+        Self {
+            matrix: true,
+            ..Self::lanes(simds, parts)
+        }
     }
 
     /// Over rows stored in BF16.
     pub const fn rounded(self) -> Self {
-        Self { rounded: true, ..self }
+        Self {
+            rounded: true,
+            ..self
+        }
     }
 
     /// With each of `operands` that the choice allows for the matrix and for passes of
@@ -187,7 +227,14 @@ impl Choice {
             |choice, to| choice.decode = to.decode,
             |choice, to| choice.short = to.short,
         ];
-        let mut choice = Self { direct: false, blocks: false, slim: false, decode: Decode::Centred, short: false, ..self };
+        let mut choice = Self {
+            direct: false,
+            blocks: false,
+            slim: false,
+            decode: Decode::Centred,
+            short: false,
+            ..self
+        };
         for change in changes {
             let mut next = choice;
             change(&mut next, operands);
@@ -199,7 +246,10 @@ impl Choice {
     }
 
     pub const fn spread(self) -> Self {
-        Self { spread: true, ..self }
+        Self {
+            spread: true,
+            ..self
+        }
     }
 
     pub const fn ahead(self, ahead: u8) -> Self {
@@ -212,20 +262,33 @@ impl Choice {
 
     /// Over rows stored in BF16 that the matrix units read themselves.
     const fn direct(self) -> Self {
-        Self { rounded: true, direct: true, ..self }
+        Self {
+            rounded: true,
+            direct: true,
+            ..self
+        }
     }
 
     const fn short(self) -> Self {
-        Self { short: true, ..self }
+        Self {
+            short: true,
+            ..self
+        }
     }
 
     /// Short code over stored rows that the units read themselves.
     const fn slim(self) -> Self {
-        Self { slim: true, ..self.direct() }
+        Self {
+            slim: true,
+            ..self.direct()
+        }
     }
 
     const fn blocks(self) -> Self {
-        Self { blocks: true, ..self }
+        Self {
+            blocks: true,
+            ..self
+        }
     }
 
     /// The fastest choice for a pass of `rows` rows. For the matrices of the model
@@ -245,25 +308,112 @@ impl Choice {
         use Format::{BF16, F32, Q5_K, Q6_K, Q8_0};
         // For 1, 2, 4, 8 and 16 rows.
         let choices = match (shape.format, shape.inputs, shape.outputs) {
-            (Q8_0, 8192, 260) => [lanes(4, 16), lanes(8, 32).spread().ahead(1).decode(M), units(32, 32).spread().decode(N), units(32, 32).spread().decode(N), units(16, 16).spread().decode(N)],
-            (Q6_K, 256, 8192) => [lanes(4, 1).ahead(1).decode(M), lanes(4, 1).ahead(1), units(4, 4).spread().decode(N), units(4, 4).spread().decode(N), units(4, 4).spread().decode(N)],
-            (Q5_K, 2048, 12288) => [lanes(4, 16).ahead(2).decode(M), lanes(4, 8).spread().ahead(1).decode(M), units(4, 4).spread().decode(N), units(8, 8).spread().decode(N), units(8, 8).spread().decode(N)],
-            (Q8_0, 2048, 64) => [lanes(8, 32), lanes(8, 32).spread().ahead(1).decode(M), lanes(8, 32).spread(), units(32, 32).spread().decode(N), units(16, 16).spread().decode(N)],
-            (Q8_0, 4096, 2048) => [lanes(8, 16).spread(), lanes(8, 4).spread().ahead(1).decode(M), units(8, 8).spread().decode(N), units(8, 8).spread().decode(N), units(8, 8).spread().decode(N)],
-            (F32, 2048, 256) => [lanes(4, 16).spread(), lanes(8, 32), units(16, 16).spread(), units(16, 16).spread(), units(16, 16).spread()],
-            (Q8_0, 2048, 512) => [lanes(8, 16).spread(), lanes(8, 16).spread().ahead(1).decode(M), units(16, 16).decode(N), units(16, 16), units(16, 16)],
-            (Q8_0, 512, 2048) => [lanes(4, 4).spread(), lanes(4, 4).spread().decode(M), units(4, 4).decode(N), units(8, 8).spread().decode(N), units(4, 4)],
-            (Q8_0, 2048, 8192) => [lanes(4, 16).spread(), lanes(8, 4).spread().ahead(3).decode(M), units(8, 8).spread().decode(N), units(4, 4).decode(N), units(8, 8).spread().decode(N)],
-            (BF16, 2048, 512) => [lanes(8, 16).spread(), lanes(4, 16).spread(), units(16, 16), units(16, 16), units(16, 16)],
-            (BF16, 2048, 128) => [lanes(8, 32).spread(), lanes(8, 32).spread(), units(32, 32).spread(), units(32, 32).spread(), units(16, 16).spread()],
-            (Q8_0, 8192, 256) => [lanes(8, 64).spread(), lanes(32, 64).spread(), lanes(16, 64).spread(), units(32, 32).spread().decode(N), units(16, 16).spread()],
-            (Q8_0, 256, 8192) => [lanes(4, 4).spread(), lanes(4, 1).ahead(3), units(4, 4), units(4, 4), units(4, 4)],
-            (Q6_K, 2048, 248_320) => [lanes(8, 16).spread().ahead(2), lanes(8, 8).spread().ahead(2).decode(M), units(4, 4).spread().decode(M), units(4, 4).decode(N), units(4, 4).spread().decode(N)],
+            (Q8_0, 8192, 260) => [
+                lanes(4, 16),
+                lanes(8, 32).spread().ahead(1).decode(M),
+                units(32, 32).spread().decode(N),
+                units(32, 32).spread().decode(N),
+                units(16, 16).spread().decode(N),
+            ],
+            (Q6_K, 256, 8192) => [
+                lanes(4, 1).ahead(1).decode(M),
+                lanes(4, 1).ahead(1),
+                units(4, 4).spread().decode(N),
+                units(4, 4).spread().decode(N),
+                units(4, 4).spread().decode(N),
+            ],
+            (Q5_K, 2048, 12288) => [
+                lanes(4, 16).ahead(2).decode(M),
+                lanes(4, 8).spread().ahead(1).decode(M),
+                units(4, 4).spread().decode(N),
+                units(8, 8).spread().decode(N),
+                units(8, 8).spread().decode(N),
+            ],
+            (Q8_0, 2048, 64) => [
+                lanes(8, 32),
+                lanes(8, 32).spread().ahead(1).decode(M),
+                lanes(8, 32).spread(),
+                units(32, 32).spread().decode(N),
+                units(16, 16).spread().decode(N),
+            ],
+            (Q8_0, 4096, 2048) => [
+                lanes(8, 16).spread(),
+                lanes(8, 4).spread().ahead(1).decode(M),
+                units(8, 8).spread().decode(N),
+                units(8, 8).spread().decode(N),
+                units(8, 8).spread().decode(N),
+            ],
+            (F32, 2048, 256) => [
+                lanes(4, 16).spread(),
+                lanes(8, 32),
+                units(16, 16).spread(),
+                units(16, 16).spread(),
+                units(16, 16).spread(),
+            ],
+            (Q8_0, 2048, 512) => [
+                lanes(8, 16).spread(),
+                lanes(8, 16).spread().ahead(1).decode(M),
+                units(16, 16).decode(N),
+                units(16, 16),
+                units(16, 16),
+            ],
+            (Q8_0, 512, 2048) => [
+                lanes(4, 4).spread(),
+                lanes(4, 4).spread().decode(M),
+                units(4, 4).decode(N),
+                units(8, 8).spread().decode(N),
+                units(4, 4),
+            ],
+            (Q8_0, 2048, 8192) => [
+                lanes(4, 16).spread(),
+                lanes(8, 4).spread().ahead(3).decode(M),
+                units(8, 8).spread().decode(N),
+                units(4, 4).decode(N),
+                units(8, 8).spread().decode(N),
+            ],
+            (BF16, 2048, 512) => [
+                lanes(8, 16).spread(),
+                lanes(4, 16).spread(),
+                units(16, 16),
+                units(16, 16),
+                units(16, 16),
+            ],
+            (BF16, 2048, 128) => [
+                lanes(8, 32).spread(),
+                lanes(8, 32).spread(),
+                units(32, 32).spread(),
+                units(32, 32).spread(),
+                units(16, 16).spread(),
+            ],
+            (Q8_0, 8192, 256) => [
+                lanes(8, 64).spread(),
+                lanes(32, 64).spread(),
+                lanes(16, 64).spread(),
+                units(32, 32).spread().decode(N),
+                units(16, 16).spread(),
+            ],
+            (Q8_0, 256, 8192) => [
+                lanes(4, 4).spread(),
+                lanes(4, 1).ahead(3),
+                units(4, 4),
+                units(4, 4),
+                units(4, 4),
+            ],
+            (Q6_K, 2048, 248_320) => [
+                lanes(8, 16).spread().ahead(2),
+                lanes(8, 8).spread().ahead(2).decode(M),
+                units(4, 4).spread().decode(M),
+                units(4, 4).decode(N),
+                units(4, 4).spread().decode(N),
+            ],
             // No other matrix has a timing: few outputs take many parts.
             (_, inputs, outputs) => {
                 let few = outputs <= 512;
                 let most = if few { 16 } else { 4 }.min(inputs / 64);
-                let (lanes, units) = (lanes(8, if few { 32.min(inputs / 64) } else { most }), units(most.max(4), most));
+                let (lanes, units) = (
+                    lanes(8, if few { 32.min(inputs / 64) } else { most }),
+                    units(most.max(4), most),
+                );
                 [lanes, lanes, units, units, units]
             }
         };
@@ -283,23 +433,79 @@ impl Choice {
         let before = Self::new(shape, rows);
         // For 2, 4, 8 and 16 rows.
         let choices = match (shape.format, shape.inputs, shape.outputs) {
-            (Q8_0, 8192, 260) => [before, units(32, 32).decode(Subnormal), units(32, 32).decode(Subnormal), units(16, 16).direct().decode(Subnormal)],
-            (Q6_K, 256, 8192) => [before, Self::units(4, 1).direct().short().blocks().decode(LateHeld), Self::units(4, 1).direct().short().decode(LateHeld), units(4, 4).direct().decode(Subnormal)],
-            (Q5_K, 2048, 12288) => [units(16, 16).slim().decode(Subnormal), units(16, 16).slim().decode(Subnormal), units(16, 16).slim().decode(Subnormal), units(8, 8).slim().decode(Subnormal)],
-            (Q8_0, 2048, 64) => [before, units(16, 16).slim().short().decode(Subnormal), units(16, 16).slim().short().decode(Subnormal), units(16, 16).slim().decode(Subnormal)],
-            (Q8_0, 4096, 2048) => [units(4, 4).slim().short().decode(Subnormal), units(16, 4).slim().decode(Subnormal), units(4, 4).slim().short().decode(Subnormal), units(8, 4).slim().decode(Mantissa)],
-            (Q8_0, 2048, 512) => [units(16, 16).slim().short().decode(Subnormal), units(16, 16).slim().short().decode(Subnormal), units(16, 16).slim().decode(Subnormal), units(16, 16).slim().decode(Subnormal)],
-            (Q8_0, 512, 2048) => [units(4, 4).slim().short().decode(Subnormal), units(4, 4).slim().decode(Subnormal), units(8, 8).slim().decode(Subnormal), units(8, 8).slim().decode(Mantissa)],
-            (Q8_0, 2048, 8192) => [units(8, 8).slim().short().decode(Mantissa), units(8, 8).slim().short().decode(Subnormal), units(8, 8).slim().short().decode(Subnormal), units(8, 8).slim().decode(Subnormal)],
-            (Q8_0, 8192, 256) => [before, Self::lanes(32, 64).spread().ahead(1).decode(Mantissa), units(16, 16).direct().short().blocks().decode(Late), units(16, 16).direct().decode(Subnormal)],
-            (Q8_0, 256, 8192) => [units(4, 4).slim().short().decode(Mantissa), units(4, 4).slim().short().decode(Mantissa), units(4, 4).slim().short().decode(Mantissa), units(16, 4).slim().decode(Mantissa)],
-            (Q6_K, 2048, 248_320) => [before, units(8, 8).slim().short().decode(Mantissa), units(8, 8).slim().short().decode(Mantissa), units(4, 4).slim().decode(Mantissa)],
+            (Q8_0, 8192, 260) => [
+                before,
+                units(32, 32).decode(Subnormal),
+                units(32, 32).decode(Subnormal),
+                units(16, 16).direct().decode(Subnormal),
+            ],
+            (Q6_K, 256, 8192) => [
+                before,
+                Self::units(4, 1).direct().short().blocks().decode(LateHeld),
+                Self::units(4, 1).direct().short().decode(LateHeld),
+                units(4, 4).direct().decode(Subnormal),
+            ],
+            (Q5_K, 2048, 12288) => [
+                units(16, 16).slim().decode(Subnormal),
+                units(16, 16).slim().decode(Subnormal),
+                units(16, 16).slim().decode(Subnormal),
+                units(8, 8).slim().decode(Subnormal),
+            ],
+            (Q8_0, 2048, 64) => [
+                before,
+                units(16, 16).slim().short().decode(Subnormal),
+                units(16, 16).slim().short().decode(Subnormal),
+                units(16, 16).slim().decode(Subnormal),
+            ],
+            (Q8_0, 4096, 2048) => [
+                units(4, 4).slim().short().decode(Subnormal),
+                units(16, 4).slim().decode(Subnormal),
+                units(4, 4).slim().short().decode(Subnormal),
+                units(8, 4).slim().decode(Mantissa),
+            ],
+            (Q8_0, 2048, 512) => [
+                units(16, 16).slim().short().decode(Subnormal),
+                units(16, 16).slim().short().decode(Subnormal),
+                units(16, 16).slim().decode(Subnormal),
+                units(16, 16).slim().decode(Subnormal),
+            ],
+            (Q8_0, 512, 2048) => [
+                units(4, 4).slim().short().decode(Subnormal),
+                units(4, 4).slim().decode(Subnormal),
+                units(8, 8).slim().decode(Subnormal),
+                units(8, 8).slim().decode(Mantissa),
+            ],
+            (Q8_0, 2048, 8192) => [
+                units(8, 8).slim().short().decode(Mantissa),
+                units(8, 8).slim().short().decode(Subnormal),
+                units(8, 8).slim().short().decode(Subnormal),
+                units(8, 8).slim().decode(Subnormal),
+            ],
+            (Q8_0, 8192, 256) => [
+                before,
+                Self::lanes(32, 64).spread().ahead(1).decode(Mantissa),
+                units(16, 16).direct().short().blocks().decode(Late),
+                units(16, 16).direct().decode(Subnormal),
+            ],
+            (Q8_0, 256, 8192) => [
+                units(4, 4).slim().short().decode(Mantissa),
+                units(4, 4).slim().short().decode(Mantissa),
+                units(4, 4).slim().short().decode(Mantissa),
+                units(16, 4).slim().decode(Mantissa),
+            ],
+            (Q6_K, 2048, 248_320) => [
+                before,
+                units(8, 8).slim().short().decode(Mantissa),
+                units(8, 8).slim().short().decode(Mantissa),
+                units(4, 4).slim().decode(Mantissa),
+            ],
             _ => [before; 4],
         };
         match row_class(rows) {
             1 => before,
             class => choices[class.ilog2() as usize - 1],
-        }.rounded()
+        }
+        .rounded()
     }
 
     pub const fn bits(self, bits: Bits) -> Self {
@@ -316,13 +522,26 @@ impl Choice {
             (2048, 248_320, _) => Self::units(4, 4).spread().decode(Decode::Subnormal),
             _ => Self::new(shape, rows),
         };
-        Self { rounded, bits: Bits::High, ..choice }
+        Self {
+            rounded,
+            bits: Bits::High,
+            ..choice
+        }
     }
 
     /// The same without the matrix units, for devices that lack them. Such a device
     /// can also refuse groups of more than 256 threads.
     pub fn in_registers(self) -> Self {
-        Self { matrix: false, direct: false, short: false, blocks: false, slim: false, decode: self.decode.in_registers(), simds: self.simds.min(8), ..self }
+        Self {
+            matrix: false,
+            direct: false,
+            short: false,
+            blocks: false,
+            slim: false,
+            decode: self.decode.in_registers(),
+            simds: self.simds.min(8),
+            ..self
+        }
     }
 
     /// One choice for passes of every size, in registers. The size then changes
@@ -334,9 +553,17 @@ impl Choice {
 
     /// Whether the sums of the parts fit the 32 KiB of a threadgroup.
     pub fn fits(&self, shape: Shape, rows: usize) -> bool {
-        let sums = if self.parts == 1 { 0 } else { self.simds * 32 * rows * size_of::<f32>() };
+        let sums = if self.parts == 1 {
+            0
+        } else {
+            self.simds * 32 * rows * size_of::<f32>()
+        };
         // Rows of 2,048 inputs, and the sums of a kernel for Q5_K.
-        let held = if self.ahead == 3 { rows * (8 << 10) + rows * 256 } else { 0 };
+        let held = if self.ahead == 3 {
+            rows * (8 << 10) + rows * 256
+        } else {
+            0
+        };
         // What a late decoding prepares for the units: codes, scales and minimums, and rows. And
         // the sums of the rows, which a minimum multiplies.
         let late = if self.decode.late() {
@@ -346,7 +573,12 @@ impl Choice {
                 _ => 2048 + 512,
             };
             let tile = if self.short { 8 } else { MOST_ROWS };
-            self.simds * (columns + if self.direct { 0 } else { tile * 128 }) + if shape.format == Format::Q5_K { rows * 256 } else { 0 }
+            self.simds * (columns + if self.direct { 0 } else { tile * 128 })
+                + if shape.format == Format::Q5_K {
+                    rows * 256
+                } else {
+                    0
+                }
         } else {
             0
         };
@@ -425,7 +657,10 @@ impl Choice {
 
 /// The rows that the kernel for a pass of `rows` is compiled for.
 pub fn row_class(rows: usize) -> usize {
-    assert!((1..=MOST_ROWS).contains(&rows), "A pass has 1 to {MOST_ROWS} rows, and this one {rows}");
+    assert!(
+        (1..=MOST_ROWS).contains(&rows),
+        "A pass has 1 to {MOST_ROWS} rows, and this one {rows}"
+    );
     rows.next_power_of_two()
 }
 
@@ -437,7 +672,7 @@ mod device {
     use super::{arrange, row_class, Bits, Choice, Shape, MOST_ROWS, SOURCE};
     use crate::dense::Weights;
     use crate::gguf::Tensor;
-    use crate::metal::{Command, Device, ByteOrder, Pipeline, View, HARDWARE};
+    use crate::metal::{ByteOrder, Command, Device, Pipeline, View, HARDWARE};
     use crate::qwen4::STREAMS;
     use std::collections::{HashMap, HashSet};
     use std::io;
@@ -453,7 +688,12 @@ mod device {
             let view = weights.view(tensor)?;
             match view.order() {
                 Some(ByteOrder::Tiles) => continue,
-                Some(ByteOrder::Parts) => return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("Tensor {} is in two parts", tensor.name))),
+                Some(ByteOrder::Parts) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("Tensor {} is in two parts", tensor.name),
+                    ))
+                }
                 _ => {}
             }
             // SAFETY: the caller leaves the matrix to this call.
@@ -475,8 +715,15 @@ mod device {
     impl Rows<'_> {
         /// Panics when `rows` of `width` values are not in the view.
         pub(crate) fn check(&self, rows: usize, width: usize, bytes: usize) {
-            assert!(self.stride >= width && self.stride.is_multiple_of(4), "Rows of {width} values have a stride of {}", self.stride);
-            assert!(((rows - 1) * self.stride + width) * bytes <= self.view.length(), "{rows} rows are not in their view");
+            assert!(
+                self.stride >= width && self.stride.is_multiple_of(4),
+                "Rows of {width} values have a stride of {}",
+                self.stride
+            );
+            assert!(
+                ((rows - 1) * self.stride + width) * bytes <= self.view.length(),
+                "{rows} rows are not in their view"
+            );
         }
     }
 
@@ -491,18 +738,41 @@ mod device {
 
     impl Kernel {
         /// For passes of up to `rows` rows. With `add`, the outputs go into the streams.
-        pub fn new(device: &Device, shape: Shape, choice: Choice, rows: usize, add: bool) -> io::Result<Self> {
-            if !choice.valid(shape) || !(1..=MOST_ROWS).contains(&rows) || !choice.fits(shape, rows) {
-                return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{choice:?} does not multiply {shape:?} by {rows} rows")));
+        pub fn new(
+            device: &Device,
+            shape: Shape,
+            choice: Choice,
+            rows: usize,
+            add: bool,
+        ) -> io::Result<Self> {
+            if !choice.valid(shape) || !(1..=MOST_ROWS).contains(&rows) || !choice.fits(shape, rows)
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("{choice:?} does not multiply {shape:?} by {rows} rows"),
+                ));
             }
             let library = device.library_alike(SOURCE, &choice.macros(shape.format, rows, add))?;
             let pipeline = library.pipeline("lwie_dense", choice.simds * 32)?;
-            Ok(Self { pipeline, choice, rows, add })
+            Ok(Self {
+                pipeline,
+                choice,
+                rows,
+                add,
+            })
         }
 
         /// How large its code is, to compare choices (`Library::code_bytes`).
-        pub fn code_bytes(device: &Device, shape: Shape, choice: Choice, rows: usize, add: bool) -> io::Result<u64> {
-            device.library(SOURCE, &choice.macros(shape.format, rows, add))?.code_bytes("lwie_dense", &[])
+        pub fn code_bytes(
+            device: &Device,
+            shape: Shape,
+            choice: Choice,
+            rows: usize,
+            add: bool,
+        ) -> io::Result<u64> {
+            device
+                .library(SOURCE, &choice.macros(shape.format, rows, add))?
+                .code_bytes("lwie_dense", &[])
         }
 
         pub fn choice(&self) -> Choice {
@@ -515,30 +785,66 @@ mod device {
         /// that the kernel does not read.
         #[allow(clippy::too_many_arguments)] // The operands of one product.
         pub fn encode(
-            &self, command: &mut Command, shape: Shape, matrix: &View,
-            input: Rows<'_>, output: Rows<'_>, weights: Option<&View>, rows: usize,
+            &self,
+            command: &mut Command,
+            shape: Shape,
+            matrix: &View,
+            input: Rows<'_>,
+            output: Rows<'_>,
+            weights: Option<&View>,
+            rows: usize,
         ) {
-            assert!(rows > 0 && rows <= self.rows && self.choice.valid(shape) && matrix.length() == shape.bytes());
+            assert!(
+                rows > 0
+                    && rows <= self.rows
+                    && self.choice.valid(shape)
+                    && matrix.length() == shape.bytes()
+            );
             assert!(
                 matrix.order().is_none_or(|order| order == self.choice.order()),
                 "A kernel got a matrix of {shape:?} in an order that it does not read: is `prepare` missing?"
             );
-            let read = if !self.choice.direct { rows } else if self.choice.short { 8 } else { MOST_ROWS };
+            let read = if !self.choice.direct {
+                rows
+            } else if self.choice.short {
+                8
+            } else {
+                MOST_ROWS
+            };
             input.check(read, shape.inputs, if self.choice.rounded { 2 } else { 4 });
-            assert_eq!(self.add, weights.is_some(), "Only a kernel that adds takes stream weights");
+            assert_eq!(
+                self.add,
+                weights.is_some(),
+                "Only a kernel that adds takes stream weights"
+            );
             let streams = STREAMS as usize;
             match weights {
                 Some(weights) => {
-                    assert!(output.stride == shape.outputs && rows * streams * size_of::<f32>() <= weights.length());
+                    assert!(
+                        output.stride == shape.outputs
+                            && rows * streams * size_of::<f32>() <= weights.length()
+                    );
                     output.check(rows * streams, shape.outputs, size_of::<f32>());
                 }
                 None => output.check(rows, shape.outputs, size_of::<f32>()),
             }
-            let constants = [shape.inputs, shape.outputs, rows, input.stride, output.stride].map(|value| value as u32);
+            let constants = [
+                shape.inputs,
+                shape.outputs,
+                rows,
+                input.stride,
+                output.stride,
+            ]
+            .map(|value| value as u32);
             command.dispatch(
                 &self.pipeline,
                 // The place of the weights is never empty.
-                &[matrix, input.view, output.view, weights.unwrap_or(output.view)],
+                &[
+                    matrix,
+                    input.view,
+                    output.view,
+                    weights.unwrap_or(output.view),
+                ],
                 &constants,
                 shape.outputs.div_ceil(self.choice.outputs()),
             );
@@ -558,12 +864,22 @@ mod device {
         /// Compiles for matrices that `prepare` has arranged. `add` marks those
         /// whose outputs go into the streams.
         pub fn new(device: &Device, matrices: &[(Shape, bool)]) -> io::Result<Self> {
-            Self::build(device, matrices, Kind::fastest(device, false), Bits::Together)
+            Self::build(
+                device,
+                matrices,
+                Kind::fastest(device, false),
+                Bits::Together,
+            )
         }
 
         /// The same for rows stored in BF16.
         pub fn over_bf16(device: &Device, matrices: &[(Shape, bool)]) -> io::Result<Self> {
-            Self::build(device, matrices, Kind::fastest(device, true), Bits::Together)
+            Self::build(
+                device,
+                matrices,
+                Kind::fastest(device, true),
+                Bits::Together,
+            )
         }
 
         /// The same with `Choice::alike`, and one kernel for passes of every size.
@@ -572,12 +888,27 @@ mod device {
         }
 
         /// For a matrix in two parts, over rows of f32 or of BF16. `alike` is as in the function above.
-        pub(crate) fn of_parts(device: &Device, shape: Shape, bits: Bits, alike: bool, rounded: bool) -> io::Result<Self> {
-            let kind = if alike { Kind::Alike } else { Kind::fastest(device, rounded) };
+        pub(crate) fn of_parts(
+            device: &Device,
+            shape: Shape,
+            bits: Bits,
+            alike: bool,
+            rounded: bool,
+        ) -> io::Result<Self> {
+            let kind = if alike {
+                Kind::Alike
+            } else {
+                Kind::fastest(device, rounded)
+            };
             Self::build(device, &[(shape, false)], kind, bits)
         }
 
-        fn build(device: &Device, matrices: &[(Shape, bool)], kind: Kind, bits: Bits) -> io::Result<Self> {
+        fn build(
+            device: &Device,
+            matrices: &[(Shape, bool)],
+            kind: Kind,
+            bits: Bits,
+        ) -> io::Result<Self> {
             let mut wanted = HashSet::new();
             for &(shape, add) in matrices {
                 for rows in [1, 2, 4, 8, 16].map(|rows| kind.class(rows)) {
@@ -586,37 +917,91 @@ mod device {
                 }
             }
             let kernels = std::thread::scope(|scope| {
-                let compiling: Vec<_> = wanted.into_iter().map(|key| scope.spawn(move || {
-                    let (choice, format, rows, add) = key;
-                    // The inputs only bound the choice, which has fitted a shape above.
-                    let inputs = if choice.blocks { 256 * choice.parts } else { 64 * choice.parts.max(4) };
-                    let shape = Shape { format, inputs, outputs: 32 };
-                    Kernel::new(device, shape, choice, rows, add).map(|kernel| (key, kernel))
-                })).collect();
-                compiling.into_iter().map(|one| one.join().expect("compilation does not panic")).collect::<io::Result<_>>()
+                let compiling: Vec<_> = wanted
+                    .into_iter()
+                    .map(|key| {
+                        scope.spawn(move || {
+                            let (choice, format, rows, add) = key;
+                            // The inputs only bound the choice, which has fitted a shape above.
+                            let inputs = if choice.blocks {
+                                256 * choice.parts
+                            } else {
+                                64 * choice.parts.max(4)
+                            };
+                            let shape = Shape {
+                                format,
+                                inputs,
+                                outputs: 32,
+                            };
+                            Kernel::new(device, shape, choice, rows, add)
+                                .map(|kernel| (key, kernel))
+                        })
+                    })
+                    .collect();
+                compiling
+                    .into_iter()
+                    .map(|one| one.join().expect("compilation does not panic"))
+                    .collect::<io::Result<_>>()
             })?;
-            Ok(Self { kernels, kind, bits })
+            Ok(Self {
+                kernels,
+                kind,
+                bits,
+            })
         }
 
         /// Multiplies `rows` rows of f32, or of BF16 after `over_bf16`. `matrix` has the arranged order, and
         /// `shape` is one of those given to `new`.
-        pub fn encode(&self, command: &mut Command, shape: Shape, matrix: &View, input: Rows<'_>, output: Rows<'_>, rows: usize) {
-            self.kernel(shape, rows, false).encode(command, shape, matrix, input, output, None, rows);
+        pub fn encode(
+            &self,
+            command: &mut Command,
+            shape: Shape,
+            matrix: &View,
+            input: Rows<'_>,
+            output: Rows<'_>,
+            rows: usize,
+        ) {
+            self.kernel(shape, rows, false)
+                .encode(command, shape, matrix, input, output, None, rows);
         }
 
         /// As `encode`, and adds each output into the four streams of its row,
         /// times the weight of the stream.
         #[allow(clippy::too_many_arguments)] // The operands of one product.
         pub fn encode_add(
-            &self, command: &mut Command, shape: Shape, matrix: &View, input: Rows<'_>, streams: &View, weights: &View, rows: usize,
+            &self,
+            command: &mut Command,
+            shape: Shape,
+            matrix: &View,
+            input: Rows<'_>,
+            streams: &View,
+            weights: &View,
+            rows: usize,
         ) {
-            let streams = Rows { view: streams, stride: shape.outputs };
-            self.kernel(shape, rows, true).encode(command, shape, matrix, input, streams, Some(weights), rows);
+            let streams = Rows {
+                view: streams,
+                stride: shape.outputs,
+            };
+            self.kernel(shape, rows, true).encode(
+                command,
+                shape,
+                matrix,
+                input,
+                streams,
+                Some(weights),
+                rows,
+            );
         }
 
         fn kernel(&self, shape: Shape, rows: usize, add: bool) -> &Kernel {
             let class = self.kind.class(rows);
-            self.kernels.get(&(self.kind.choice(shape, class, self.bits), shape.format, class, add))
+            self.kernels
+                .get(&(
+                    self.kind.choice(shape, class, self.bits),
+                    shape.format,
+                    class,
+                    add,
+                ))
                 .unwrap_or_else(|| panic!("No kernel was compiled for {shape:?}"))
         }
     }
@@ -646,7 +1031,11 @@ mod device {
         /// The rows that the kernel of a pass is compiled for. One kernel for every
         /// size: fast math can order the same sums in another way in each of several.
         fn class(self, rows: usize) -> usize {
-            if matches!(self, Self::Alike) { MOST_ROWS } else { row_class(rows) }
+            if matches!(self, Self::Alike) {
+                MOST_ROWS
+            } else {
+                row_class(rows)
+            }
         }
 
         fn choice(self, shape: Shape, rows: usize, bits: Bits) -> Choice {
@@ -665,7 +1054,8 @@ mod device {
                 Self::Rounded => Choice::over_bf16(shape, rows),
                 Self::RoundedRegisters => Choice::over_bf16(shape, rows).in_registers(),
                 Self::Alike => Choice::alike(shape),
-            }.bits(bits)
+            }
+            .bits(bits)
         }
     }
 }

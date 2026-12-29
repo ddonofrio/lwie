@@ -26,7 +26,11 @@ pub struct Links {
 }
 
 fn values(rows: &[u8]) -> Vec<f32> {
-    rows.as_chunks::<2>().0.iter().map(|&bytes| widen(u16::from_le_bytes(bytes))).collect()
+    rows.as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&bytes| widen(u16::from_le_bytes(bytes)))
+        .collect()
 }
 
 fn product(a: &[f32; RANK], b: &[f32; RANK]) -> f32 {
@@ -45,7 +49,10 @@ impl Links {
             let (file, start) = folder.place(&format!("candidate_selector.{name}"))?;
             Rows::of(file, start, VOCABULARY as usize, HELD)
         };
-        Ok(Self { before: table("predecessor_codebook")?, after: table("successor_codebook")? })
+        Ok(Self {
+            before: table("predecessor_codebook")?,
+            after: table("successor_codebook")?,
+        })
     }
 
     /// Brings both tables into the system's file cache.
@@ -57,23 +64,42 @@ impl Links {
     /// `Guesses::table` of a run after `anchor`. `keys` holds `RANK` values for each level,
     /// already times the factor of the norm.
     pub fn table(
-        &mut self, anchor: u32, ids: &[[u32; CANDIDATES]; LEVELS], scores: &[[f32; CANDIDATES]; LEVELS], keys: &[[f32; RANK]; LEVELS],
+        &mut self,
+        anchor: u32,
+        ids: &[[u32; CANDIDATES]; LEVELS],
+        scores: &[[f32; CANDIDATES]; LEVELS],
+        keys: &[[f32; RANK]; LEVELS],
     ) -> io::Result<Vec<f32>> {
-        let first: Vec<u32> = std::iter::once(anchor).chain(ids[..LEVELS - 1].iter().flatten().copied()).collect();
+        let first: Vec<u32> = std::iter::once(anchor)
+            .chain(ids[..LEVELS - 1].iter().flatten().copied())
+            .collect();
         let mut stored = vec![0; first.len() * ROW];
         self.before.copy(&first, &mut stored)?;
         let mut before = values(&stored);
         let mut stored = vec![0; LEVELS * CANDIDATES * ROW];
         self.after.copy(ids.as_flattened(), &mut stored)?;
         let after = values(&stored);
-        let (before, after) = (before.as_chunks_mut::<RANK>().0, after.as_chunks::<RANK>().0);
+        let (before, after) = (
+            before.as_chunks_mut::<RANK>().0,
+            after.as_chunks::<RANK>().0,
+        );
 
         let mut table = vec![0.0; LEVELS * CANDIDATES * CANDIDATES];
         for (index, left) in before.iter_mut().enumerate() {
-            let (level, place) = if index == 0 { (0, 0) } else { ((index - 1) / CANDIDATES + 1, (index - 1) % CANDIDATES) };
-            left.iter_mut().zip(&keys[level]).for_each(|(value, key)| *value *= key);
+            let (level, place) = if index == 0 {
+                (0, 0)
+            } else {
+                ((index - 1) / CANDIDATES + 1, (index - 1) % CANDIDATES)
+            };
+            left.iter_mut()
+                .zip(&keys[level])
+                .for_each(|(value, key)| *value *= key);
             let row = &mut table[(level * CANDIDATES + place) * CANDIDATES..][..CANDIDATES];
-            for ((score, own), right) in row.iter_mut().zip(&scores[level]).zip(&after[level * CANDIDATES..]) {
+            for ((score, own), right) in row
+                .iter_mut()
+                .zip(&scores[level])
+                .zip(&after[level * CANDIDATES..])
+            {
                 *score = own + product(left, right);
             }
         }

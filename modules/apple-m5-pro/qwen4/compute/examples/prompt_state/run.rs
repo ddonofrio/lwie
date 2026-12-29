@@ -42,16 +42,24 @@ impl Rows {
     /// and the decays go from near one to fast ones.
     fn new(count: usize) -> Self {
         let near = |seed: usize, count: usize, base: f32, scale: f32| -> Vec<f32> {
-            noise(seed, count).map(|value| from_bf16(to_bf16(base + scale * value))).collect()
+            noise(seed, count)
+                .map(|value| from_bf16(to_bf16(base + scale * value)))
+                .collect()
         };
         let mut projected = near(0, count * PROJECTED, 0.0, 1.0);
         for at in PROJECTED..projected.len() {
-            projected[at] = from_bf16(to_bf16(0.8 * projected[at - PROJECTED] + 0.6 * projected[at]));
+            projected[at] = from_bf16(to_bf16(
+                0.8 * projected[at - PROJECTED] + 0.6 * projected[at],
+            ));
         }
         Self {
-            count, projected, gates: near(1, count * 2 * HEADS, 0.0, 2.0),
-            convolution: near(2, 4 * (2 * KEYS + VALUES), 0.2, 0.5), a: near(3, HEADS, -0.5, 0.4),
-            bias: near(4, HEADS, -4.0, 4.0), norm: near(5, HEAD, 1.0, 0.25),
+            count,
+            projected,
+            gates: near(1, count * 2 * HEADS, 0.0, 2.0),
+            convolution: near(2, 4 * (2 * KEYS + VALUES), 0.2, 0.5),
+            a: near(3, HEADS, -0.5, 0.4),
+            bias: near(4, HEADS, -4.0, 4.0),
+            norm: near(5, HEAD, 1.0, 0.25),
         }
     }
 }
@@ -87,9 +95,15 @@ impl Own {
         Ok(Self {
             kernels: PromptState::tuned(device, form, tuning)?,
             rows: rows.count,
-            weights: Weights { convolution: made(&rows.convolution)?, a: made(&rows.a)?, bias: made(&rows.bias)?, norm: made(&rows.norm)? },
+            weights: Weights {
+                convolution: made(&rows.convolution)?,
+                a: made(&rows.a)?,
+                bias: made(&rows.bias)?,
+                norm: made(&rows.norm)?,
+            },
             projected: if form.rounds() {
-                let rounded: Vec<u16> = rows.projected.iter().map(|&value| to_bf16(value)).collect();
+                let rounded: Vec<u16> =
+                    rows.projected.iter().map(|&value| to_bf16(value)).collect();
                 device.buffer_of(&rounded)?.whole()
             } else {
                 made(&rows.projected)?
@@ -100,13 +114,38 @@ impl Own {
         })
     }
 
-    fn encode(&self, command: &mut Command, memory: &Memory, fresh: bool, ends: &Ends<'_>) -> io::Result<()> {
+    fn encode(
+        &self,
+        command: &mut Command,
+        memory: &Memory,
+        fresh: bool,
+        ends: &Ends<'_>,
+    ) -> io::Result<()> {
         let [pairs, values, factors, solved] = &self.between;
-        let last = if fresh { [u32::from(u8::MAX); 3] } else { [0, 1, 2] };
-        self.kernels.encode(command, &StateRows {
-            state: &memory.state, tape: &memory.tape, weights: &self.weights, projected: &self.projected, gates: &self.gates,
-            pairs, values, factors, solved, output: &self.output,
-        }, &[self.rows as u32, fresh.into(), last[0], last[1], last[2]], self.rows, &[], ends)
+        let last = if fresh {
+            [u32::from(u8::MAX); 3]
+        } else {
+            [0, 1, 2]
+        };
+        self.kernels.encode(
+            command,
+            &StateRows {
+                state: &memory.state,
+                tape: &memory.tape,
+                weights: &self.weights,
+                projected: &self.projected,
+                gates: &self.gates,
+                pairs,
+                values,
+                factors,
+                solved,
+                output: &self.output,
+            },
+            &[self.rows as u32, fresh.into(), last[0], last[1], last[2]],
+            self.rows,
+            &[],
+            ends,
+        )
     }
 }
 
@@ -116,7 +155,13 @@ enum Form {
 }
 
 impl Form {
-    fn encode(&self, command: &mut Command, memory: &Memory, fresh: bool, ends: &Ends<'_>) -> io::Result<()> {
+    fn encode(
+        &self,
+        command: &mut Command,
+        memory: &Memory,
+        fresh: bool,
+        ends: &Ends<'_>,
+    ) -> io::Result<()> {
         match self {
             Self::Own(own) => own.encode(command, memory, fresh, ends),
             Self::Splash(splash) => splash.encode(command, &memory.state, ends),
@@ -139,23 +184,44 @@ struct Memory {
 
 impl Memory {
     fn new(device: &Device) -> io::Result<Self> {
-        let empty = |bytes: usize| device.buffer_of(&vec![0u8; bytes]).map(|buffer| buffer.whole());
-        Ok(Self { state: empty(Recurrent::STATE_BYTES)?, tape: empty(TAPE_BYTES)? })
+        let empty = |bytes: usize| {
+            device
+                .buffer_of(&vec![0u8; bytes])
+                .map(|buffer| buffer.whole())
+        };
+        Ok(Self {
+            state: empty(Recurrent::STATE_BYTES)?,
+            tape: empty(TAPE_BYTES)?,
+        })
     }
 }
 
 /// The options after `--`.
 fn option<'a>(arguments: &'a [String], name: &str) -> Result<Option<&'a str>, String> {
-    let Some(place) = arguments.iter().position(|argument| argument == name) else { return Ok(None) };
-    arguments.get(place + 1).map(|value| Some(value.as_str())).ok_or_else(|| format!("{name} needs a value"))
+    let Some(place) = arguments.iter().position(|argument| argument == name) else {
+        return Ok(None);
+    };
+    arguments
+        .get(place + 1)
+        .map(|value| Some(value.as_str()))
+        .ok_or_else(|| format!("{name} needs a value"))
 }
 
 fn number(arguments: &[String], name: &str, default: usize) -> Result<usize, String> {
-    option(arguments, name)?.map_or(Ok(default), |value| value.parse().map_err(|_| format!("{name} takes a number, not {value}")))
+    option(arguments, name)?.map_or(Ok(default), |value| {
+        value
+            .parse()
+            .map_err(|_| format!("{name} takes a number, not {value}"))
+    })
 }
 
 /// The milliseconds of each stage of the chain, or of the whole in one command.
-fn time(device: &Device, form: &Form, memories: &[Memory], apart: bool) -> io::Result<Vec<(&'static str, f64)>> {
+fn time(
+    device: &Device,
+    form: &Form,
+    memories: &[Memory],
+    apart: bool,
+) -> io::Result<Vec<(&'static str, f64)>> {
     let sent: RefCell<Vec<(&'static str, Running)>> = RefCell::default();
     let ends = |command: &mut Command, stage: &'static str| {
         if apart {
@@ -166,7 +232,9 @@ fn time(device: &Device, form: &Form, memories: &[Memory], apart: bool) -> io::R
         Ok(())
     };
     let mut command = device.command()?;
-    let encoded = memories.iter().try_for_each(|memory| form.encode(&mut command, memory, false, &ends));
+    let encoded = memories
+        .iter()
+        .try_for_each(|memory| form.encode(&mut command, memory, false, &ends));
     let mut sent = sent.into_inner();
     if !apart {
         sent.push(("whole", command.commit()));
@@ -193,7 +261,10 @@ fn outputs(device: &Device, form: &Form, rows: usize) -> io::Result<Vec<f32>> {
     form.encode(&mut command, &memory, true, &|_, _| Ok(()))?;
     command.commit().wait()?;
     // SAFETY: the command has ended.
-    Ok(unsafe { form.output().read::<u16>(0, rows * VALUES) }.into_iter().map(from_bf16).collect())
+    Ok(unsafe { form.output().read::<u16>(0, rows * VALUES) }
+        .into_iter()
+        .map(from_bf16)
+        .collect())
 }
 
 /// The root mean square of the difference over that of the expected values.
@@ -209,14 +280,28 @@ fn away(expected: &[f32], found: &[f32]) -> f64 {
 pub fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     const KNOWN: [&str; 5] = ["--splash", "--forms", "--rows", "--blocks", "--rounds"];
-    if let Some(unknown) = arguments.iter().step_by(2).find(|name| !KNOWN.contains(&name.as_str())) {
+    if let Some(unknown) = arguments
+        .iter()
+        .step_by(2)
+        .find(|name| !KNOWN.contains(&name.as_str()))
+    {
         return Err(format!("Unknown option {unknown}. Options: {}", KNOWN.join(", ")).into());
     }
     let library = option(&arguments, "--splash")?;
-    let names = option(&arguments, "--forms")?.unwrap_or(if library.is_some() { "sums,blocks,rounded,splash" } else { "sums,blocks,rounded" });
-    let (count, blocks, rounds) = (number(&arguments, "--rows", 2048)?, number(&arguments, "--blocks", 30)?, number(&arguments, "--rounds", 8)?);
+    let names = option(&arguments, "--forms")?.unwrap_or(if library.is_some() {
+        "sums,blocks,rounded,splash"
+    } else {
+        "sums,blocks,rounded"
+    });
+    let (count, blocks, rounds) = (
+        number(&arguments, "--rows", 2048)?,
+        number(&arguments, "--blocks", 30)?,
+        number(&arguments, "--rounds", 8)?,
+    );
     if count < 32 || !count.is_multiple_of(16) || blocks == 0 || rounds == 0 {
-        return Err("Pass at least 32 rows, a multiple of 16, and at least one block and one round".into());
+        return Err(
+            "Pass at least 32 rows, a multiple of 16, and at least one block and one round".into(),
+        );
     }
     let device = Device::open()?;
     if device.name() != HARDWARE {
@@ -257,13 +342,18 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     let expected = outputs(&device, &forms[0].1, count)?;
     for (name, form) in &forms[1..] {
         let distance = away(&expected, &outputs(&device, form, count)?);
-        println!("# the output rows of {name} are {distance:.1e} from those of {}", forms[0].0);
+        println!(
+            "# the output rows of {name} are {distance:.1e} from those of {}",
+            forms[0].0
+        );
         if distance.is_nan() || distance > LIMIT {
             return Err(format!("{name} gives other rows").into());
         }
     }
 
-    let memories = (0..blocks).map(|_| Memory::new(&device)).collect::<io::Result<Vec<_>>>()?;
+    let memories = (0..blocks)
+        .map(|_| Memory::new(&device))
+        .collect::<io::Result<Vec<_>>>()?;
     let scale = (PROMPT_ROWS * MODEL_BLOCKS) as f64 / (count * blocks) as f64;
     for apart in [false, true] {
         let mut found: Vec<Vec<(&str, Vec<f64>)>> = vec![Vec::new(); forms.len()];
@@ -276,7 +366,10 @@ pub fn main() -> Result<(), Box<dyn Error>> {
             for index in order {
                 let stages = time(&device, &forms[index].1, &memories, apart)?;
                 if round == 0 {
-                    found[index] = stages.iter().map(|&(stage, _)| (stage, Vec::new())).collect();
+                    found[index] = stages
+                        .iter()
+                        .map(|&(stage, _)| (stage, Vec::new()))
+                        .collect();
                     continue;
                 }
                 for ((_, times), (_, spent)) in found[index].iter_mut().zip(stages) {
@@ -289,7 +382,12 @@ pub fn main() -> Result<(), Box<dyn Error>> {
             for (stage, times) in stages {
                 times.sort_by(f64::total_cmp);
                 let median = (times[(times.len() - 1) / 2] + times[times.len() / 2]) / 2.0;
-                println!("{name}\t{stage}\t{median:.2}\t{:.2}\t{:.2}\t{:.1}", times[0], times[times.len() - 1], median * scale);
+                println!(
+                    "{name}\t{stage}\t{median:.2}\t{:.2}\t{:.2}\t{:.1}",
+                    times[0],
+                    times[times.len() - 1],
+                    median * scale
+                );
             }
         }
     }

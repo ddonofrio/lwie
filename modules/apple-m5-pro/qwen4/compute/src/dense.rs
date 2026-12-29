@@ -57,30 +57,74 @@ impl<'a> Layout<'a> {
 
     /// With `streams` the embedding stays in the file.
     pub fn with(trunk: &Trunk<'a>, streams: bool) -> Self {
-        let mut layout = Self { placements: Vec::new(), bytes: [0; Part::ALL.len()], streamed: streams.then_some(trunk.embedding) };
+        let mut layout = Self {
+            placements: Vec::new(),
+            bytes: [0; Part::ALL.len()],
+            streamed: streams.then_some(trunk.embedding),
+        };
         if !streams {
             layout.add(Part::Embedding, &[trunk.embedding]);
         }
         for layer in &trunk.layers {
             layout.mix(Part::Blocks, &layer.mixer_mix);
             match &layer.mixer {
-                Mixer::Recurrent(own) => layout.add(Part::Blocks, &[
-                    own.qkv_gate, own.beta_alpha, own.convolution, own.a, own.dt_bias, own.norm, own.output,
-                ]),
-                Mixer::Attention(own) => layout.add(Part::Blocks, &[
-                    own.q, own.k, own.v, own.q_norm, own.k_norm, own.indexer_q, own.indexer_k,
-                    own.indexer_q_norm, own.indexer_k_norm, own.output,
-                ]),
+                Mixer::Recurrent(own) => layout.add(
+                    Part::Blocks,
+                    &[
+                        own.qkv_gate,
+                        own.beta_alpha,
+                        own.convolution,
+                        own.a,
+                        own.dt_bias,
+                        own.norm,
+                        own.output,
+                    ],
+                ),
+                Mixer::Attention(own) => layout.add(
+                    Part::Blocks,
+                    &[
+                        own.q,
+                        own.k,
+                        own.v,
+                        own.q_norm,
+                        own.k_norm,
+                        own.indexer_q,
+                        own.indexer_k,
+                        own.indexer_q_norm,
+                        own.indexer_k_norm,
+                        own.output,
+                    ],
+                ),
             }
             layout.mix(Part::Blocks, &layer.expert_mix);
             // The routed experts, `gate`, `up` and `down`, belong to the expert store.
-            let Experts { router, shared_router, shared_gate, shared_up, shared_down, gate: _, up: _, down: _ } = layer.experts;
-            layout.add(Part::Blocks, &[router, shared_router, shared_gate, shared_up, shared_down]);
+            let Experts {
+                router,
+                shared_router,
+                shared_gate,
+                shared_up,
+                shared_down,
+                gate: _,
+                up: _,
+                down: _,
+            } = layer.experts;
+            layout.add(
+                Part::Blocks,
+                &[router, shared_router, shared_gate, shared_up, shared_down],
+            );
         }
         let ngram = &trunk.ngram;
-        layout.add(Part::Ngram, &[
-            ngram.key, ngram.key_norm, ngram.query_norm, ngram.value, ngram.convolution_norm, ngram.convolution,
-        ]);
+        layout.add(
+            Part::Ngram,
+            &[
+                ngram.key,
+                ngram.key_norm,
+                ngram.query_norm,
+                ngram.value,
+                ngram.convolution_norm,
+                ngram.convolution,
+            ],
+        );
         layout.mix(Part::Output, &trunk.output_mix);
         layout.add(Part::Output, &[trunk.output]);
         layout
@@ -94,7 +138,11 @@ impl<'a> Layout<'a> {
         let end = &mut self.bytes[part as usize];
         for &tensor in tensors {
             let offset = end.next_multiple_of(ALIGNMENT);
-            self.placements.push(Placement { tensor, part, offset });
+            self.placements.push(Placement {
+                tensor,
+                part,
+                offset,
+            });
             *end = offset + tensor.bytes;
         }
     }
@@ -132,19 +180,42 @@ mod resident {
 
     impl Weights {
         pub fn load(device: &Device, files: &ModelFiles, layout: &Layout<'_>) -> io::Result<Self> {
-            let buffers = layout.bytes.iter().map(|&bytes| (bytes > 0).then(|| device.buffer(bytes as usize)).transpose()).collect::<io::Result<Vec<_>>>()?;
-            let views = layout.placements.iter().map(|place| {
-                let buffer = buffers[place.part as usize].as_ref().expect("a part with a tensor has a buffer");
-                let view = buffer.view(place.offset as usize, place.tensor.bytes as usize)?.in_file_order();
-                Ok((place.tensor.name.clone(), view))
-            }).collect::<io::Result<HashMap<_, _>>>()?;
+            let buffers = layout
+                .bytes
+                .iter()
+                .map(|&bytes| {
+                    (bytes > 0)
+                        .then(|| device.buffer(bytes as usize))
+                        .transpose()
+                })
+                .collect::<io::Result<Vec<_>>>()?;
+            let views = layout
+                .placements
+                .iter()
+                .map(|place| {
+                    let buffer = buffers[place.part as usize]
+                        .as_ref()
+                        .expect("a part with a tensor has a buffer");
+                    let view = buffer
+                        .view(place.offset as usize, place.tensor.bytes as usize)?
+                        .in_file_order();
+                    Ok((place.tensor.name.clone(), view))
+                })
+                .collect::<io::Result<HashMap<_, _>>>()?;
 
-            let pieces: Vec<_> = layout.placements.iter()
-                .flat_map(|place| (0..place.tensor.bytes as usize).step_by(PIECE).map(move |start| (place.tensor, start)))
+            let pieces: Vec<_> = layout
+                .placements
+                .iter()
+                .flat_map(|place| {
+                    (0..place.tensor.bytes as usize)
+                        .step_by(PIECE)
+                        .map(move |start| (place.tensor, start))
+                })
                 .collect();
             let next = AtomicUsize::new(0);
             let read = || {
-                while let Some(&(tensor, start)) = pieces.get(next.fetch_add(1, Ordering::Relaxed)) {
+                while let Some(&(tensor, start)) = pieces.get(next.fetch_add(1, Ordering::Relaxed))
+                {
                     let length = PIECE.min(tensor.bytes as usize - start);
                     let target = views[&tensor.name].part(start, length)?;
                     // SAFETY: the pieces do not overlap, each goes to one thread, and
@@ -155,20 +226,27 @@ mod resident {
             };
             std::thread::scope(|scope| {
                 let readers: Vec<_> = (0..READERS).map(|_| scope.spawn(read)).collect();
-                readers.into_iter().try_for_each(|reader| reader.join().expect("a reader does not panic"))
+                readers
+                    .into_iter()
+                    .try_for_each(|reader| reader.join().expect("a reader does not panic"))
             })?;
             Ok(Self { buffers, views })
         }
 
         /// The bytes of a dense tensor of the model.
         pub fn view(&self, tensor: &Tensor) -> io::Result<&View> {
-            self.views.get(&tensor.name).ok_or_else(|| io::Error::new(
-                io::ErrorKind::NotFound, format!("Tensor {} is not among the dense weights", tensor.name)
-            ))
+            self.views.get(&tensor.name).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("Tensor {} is not among the dense weights", tensor.name),
+                )
+            })
         }
 
         pub fn buffer(&self, part: Part) -> &Buffer {
-            self.buffers[part as usize].as_ref().expect("the part has tensors")
+            self.buffers[part as usize]
+                .as_ref()
+                .expect("the part has tensors")
         }
     }
 }

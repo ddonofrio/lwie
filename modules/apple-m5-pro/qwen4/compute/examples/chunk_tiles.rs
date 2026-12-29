@@ -30,7 +30,10 @@ struct Count {
 impl Count {
     fn add(&mut self, rows: usize) {
         self.experts += 1;
-        self.by_rows[[2, 8, 16, 32].iter().take_while(|&&most| rows > most).count()] += 1;
+        self.by_rows[[2, 8, 16, 32]
+            .iter()
+            .take_while(|&&most| rows > most)
+            .count()] += 1;
         self.decodes += rows.div_ceil(TILE);
         self.sets[0] += rows.div_ceil(16);
         self.sets[1] += rows.div_ceil(8);
@@ -42,7 +45,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     let (mut folders, mut arguments) = (Vec::new(), std::env::args().skip(1));
     while let Some(argument) = arguments.next() {
         if argument == "--rows" {
-            sizes = arguments.next().ok_or("--rows needs a value")?.split(',').map(str::parse).collect::<Result<_, _>>()?;
+            sizes = arguments
+                .next()
+                .ok_or("--rows needs a value")?
+                .split(',')
+                .map(str::parse)
+                .collect::<Result<_, _>>()?;
         } else {
             folders.push(argument);
         }
@@ -50,7 +58,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     if folders.is_empty() || sizes.contains(&0) {
         return Err("Pass at least one folder of recorded routes, and sizes above 0".into());
     }
-    let sessions = folders.iter().map(|folder| read(Path::new(folder))).collect::<Result<Vec<_>, _>>()?;
+    let sessions = folders
+        .iter()
+        .map(|folder| read(Path::new(folder)))
+        .collect::<Result<Vec<_>, _>>()?;
     println!("rows\tchunks\texperts\trows an expert\t1-2\t3-8\t9-16\t17-32\tmore\tdecodes\tMB of weights\tempty of 16 %\tempty of 8 %");
     for rows in sizes {
         let mut count = Count::default();
@@ -58,9 +69,13 @@ fn main() -> Result<(), Box<dyn Error>> {
             for first in (0..session.tokens.len() / rows).map(|chunk| chunk * rows) {
                 for block in 0..BLOCKS {
                     let mut uses = [0; EXPERTS];
-                    (first..first + rows).flat_map(|token| session.chosen(token, block)).for_each(|&expert| uses[usize::from(expert)] += 1);
+                    (first..first + rows)
+                        .flat_map(|token| session.chosen(token, block))
+                        .for_each(|&expert| uses[usize::from(expert)] += 1);
                     count.chunks += 1;
-                    uses.into_iter().filter(|&rows| rows > 0).for_each(|rows| count.add(rows));
+                    uses.into_iter()
+                        .filter(|&rows| rows > 0)
+                        .for_each(|rows| count.add(rows));
                 }
             }
         }
@@ -71,9 +86,23 @@ fn main() -> Result<(), Box<dyn Error>> {
         let routes = count.chunks * rows * USED;
         let mean = |all: usize| all as f64 / count.chunks as f64;
         let empty = |sets: usize, size: usize| 100.0 * (1.0 - routes as f64 / (sets * size) as f64);
-        print!("{rows}\t{}\t{:.1}\t{:.1}", count.chunks / BLOCKS, mean(count.experts), routes as f64 / count.experts as f64);
-        count.by_rows.iter().for_each(|&experts| print!("\t{:.1}", mean(experts)));
-        println!("\t{:.1}\t{:.0}\t{:.0}\t{:.0}", mean(count.decodes), mean(count.experts) * EXPERT_BYTES as f64 / 1e6, empty(count.sets[0], 16), empty(count.sets[1], 8));
+        print!(
+            "{rows}\t{}\t{:.1}\t{:.1}",
+            count.chunks / BLOCKS,
+            mean(count.experts),
+            routes as f64 / count.experts as f64
+        );
+        count
+            .by_rows
+            .iter()
+            .for_each(|&experts| print!("\t{:.1}", mean(experts)));
+        println!(
+            "\t{:.1}\t{:.0}\t{:.0}\t{:.0}",
+            mean(count.decodes),
+            mean(count.experts) * EXPERT_BYTES as f64 / 1e6,
+            empty(count.sets[0], 16),
+            empty(count.sets[1], 8)
+        );
     }
     Ok(())
 }

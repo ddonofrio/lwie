@@ -14,7 +14,9 @@ pub fn matrix(shape: Shape) -> Vec<u8> {
     };
     let mut bytes = Vec::with_capacity(shape.bytes());
     while bytes.len() < shape.bytes() {
-        let mut block: Vec<u8> = (0..shape.format.block_bytes()).map(|_| (next() >> 20) as u8).collect();
+        let mut block: Vec<u8> = (0..shape.format.block_bytes())
+            .map(|_| (next() >> 20) as u8)
+            .collect();
         // Normal F16 scales between 2^-11 and 2^-10.
         let scale = (0x1000 | next() as u16 & 0x03ff).to_le_bytes();
         let value = (next() as i32 as f32 / 2e10).to_le_bytes();

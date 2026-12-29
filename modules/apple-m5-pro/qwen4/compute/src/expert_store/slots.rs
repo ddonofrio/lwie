@@ -4,7 +4,10 @@
 //! and the device then waits for that load. So a kernel that reads the table for
 //! a later block sees every earlier change.
 
-use super::{Admission, Arrived, Counters, ExpertFiles, KeepAwake, Place, Placed, Reading, Release, Replacement, ReplyUses, Residency, ABSENT, CHUNK, PAGE, STAGE_BYTES};
+use super::{
+    Admission, Arrived, Counters, ExpertFiles, KeepAwake, Place, Placed, Reading, Release,
+    Replacement, ReplyUses, Residency, ABSENT, CHUNK, PAGE, STAGE_BYTES,
+};
 use crate::memory::{EXPERT_BYTES, FEWEST_SLOTS};
 use crate::metal::{Buffer, Command, Device, Pipeline, Running, View};
 use crate::routing::store::{Load, Use};
@@ -51,13 +54,24 @@ impl Convert {
     }
 
     /// `place` says where the three matrices start in `room`.
-    fn encode(&self, command: &mut Command, room: &View, place: Place, slot: &View) -> io::Result<()> {
+    fn encode(
+        &self,
+        command: &mut Command,
+        room: &View,
+        place: Place,
+        slot: &View,
+    ) -> io::Result<()> {
         let zero = self.zero.whole();
         let from = |view: &View, start: usize| view.part(start, view.length() - start);
         // The first 16 groups of an expert convert its gate. Up has the same
         // shape, so they convert it too, from its own start.
         for (matrix, start) in [(0, 0), (1, GATE_BYTES)] {
-            let views = [&from(slot, start)?, &zero, &from(room, place[matrix])?, &zero];
+            let views = [
+                &from(slot, start)?,
+                &zero,
+                &from(room, place[matrix])?,
+                &zero,
+            ];
             command.dispatch::<u32>(&self.gate_up, &views, &[], GATE_GROUPS);
         }
         // This kernel looks for down after gate and up.
@@ -134,21 +148,46 @@ impl Growth {
 
 impl Slots {
     /// An empty store of `slots` slots. `policy` holds nothing and has as many.
-    pub fn new(device: &Device, files: ExpertFiles, slots: usize, policy: Box<dyn Replacement>) -> io::Result<Self> {
+    pub fn new(
+        device: &Device,
+        files: ExpertFiles,
+        slots: usize,
+        policy: Box<dyn Replacement>,
+    ) -> io::Result<Self> {
         Self::with_front(device, files, slots, policy, 0)
     }
 
     /// As `new`, with the first `front` chunks in one buffer. `lend` gives these away, and
     /// the store never gets smaller than they are.
-    pub fn with_front(device: &Device, files: ExpertFiles, slots: usize, policy: Box<dyn Replacement>, front: usize) -> io::Result<Self> {
+    pub fn with_front(
+        device: &Device,
+        files: ExpertFiles,
+        slots: usize,
+        policy: Box<dyn Replacement>,
+        front: usize,
+    ) -> io::Result<Self> {
         if !(FEWEST_SLOTS as usize..=KEYS).contains(&slots) {
-            return Err(invalid(format!("An expert store takes {FEWEST_SLOTS} to {KEYS} slots, not {slots}")));
+            return Err(invalid(format!(
+                "An expert store takes {FEWEST_SLOTS} to {KEYS} slots, not {slots}"
+            )));
         }
         if front * CHUNK > slots {
-            return Err(invalid(format!("{front} chunks in one buffer are more than {slots} slots")));
+            return Err(invalid(format!(
+                "{front} chunks in one buffer are more than {slots} slots"
+            )));
         }
-        let first = if front == 0 { None } else { Some(device.buffer(front * CHUNK_BYTES)?.whole()) };
-        let mut chunks = (0..front).map(|chunk| first.as_ref().expect("there is one").part(chunk * CHUNK_BYTES, CHUNK_BYTES))
+        let first = if front == 0 {
+            None
+        } else {
+            Some(device.buffer(front * CHUNK_BYTES)?.whole())
+        };
+        let mut chunks = (0..front)
+            .map(|chunk| {
+                first
+                    .as_ref()
+                    .expect("there is one")
+                    .part(chunk * CHUNK_BYTES, CHUNK_BYTES)
+            })
             .collect::<io::Result<Vec<_>>>()?;
         for start in (front * CHUNK..slots).step_by(CHUNK) {
             chunks.push(device.buffer(CHUNK.min(slots - start) * SLOT)?.whole());
@@ -166,7 +205,8 @@ impl Slots {
             unpublished: Cell::new(0),
             files: Arc::new(files),
             front: first,
-            chunks, device: device.clone(),
+            chunks,
+            device: device.clone(),
         })
     }
 
@@ -206,7 +246,9 @@ impl Slots {
     }
 
     pub fn set_reading(&mut self, reading: Reading) -> io::Result<()> {
-        Arc::get_mut(&mut self.files).expect("a prompt gives the reader back when it ends").set_reading(reading)
+        Arc::get_mut(&mut self.files)
+            .expect("a prompt gives the reader back when it ends")
+            .set_reading(reading)
     }
 
     /// The slot of an expert, if it is in the store.
@@ -222,7 +264,9 @@ impl Slots {
     /// The bytes of a slot, whether an expert is in it or not.
     pub fn slot(&self, slot: u32) -> View {
         let slot = slot as usize;
-        self.chunks[slot / CHUNK].part(slot % CHUNK * SLOT, SLOT).expect("the account names slots of the store")
+        self.chunks[slot / CHUNK]
+            .part(slot % CHUNK * SLOT, SLOT)
+            .expect("the account names slots of the store")
     }
 
     /// Fills an empty store from the file, with the first experts of `best` as far
@@ -257,7 +301,11 @@ impl Slots {
             // SAFETY: as above.
             unsafe { self.name(part) };
         }
-        Ok(Filled { experts: placed.len(), total: start.elapsed(), convert })
+        Ok(Filled {
+            experts: placed.len(),
+            total: start.elapsed(),
+            convert,
+        })
     }
 
     /// Brings every expert that a block uses into the store, and returns when
@@ -307,7 +355,12 @@ impl Slots {
     /// # Safety
     /// No running command uses the experts that may leave or reads the table, but one
     /// that ends before the slots are written.
-    pub(crate) unsafe fn begin_among(&mut self, load: &Load, uses: &[Use], may_leave: &dyn Fn(u32) -> bool) -> Admission {
+    pub(crate) unsafe fn begin_among(
+        &mut self,
+        load: &Load,
+        uses: &[Use],
+        may_leave: &dyn Fn(u32) -> bool,
+    ) -> Admission {
         let change = self.residency.admit_among(load, uses, may_leave);
         // SAFETY: the caller's promise.
         unsafe { self.remove(&change.evicted) };
@@ -329,7 +382,11 @@ impl Slots {
     /// # Safety
     /// As for `read_staged`, but a command may wait for `arrived` and then read
     /// the room of that expert.
-    pub unsafe fn read_staged_each(&mut self, experts: &[Placed], arrived: Arrived) -> io::Result<Vec<Duration>> {
+    pub unsafe fn read_staged_each(
+        &mut self,
+        experts: &[Placed],
+        arrived: Arrived,
+    ) -> io::Result<Vec<Duration>> {
         // SAFETY: the caller's promise.
         let each = unsafe { self.read(experts, &self.staging, arrived)? };
         self.residency.count_reads(&each);
@@ -359,8 +416,18 @@ impl Slots {
     /// [`ExpertFiles::read`] into a room of its own. `room` has its `STAGE_BYTES`.
     /// So an expert that already ran from that room gets the slot that `begin`
     /// gave it, without another read. `publish` then names it.
-    pub fn encode_from(&self, command: &mut Command, expert: Placed, room: &View) -> io::Result<()> {
-        self.convert.encode(command, room, self.files.place(expert.key), &self.slot(expert.slot))?;
+    pub fn encode_from(
+        &self,
+        command: &mut Command,
+        expert: Placed,
+        room: &View,
+    ) -> io::Result<()> {
+        self.convert.encode(
+            command,
+            room,
+            self.files.place(expert.key),
+            &self.slot(expert.slot),
+        )?;
         self.unpublished.set(self.unpublished.get() + 1);
         Ok(())
     }
@@ -368,7 +435,12 @@ impl Slots {
     /// Takes back `count` conversions that failed or were never encoded in a command
     /// that ran. The experts stay absent, and the next load that uses one reads it.
     pub(crate) fn give_up(&mut self, count: usize) {
-        self.unpublished.set(self.unpublished.get().checked_sub(count).expect("`encode_from` got these experts"));
+        self.unpublished.set(
+            self.unpublished
+                .get()
+                .checked_sub(count)
+                .expect("`encode_from` got these experts"),
+        );
     }
 
     /// Names experts in the table.
@@ -377,7 +449,12 @@ impl Slots {
     /// Their conversion has ended, or every command that finds them in the table
     /// runs after it. No other command reads the table.
     pub unsafe fn publish(&mut self, experts: &[Placed]) {
-        self.unpublished.set(self.unpublished.get().checked_sub(experts.len()).expect("`encode_staged` got these experts"));
+        self.unpublished.set(
+            self.unpublished
+                .get()
+                .checked_sub(experts.len())
+                .expect("`encode_staged` got these experts"),
+        );
         // SAFETY: the caller's promise.
         unsafe { self.name(experts) };
     }
@@ -420,8 +497,14 @@ impl Slots {
         self.settled()?;
         let count = self.chunks.last().expect("a store has a chunk").length() / SLOT;
         let left = self.slots() - count;
-        if left < self.front_slots().max(FEWEST_SLOTS as usize + self.residency.lent()) {
-            return Err(invalid(format!("The expert store cannot shrink to {left} slots")));
+        if left
+            < self
+                .front_slots()
+                .max(FEWEST_SLOTS as usize + self.residency.lent())
+        {
+            return Err(invalid(format!(
+                "The expert store cannot shrink to {left} slots"
+            )));
         }
         let change = self.residency.release(count);
         // SAFETY: the caller's promise.
@@ -456,10 +539,17 @@ impl Slots {
     pub unsafe fn lend(&mut self, bytes: usize) -> io::Result<View> {
         self.settled()?;
         let count = bytes.div_ceil(CHUNK_BYTES);
-        let front = self.front.clone().filter(|front| (1..=front.length() / CHUNK_BYTES).contains(&count));
-        let front = front.ok_or_else(|| invalid(format!("The expert store cannot lend {bytes} bytes")))?;
+        let front = self
+            .front
+            .clone()
+            .filter(|front| (1..=front.length() / CHUNK_BYTES).contains(&count));
+        let front =
+            front.ok_or_else(|| invalid(format!("The expert store cannot lend {bytes} bytes")))?;
         if self.lent() > 0 || self.slots() - count * CHUNK < FEWEST_SLOTS as usize {
-            return Err(invalid(format!("The expert store of {} slots cannot lend {count} more chunks", self.slots())));
+            return Err(invalid(format!(
+                "The expert store of {} slots cannot lend {count} more chunks",
+                self.slots()
+            )));
         }
         let change = self.residency.lend(count * CHUNK);
         // SAFETY: the caller's promise.
@@ -516,13 +606,26 @@ impl Slots {
     pub fn growth(&self, slots: usize) -> io::Result<Growth> {
         let old = self.slots();
         if !(old..=KEYS).contains(&slots) {
-            return Err(invalid(format!("An expert store of {old} slots cannot grow to {slots}")));
+            return Err(invalid(format!(
+                "An expert store of {old} slots cannot grow to {slots}"
+            )));
         }
         // A slot's number gives its chunk, so the last chunk fills up first.
-        let lengths = if slots == old { Vec::new() } else {
-            (old / CHUNK * CHUNK..slots).step_by(CHUNK).map(|first| CHUNK.min(slots - first) * SLOT).collect()
+        let lengths = if slots == old {
+            Vec::new()
+        } else {
+            (old / CHUNK * CHUNK..slots)
+                .step_by(CHUNK)
+                .map(|first| CHUNK.min(slots - first) * SLOT)
+                .collect()
         };
-        Ok(Growth { device: self.device.clone(), old, slots, lengths, chunks: Vec::new() })
+        Ok(Growth {
+            device: self.device.clone(),
+            old,
+            slots,
+            lengths,
+            chunks: Vec::new(),
+        })
     }
 
     /// Takes the memory of a growth, and returns the bytes added. The store has to have
@@ -531,9 +634,18 @@ impl Slots {
     /// # Safety
     /// As for `grow`.
     pub unsafe fn attach(&mut self, growth: Growth) -> io::Result<usize> {
-        let Growth { old, slots, lengths, chunks, .. } = growth;
+        let Growth {
+            old,
+            slots,
+            lengths,
+            chunks,
+            ..
+        } = growth;
         if (old, lengths.len()) != (self.slots(), chunks.len()) {
-            return Err(invalid(format!("The growth of an expert store of {old} slots does not fit one of {}", self.slots())));
+            return Err(invalid(format!(
+                "The growth of an expert store of {old} slots does not fit one of {}",
+                self.slots()
+            )));
         }
         if chunks.is_empty() {
             return Ok(0);
@@ -576,8 +688,17 @@ impl Slots {
     /// # Safety
     /// No command and no other thread uses `room` during the call, except for
     /// the rooms of experts that have arrived.
-    unsafe fn read(&self, experts: &[Placed], room: &Buffer, arrived: Arrived) -> io::Result<Vec<Duration>> {
-        assert!(experts.len() * STAGE_BYTES <= room.length(), "{} experts do not fit in the staging memory", experts.len());
+    unsafe fn read(
+        &self,
+        experts: &[Placed],
+        room: &Buffer,
+        arrived: Arrived,
+    ) -> io::Result<Vec<Duration>> {
+        assert!(
+            experts.len() * STAGE_BYTES <= room.length(),
+            "{} experts do not fit in the staging memory",
+            experts.len()
+        );
         let keys: Vec<_> = experts.iter().map(|one| one.key).collect();
         // SAFETY: the caller's promise, and Metal starts a buffer on a page.
         unsafe {
@@ -590,7 +711,12 @@ impl Slots {
     fn encode(&self, command: &mut Command, experts: &[Placed], room: &Buffer) -> io::Result<()> {
         for (index, one) in experts.iter().enumerate() {
             let staged = room.view(index * STAGE_BYTES, STAGE_BYTES)?;
-            self.convert.encode(command, &staged, self.files.place(one.key), &self.slot(one.slot))?;
+            self.convert.encode(
+                command,
+                &staged,
+                self.files.place(one.key),
+                &self.slot(one.slot),
+            )?;
         }
         Ok(())
     }

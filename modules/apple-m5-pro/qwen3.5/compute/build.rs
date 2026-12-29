@@ -1,8 +1,13 @@
 use std::{env, path::PathBuf, process::Command};
 
 fn run(command: &mut Command) {
-    let status = command.status().expect("could not start the Apple toolchain");
-    assert!(status.success(), "Apple toolchain command failed: {command:?}");
+    let status = command
+        .status()
+        .expect("could not start the Apple toolchain");
+    assert!(
+        status.success(),
+        "Apple toolchain command failed: {command:?}"
+    );
 }
 
 fn main() {
@@ -17,15 +22,31 @@ fn main() {
     println!("cargo:rerun-if-env-changed=MACOSX_DEPLOYMENT_TARGET");
     println!("cargo:rerun-if-env-changed=CARGO_FEATURE_PREFILL_HYBRID");
     let hybrid = env::var_os("CARGO_FEATURE_PREFILL_HYBRID").is_some();
-    let mut clang=Command::new("xcrun");
-    clang.args(["--sdk","macosx","clang","-arch","arm64","-fobjc-arc","-O2"]);
-    if hybrid {clang.arg("-DLWIE_PREFILL_HYBRID");}
-    clang.args(["-c","src/native_encoder.m","-o"]).arg(&object)
+    let mut clang = Command::new("xcrun");
+    clang.args([
+        "--sdk",
+        "macosx",
+        "clang",
+        "-arch",
+        "arm64",
+        "-fobjc-arc",
+        "-O2",
+    ]);
+    if hybrid {
+        clang.arg("-DLWIE_PREFILL_HYBRID");
+    }
+    clang
+        .args(["-c", "src/native_encoder.m", "-o"])
+        .arg(&object)
         .arg(format!("-mmacosx-version-min={deployment}"));
     run(&mut clang);
-    if hybrid {println!("cargo:rustc-link-lib=framework=Accelerate");}
-    run(Command::new("xcrun").args(["--sdk", "macosx", "ar", "crs"])
-        .arg(out.join("liblwie_metal_bridge.a")).arg(&object));
+    if hybrid {
+        println!("cargo:rustc-link-lib=framework=Accelerate");
+    }
+    run(Command::new("xcrun")
+        .args(["--sdk", "macosx", "ar", "crs"])
+        .arg(out.join("liblwie_metal_bridge.a"))
+        .arg(&object));
     println!("cargo:rustc-link-search=native={}", out.display());
     println!("cargo:rustc-link-lib=static=lwie_metal_bridge");
     println!("cargo:rustc-link-lib=framework=Metal");

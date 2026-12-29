@@ -20,20 +20,23 @@
 //! With origin 0 the head has seen every position; with origin P its cache
 //! starts empty at position P. Rotation always uses the absolute position,
 //! so scores are those of an engine whose head cache started at P.
-use std::{fs::File, path::Path};
+use super::*;
 use crate::{
     attention_dispatch::{self as attention, AttentionDispatch, AttentionPath, KvSharing},
     attention_inputs::{KvSlot, KV_FP16_ENABLED, ROTARY_PAIRS},
     embedding,
     embedding_table::DeviceRows,
     ffn::{self, FfnDispatch},
-    metal::{project_q8, Encoder, Kernel, Q8Dispatch, ATTENTION_INPUTS_THREADGROUPS, ATTENTION_INPUTS_THREADS_PER_GROUP},
+    metal::{
+        project_q8, Encoder, Kernel, Q8Dispatch, ATTENTION_INPUTS_THREADGROUPS,
+        ATTENTION_INPUTS_THREADS_PER_GROUP,
+    },
     mtp::{self as head, rebase, DraftVocab, HeadPlan, BACKLOG_ROWS, MAX_DRAFT, MAX_VARIANTS},
     output::{self, OutputDispatch},
     qwen35::{VOCABULARY, WIDTH},
     residual_rms,
 };
-use super::*;
+use std::{fs::File, path::Path};
 
 extern "C" {
     fn lwie_metal_gpu_seconds(command: *const c_void) -> f64;
@@ -69,15 +72,35 @@ pub enum Token {
 
 /// Arg-max of the first `rows` scores into `token`, ties to the smallest ID,
 /// with the trunk's two reduction kernels. Ends behind a barrier.
-fn encode_argmax(e: &mut impl Encoder, scores: Slice, tiles: Slice, token: Slice, rows: u32) -> io::Result<()> {
+fn encode_argmax(
+    e: &mut impl Encoder,
+    scores: Slice,
+    tiles: Slice,
+    token: Slice,
+    rows: u32,
+) -> io::Result<()> {
     let groups = rows.div_ceil(512);
-    e.dispatch(Kernel::ArgmaxTiles, groups, 128, &[scores, tiles], Some((2, &rows.to_le_bytes())))?;
+    e.dispatch(
+        Kernel::ArgmaxTiles,
+        groups,
+        128,
+        &[scores, tiles],
+        Some((2, &rows.to_le_bytes())),
+    )?;
     e.buffer_barrier()?;
-    e.dispatch(Kernel::ArgmaxFinal, 1, 128, &[tiles, token], Some((2, &groups.to_le_bytes())))?;
+    e.dispatch(
+        Kernel::ArgmaxFinal,
+        1,
+        128,
+        &[tiles, token],
+        Some((2, &groups.to_le_bytes())),
+    )?;
     e.buffer_barrier()
 }
 
-fn bad(message: &'static str) -> io::Error { io::Error::new(io::ErrorKind::InvalidInput, message) }
+fn bad(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message)
+}
 
 pub struct MtpHead {
     plan: HeadPlan,
@@ -154,7 +177,9 @@ struct DraftSubset {
 
 impl DraftSubset {
     fn holds(&self, id: u32) -> bool {
-        self.member.get(id as usize / 64).is_some_and(|w| w >> (id % 64) & 1 == 1)
+        self.member
+            .get(id as usize / 64)
+            .is_some_and(|w| w >> (id % 64) & 1 == 1)
     }
 }
 
@@ -200,7 +225,12 @@ pub enum Part {
 
 /// Refuses a head whose buffers do not fit beside those of the trunk.
 fn check_memory(device: &OwnedMetal, trunk: &Bindings, plan: &HeadPlan) -> io::Result<()> {
-    let needed = trunk.buffer_lengths().iter().map(|&n| n as u64).sum::<u64>() + plan.resident_bytes();
+    let needed = trunk
+        .buffer_lengths()
+        .iter()
+        .map(|&n| n as u64)
+        .sum::<u64>()
+        + plan.resident_bytes();
     let recommended = unsafe { lwie_metal_working_set(device.0) };
     if recommended != 0 && needed > recommended {
         return Err(io::Error::other(format!(
@@ -220,7 +250,10 @@ impl MtpHead {
         let mut reader = io::BufReader::new(file);
         let directory = head::read_head(&mut reader, len)?;
         let layout = head::bind_head(&directory)?;
-        let device = object(unsafe { lwie_metal_device() }, "No Apple Silicon Metal device")?;
+        let device = object(
+            unsafe { lwie_metal_device() },
+            "No Apple Silicon Metal device",
+        )?;
         let limit = unsafe { lwie_metal_max_buffer(device.0) }.min(isize::MAX as usize);
         let capacity = model.bindings.workspace.capacity();
         let sequences = model.bindings.workspace.sequences();
@@ -228,7 +261,10 @@ impl MtpHead {
         check_memory(&device, &model.bindings, &plan)?;
         let mut buffers = Vec::with_capacity(plan.buffer_lengths().len());
         for &len in plan.buffer_lengths() {
-            buffers.push(object(unsafe { lwie_metal_shared_buffer(device.0, len) }, "Couldn't allocate MTP head memory")?);
+            buffers.push(object(
+                unsafe { lwie_metal_shared_buffer(device.0, len) },
+                "Couldn't allocate MTP head memory",
+            )?);
         }
         let mut packed = Vec::new();
         for item in plan.uploads() {
@@ -248,17 +284,27 @@ impl MtpHead {
             }
         }
         let mut result = Self {
-            plan, buffers,
+            plan,
+            buffers,
             attention: AttentionDispatch::new(capacity, EPSILON)?,
             ffn: FfnDispatch::new()?,
             output: OutputDispatch::new()?,
             eh_proj: Q8Dispatch::new(WIDTH as usize, 2 * WIDTH as usize)?,
             kv: Q8Dispatch::new(crate::qwen35::KV_WIDTH as usize, WIDTH as usize)?,
             epsilon: EPSILON.to_le_bytes(),
-            capacity, origin: 0,
-            variants: Vec::new(), rows: Vec::new(),
-            caught: 0, backlog: Vec::new(), ring: BACKLOG_ROWS, seed: false, clock: TailClock::default(), clock_flushes: 0,
-            parked: vec![HeadSequence::default(); sequences], subset: DraftSubset::default(), settles: false,
+            capacity,
+            origin: 0,
+            variants: Vec::new(),
+            rows: Vec::new(),
+            caught: 0,
+            backlog: Vec::new(),
+            ring: BACKLOG_ROWS,
+            seed: false,
+            clock: TailClock::default(),
+            clock_flushes: 0,
+            parked: vec![HeadSequence::default(); sequences],
+            subset: DraftSubset::default(),
+            settles: false,
             #[cfg(feature = "sequences")]
             prepared_vocab: None,
         };
@@ -293,22 +339,34 @@ impl MtpHead {
         let directory = head::read_head(io::BufReader::new(file), len)?;
         let layout = head::bind_head(&directory)?;
         let workspace = &model.bindings.workspace;
-        HeadPlan::with_sequences(&layout, workspace.capacity(), model.limit, workspace.sequences())
+        HeadPlan::with_sequences(
+            &layout,
+            workspace.capacity(),
+            model.limit,
+            workspace.sequences(),
+        )
     }
 
     /// The sequence the head acts on: its cache, pending row, drafted IDs,
     /// backlog and origin. Select it with the model's own sequence.
-    pub fn selected(&self) -> usize { self.plan.selected() }
+    pub fn selected(&self) -> usize {
+        self.plan.selected()
+    }
 
     /// Make `s` the sequence every method of the head acts on.
     pub fn select(&mut self, s: usize) -> io::Result<()> {
         let old = self.plan.selected();
-        if s == old { return Ok(()); }
+        if s == old {
+            return Ok(());
+        }
         self.plan.select(s)?;
         let backlog = std::mem::take(&mut self.parked[s].backlog);
         let subset = std::mem::take(&mut self.parked[s].subset);
         self.parked[old] = HeadSequence {
-            origin: self.origin, caught: self.caught, backlog: std::mem::replace(&mut self.backlog, backlog), seed: self.seed,
+            origin: self.origin,
+            caught: self.caught,
+            backlog: std::mem::replace(&mut self.backlog, backlog),
+            seed: self.seed,
             subset: std::mem::replace(&mut self.subset, subset),
         };
         let next = &self.parked[s];
@@ -317,15 +375,24 @@ impl MtpHead {
     }
 
     /// Extra resident bytes: weights, K/V cache and work ranges.
-    pub fn resident_bytes(&self) -> u64 { self.plan.resident_bytes() }
+    pub fn resident_bytes(&self) -> u64 {
+        self.plan.resident_bytes()
+    }
 
     /// The vocabulary variants drafts are made with, one chain each.
     pub fn set_variants(&mut self, variants: &[DraftVocab]) -> io::Result<()> {
-        if variants.is_empty() || variants.len() > MAX_VARIANTS { return Err(bad("One to four MTP vocabulary variants")); }
+        if variants.is_empty() || variants.len() > MAX_VARIANTS {
+            return Err(bad("One to four MTP vocabulary variants"));
+        }
         let mut rows = Vec::with_capacity(variants.len());
         for &variant in variants {
-            if matches!(variant, DraftVocab::High(_) | DraftVocab::Context(_)) && !cfg!(feature = "vocab-prune") {
-                return Err(io::Error::new(io::ErrorKind::Unsupported, "The high-plane MTP vocabulary needs vocab-prune"));
+            if matches!(variant, DraftVocab::High(_) | DraftVocab::Context(_))
+                && !cfg!(feature = "vocab-prune")
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "The high-plane MTP vocabulary needs vocab-prune",
+                ));
             }
             rows.push(match variant {
                 DraftVocab::Rows(n) => Some(Q8Dispatch::new(n as usize, WIDTH as usize)?),
@@ -337,7 +404,9 @@ impl MtpHead {
         Ok(())
     }
 
-    pub fn variants(&self) -> &[DraftVocab] { &self.variants }
+    pub fn variants(&self) -> &[DraftVocab] {
+        &self.variants
+    }
 
     /// Opt in to prepared high-plane scoring for two-sequence speculative
     /// generation with `Context(16_384)` on an M5 Pro using FP16 KV. Set the
@@ -348,10 +417,16 @@ impl MtpHead {
     /// and model pair and survives their sequence resets.
     #[cfg(feature = "sequences")]
     pub fn prepare_vocab_scoring(&mut self, model: &mut NativeModel) -> bool {
-        if self.uses_prepared_vocab(model) { return true; }
-        if !KV_FP16_ENABLED || model.poisoned || model.sequences() != 2 || self.parked.len() != 2
+        if self.uses_prepared_vocab(model) {
+            return true;
+        }
+        if !KV_FP16_ENABLED
+            || model.poisoned
+            || model.sequences() != 2
+            || self.parked.len() != 2
             || self.variants != [DraftVocab::Context(PREPARED_VOCAB_PREFIX)]
-            || model.speculation.is_none() || model.bindings.vocab_prune.is_none()
+            || model.speculation.is_none()
+            || model.bindings.vocab_prune.is_none()
             || (0..2).any(|s| model.position_of(s) != Some(0))
             || !unsafe { lwie_metal_is_m5_pro(model.device.0) }
         {
@@ -366,94 +441,184 @@ impl MtpHead {
 
     #[cfg(feature = "sequences")]
     pub(crate) fn uses_prepared_vocab(&self, model: &NativeModel) -> bool {
-        self.prepared_vocab.as_ref().zip(model.pipelines.mtp_vocab_identity())
+        self.prepared_vocab
+            .as_ref()
+            .zip(model.pipelines.mtp_vocab_identity())
             .is_some_and(|(head, model)| std::rc::Rc::ptr_eq(head, model))
     }
 
     /// Choose the head's attention reader as the trunk's is chosen.
-    pub fn set_attention_path(&mut self, path: AttentionPath) -> io::Result<()> { self.attention.set_attention_path(path) }
-    pub fn set_kv_sharing(&mut self, policy: KvSharing) -> io::Result<()> { self.attention.set_kv_sharing(policy) }
+    pub fn set_attention_path(&mut self, path: AttentionPath) -> io::Result<()> {
+        self.attention.set_attention_path(path)
+    }
+    pub fn set_kv_sharing(&mut self, policy: KvSharing) -> io::Result<()> {
+        self.attention.set_kv_sharing(policy)
+    }
 
     /// Start a new sequence whose head cache begins at absolute position
     /// `origin` (0: the head sees every position). Zeroes the pending hidden
     /// state, as the reference engine does before the first position. Call
     /// it with the model's own reset.
     pub fn reset(&mut self, origin: usize) -> io::Result<()> {
-        if origin >= self.capacity { return Err(bad("MTP head origin outside the context")); }
+        if origin >= self.capacity {
+            return Err(bad("MTP head origin outside the context"));
+        }
         let work = *self.plan.work();
         buffer_bytes(&mut self.buffers, work.pending, WIDTH_BYTES)?.fill(0);
         buffer_bytes(&mut self.buffers, work.no_cutoff, 16)?.fill(0xff);
         self.origin = origin;
         #[cfg(feature = "sequences")]
-        { self.subset.canonical_vocab = None; }
+        {
+            self.subset.canonical_vocab = None;
+        }
         Ok(())
     }
 
-    fn slice(&self, local: Slice, base: usize) -> Slice { rebase(local, base) }
+    fn slice(&self, local: Slice, base: usize) -> Slice {
+        rebase(local, base)
+    }
 
-    fn at(slice: Slice, bytes: usize) -> Slice { Slice { byte_offset: slice.byte_offset + bytes, ..slice } }
+    fn at(slice: Slice, bytes: usize) -> Slice {
+        Slice {
+            byte_offset: slice.byte_offset + bytes,
+            ..slice
+        }
+    }
 
     fn slot(&self, position: usize) -> io::Result<KvSlot> {
-        let local = position.checked_sub(self.origin).ok_or_else(|| bad("Position before the MTP head's origin"))?;
-        KvSlot::new(local, self.capacity).ok_or_else(|| bad("Position outside the MTP head's cache"))
+        let local = position
+            .checked_sub(self.origin)
+            .ok_or_else(|| bad("Position before the MTP head's origin"))?;
+        KvSlot::new(local, self.capacity)
+            .ok_or_else(|| bad("Position outside the MTP head's cache"))
     }
 
     /// Whether the selected sequence drafts among `subset.ids`, whose
     /// embedding rows `observe_vocab` holds, without a trim since the list began.
     fn drafts_listed(&self, b: &Bindings) -> bool {
-        matches!(self.variants[..], [DraftVocab::Context(_)]) && !self.subset.full && !self.subset.ids.is_empty()
+        matches!(self.variants[..], [DraftVocab::Context(_)])
+            && !self.subset.full
+            && !self.subset.ids.is_empty()
             && self.subset.trims == b.embedding.trims()
     }
 
     /// Whether a draft may choose a token without a resident embedding row,
     /// which [`Self::settle_drafts`] then has to look for.
-    fn drafts_open(&self, b: &Bindings) -> bool { self.settles && !self.drafts_listed(b) }
+    fn drafts_open(&self, b: &Bindings) -> bool {
+        self.settles && !self.drafts_listed(b)
+    }
 
     /// Keep the hidden state of draft `index` of a chain of `k` where a later
     /// draft may have to be repeated from it. Its output row is written.
-    fn encode_draft_row(&self, e: &mut impl Encoder, b: &Bindings, base: usize, index: usize, k: usize) -> io::Result<()> {
-        if index + 1 >= k || !self.drafts_open(b) || !b.embedding.has_room() { return Ok(()); }
+    fn encode_draft_row(
+        &self,
+        e: &mut impl Encoder,
+        b: &Bindings,
+        base: usize,
+        index: usize,
+        k: usize,
+    ) -> io::Result<()> {
+        if index + 1 >= k || !self.drafts_open(b) || !b.embedding.has_room() {
+            return Ok(());
+        }
         let k = self.plan.work();
-        e.dispatch(Kernel::MtpCopy, 32, 128, &[self.slice(k.hidden_out, base), self.draft_row(base, index)], None)
+        e.dispatch(
+            Kernel::MtpCopy,
+            32,
+            128,
+            &[self.slice(k.hidden_out, base), self.draft_row(base, index)],
+            None,
+        )
     }
 
     fn draft_row(&self, base: usize, index: usize) -> Slice {
-        Self::at(self.slice(self.plan.work().draft_rows, base), index * WIDTH_BYTES)
+        Self::at(
+            self.slice(self.plan.work().draft_rows, base),
+            index * WIDTH_BYTES,
+        )
     }
 
     /// Embed the token and normalize both inputs to the head projection.
-    fn encode_concat(&self, e: &mut impl Encoder, b: &Bindings, base: usize, token: Token,
-        hidden: Slice, concat: Slice) -> io::Result<()>
-    {
+    fn encode_concat(
+        &self,
+        e: &mut impl Encoder,
+        b: &Bindings,
+        base: usize,
+        token: Token,
+        hidden: Slice,
+        concat: Slice,
+    ) -> io::Result<()> {
         let (w, k) = (self.plan.weights(), self.plan.work());
         let embedded = self.slice(k.embedding, base);
         match token {
             Token::Host(id) => embedding::encode(e, &b.embedding, embedded, id)?,
             Token::Device(id) | Token::Drafted(id) => {
-                let listed = matches!(token, Token::Drafted(_)) && (self.settles || self.drafts_listed(b));
+                let listed =
+                    matches!(token, Token::Drafted(_)) && (self.settles || self.drafts_listed(b));
                 match b.embedding.device_rows(listed) {
-                    DeviceRows::Whole(table) => e.dispatch(Kernel::MtpEmbed, 32, 128, &[table, id, embedded], None)?,
-                    DeviceRows::Held { rows, slots } =>
-                        e.dispatch(Kernel::MtpEmbedHeld, 32, 128, &[rows, id, embedded, slots], None)?,
+                    DeviceRows::Whole(table) => {
+                        e.dispatch(Kernel::MtpEmbed, 32, 128, &[table, id, embedded], None)?
+                    }
+                    DeviceRows::Held { rows, slots } => e.dispatch(
+                        Kernel::MtpEmbedHeld,
+                        32,
+                        128,
+                        &[rows, id, embedded, slots],
+                        None,
+                    )?,
                 }
             }
         }
         e.buffer_barrier()?;
-        residual_rms::encode(e, embedded, None, self.slice(w.enorm, base), concat, EPSILON)?;
-        residual_rms::encode(e, hidden, None, self.slice(w.hnorm, base), Self::at(concat, WIDTH_BYTES), EPSILON)?;
+        residual_rms::encode(
+            e,
+            embedded,
+            None,
+            self.slice(w.enorm, base),
+            concat,
+            EPSILON,
+        )?;
+        residual_rms::encode(
+            e,
+            hidden,
+            None,
+            self.slice(w.hnorm, base),
+            Self::at(concat, WIDTH_BYTES),
+            EPSILON,
+        )?;
         e.buffer_barrier()
     }
 
     /// Input stage: project the normalized embedding/hidden concatenation
     /// into the residual and normalize the residual in the trunk scratch.
-    fn encode_input(&self, e: &mut impl Encoder, b: &Bindings, base: usize, token: Token, hidden: Slice) -> io::Result<()> {
+    fn encode_input(
+        &self,
+        e: &mut impl Encoder,
+        b: &Bindings,
+        base: usize,
+        token: Token,
+        hidden: Slice,
+    ) -> io::Result<()> {
         let (w, k) = (self.plan.weights(), self.plan.work());
         let concat = self.slice(k.concat, base);
         self.encode_concat(e, b, base, token, hidden, concat)?;
         let residual = self.slice(k.residual, base);
-        project_q8(e, &self.eh_proj, self.slice(w.eh_proj, base), concat, residual)?;
+        project_q8(
+            e,
+            &self.eh_proj,
+            self.slice(w.eh_proj, base),
+            concat,
+            residual,
+        )?;
         e.buffer_barrier()?;
-        residual_rms::encode(e, residual, None, self.slice(w.attn_norm, base), b.workspace.ffn().normalized, EPSILON)?;
+        residual_rms::encode(
+            e,
+            residual,
+            None,
+            self.slice(w.attn_norm, base),
+            b.workspace.ffn().normalized,
+            EPSILON,
+        )?;
         e.buffer_barrier()
     }
 
@@ -461,25 +626,66 @@ impl MtpHead {
     /// cache, K normalized and rotated, as the trunk's attention layers store
     /// them. The query heads are not projected; the preparation kernel
     /// normalizes whatever the Q/gate scratch holds and nothing reads it.
-    fn encode_kv(&self, e: &mut impl Encoder, b: &Bindings, base: usize, position: usize) -> io::Result<()> {
+    fn encode_kv(
+        &self,
+        e: &mut impl Encoder,
+        b: &Bindings,
+        base: usize,
+        position: usize,
+    ) -> io::Result<()> {
         let (w, k) = (self.plan.weights(), self.plan.work());
         let slot = self.slot(position)?;
         let key = Self::at(self.slice(k.key_cache, base), slot.byte_offset);
         let value = Self::at(self.slice(k.value_cache, base), slot.byte_offset);
-        let scratch = b.workspace.attention(3).ok_or_else(|| bad("Layer 3 is not an attention layer"))?;
-        let (key_projection, value_projection) = if KV_FP16_ENABLED { (scratch.output, scratch.mixed) } else { (key, value) };
+        let scratch = b
+            .workspace
+            .attention(3)
+            .ok_or_else(|| bad("Layer 3 is not an attention layer"))?;
+        let (key_projection, value_projection) = if KV_FP16_ENABLED {
+            (scratch.output, scratch.mixed)
+        } else {
+            (key, value)
+        };
         let normalized = b.workspace.ffn().normalized;
-        project_q8(e, &self.kv, self.slice(w.k, base), normalized, key_projection)?;
-        project_q8(e, &self.kv, self.slice(w.v, base), normalized, value_projection)?;
+        project_q8(
+            e,
+            &self.kv,
+            self.slice(w.k, base),
+            normalized,
+            key_projection,
+        )?;
+        project_q8(
+            e,
+            &self.kv,
+            self.slice(w.v, base),
+            normalized,
+            value_projection,
+        )?;
         e.buffer_barrier()?;
         let rotation = Self::at(b.workspace.rotation().start, position * ROTATION_ROW_BYTES);
-        e.dispatch(Kernel::PrepareHeads, ATTENTION_INPUTS_THREADGROUPS, ATTENTION_INPUTS_THREADS_PER_GROUP,
-            &[scratch.query_gate, key_projection, self.slice(w.q_norm, base), self.slice(w.k_norm, base), rotation],
-            Some((5, &self.epsilon)))?;
+        e.dispatch(
+            Kernel::PrepareHeads,
+            ATTENTION_INPUTS_THREADGROUPS,
+            ATTENTION_INPUTS_THREADS_PER_GROUP,
+            &[
+                scratch.query_gate,
+                key_projection,
+                self.slice(w.q_norm, base),
+                self.slice(w.k_norm, base),
+                rotation,
+            ],
+            Some((5, &self.epsilon)),
+        )?;
         e.buffer_barrier()?;
         #[cfg(feature = "kv-fp16")]
         if KV_FP16_ENABLED {
-            e.dispatch(Kernel::PackKvF16, 2, 128, &[scratch.output, scratch.mixed, key, value], None)?;
+            e.dispatch(
+                Kernel::PackKvF16,
+                2,
+                128,
+                &[scratch.output, scratch.mixed, key, value],
+                None,
+            )?;
             e.buffer_barrier()?;
         }
         Ok(())
@@ -489,41 +695,87 @@ impl MtpHead {
     /// attention over the head's cache (writing its K/V slot), the residual,
     /// the SwiGLU FFN, the residual, then `RMSNorm·shared_head_norm` into the
     /// head's output row. Ends behind a barrier.
-    fn encode_layer(&self, e: &mut impl Encoder, b: &Bindings, base: usize, position: usize) -> io::Result<()> {
+    fn encode_layer(
+        &self,
+        e: &mut impl Encoder,
+        b: &Bindings,
+        base: usize,
+        position: usize,
+    ) -> io::Result<()> {
         let (w, k) = (self.plan.weights(), self.plan.work());
         self.slot(position)?;
-        let mut work = b.workspace.attention(3).ok_or_else(|| bad("Layer 3 is not an attention layer"))?;
+        let mut work = b
+            .workspace
+            .attention(3)
+            .ok_or_else(|| bad("Layer 3 is not an attention layer"))?;
         work.key_cache = self.slice(k.key_cache, base);
         work.value_cache = self.slice(k.value_cache, base);
         work.rotation_table = Self::at(work.rotation_table, self.origin * ROTATION_ROW_BYTES);
         let weights = attention::Weights {
-            query_gate: self.slice(w.q, base), key: self.slice(w.k, base), value: self.slice(w.v, base),
-            query_norm: self.slice(w.q_norm, base), key_norm: self.slice(w.k_norm, base), output: self.slice(w.output, base),
+            query_gate: self.slice(w.q, base),
+            key: self.slice(w.k, base),
+            value: self.slice(w.v, base),
+            query_norm: self.slice(w.q_norm, base),
+            key_norm: self.slice(w.k_norm, base),
+            output: self.slice(w.output, base),
         };
-        self.attention.encode(e, &weights, &work, position - self.origin)?;
+        self.attention
+            .encode(e, &weights, &work, position - self.origin)?;
         let scratch = b.workspace.ffn();
         let residual = self.slice(k.residual, base);
-        residual_rms::encode(e, residual, Some(scratch.projected), self.slice(w.post_attention_norm, base),
-            scratch.normalized, EPSILON)?;
+        residual_rms::encode(
+            e,
+            residual,
+            Some(scratch.projected),
+            self.slice(w.post_attention_norm, base),
+            scratch.normalized,
+            EPSILON,
+        )?;
         e.buffer_barrier()?;
-        self.ffn.encode(e, &ffn::Weights {
-            gate: self.slice(w.ffn_gate, base), up: self.slice(w.ffn_up, base), down: self.slice(w.ffn_down, base),
-        }, &scratch)?;
-        residual_rms::encode(e, residual, Some(scratch.projected), self.slice(w.shared_head_norm, base),
-            self.slice(k.hidden_out, base), EPSILON)?;
+        self.ffn.encode(
+            e,
+            &ffn::Weights {
+                gate: self.slice(w.ffn_gate, base),
+                up: self.slice(w.ffn_up, base),
+                down: self.slice(w.ffn_down, base),
+            },
+            &scratch,
+        )?;
+        residual_rms::encode(
+            e,
+            residual,
+            Some(scratch.projected),
+            self.slice(w.shared_head_norm, base),
+            self.slice(k.hidden_out, base),
+            EPSILON,
+        )?;
         e.buffer_barrier()
     }
 
     /// Choose a token from the head's output row with `variant`, into `token`.
-    fn encode_vocab(&self, e: &mut impl Encoder, b: &Bindings, base: usize, variant: usize, token: Slice,
+    fn encode_vocab(
+        &self,
+        e: &mut impl Encoder,
+        b: &Bindings,
+        base: usize,
+        variant: usize,
+        token: Slice,
         _prepared_solo: bool,
     ) -> io::Result<()> {
         let k = self.plan.work();
         let scratch = b.workspace.output();
         let work = output::Workspace {
-            normalized: self.slice(k.hidden_out, base), logits: scratch.logits, tiles: scratch.tiles, token,
+            normalized: self.slice(k.hidden_out, base),
+            logits: scratch.logits,
+            tiles: scratch.tiles,
+            token,
         };
-        match self.variants.get(variant).copied().ok_or_else(|| bad("No such MTP vocabulary variant"))? {
+        match self
+            .variants
+            .get(variant)
+            .copied()
+            .ok_or_else(|| bad("No such MTP vocabulary variant"))?
+        {
             DraftVocab::Exact => {
                 #[cfg(feature = "vocab-prune")]
                 if let Some(arena) = b.vocab_prune {
@@ -538,13 +790,30 @@ impl MtpHead {
                 #[cfg(feature = "vocab-prune")]
                 if let Some(arena) = b.vocab_prune {
                     // Exact Q8_0 scores of the first rows: a NaN cutoff prunes none.
-                    let high = Slice { byte_offset: b.output.byte_offset + prune::HIGH_BYTES, ..b.output };
-                    e.dispatch(Kernel::VocabExactKept, rows / 4, 128, &[b.output, high, work.normalized,
-                        Self::at(arena, prune::BOUNDS), self.slice(k.no_cutoff, base), work.logits], None)?;
+                    let high = Slice {
+                        byte_offset: b.output.byte_offset + prune::HIGH_BYTES,
+                        ..b.output
+                    };
+                    e.dispatch(
+                        Kernel::VocabExactKept,
+                        rows / 4,
+                        128,
+                        &[
+                            b.output,
+                            high,
+                            work.normalized,
+                            Self::at(arena, prune::BOUNDS),
+                            self.slice(k.no_cutoff, base),
+                            work.logits,
+                        ],
+                        None,
+                    )?;
                     e.buffer_barrier()?;
                     return encode_argmax(e, work.logits, work.tiles, work.token, rows);
                 }
-                let shape = self.rows[variant].as_ref().ok_or_else(|| bad("Missing MTP row projection"))?;
+                let shape = self.rows[variant]
+                    .as_ref()
+                    .ok_or_else(|| bad("Missing MTP row projection"))?;
                 project_q8(e, shape, b.output, work.normalized, work.logits)?;
                 e.buffer_barrier()?;
                 encode_argmax(e, work.logits, work.tiles, work.token, rows)
@@ -556,19 +825,37 @@ impl MtpHead {
                     let partial = Self::at(arena, prune::PARTIAL);
                     e.dispatch(Kernel::VocabNorm, 1, 128, &[work.normalized, norm], None)?;
                     e.buffer_barrier()?;
-                    e.dispatch(Kernel::VocabHigh, _rows / 4, 128, &[b.output, work.normalized, arena, partial,
-                        Self::at(arena, prune::BOUNDS), norm], None)?;
+                    e.dispatch(
+                        Kernel::VocabHigh,
+                        _rows / 4,
+                        128,
+                        &[
+                            b.output,
+                            work.normalized,
+                            arena,
+                            partial,
+                            Self::at(arena, prune::BOUNDS),
+                            norm,
+                        ],
+                        None,
+                    )?;
                     e.buffer_barrier()?;
                     return encode_argmax(e, partial, work.tiles, work.token, _rows);
                 }
-                Err(io::Error::new(io::ErrorKind::Unsupported, "The high-plane MTP vocabulary needs vocab-prune"))
+                Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "The high-plane MTP vocabulary needs vocab-prune",
+                ))
             }
             DraftVocab::Context(_) => {
                 #[cfg(feature = "vocab-prune")]
                 if let Some(arena) = b.vocab_prune {
                     let all = VOCABULARY as u32;
-                    let (weights, rows) = if self.subset.full || self.subset.ids.is_empty() { (b.output, all) }
-                        else { (self.slice(k.vocab_rows, base), self.subset.ids.len() as u32) };
+                    let (weights, rows) = if self.subset.full || self.subset.ids.is_empty() {
+                        (b.output, all)
+                    } else {
+                        (self.slice(k.vocab_rows, base), self.subset.ids.len() as u32)
+                    };
                     let norm = Self::at(arena, prune::NORM);
                     let partial = Self::at(arena, prune::PARTIAL);
                     e.dispatch(Kernel::VocabNorm, 1, 128, &[work.normalized, norm], None)?;
@@ -576,28 +863,54 @@ impl MtpHead {
                     // Score complete SIMD groups, but only live rows can win.
                     // A reused head may still hold another request's rows in the padding.
                     #[cfg(feature = "sequences")]
-                    let tuned = _prepared_solo && variant == 0 && self.prepared_subset(&self.subset);
+                    let tuned =
+                        _prepared_solo && variant == 0 && self.prepared_subset(&self.subset);
                     #[cfg(not(feature = "sequences"))]
                     let tuned = false;
                     #[cfg(feature = "sequences")]
                     if tuned {
-                        e.dispatch(Kernel::MtpHighSolo, rows.div_ceil(16), 256, &[weights, work.normalized,
-                            partial, norm], Some((4, &rows.to_le_bytes())))?;
+                        e.dispatch(
+                            Kernel::MtpHighSolo,
+                            rows.div_ceil(16),
+                            256,
+                            &[weights, work.normalized, partial, norm],
+                            Some((4, &rows.to_le_bytes())),
+                        )?;
                     }
                     if !tuned {
-                        e.dispatch(Kernel::VocabHigh, rows.div_ceil(4), 128, &[weights, work.normalized, arena, partial,
-                            Self::at(arena, prune::BOUNDS), norm], None)?;
+                        e.dispatch(
+                            Kernel::VocabHigh,
+                            rows.div_ceil(4),
+                            128,
+                            &[
+                                weights,
+                                work.normalized,
+                                arena,
+                                partial,
+                                Self::at(arena, prune::BOUNDS),
+                                norm,
+                            ],
+                            None,
+                        )?;
                     }
                     e.buffer_barrier()?;
                     encode_argmax(e, partial, work.tiles, work.token, rows)?;
                     if rows != all {
-                        e.dispatch(Kernel::MtpMap, 1, 32, &[work.token, self.slice(k.vocab_ids, base)],
-                            Some((2, &rows.to_le_bytes())))?;
+                        e.dispatch(
+                            Kernel::MtpMap,
+                            1,
+                            32,
+                            &[work.token, self.slice(k.vocab_ids, base)],
+                            Some((2, &rows.to_le_bytes())),
+                        )?;
                         e.buffer_barrier()?;
                     }
                     return Ok(());
                 }
-                Err(io::Error::new(io::ErrorKind::Unsupported, "The per-request MTP vocabulary needs vocab-prune"))
+                Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "The per-request MTP vocabulary needs vocab-prune",
+                ))
             }
         }
     }
@@ -607,14 +920,20 @@ impl MtpHead {
     /// `context`, gathered from the model's high planes into the sequence's
     /// own rows. Nothing to do for another variant.
     pub fn start_vocab(&mut self, model: &mut NativeModel, context: &[u32]) -> io::Result<()> {
-        let Some(DraftVocab::Context(first)) = self.variants.first().copied() else { return Ok(()) };
-        self.subset = DraftSubset { member: vec![0; (VOCABULARY as usize).div_ceil(64)],
-            trims: model.bindings.embedding.trims(), ..Default::default() };
+        let Some(DraftVocab::Context(first)) = self.variants.first().copied() else {
+            return Ok(());
+        };
+        self.subset = DraftSubset {
+            member: vec![0; (VOCABULARY as usize).div_ceil(64)],
+            trims: model.bindings.embedding.trims(),
+            ..Default::default()
+        };
         let low: Vec<u32> = (0..first).collect();
         self.observe_vocab(model, &low)?;
         self.observe_vocab(model, context)?;
         #[cfg(feature = "sequences")]
-        if first == PREPARED_VOCAB_PREFIX && self.subset.ids.len() >= first as usize
+        if first == PREPARED_VOCAB_PREFIX
+            && self.subset.ids.len() >= first as usize
             && self.uses_prepared_vocab(model)
         {
             self.subset.canonical_vocab = self.prepared_vocab.clone();
@@ -625,18 +944,34 @@ impl MtpHead {
     /// Add the IDs the selected sequence's subset does not hold yet, while
     /// it has room. Call between commands: the rows are written by the CPU.
     pub fn observe_vocab(&mut self, model: &mut NativeModel, ids: &[u32]) -> io::Result<()> {
-        if !matches!(self.variants.first(), Some(DraftVocab::Context(_))) || self.subset.member.is_empty() { return Ok(()); }
+        if !matches!(self.variants.first(), Some(DraftVocab::Context(_)))
+            || self.subset.member.is_empty()
+        {
+            return Ok(());
+        }
         let work = *self.plan.work();
         let listed = self.subset.ids.len();
         for &id in ids {
-            if self.subset.ids.len() == head::CONTEXT_ROWS || u64::from(id) >= VOCABULARY { break; }
-            if self.subset.holds(id) { continue; }
-            let row = Slice { byte_offset: model.bindings.output.byte_offset + id as usize * head::HIGH_ROW_BYTES, ..model.bindings.output };
+            if self.subset.ids.len() == head::CONTEXT_ROWS || u64::from(id) >= VOCABULARY {
+                break;
+            }
+            if self.subset.holds(id) {
+                continue;
+            }
+            let row = Slice {
+                byte_offset: model.bindings.output.byte_offset + id as usize * head::HIGH_ROW_BYTES,
+                ..model.bindings.output
+            };
             let source = buffer_bytes(&mut model.buffers, row, head::HIGH_ROW_BYTES)?;
             let at = self.subset.ids.len();
-            let dest = buffer_bytes(&mut self.buffers, Self::at(work.vocab_rows, at * head::HIGH_ROW_BYTES), head::HIGH_ROW_BYTES)?;
+            let dest = buffer_bytes(
+                &mut self.buffers,
+                Self::at(work.vocab_rows, at * head::HIGH_ROW_BYTES),
+                head::HIGH_ROW_BYTES,
+            )?;
             dest.copy_from_slice(source);
-            buffer_bytes(&mut self.buffers, Self::at(work.vocab_ids, at * 4), 4)?.copy_from_slice(&id.to_le_bytes());
+            buffer_bytes(&mut self.buffers, Self::at(work.vocab_ids, at * 4), 4)?
+                .copy_from_slice(&id.to_le_bytes());
             self.subset.ids.push(id);
             self.subset.member[id as usize / 64] |= 1 << (id % 64);
         }
@@ -654,9 +989,13 @@ impl MtpHead {
     /// `observe_vocab` adds `next`.
     pub fn judge_vocab(&mut self, carried: usize, keep: usize, next: u32) {
         let subset = &mut self.subset;
-        if subset.member.is_empty() || carried == 0 { return; }
+        if subset.member.is_empty() || carried == 0 {
+            return;
+        }
         subset.judged += carried.min(keep);
-        if keep - 1 < carried && !subset.holds(next) { subset.outside += 1; }
+        if keep - 1 < carried && !subset.holds(next) {
+            subset.outside += 1;
+        }
         if subset.judged >= SUBSET_JUDGED {
             subset.full = subset.outside as f64 > SUBSET_OUTSIDE * subset.judged as f64;
             subset.full_windows += usize::from(subset.full);
@@ -666,10 +1005,15 @@ impl MtpHead {
 
     /// The selected sequence's draft vocabulary: rows held, and the windows
     /// that drafted over the full vocabulary.
-    pub fn vocab_state(&self) -> (usize, usize) { (self.subset.ids.len(), self.subset.full_windows) }
+    pub fn vocab_state(&self) -> (usize, usize) {
+        (self.subset.ids.len(), self.subset.full_windows)
+    }
 
     fn token_slot(&self, base: usize, variant: usize, index: usize) -> Slice {
-        Self::at(self.slice(self.plan.work().tokens, base), (variant * MAX_DRAFT + index) * size_of::<u32>())
+        Self::at(
+            self.slice(self.plan.work().tokens, base),
+            (variant * MAX_DRAFT + index) * size_of::<u32>(),
+        )
     }
 
     /// Draft `k` tokens after `anchor` with vocabulary `variant`.
@@ -691,26 +1035,61 @@ impl MtpHead {
     /// overwritten by the catch-up before any read), the head's output row
     /// holding the last draft's hidden state, and the trunk's scratch dirty.
     /// The trunk's hidden vector, state, caches and selected token are untouched.
-    pub fn encode_draft(&self, e: &mut impl Encoder, b: &Bindings, base: usize, anchor: Token, hidden: Slice,
-                        position: usize, k: usize, variant: usize) -> io::Result<()> {
+    pub fn encode_draft(
+        &self,
+        e: &mut impl Encoder,
+        b: &Bindings,
+        base: usize,
+        anchor: Token,
+        hidden: Slice,
+        position: usize,
+        k: usize,
+        variant: usize,
+    ) -> io::Result<()> {
         self.encode_draft_from(e, b, base, anchor, hidden, position, 0, k, variant, false)
     }
 
-    pub(crate) fn encode_draft_from(&self, e: &mut impl Encoder, b: &Bindings, base: usize, anchor: Token,
-        hidden: Slice, position: usize, first: usize, k: usize, variant: usize, prepared_solo: bool,
-    ) -> io::Result<()>
-    {
+    pub(crate) fn encode_draft_from(
+        &self,
+        e: &mut impl Encoder,
+        b: &Bindings,
+        base: usize,
+        anchor: Token,
+        hidden: Slice,
+        position: usize,
+        first: usize,
+        k: usize,
+        variant: usize,
+        prepared_solo: bool,
+    ) -> io::Result<()> {
         if first >= k || k > MAX_DRAFT || variant >= self.variants.len() {
             return Err(bad("Invalid MTP draft length or variant"));
         }
         self.slot(position + k - 1)?;
         let hidden_out = self.slice(self.plan.work().hidden_out, base);
         for i in first..k {
-            let token = if i == first { anchor } else { Token::Drafted(self.token_slot(base, variant, i - 1)) };
-            self.encode_input(e, b, base, token, if i == first { hidden } else { hidden_out })?;
+            let token = if i == first {
+                anchor
+            } else {
+                Token::Drafted(self.token_slot(base, variant, i - 1))
+            };
+            self.encode_input(
+                e,
+                b,
+                base,
+                token,
+                if i == first { hidden } else { hidden_out },
+            )?;
             self.encode_layer(e, b, base, position + i)?;
             self.encode_draft_row(e, b, base, i, k)?;
-            self.encode_vocab(e, b, base, variant, self.token_slot(base, variant, i), prepared_solo)?;
+            self.encode_vocab(
+                e,
+                b,
+                base,
+                variant,
+                self.token_slot(base, variant, i),
+                prepared_solo,
+            )?;
         }
         Ok(())
     }
@@ -723,10 +1102,20 @@ impl MtpHead {
     /// with a stride of 0 for a single position). Positions before the
     /// head's origin are skipped. Leaves the K/V slots written behind a
     /// barrier and the trunk's scratch dirty.
-    pub fn encode_catch_up(&self, e: &mut impl Encoder, b: &Bindings, base: usize, start: usize, tokens: &[u32],
-                           hidden: Slice, stride: usize) -> io::Result<()> {
+    pub fn encode_catch_up(
+        &self,
+        e: &mut impl Encoder,
+        b: &Bindings,
+        base: usize,
+        start: usize,
+        tokens: &[u32],
+        hidden: Slice,
+        stride: usize,
+    ) -> io::Result<()> {
         for (r, &id) in tokens.iter().enumerate() {
-            if start + r < self.origin { continue; }
+            if start + r < self.origin {
+                continue;
+            }
             self.encode_input(e, b, base, Token::Host(id), Self::at(hidden, r * stride))?;
             self.encode_kv(e, b, base, start + r)?;
         }
@@ -736,21 +1125,35 @@ impl MtpHead {
     /// Copy a 4,096-float row (the trunk's final normalized hidden state of
     /// the last accepted position) into the head's pending row. Behind a barrier.
     pub fn encode_keep(&self, e: &mut impl Encoder, base: usize, source: Slice) -> io::Result<()> {
-        e.dispatch(Kernel::MtpCopy, 32, 128, &[source, self.pending(base)], None)?;
+        e.dispatch(
+            Kernel::MtpCopy,
+            32,
+            128,
+            &[source, self.pending(base)],
+            None,
+        )?;
         e.buffer_barrier()
     }
 
     /// The pending row in the encoder's table.
-    pub fn pending(&self, base: usize) -> Slice { self.slice(self.plan.work().pending, base) }
+    pub fn pending(&self, base: usize) -> Slice {
+        self.slice(self.plan.work().pending, base)
+    }
 
     /// Read the drafts of every variant after the command that made them completed.
     pub fn read_drafts(&mut self, k: usize) -> io::Result<Vec<Vec<u32>>> {
         let tokens = self.plan.work().tokens;
         let bytes = buffer_bytes(&mut self.buffers, tokens, MAX_VARIANTS * MAX_DRAFT * 4)?;
-        Ok((0..self.variants.len()).map(|v| (0..k).map(|i| {
-            let at = (v * MAX_DRAFT + i) * 4;
-            u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
-        }).collect()).collect())
+        Ok((0..self.variants.len())
+            .map(|v| {
+                (0..k)
+                    .map(|i| {
+                        let at = (v * MAX_DRAFT + i) * 4;
+                        u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+                    })
+                    .collect()
+            })
+            .collect())
     }
 
     /// Let the next command's drafts take the resident embedding rows even
@@ -759,11 +1162,21 @@ impl MtpHead {
     /// sequence that drafts, and clear `settles` once they are encoded.
     /// `anchors` get their rows first, so none is refused during encoding.
     #[cfg(feature = "speculative")]
-    pub(crate) fn begin_drafts(&mut self, model: &NativeModel, anchors: impl Iterator<Item = u32>) -> Option<usize> {
+    pub(crate) fn begin_drafts(
+        &mut self,
+        model: &NativeModel,
+        anchors: impl Iterator<Item = u32>,
+    ) -> Option<usize> {
         let rows = &model.bindings.embedding;
-        for id in anchors { rows.hold(&[id]); }
+        for id in anchors {
+            rows.hold(&[id]);
+        }
         self.settles = matches!(self.variants[..], [DraftVocab::Context(_)]) && rows.has_room();
-        if self.settles { rows.held_rows() } else { None }
+        if self.settles {
+            rows.held_rows()
+        } else {
+            None
+        }
     }
 
     /// Read the `k` drafts of the selected sequence, the first one at
@@ -775,22 +1188,43 @@ impl MtpHead {
     /// tokens lacked one in that command. The repeat runs this sequence alone:
     /// where joint products round, its drafts may differ from joint ones.
     #[cfg(feature = "speculative")]
-    pub(crate) fn settle_drafts(&mut self, model: &mut NativeModel, position: usize, k: usize, settles: Option<usize>)
-        -> io::Result<Vec<u32>>
-    {
+    pub(crate) fn settle_drafts(
+        &mut self,
+        model: &mut NativeModel,
+        position: usize,
+        k: usize,
+        settles: Option<usize>,
+    ) -> io::Result<Vec<u32>> {
         let mut ids = self.read_drafts(k)?.swap_remove(0);
-        let Some(mut held) = settles.filter(|_| !self.drafts_listed(&model.bindings)) else { return Ok(ids) };
+        let Some(mut held) = settles.filter(|_| !self.drafts_listed(&model.bindings)) else {
+            return Ok(ids);
+        };
         let mut from = 0;
-        while let Some(at) = (from..k.saturating_sub(1)).find(|&i| model.bindings.embedding.lacked(ids[i], held)) {
+        while let Some(at) =
+            (from..k.saturating_sub(1)).find(|&i| model.bindings.embedding.lacked(ids[i], held))
+        {
             let began = std::time::Instant::now();
             // Without room, the rest of the chain reads the whole table.
             let settles = self.begin_drafts(model, std::iter::once(ids[at]));
             let handles = self.handles(model);
             let base = model.handles.len();
             let command = Pending::begin(&model.queue)?;
-            let encoded = unsafe { MetalEncoder::new(command.encoder.0, &model.pipelines, &handles) }.and_then(|mut e|
-                self.encode_draft_from(&mut e, &model.bindings, base, Token::Host(ids[at]), self.draft_row(base, at),
-                    position, at + 1, k, 0, false));
+            let encoded =
+                unsafe { MetalEncoder::new(command.encoder.0, &model.pipelines, &handles) }
+                    .and_then(|mut e| {
+                        self.encode_draft_from(
+                            &mut e,
+                            &model.bindings,
+                            base,
+                            Token::Host(ids[at]),
+                            self.draft_row(base, at),
+                            position,
+                            at + 1,
+                            k,
+                            0,
+                            false,
+                        )
+                    });
             self.settles = false;
             encoded?;
             self.submit_tail(model, command, began)?;
@@ -803,7 +1237,12 @@ impl MtpHead {
     }
 
     fn handles(&self, model: &NativeModel) -> Vec<*const c_void> {
-        model.handles.iter().copied().chain(self.buffer_handles()).collect()
+        model
+            .handles
+            .iter()
+            .copied()
+            .chain(self.buffer_handles())
+            .collect()
     }
 
     /// The head's own buffers, in the order its slices number them.
@@ -817,10 +1256,19 @@ impl MtpHead {
         let (w, k) = (self.plan.weights(), self.plan.work());
         let at = |s: Slice| self.slice(s, base);
         crate::prefill::HeadFeed {
-            enorm: at(w.enorm), hnorm: at(w.hnorm), eh_proj: at(w.eh_proj), attn_norm: at(w.attn_norm),
-            key: at(w.k), value: at(w.v), query_norm: at(w.q_norm), key_norm: at(w.k_norm),
-            key_cache: at(k.key_cache), value_cache: at(k.value_cache), pending: at(k.pending),
-            origin: self.origin, capacity: self.capacity,
+            enorm: at(w.enorm),
+            hnorm: at(w.hnorm),
+            eh_proj: at(w.eh_proj),
+            attn_norm: at(w.attn_norm),
+            key: at(w.k),
+            value: at(w.v),
+            query_norm: at(w.q_norm),
+            key_norm: at(w.k_norm),
+            key_cache: at(k.key_cache),
+            value_cache: at(k.value_cache),
+            pending: at(k.pending),
+            origin: self.origin,
+            capacity: self.capacity,
         }
     }
 
@@ -830,16 +1278,34 @@ impl MtpHead {
     /// head up at every position from its origin and keeping each final
     /// hidden state; then, if `k > 0`, draft `k` tokens after the selected
     /// one with every variant. Returns the trunk's token and the drafts.
-    pub fn shadow_greedy(&mut self, model: &mut NativeModel, tokens: &[u32], k: usize) -> io::Result<Shadow> {
-        let end = model.position.checked_add(tokens.len())
+    pub fn shadow_greedy(
+        &mut self,
+        model: &mut NativeModel,
+        tokens: &[u32],
+        k: usize,
+    ) -> io::Result<Shadow> {
+        let end = model
+            .position
+            .checked_add(tokens.len())
             .filter(|&end| end + k <= model.bindings.workspace.capacity() && end <= self.capacity)
             .ok_or_else(|| bad("Decode context capacity exceeded"))?;
-        if tokens.is_empty() { return Err(bad("Expected at least one token")); }
-        if model.poisoned { return Err(io::Error::other("Reset the session after a failed Metal submission")); }
-        if tokens.iter().any(|&id| u64::from(id) >= VOCABULARY) { return Err(bad("Token outside the supported vocabulary")); }
+        if tokens.is_empty() {
+            return Err(bad("Expected at least one token"));
+        }
+        if model.poisoned {
+            return Err(io::Error::other(
+                "Reset the session after a failed Metal submission",
+            ));
+        }
+        if tokens.iter().any(|&id| u64::from(id) >= VOCABULARY) {
+            return Err(bad("Token outside the supported vocabulary"));
+        }
         #[cfg(feature = "sampling")]
         if k > 0 && model.sampling().is_some() {
-            return Err(io::Error::new(io::ErrorKind::Unsupported, "Shadow drafting reads a greedy anchor on the GPU"));
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Shadow drafting reads a greedy anchor on the GPU",
+            ));
         }
         #[cfg(feature = "sampling")]
         model.stage(tokens);
@@ -847,7 +1313,8 @@ impl MtpHead {
         let base = model.handles.len();
         let command = Pending::begin(&model.queue)?;
         {
-            let mut e = unsafe { MetalEncoder::new(command.encoder.0, &model.pipelines, &handles)? };
+            let mut e =
+                unsafe { MetalEncoder::new(command.encoder.0, &model.pipelines, &handles)? };
             let b = &model.bindings;
             let pending = self.pending(base);
             for (i, &id) in tokens.iter().enumerate() {
@@ -863,14 +1330,26 @@ impl MtpHead {
             }
             if k > 0 {
                 for variant in 0..self.variants.len() {
-                    self.encode_draft(&mut e, b, base, Token::Device(b.workspace.output().token), pending, end, k, variant)?;
+                    self.encode_draft(
+                        &mut e,
+                        b,
+                        base,
+                        Token::Device(b.workspace.output().token),
+                        pending,
+                        end,
+                        k,
+                        variant,
+                    )?;
                 }
             }
         }
         model.poisoned = true;
         command.finish()?;
         let next = model.read_selected_token(end)?;
-        Ok(Shadow { next, drafts: self.read_drafts(k)? })
+        Ok(Shadow {
+            next,
+            drafts: self.read_drafts(k)?,
+        })
     }
 
     /// GPU time in milliseconds of one `part` encoded alone, after a
@@ -883,16 +1362,33 @@ impl MtpHead {
         let base = model.handles.len();
         let mut command = Pending::begin(&model.queue)?;
         {
-            let mut e = unsafe { MetalEncoder::new(command.encoder.0, &model.pipelines, &handles)? };
+            let mut e =
+                unsafe { MetalEncoder::new(command.encoder.0, &model.pipelines, &handles)? };
             let b = &model.bindings;
             let anchor = Token::Device(b.workspace.output().token);
             match part {
-                Part::Chain { variant, k } => self.encode_draft(&mut e, b, base, anchor, self.pending(base), position, k, variant)?,
+                Part::Chain { variant, k } => self.encode_draft(
+                    &mut e,
+                    b,
+                    base,
+                    anchor,
+                    self.pending(base),
+                    position,
+                    k,
+                    variant,
+                )?,
                 Part::Layer => {
                     self.encode_input(&mut e, b, base, anchor, self.pending(base))?;
                     self.encode_layer(&mut e, b, base, position)?;
                 }
-                Part::Vocab { variant } => self.encode_vocab(&mut e, b, base, variant, self.token_slot(base, variant, 0), false)?,
+                Part::Vocab { variant } => self.encode_vocab(
+                    &mut e,
+                    b,
+                    base,
+                    variant,
+                    self.token_slot(base, variant, 0),
+                    false,
+                )?,
                 Part::CatchUp { rows } => {
                     self.slot(position + rows - 1)?;
                     let ids = vec![0; rows];
@@ -920,7 +1416,11 @@ impl MtpHead {
             DraftVocab::High(n) => f64::from(n) * 2304.0 / 215e6,
             DraftVocab::Rows(n) => f64::from(n) * 4352.0 / 245e6,
             DraftVocab::Context(n) => {
-                let rows = if self.subset.full { VOCABULARY as usize } else { self.subset.ids.len().max(n as usize) };
+                let rows = if self.subset.full {
+                    VOCABULARY as usize
+                } else {
+                    self.subset.ids.len().max(n as usize)
+                };
                 rows as f64 * 2304.0 / 215e6
             }
         };
@@ -936,7 +1436,10 @@ impl MtpHead {
         const ATTENTION_MS: f64 = 0.15;
         const LAYER_MS: f64 = 1.0;
         let own = self.draft_cost() - LAYER_MS / PLAIN_STEP_MS;
-        (SHARED_MS / PLAIN_STEP_MS, own + ATTENTION_MS / PLAIN_STEP_MS)
+        (
+            SHARED_MS / PLAIN_STEP_MS,
+            own + ATTENTION_MS / PLAIN_STEP_MS,
+        )
     }
 
     /// Start drafting after the prompt the model just consumed by itself with
@@ -964,38 +1467,80 @@ impl MtpHead {
     /// row is loaded from the decode scratch (after a blocked prefill). Returns
     /// the drafted IDs.
     #[cfg(feature = "speculative")]
-    fn cycle_tail(&mut self, model: &mut NativeModel, replay: Option<(usize, usize)>, start: usize, kept: &[u32],
-                  hidden: Hidden, anchor: u32, k: usize) -> io::Result<Vec<u32>> {
-        if replay.is_none() && kept.is_empty() && k == 0 && hidden == Hidden::Pass { return Ok(Vec::new()); }
+    fn cycle_tail(
+        &mut self,
+        model: &mut NativeModel,
+        replay: Option<(usize, usize)>,
+        start: usize,
+        kept: &[u32],
+        hidden: Hidden,
+        anchor: u32,
+        k: usize,
+    ) -> io::Result<Vec<u32>> {
+        if replay.is_none() && kept.is_empty() && k == 0 && hidden == Hidden::Pass {
+            return Ok(Vec::new());
+        }
         let began = std::time::Instant::now();
         let settles = self.begin_drafts(model, (k > 0).then_some(anchor).into_iter());
         let handles = self.handles(model);
         let base = model.handles.len();
         let command = Pending::begin(&model.queue)?;
         let encoded = (|| -> io::Result<()> {
-            let mut e = unsafe { MetalEncoder::new(command.encoder.0, &model.pipelines, &handles)? };
+            let mut e =
+                unsafe { MetalEncoder::new(command.encoder.0, &model.pipelines, &handles)? };
             let b = &model.bindings;
-            let spec = &model.speculation.as_ref().ok_or_else(|| io::Error::other("Speculation is not enabled"))?.scratch;
-            if let Some((at, keep)) = replay { spec.encode_replay(&mut e, b, at, keep)?; }
+            let spec = &model
+                .speculation
+                .as_ref()
+                .ok_or_else(|| io::Error::other("Speculation is not enabled"))?
+                .scratch;
+            if let Some((at, keep)) = replay {
+                spec.encode_replay(&mut e, b, at, keep)?;
+            }
             let pending = self.pending(base);
             match hidden {
                 Hidden::Decode => {
-                    if kept.len() > 1 { return Err(bad("A plain step keeps one position")); }
+                    if kept.len() > 1 {
+                        return Err(bad("A plain step keeps one position"));
+                    }
                     let temporary = self.slice(self.plan.work().hidden_out, base);
-                    e.dispatch(Kernel::MtpCopy, 32, 128, &[b.workspace.ffn().normalized, temporary], None)?;
+                    e.dispatch(
+                        Kernel::MtpCopy,
+                        32,
+                        128,
+                        &[b.workspace.ffn().normalized, temporary],
+                        None,
+                    )?;
                     e.buffer_barrier()?;
                     self.encode_catch_up(&mut e, b, base, start, kept, pending, 0)?;
                     self.encode_keep(&mut e, base, temporary)?;
                 }
                 Hidden::Pass if !kept.is_empty() => {
                     self.encode_catch_up(&mut e, b, base, start, &kept[..1], pending, 0)?;
-                    self.encode_catch_up(&mut e, b, base, start + 1, &kept[1..], spec.final_row(0), spec.final_stride())?;
+                    self.encode_catch_up(
+                        &mut e,
+                        b,
+                        base,
+                        start + 1,
+                        &kept[1..],
+                        spec.final_row(0),
+                        spec.final_stride(),
+                    )?;
                     self.encode_keep(&mut e, base, spec.final_row(kept.len() - 1))?;
                 }
                 Hidden::Pass => {}
             }
             if k > 0 {
-                self.encode_draft(&mut e, b, base, Token::Host(anchor), pending, start + kept.len(), k, 0)?;
+                self.encode_draft(
+                    &mut e,
+                    b,
+                    base,
+                    Token::Host(anchor),
+                    pending,
+                    start + kept.len(),
+                    k,
+                    0,
+                )?;
             }
             Ok(())
         })();
@@ -1009,9 +1554,14 @@ impl MtpHead {
     /// `start`: catch the head up from the decode scratch and draft `k`
     /// tokens after `anchor`, as the one-sequence loop's eager tail does.
     #[cfg(feature = "sequences")]
-    pub(crate) fn plain_tail(&mut self, model: &mut NativeModel, start: usize, kept: u32, anchor: u32, k: usize)
-        -> io::Result<Vec<u32>>
-    {
+    pub(crate) fn plain_tail(
+        &mut self,
+        model: &mut NativeModel,
+        start: usize,
+        kept: u32,
+        anchor: u32,
+        k: usize,
+    ) -> io::Result<Vec<u32>> {
         self.cycle_tail(model, None, start, &[kept], Hidden::Decode, anchor, k)
     }
 
@@ -1025,20 +1575,49 @@ impl MtpHead {
     /// position before `start` (after its prompt). Read the drafts with
     /// [`Self::read_drafts`] once the buffer completed, this sequence selected.
     #[cfg(feature = "sequences")]
-    pub(crate) fn encode_lane_tail(&self, e: &mut impl Encoder, b: &Bindings, base: usize,
-        spec: &crate::speculate::Scratch, start: usize, column: usize, kept: &[u32], anchor: u32, k: usize,
-        reuse_anchor: bool, prepared_solo: bool,
+    pub(crate) fn encode_lane_tail(
+        &self,
+        e: &mut impl Encoder,
+        b: &Bindings,
+        base: usize,
+        spec: &crate::speculate::Scratch,
+        start: usize,
+        column: usize,
+        kept: &[u32],
+        anchor: u32,
+        k: usize,
+        reuse_anchor: bool,
+        prepared_solo: bool,
     ) -> io::Result<()> {
         let pending = self.pending(base);
         if !kept.is_empty() {
             if !reuse_anchor {
                 self.encode_catch_up(e, b, base, start, &kept[..1], pending, 0)?;
             }
-            self.encode_catch_up(e, b, base, start + 1, &kept[1..], spec.final_row(column), spec.final_stride())?;
+            self.encode_catch_up(
+                e,
+                b,
+                base,
+                start + 1,
+                &kept[1..],
+                spec.final_row(column),
+                spec.final_stride(),
+            )?;
             self.encode_keep(e, base, spec.final_row(column + kept.len() - 1))?;
         }
         if k > 0 {
-            self.encode_draft_from(e, b, base, Token::Host(anchor), pending, start + kept.len(), 0, k, 0, prepared_solo)?;
+            self.encode_draft_from(
+                e,
+                b,
+                base,
+                Token::Host(anchor),
+                pending,
+                start + kept.len(),
+                0,
+                k,
+                0,
+                prepared_solo,
+            )?;
         }
         Ok(())
     }
@@ -1046,8 +1625,11 @@ impl MtpHead {
     /// Absolute position represented by the first slot of the selected head cache.
     #[cfg(feature = "sequences")]
     pub(crate) fn joint_cache_origin(&self, sequence: usize) -> Option<usize> {
-        if sequence == self.selected() { Some(self.origin) }
-        else { self.parked.get(sequence).map(|state| state.origin) }
+        if sequence == self.selected() {
+            Some(self.origin)
+        } else {
+            self.parked.get(sequence).map(|state| state.origin)
+        }
     }
 
     /// The selected sequence's pending row, to return to a state exactly.
@@ -1066,12 +1648,19 @@ impl MtpHead {
 
     /// The trunk's buffer table followed by the head's.
     #[cfg(feature = "sequences")]
-    pub(crate) fn table(&self, model: &NativeModel) -> Vec<*const c_void> { self.handles(model) }
+    pub(crate) fn table(&self, model: &NativeModel) -> Vec<*const c_void> {
+        self.handles(model)
+    }
 
     /// Submit a second command buffer of the speculative loop, wait for it,
     /// and add its encoding, waiting and GPU times to the clock.
     #[cfg(feature = "speculative")]
-    fn submit_tail(&mut self, model: &mut NativeModel, mut command: Pending, began: std::time::Instant) -> io::Result<()> {
+    fn submit_tail(
+        &mut self,
+        model: &mut NativeModel,
+        mut command: Pending,
+        began: std::time::Instant,
+    ) -> io::Result<()> {
         command.end();
         let committed = std::time::Instant::now();
         model.poisoned = true;
@@ -1091,7 +1680,10 @@ impl MtpHead {
 
     /// Backlog ring row of the trunk's final normalized hidden state at `q`.
     fn backlog_row(&self, base: usize, q: usize) -> Slice {
-        Self::at(self.slice(self.plan.work().backlog, base), (q % self.ring) * WIDTH_BYTES)
+        Self::at(
+            self.slice(self.plan.work().backlog, base),
+            (q % self.ring) * WIDTH_BYTES,
+        )
     }
 
     /// Start lazy catch-up at the model's position: the head's cache holds
@@ -1099,7 +1691,9 @@ impl MtpHead {
     /// one before, which the next command copies into the backlog ring.
     #[cfg(feature = "speculative")]
     fn start_lazy(&mut self, model: &NativeModel) -> io::Result<()> {
-        if model.position == 0 { return Err(bad("Lazy catch-up starts after the prompt")); }
+        if model.position == 0 {
+            return Err(bad("Lazy catch-up starts after the prompt"));
+        }
         self.caught = model.position;
         self.backlog.clear();
         self.seed = true;
@@ -1107,20 +1701,44 @@ impl MtpHead {
     }
 
     fn encode_seed(&self, e: &mut impl Encoder, base: usize) -> io::Result<()> {
-        if !self.seed { return Ok(()); }
-        e.dispatch(Kernel::MtpCopy, 32, 128, &[self.pending(base), self.backlog_row(base, self.caught - 1)], None)?;
+        if !self.seed {
+            return Ok(());
+        }
+        e.dispatch(
+            Kernel::MtpCopy,
+            32,
+            128,
+            &[self.pending(base), self.backlog_row(base, self.caught - 1)],
+            None,
+        )?;
         e.buffer_barrier()
     }
 
     /// Catch the head's cache up on the backlog positions before `end`, each
     /// from its kept ID and the ring row of the position before it: the same
     /// inputs, so the same K/V, as the eager catch-up writes.
-    fn encode_backlog(&self, e: &mut impl Encoder, b: &Bindings, base: usize, end: usize) -> io::Result<()> {
-        let count = end.checked_sub(self.caught).filter(|&n| n <= self.backlog.len())
+    fn encode_backlog(
+        &self,
+        e: &mut impl Encoder,
+        b: &Bindings,
+        base: usize,
+        end: usize,
+    ) -> io::Result<()> {
+        let count = end
+            .checked_sub(self.caught)
+            .filter(|&n| n <= self.backlog.len())
             .ok_or_else(|| bad("MTP backlog does not reach the position"))?;
         for (r, &id) in self.backlog[..count].iter().enumerate() {
             let position = self.caught + r;
-            self.encode_catch_up(e, b, base, position, &[id], self.backlog_row(base, position - 1), 0)?;
+            self.encode_catch_up(
+                e,
+                b,
+                base,
+                position,
+                &[id],
+                self.backlog_row(base, position - 1),
+                0,
+            )?;
         }
         Ok(())
     }
@@ -1134,7 +1752,9 @@ impl MtpHead {
     /// The IDs the trunk kept at `start, ...`, waiting for a lazy catch-up.
     #[cfg(feature = "speculative")]
     fn push_backlog(&mut self, start: usize, kept: &[u32]) -> io::Result<()> {
-        if self.caught + self.backlog.len() != start { return Err(bad("MTP backlog out of step with the model")); }
+        if self.caught + self.backlog.len() != start {
+            return Err(bad("MTP backlog out of step with the model"));
+        }
         self.backlog.extend_from_slice(kept);
         Ok(())
     }
@@ -1148,12 +1768,18 @@ impl MtpHead {
     /// each position; a plain step advances the position, a pass does not.
     #[cfg(feature = "speculative")]
     fn lazy_pass(&mut self, model: &mut NativeModel, ids: &[u32]) -> io::Result<Vec<u32>> {
-        if model.poisoned { return Err(io::Error::other("Reset the session after a failed Metal submission")); }
+        if model.poisoned {
+            return Err(io::Error::other(
+                "Reset the session after a failed Metal submission",
+            ));
+        }
         if ids.is_empty() || ids.iter().any(|&id| u64::from(id) >= VOCABULARY) {
             return Err(bad("Expected IDs inside the supported vocabulary"));
         }
         let (start, n) = (model.position, ids.len());
-        if start + n > model.bindings.workspace.capacity() { return Err(bad("Decode context capacity exceeded")); }
+        if start + n > model.bindings.workspace.capacity() {
+            return Err(bad("Decode context capacity exceeded"));
+        }
         let flush = start + n + 1 - self.caught > self.ring;
         #[cfg(feature = "sampling")]
         model.stage(ids);
@@ -1161,21 +1787,41 @@ impl MtpHead {
         let base = model.handles.len();
         let command = Pending::begin(&model.queue)?;
         {
-            let mut e = unsafe { MetalEncoder::new(command.encoder.0, &model.pipelines, &handles)? };
+            let mut e =
+                unsafe { MetalEncoder::new(command.encoder.0, &model.pipelines, &handles)? };
             let b = &model.bindings;
-            let spec = &model.speculation.as_ref().ok_or_else(|| io::Error::other("Speculation is not enabled"))?.scratch;
+            let spec = &model
+                .speculation
+                .as_ref()
+                .ok_or_else(|| io::Error::other("Speculation is not enabled"))?
+                .scratch;
             self.encode_seed(&mut e, base)?;
-            if flush { self.encode_backlog(&mut e, b, base, start)?; }
+            if flush {
+                self.encode_backlog(&mut e, b, base, start)?;
+            }
             if n == 1 {
                 model.dispatch.encode_greedy(&mut e, b, start, ids[0])?;
                 e.buffer_barrier()?;
-                e.dispatch(Kernel::MtpCopy, 32, 128, &[b.workspace.ffn().normalized, self.backlog_row(base, start)], None)?;
+                e.dispatch(
+                    Kernel::MtpCopy,
+                    32,
+                    128,
+                    &[b.workspace.ffn().normalized, self.backlog_row(base, start)],
+                    None,
+                )?;
             } else {
-                let width = crate::speculate::width_for(n).ok_or_else(|| bad("Pass wider than the widest instance"))?;
+                let width = crate::speculate::width_for(n)
+                    .ok_or_else(|| bad("Pass wider than the widest instance"))?;
                 spec.encode_snapshot(&mut e, b)?;
                 spec.encode_pass(&mut e, b, model.dispatch.attention(), start, ids, width)?;
                 for i in 0..n {
-                    e.dispatch(Kernel::MtpCopy, 32, 128, &[spec.final_row(i), self.backlog_row(base, start + i)], None)?;
+                    e.dispatch(
+                        Kernel::MtpCopy,
+                        32,
+                        128,
+                        &[spec.final_row(i), self.backlog_row(base, start + i)],
+                        None,
+                    )?;
                 }
             }
             e.buffer_barrier()?;
@@ -1187,7 +1833,9 @@ impl MtpHead {
             self.drop_backlog(start);
             self.clock_flushes += 1;
         }
-        if n == 1 { return Ok(vec![model.read_selected_token(start + 1)?]); }
+        if n == 1 {
+            return Ok(vec![model.read_selected_token(start + 1)?]);
+        }
         let tokens = model.pass_tokens(n)?;
         model.poisoned = false;
         Ok(tokens)
@@ -1198,10 +1846,16 @@ impl MtpHead {
     /// when the head drafts `k > 0` tokens after `anchor` (the model's token
     /// at its position), the catch-up of the whole backlog first.
     #[cfg(feature = "speculative")]
-    fn lazy_tail(&mut self, model: &mut NativeModel, replay: Option<(usize, usize)>, anchor: u32, k: usize)
-        -> io::Result<Vec<u32>>
-    {
-        if replay.is_none() && k == 0 && !self.seed { return Ok(Vec::new()); }
+    fn lazy_tail(
+        &mut self,
+        model: &mut NativeModel,
+        replay: Option<(usize, usize)>,
+        anchor: u32,
+        k: usize,
+    ) -> io::Result<Vec<u32>> {
+        if replay.is_none() && k == 0 && !self.seed {
+            return Ok(Vec::new());
+        }
         let began = std::time::Instant::now();
         let position = model.position;
         let settles = self.begin_drafts(model, (k > 0).then_some(anchor).into_iter());
@@ -1209,14 +1863,30 @@ impl MtpHead {
         let base = model.handles.len();
         let command = Pending::begin(&model.queue)?;
         let encoded = (|| -> io::Result<()> {
-            let mut e = unsafe { MetalEncoder::new(command.encoder.0, &model.pipelines, &handles)? };
+            let mut e =
+                unsafe { MetalEncoder::new(command.encoder.0, &model.pipelines, &handles)? };
             let b = &model.bindings;
-            let spec = &model.speculation.as_ref().ok_or_else(|| io::Error::other("Speculation is not enabled"))?.scratch;
+            let spec = &model
+                .speculation
+                .as_ref()
+                .ok_or_else(|| io::Error::other("Speculation is not enabled"))?
+                .scratch;
             self.encode_seed(&mut e, base)?;
-            if let Some((at, keep)) = replay { spec.encode_replay(&mut e, b, at, keep)?; }
+            if let Some((at, keep)) = replay {
+                spec.encode_replay(&mut e, b, at, keep)?;
+            }
             if k > 0 {
                 self.encode_backlog(&mut e, b, base, position)?;
-                self.encode_draft(&mut e, b, base, Token::Host(anchor), self.backlog_row(base, position - 1), position, k, 0)?;
+                self.encode_draft(
+                    &mut e,
+                    b,
+                    base,
+                    Token::Host(anchor),
+                    self.backlog_row(base, position - 1),
+                    position,
+                    k,
+                    0,
+                )?;
             }
             Ok(())
         })();
@@ -1224,7 +1894,9 @@ impl MtpHead {
         encoded?;
         self.submit_tail(model, command, began)?;
         self.seed = false;
-        if k == 0 { return Ok(Vec::new()); }
+        if k == 0 {
+            return Ok(Vec::new());
+        }
         self.drop_backlog(position);
         self.settle_drafts(model, position, k, settles)
     }
@@ -1237,7 +1909,10 @@ pub const PLAIN_STEP_MS: f64 = 31.0;
 /// Where a cycle's kept positions left their final normalized hidden states.
 #[cfg(feature = "speculative")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Hidden { Decode, Pass }
+enum Hidden {
+    Decode,
+    Pass,
+}
 
 /// What a speculative generation with the head did.
 #[cfg(feature = "speculative")]
@@ -1291,7 +1966,9 @@ impl CatchUp {
 
 #[cfg(feature = "speculative")]
 impl LoopStats {
-    pub fn total(&self) -> usize { self.passes.iter().sum() }
+    pub fn total(&self) -> usize {
+        self.passes.iter().sum()
+    }
 }
 
 /// What a blocked prefill does for the head.
@@ -1338,11 +2015,19 @@ impl PrefillHead {
 /// The draft vocabulary of the speculative loops when `LWIE_MTP_VOCAB` is
 /// unset: the per-request vocabulary of 16,384 first rows plus the context
 /// where the `vocab-prune` layout exists, the exact step otherwise.
-pub const DEFAULT_VOCAB: &str = if cfg!(feature = "vocab-prune") { "context:16384" } else { "exact" };
+pub const DEFAULT_VOCAB: &str = if cfg!(feature = "vocab-prune") {
+    "context:16384"
+} else {
+    "exact"
+};
 
 /// [`prefill_with_head_as`] with the setting of `LWIE_MTP_PREFILL`.
 #[cfg(feature = "speculative")]
-pub fn prefill_with_head(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u32]) -> io::Result<u32> {
+pub fn prefill_with_head(
+    model: &mut NativeModel,
+    head: &mut MtpHead,
+    prompt: &[u32],
+) -> io::Result<u32> {
     prefill_with_head_as(model, head, prompt, PrefillHead::from_env()?)
 }
 
@@ -1352,9 +2037,12 @@ pub fn prefill_with_head(model: &mut NativeModel, head: &mut MtpHead, prompt: &[
 /// model's blocks and serial steps; `Empty` starts the head's cache empty
 /// at the first generated token. Returns the model's first token.
 #[cfg(feature = "speculative")]
-pub fn prefill_with_head_as(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u32], mode: PrefillHead)
-    -> io::Result<u32>
-{
+pub fn prefill_with_head_as(
+    model: &mut NativeModel,
+    head: &mut MtpHead,
+    prompt: &[u32],
+    mode: PrefillHead,
+) -> io::Result<u32> {
     #[cfg(feature = "prefill-blocked")]
     let blocked = model.prefill_enabled;
     #[cfg(not(feature = "prefill-blocked"))]
@@ -1364,8 +2052,12 @@ pub fn prefill_with_head_as(model: &mut NativeModel, head: &mut MtpHead, prompt:
         return Ok(head.shadow_greedy(model, prompt, 0)?.next);
     }
     if mode.for_prompt(prompt.len()) == PrefillHead::Feed {
-        if prompt.is_empty() { return Err(bad("Expected at least one token")); }
-        if model.position + prompt.len() > head.capacity { return Err(bad("Decode context capacity exceeded")); }
+        if prompt.is_empty() {
+            return Err(bad("Expected at least one token"));
+        }
+        if model.position + prompt.len() > head.capacity {
+            return Err(bad("Decode context capacity exceeded"));
+        }
         head.reset(model.position)?;
         return model.consume(prompt, Some(head), false);
     }
@@ -1378,16 +2070,32 @@ pub fn prefill_with_head_as(model: &mut NativeModel, head: &mut MtpHead, prompt:
 /// [`stream_mtp`] collecting its tokens: `first`, then every verified token
 /// until `max` tokens (`first` included) or `eos`.
 #[cfg(feature = "speculative")]
-pub fn generate_mtp(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u32], first: u32, max: usize, eos: u32,
-                    catch_up: CatchUp) -> io::Result<(Vec<u32>, LoopStats)>
-{
+pub fn generate_mtp(
+    model: &mut NativeModel,
+    head: &mut MtpHead,
+    prompt: &[u32],
+    first: u32,
+    max: usize,
+    eos: u32,
+    catch_up: CatchUp,
+) -> io::Result<(Vec<u32>, LoopStats)> {
     let mut generated = Vec::with_capacity(max);
     generated.push(first);
-    if crate::qwen35::ends_generation(first, eos) { return Ok((generated, LoopStats::default())); }
-    let stats = stream_mtp(model, head, prompt, first, max.saturating_sub(1), catch_up, |token| {
-        generated.push(token);
-        Ok(!crate::qwen35::ends_generation(token, eos))
-    })?;
+    if crate::qwen35::ends_generation(first, eos) {
+        return Ok((generated, LoopStats::default()));
+    }
+    let stats = stream_mtp(
+        model,
+        head,
+        prompt,
+        first,
+        max.saturating_sub(1),
+        catch_up,
+        |token| {
+            generated.push(token);
+            Ok(!crate::qwen35::ends_generation(token, eos))
+        },
+    )?;
     Ok((generated, stats))
 }
 
@@ -1406,15 +2114,26 @@ pub fn generate_mtp(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u32],
 /// verified pass under the model's own selection (greedy, or the sampler's
 /// draw at that position), so the output is that of plain steps.
 #[cfg(feature = "speculative")]
-pub fn stream_mtp(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u32], first: u32, remaining: usize,
-                  catch_up: CatchUp, mut emit: impl FnMut(u32) -> io::Result<bool>) -> io::Result<LoopStats>
-{
-    if remaining == 0 { return Ok(LoopStats::default()); }
+pub fn stream_mtp(
+    model: &mut NativeModel,
+    head: &mut MtpHead,
+    prompt: &[u32],
+    first: u32,
+    remaining: usize,
+    catch_up: CatchUp,
+    mut emit: impl FnMut(u32) -> io::Result<bool>,
+) -> io::Result<LoopStats> {
+    if remaining == 0 {
+        return Ok(LoopStats::default());
+    }
     let lazy = catch_up == CatchUp::Lazy;
     head.clock = TailClock::default();
     head.clock_flushes = 0;
-    use crate::{agreement::agreement, propose::{Proposer, SuffixConfig, SuffixLookup},
-        speculate::{carry, carry_drafted, pass_rate, width_for, Acceptance, MAX_WIDTH}};
+    use crate::{
+        agreement::agreement,
+        propose::{Proposer, SuffixConfig, SuffixLookup},
+        speculate::{carry, carry_drafted, pass_rate, width_for, Acceptance, MAX_WIDTH},
+    };
     let mut lookup = SuffixLookup::new(SuffixConfig::default());
     lookup.reserve(model.capacity());
     lookup.observe(prompt);
@@ -1432,15 +2151,36 @@ pub fn stream_mtp(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u32], f
     // the head's draft of the length the policy weighs worth its cost, priced
     // by the vocabulary that makes it now: a window over the full one costs
     // three times the subset's.
-    let plan = |model: &NativeModel, per_draft: f64, guesses: &[u32], lookup_p: f64, head_p: f64, at: usize, left: usize| {
+    let plan = |model: &NativeModel,
+                per_draft: f64,
+                guesses: &[u32],
+                lookup_p: f64,
+                head_p: f64,
+                at: usize,
+                left: usize| {
         // A pass that carries c proposals can emit c + 1 tokens.
-        let room = model.capacity().saturating_sub(at + 1).min(left.saturating_sub(1));
+        let room = model
+            .capacity()
+            .saturating_sub(at + 1)
+            .min(left.saturating_sub(1));
         let k = carry_drafted(MAX_DRAFT.min(MAX_WIDTH - 1), head_p, per_draft).min(room);
         let carried = carry(guesses.len(), lookup_p);
-        if carried > 0 && pass_rate(carried, lookup_p, 0.0) >= pass_rate(k, head_p, per_draft) { (true, 0) } else { (false, k) }
+        if carried > 0 && pass_rate(carried, lookup_p, 0.0) >= pass_rate(k, head_p, per_draft) {
+            (true, 0)
+        } else {
+            (false, k)
+        }
     };
     lookup.propose(MAX_WIDTH - 1, &mut guesses);
-    let (mut use_lookup, k) = plan(model, head.draft_cost(), &guesses, from_lookup.0, from_head.0, model.position, left);
+    let (mut use_lookup, k) = plan(
+        model,
+        head.draft_cost(),
+        &guesses,
+        from_lookup.0,
+        from_head.0,
+        model.position,
+        left,
+    );
     let mut drafts = if lazy {
         head.start_lazy(model)?;
         head.lazy_tail(model, None, id, k)?
@@ -1450,20 +2190,36 @@ pub fn stream_mtp(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u32], f
     stats.drafted += drafts.len();
     let mut pass = Vec::with_capacity(MAX_WIDTH);
     while left > 0 {
-        let room = model.capacity().saturating_sub(model.position + 1).min(left - 1);
-        let (proposals, estimate) = if use_lookup { (&guesses, &mut from_lookup) } else { (&drafts, &mut from_head) };
+        let room = model
+            .capacity()
+            .saturating_sub(model.position + 1)
+            .min(left - 1);
+        let (proposals, estimate) = if use_lookup {
+            (&guesses, &mut from_lookup)
+        } else {
+            (&drafts, &mut from_head)
+        };
         let carried = carry(proposals.len(), estimate.0).min(room);
-        if carried == 0 && !proposals.is_empty() { estimate.idle(); }
+        if carried == 0 && !proposals.is_empty() {
+            estimate.idle();
+        }
         pass.clear();
         pass.push(id);
         pass.extend_from_slice(&proposals[..carried]);
         let start = model.position;
         let (keep, next, hidden, replay) = if lazy {
             let output = head.lazy_pass(model, &pass)?;
-            if pass.len() == 1 { (1, output[0], Hidden::Decode, None) } else {
+            if pass.len() == 1 {
+                (1, output[0], Hidden::Decode, None)
+            } else {
                 let verdict = agreement(&pass, &output)?;
                 model.position += verdict.keep;
-                (verdict.keep, verdict.next, Hidden::Pass, (verdict.keep < pass.len()).then_some((start, verdict.keep)))
+                (
+                    verdict.keep,
+                    verdict.next,
+                    Hidden::Pass,
+                    (verdict.keep < pass.len()).then_some((start, verdict.keep)),
+                )
             }
         } else if pass.len() == 1 {
             (1, model.greedy(&pass)?, Hidden::Decode, None)
@@ -1471,18 +2227,39 @@ pub fn stream_mtp(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u32], f
             let output = model.run_pass(&pass)?;
             let verdict = agreement(&pass, &output)?;
             model.position += verdict.keep;
-            (verdict.keep, verdict.next, Hidden::Pass, (verdict.keep < pass.len()).then_some((start, verdict.keep)))
+            (
+                verdict.keep,
+                verdict.next,
+                Hidden::Pass,
+                (verdict.keep < pass.len()).then_some((start, verdict.keep)),
+            )
         };
-        stats.passes[if pass.len() == 1 { 1 } else { width_for(pass.len()).map_or(1, |w| w.positions()) }] += 1;
+        stats.passes[if pass.len() == 1 {
+            1
+        } else {
+            width_for(pass.len()).map_or(1, |w| w.positions())
+        }] += 1;
         if carried > 0 {
-            if use_lookup { estimate.judge(carried, keep - 1); } else { estimate.judge_steady(carried, keep - 1); }
-            let source = if use_lookup { &mut stats.lookup } else { &mut stats.head };
+            if use_lookup {
+                estimate.judge(carried, keep - 1);
+            } else {
+                estimate.judge_steady(carried, keep - 1);
+            }
+            let source = if use_lookup {
+                &mut stats.lookup
+            } else {
+                &mut stats.head
+            };
             source.0 += 1;
             source.1 += carried;
             source.2 += keep - 1;
-            if use_lookup { lookup.feedback(carried, keep - 1); }
+            if use_lookup {
+                lookup.feedback(carried, keep - 1);
+            }
         }
-        if carried > 0 && !use_lookup { head.judge_vocab(carried, keep, next); }
+        if carried > 0 && !use_lookup {
+            head.judge_vocab(carried, keep, next);
+        }
         let mut emitted = pass[1..keep].to_vec();
         emitted.push(next);
         head.observe_vocab(model, &emitted)?;
@@ -1491,20 +2268,38 @@ pub fn stream_mtp(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u32], f
         // that its estimate follows the text while the head proposes.
         if !use_lookup && !guesses.is_empty() {
             let seen = guesses.len().min(emitted.len());
-            let hits = guesses.iter().zip(&emitted).take_while(|(g, e)| g == e).count();
+            let hits = guesses
+                .iter()
+                .zip(&emitted)
+                .take_while(|(g, e)| g == e)
+                .count();
             from_lookup.judge(seen, hits);
         }
         lookup.observe(&emitted);
         for token in emitted {
-            if left == 0 { break; }
+            if left == 0 {
+                break;
+            }
             id = token;
             left = if emit(token)? { left - 1 } else { 0 };
         }
         let done = left == 0;
         guesses.clear();
-        if !done { lookup.propose(MAX_WIDTH - 1, &mut guesses); }
-        let k = if done { 0 } else {
-            let (lookup_next, k) = plan(model, head.draft_cost(), &guesses, from_lookup.0, from_head.0, model.position, left);
+        if !done {
+            lookup.propose(MAX_WIDTH - 1, &mut guesses);
+        }
+        let k = if done {
+            0
+        } else {
+            let (lookup_next, k) = plan(
+                model,
+                head.draft_cost(),
+                &guesses,
+                from_lookup.0,
+                from_head.0,
+                model.position,
+                left,
+            );
             use_lookup = lookup_next;
             k
         };
@@ -1521,7 +2316,9 @@ pub fn stream_mtp(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u32], f
             stats.tails += 1;
         }
         if k > 0 {
-            if keep == pass.len() { stats.full_then_draft += 1; } else {
+            if keep == pass.len() {
+                stats.full_then_draft += 1;
+            } else {
                 stats.rejected_then_draft += 1;
                 stats.drafted_after_rejection += k;
             }
@@ -1538,18 +2335,38 @@ pub fn stream_mtp(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u32], f
 /// `vocab-prune`, `exact` otherwise), consume the prompt with it, generate
 /// with lookup and head, and print what the plain console prints.
 #[cfg(feature = "speculative")]
-pub fn speculative_console(model: &mut NativeModel, ids: &[u32], max: usize, eos: u32) -> io::Result<()> {
-    let path = std::env::var_os("LWIE_MTP_GGUF").ok_or_else(|| bad("LWIE_SPECULATE=mtp needs LWIE_MTP_GGUF"))?;
-    let variant: DraftVocab = std::env::var("LWIE_MTP_VOCAB").unwrap_or_else(|_| DEFAULT_VOCAB.into()).parse()?;
+pub fn speculative_console(
+    model: &mut NativeModel,
+    ids: &[u32],
+    max: usize,
+    eos: u32,
+) -> io::Result<()> {
+    let path = std::env::var_os("LWIE_MTP_GGUF")
+        .ok_or_else(|| bad("LWIE_SPECULATE=mtp needs LWIE_MTP_GGUF"))?;
+    let variant: DraftVocab = std::env::var("LWIE_MTP_VOCAB")
+        .unwrap_or_else(|_| DEFAULT_VOCAB.into())
+        .parse()?;
     let loaded = std::time::Instant::now();
     let mut head = MtpHead::load(model, path)?;
     head.set_variants(&[variant])?;
-    eprintln!("mtp_load_ms={:.1} mtp_resident_bytes={} mtp_vocab={variant:?} draft_cost_steps={:.3}",
-        loaded.elapsed().as_secs_f64() * 1000.0, head.resident_bytes(), head.draft_cost());
-    let trunk = model.bindings.buffer_lengths().iter().map(|&n| n as u64).sum::<u64>();
+    eprintln!(
+        "mtp_load_ms={:.1} mtp_resident_bytes={} mtp_vocab={variant:?} draft_cost_steps={:.3}",
+        loaded.elapsed().as_secs_f64() * 1000.0,
+        head.resident_bytes(),
+        head.draft_cost()
+    );
+    let trunk = model
+        .bindings
+        .buffer_lengths()
+        .iter()
+        .map(|&n| n as u64)
+        .sum::<u64>();
     let scratch = model.speculation.as_ref().map_or(0, |s| s.scratch.len);
-    eprintln!("resident_bytes trunk={trunk} speculative_scratch={scratch} mtp_head={} total={}",
-        head.resident_bytes(), trunk + scratch as u64 + head.resident_bytes());
+    eprintln!(
+        "resident_bytes trunk={trunk} speculative_scratch={scratch} mtp_head={} total={}",
+        head.resident_bytes(),
+        trunk + scratch as u64 + head.resident_bytes()
+    );
     let mode = PrefillHead::from_env()?;
     let started = std::time::Instant::now();
     let first = prefill_with_head_as(model, &mut head, ids, mode)?;
@@ -1560,8 +2377,14 @@ pub fn speculative_console(model: &mut NativeModel, ids: &[u32], max: usize, eos
     let (generated, stats) = generate_mtp(model, &mut head, ids, first, max, eos, catch_up)?;
     let decode_ms = decode.elapsed().as_secs_f64() * 1000.0;
     println!("output_ids={generated:?}");
-    eprintln!("first_token_ms={first_ms:.1} decode_ms={decode_ms:.1} decode_tokens={}", generated.len().saturating_sub(1));
-    let by_width: Vec<_> = [1, 2, 4, 5, 6, 8].iter().map(|&w| format!("{w}:{}", stats.passes[w])).collect();
+    eprintln!(
+        "first_token_ms={first_ms:.1} decode_ms={decode_ms:.1} decode_tokens={}",
+        generated.len().saturating_sub(1)
+    );
+    let by_width: Vec<_> = [1, 2, 4, 5, 6, 8]
+        .iter()
+        .map(|&w| format!("{w}:{}", stats.passes[w]))
+        .collect();
     eprintln!("speculative_passes={} by_width={} lookup={:?} head={:?} drafted={} tail_ms_per_cycle={:.3} tokens_per_pass={:.3}",
         stats.total(), by_width.join(","), stats.lookup, stats.head, stats.drafted,
         stats.tail_ms / stats.tails.max(1) as f64, generated.len().saturating_sub(1) as f64 / stats.total().max(1) as f64);
@@ -1585,8 +2408,15 @@ pub struct ShadowRun {
 /// tokens with every variant at every step, until `eos` (kept) or `max`.
 /// Resets the model and the head (origin 0, or the prompt's length when
 /// `empty_start`).
-pub fn shadow_generate(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u32], max: usize, k: usize,
-                       eos: Option<u32>, empty_start: bool) -> io::Result<ShadowRun> {
+pub fn shadow_generate(
+    model: &mut NativeModel,
+    head: &mut MtpHead,
+    prompt: &[u32],
+    max: usize,
+    k: usize,
+    eos: Option<u32>,
+    empty_start: bool,
+) -> io::Result<ShadowRun> {
     model.reset()?;
     head.reset(if empty_start { prompt.len() } else { 0 })?;
     let started = std::time::Instant::now();
@@ -1595,20 +2425,35 @@ pub fn shadow_generate(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u3
     let mut step = head.shadow_greedy(model, prompt, k)?;
     loop {
         output.push(step.next);
-        for (v, d) in step.drafts.into_iter().enumerate() { drafts[v].push(d); }
-        if output.len() == max || eos.is_some_and(|e| crate::qwen35::ends_generation(step.next, e)) { break; }
+        for (v, d) in step.drafts.into_iter().enumerate() {
+            drafts[v].push(d);
+        }
+        if output.len() == max || eos.is_some_and(|e| crate::qwen35::ends_generation(step.next, e))
+        {
+            break;
+        }
         step = head.shadow_greedy(model, &[step.next], k)?;
     }
-    Ok(ShadowRun { output, drafts, seconds: started.elapsed().as_secs_f64() })
+    Ok(ShadowRun {
+        output,
+        drafts,
+        seconds: started.elapsed().as_secs_f64(),
+    })
 }
 
 /// The draft length the console's shadow mode asks for: `Some(k)` when
 /// `LWIE_MTP_GGUF` names the head's file (`LWIE_MTP_DRAFT`, default 4).
 pub fn draft_length_from_env() -> io::Result<Option<usize>> {
-    if std::env::var_os("LWIE_MTP_GGUF").is_none() { return Ok(None); }
+    if std::env::var_os("LWIE_MTP_GGUF").is_none() {
+        return Ok(None);
+    }
     match std::env::var("LWIE_MTP_DRAFT") {
         Err(std::env::VarError::NotPresent) => Ok(Some(4)),
-        Ok(raw) => raw.parse().ok().filter(|k| (1..=MAX_DRAFT).contains(k)).map(Some)
+        Ok(raw) => raw
+            .parse()
+            .ok()
+            .filter(|k| (1..=MAX_DRAFT).contains(k))
+            .map(Some)
             .ok_or_else(|| bad("LWIE_MTP_DRAFT must be 1 to 8")),
         Err(error) => Err(io::Error::new(io::ErrorKind::InvalidInput, error)),
     }
@@ -1620,9 +2465,18 @@ pub fn draft_length_from_env() -> io::Result<Option<usize>> {
 /// first position or, with `LWIE_MTP_START=generated`, at the first
 /// generated token; then print the output IDs and, per variant, the
 /// acceptance a speculative loop would have seen.
-pub fn shadow_console(model: &mut NativeModel, ids: &[u32], max: usize, k: usize, eos: u32) -> io::Result<()> {
-    let path = std::env::var_os("LWIE_MTP_GGUF").ok_or_else(|| bad("LWIE_MTP_GGUF names the MTP head's GGUF"))?;
-    let variants = DraftVocab::parse_list(&std::env::var("LWIE_MTP_VOCAB").unwrap_or_else(|_| "exact".into()))?;
+pub fn shadow_console(
+    model: &mut NativeModel,
+    ids: &[u32],
+    max: usize,
+    k: usize,
+    eos: u32,
+) -> io::Result<()> {
+    let path = std::env::var_os("LWIE_MTP_GGUF")
+        .ok_or_else(|| bad("LWIE_MTP_GGUF names the MTP head's GGUF"))?;
+    let variants = DraftVocab::parse_list(
+        &std::env::var("LWIE_MTP_VOCAB").unwrap_or_else(|_| "exact".into()),
+    )?;
     let empty_start = match std::env::var("LWIE_MTP_START").as_deref() {
         Ok("generated") => true,
         Ok("prompt") | Err(_) => false,
@@ -1631,22 +2485,45 @@ pub fn shadow_console(model: &mut NativeModel, ids: &[u32], max: usize, k: usize
     let loaded = std::time::Instant::now();
     let mut head = MtpHead::load(model, path)?;
     head.set_variants(&variants)?;
-    if let Ok(raw) = std::env::var("LWIE_ATTENTION") { head.set_attention_path(raw.parse()?)?; }
-    if let Ok(raw) = std::env::var("LWIE_KV_SHARING") { head.set_kv_sharing(raw.parse()?)?; }
-    eprintln!("mtp_load_ms={:.1} mtp_resident_bytes={}", loaded.elapsed().as_secs_f64() * 1000.0, head.resident_bytes());
+    if let Ok(raw) = std::env::var("LWIE_ATTENTION") {
+        head.set_attention_path(raw.parse()?)?;
+    }
+    if let Ok(raw) = std::env::var("LWIE_KV_SHARING") {
+        head.set_kv_sharing(raw.parse()?)?;
+    }
+    eprintln!(
+        "mtp_load_ms={:.1} mtp_resident_bytes={}",
+        loaded.elapsed().as_secs_f64() * 1000.0,
+        head.resident_bytes()
+    );
     let run = shadow_generate(model, &mut head, ids, max, k, Some(eos), empty_start)?;
     println!("output_ids={:?}", run.output);
-    println!("mtp_shadow draft={k} start={} steps={} seconds={:.1}",
-        if empty_start { "generated" } else { "prompt" }, run.output.len(), run.seconds);
+    println!(
+        "mtp_shadow draft={k} start={} steps={} seconds={:.1}",
+        if empty_start { "generated" } else { "prompt" },
+        run.output.len(),
+        run.seconds
+    );
     for (variant, drafts) in variants.iter().zip(&run.drafts) {
         let name = format!("{variant:?}");
         for window in [run.output.len().min(301), run.output.len()] {
             let a = head::acceptance(ids, &run.output[..window], &drafts[..window], k)?;
-            let raw: Vec<String> = a.matched.iter().map(|&(m, n)| format!("{:.3}", m as f64 / n.max(1) as f64)).collect();
-            println!("mtp variant={name} window={window} raw_match_by_position=[{}]", raw.join(","));
+            let raw: Vec<String> = a
+                .matched
+                .iter()
+                .map(|&(m, n)| format!("{:.3}", m as f64 / n.max(1) as f64))
+                .collect();
+            println!(
+                "mtp variant={name} window={window} raw_match_by_position=[{}]",
+                raw.join(",")
+            );
             for n in 1..=k {
                 let r = &a.loops[n - 1];
-                let by: Vec<String> = a.accepted_by_position(n).iter().map(|x| format!("{x:.3}")).collect();
+                let by: Vec<String> = a
+                    .accepted_by_position(n)
+                    .iter()
+                    .map(|x| format!("{x:.3}"))
+                    .collect();
                 println!("mtp variant={name} window={window} n={n} passes={} accepted={} tokens_per_pass={:.3} accepted_by_position=[{}]",
                     r.passes, r.accepted, a.tokens_per_pass(n), by.join(","));
             }
@@ -1669,7 +2546,10 @@ mod loop_measurement {
         let start = text.find(&format!("\"{key}\"")).expect("key in dump");
         let open = start + text[start..].find('[').unwrap();
         let close = open + text[open..].find(']').unwrap();
-        text[open + 1..close].split(',').map(|s| s.trim().parse().unwrap()).collect()
+        text[open + 1..close]
+            .split(',')
+            .map(|s| s.trim().parse().unwrap())
+            .collect()
     }
 
     fn stats3(v: &[f64]) -> (f64, f64, f64) {
@@ -1692,30 +2572,57 @@ mod loop_measurement {
         let head_path = env::var_os("LWIE_MTP_GGUF").expect("point at the MTP GGUF");
         let rounds: usize = env::var("LWIE_MTP_ROUNDS").map_or(5, |v| v.parse().unwrap());
         let only = env::var("LWIE_MTP_CASES").ok();
-        let variant: DraftVocab = env::var("LWIE_MTP_VOCAB").unwrap_or_else(|_| "high:131072".into()).parse().unwrap();
-        let base_lengths: Vec<usize> = env::var("LWIE_MTP_TOKENS").map_or(vec![100, 300, 512],
-            |v| v.split(',').map(|s| s.parse().unwrap()).collect());
+        let variant: DraftVocab = env::var("LWIE_MTP_VOCAB")
+            .unwrap_or_else(|_| "high:131072".into())
+            .parse()
+            .unwrap();
+        let base_lengths: Vec<usize> = env::var("LWIE_MTP_TOKENS")
+            .map_or(vec![100, 300, 512], |v| {
+                v.split(',').map(|s| s.parse().unwrap()).collect()
+            });
         let file = File::open(&gguf).unwrap();
         let size = file.metadata().unwrap().len();
-        let tokenizer = crate::bpe::ByteBpe::from_gguf(crate::gguf::read_tokenizer(&mut BufReader::new(file), size).unwrap()).unwrap();
+        let tokenizer = crate::bpe::ByteBpe::from_gguf(
+            crate::gguf::read_tokenizer(&mut BufReader::new(file), size).unwrap(),
+        )
+        .unwrap();
         let mut cases: Vec<(String, Vec<u32>, Option<Vec<u32>>)> = Vec::new();
         if let Some(dir) = env::var_os("LWIE_TEST_DUMPS") {
-            let mut paths: Vec<_> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+            let mut paths: Vec<_> = fs::read_dir(dir)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .collect();
             paths.sort();
             for path in paths {
                 let text = fs::read_to_string(&path).unwrap();
-                cases.push((path.file_stem().unwrap().to_string_lossy().into(),
-                    int_array(&text, "prompt_ids"), Some(int_array(&text, "output_ids"))));
+                cases.push((
+                    path.file_stem().unwrap().to_string_lossy().into(),
+                    int_array(&text, "prompt_ids"),
+                    Some(int_array(&text, "output_ids")),
+                ));
             }
         }
-        let deep = crate::text::encode(&tokenizer, include_str!("../tests/fixtures/quijote_deep_3000.txt")).unwrap();
+        let deep = crate::text::encode(
+            &tokenizer,
+            include_str!("../tests/fixtures/quijote_deep_3000.txt"),
+        )
+        .unwrap();
         cases.push(("quijote-deep".into(), deep, None));
         let mut failures = Vec::new();
         for (case, prompt, expected) in cases {
-            if only.as_ref().is_some_and(|o| !o.split(',').any(|c| c == case)) { continue; }
+            if only
+                .as_ref()
+                .is_some_and(|o| !o.split(',').any(|c| c == case))
+            {
+                continue;
+            }
             let max = base_lengths.iter().copied().max().unwrap();
-            let mut model = NativeModel::load(BufReader::new(File::open(&gguf).unwrap()), size,
-                prompt.len() + max + 2 * crate::speculate::MAX_WIDTH).unwrap();
+            let mut model = NativeModel::load(
+                BufReader::new(File::open(&gguf).unwrap()),
+                size,
+                prompt.len() + max + 2 * crate::speculate::MAX_WIDTH,
+            )
+            .unwrap();
             model.enable_speculation().unwrap();
             let mut head = MtpHead::load(&model, &head_path).unwrap();
             head.set_variants(&[variant]).unwrap();
@@ -1725,20 +2632,35 @@ mod loop_measurement {
                 prompt.len(), started.elapsed().as_secs_f64() * 1e3, head.draft_cost());
             let start = model.position;
             let ranges: Vec<_> = model.bindings.reset_ranges().collect();
-            let saved: Vec<Vec<u8>> = ranges.iter()
-                .map(|r| buffer_bytes(&mut model.buffers, r.start, r.byte_len).unwrap().to_vec()).collect();
+            let saved: Vec<Vec<u8>> = ranges
+                .iter()
+                .map(|r| {
+                    buffer_bytes(&mut model.buffers, r.start, r.byte_len)
+                        .unwrap()
+                        .to_vec()
+                })
+                .collect();
             let pending = head.plan.work().pending;
-            let saved_pending = buffer_bytes(&mut head.buffers, pending, WIDTH_BYTES).unwrap().to_vec();
+            let saved_pending = buffer_bytes(&mut head.buffers, pending, WIDTH_BYTES)
+                .unwrap()
+                .to_vec();
             let restore = |model: &mut NativeModel, head: &mut MtpHead| {
                 for (r, bytes) in ranges.iter().zip(&saved) {
-                    buffer_bytes(&mut model.buffers, r.start, r.byte_len).unwrap().copy_from_slice(bytes);
+                    buffer_bytes(&mut model.buffers, r.start, r.byte_len)
+                        .unwrap()
+                        .copy_from_slice(bytes);
                 }
-                buffer_bytes(&mut head.buffers, pending, WIDTH_BYTES).unwrap().copy_from_slice(&saved_pending);
+                buffer_bytes(&mut head.buffers, pending, WIDTH_BYTES)
+                    .unwrap()
+                    .copy_from_slice(&saved_pending);
                 model.position = start;
             };
             let plain = |model: &mut NativeModel, n: usize| {
                 let mut got = vec![first];
-                while got.len() < n { let next = model.greedy(&[*got.last().unwrap()]).unwrap(); got.push(next); }
+                while got.len() < n {
+                    let next = model.greedy(&[*got.last().unwrap()]).unwrap();
+                    got.push(next);
+                }
                 got
             };
             let reference = match expected {
@@ -1747,15 +2669,26 @@ mod loop_measurement {
                     restore(&mut model, &mut head);
                     let ids = plain(&mut model, max);
                     let mut bytes = Vec::new();
-                    for &id in &ids { bytes.extend(tokenizer.decode_bytes(id).unwrap_or_default()); }
+                    for &id in &ids {
+                        bytes.extend(tokenizer.decode_bytes(id).unwrap_or_default());
+                    }
                     println!("MTP_DEEP_TEXT {:?}", String::from_utf8_lossy(&bytes));
                     println!("MTP_DEEP_IDS {ids:?}");
                     ids
                 }
             };
-            if first != reference[0] { failures.push(format!("{case}: first token {first} against {}", reference[0])); }
+            if first != reference[0] {
+                failures.push(format!(
+                    "{case}: first token {first} against {}",
+                    reference[0]
+                ));
+            }
             let mut lengths = base_lengths.clone();
-            match case.as_str() { "quijote-13" => lengths.push(284), "quijote-3000" => lengths.push(87), _ => {} }
+            match case.as_str() {
+                "quijote-13" => lengths.push(284),
+                "quijote-3000" => lengths.push(87),
+                _ => {}
+            }
             for &tokens in &lengths {
                 let want = &reference[..tokens];
                 let mut rates = [Vec::new(), Vec::new(), Vec::new()];
@@ -1768,31 +2701,62 @@ mod loop_measurement {
                         let got = match mode {
                             0 => plain(&mut model, tokens),
                             1 => {
-                                let mut proposer = crate::propose::SuffixLookup::new(Default::default());
+                                let mut proposer =
+                                    crate::propose::SuffixLookup::new(Default::default());
                                 proposer.reserve(model.capacity());
                                 crate::propose::Proposer::observe(&mut proposer, &prompt);
                                 crate::propose::Proposer::observe(&mut proposer, &[first]);
-                                let (got, stats) = crate::speculate::generate(&mut model, &mut proposer, first, tokens, u32::MAX).unwrap();
+                                let (got, stats) = crate::speculate::generate(
+                                    &mut model,
+                                    &mut proposer,
+                                    first,
+                                    tokens,
+                                    u32::MAX,
+                                )
+                                .unwrap();
                                 lookup_stats = Some(stats);
                                 got
                             }
                             _ => {
-                                let (got, stats) = generate_mtp(&mut model, &mut head, &prompt, first, tokens, u32::MAX,
-                                    CatchUp::from_env().unwrap()).unwrap();
+                                let (got, stats) = generate_mtp(
+                                    &mut model,
+                                    &mut head,
+                                    &prompt,
+                                    first,
+                                    tokens,
+                                    u32::MAX,
+                                    CatchUp::from_env().unwrap(),
+                                )
+                                .unwrap();
                                 mtp_stats = Some(stats);
                                 got
                             }
                         };
                         let seconds = t.elapsed().as_secs_f64();
                         if got != want {
-                            let at = got.iter().zip(want).position(|(a, b)| a != b).unwrap_or(got.len().min(want.len()));
-                            failures.push(format!("{case} {tokens} mode {mode}: first differing ID at {at}"));
+                            let at = got
+                                .iter()
+                                .zip(want)
+                                .position(|(a, b)| a != b)
+                                .unwrap_or(got.len().min(want.len()));
+                            failures.push(format!(
+                                "{case} {tokens} mode {mode}: first differing ID at {at}"
+                            ));
                         }
                         rates[mode].push((tokens - 1) as f64 / seconds);
                     }
                 }
-                let gain = |m: usize| stats3(&rates[m].iter().zip(&rates[0]).map(|(s, p)| (s / p - 1.0) * 100.0).collect::<Vec<_>>());
-                let ((p, p0, p1), (l, l0, l1), (m, m0, m1)) = (stats3(&rates[0]), stats3(&rates[1]), stats3(&rates[2]));
+                let gain = |m: usize| {
+                    stats3(
+                        &rates[m]
+                            .iter()
+                            .zip(&rates[0])
+                            .map(|(s, p)| (s / p - 1.0) * 100.0)
+                            .collect::<Vec<_>>(),
+                    )
+                };
+                let ((p, p0, p1), (l, l0, l1), (m, m0, m1)) =
+                    (stats3(&rates[0]), stats3(&rates[1]), stats3(&rates[2]));
                 let ((lg, lg0, lg1), (mg, mg0, mg1)) = (gain(1), gain(2));
                 let ls = lookup_stats.unwrap();
                 let ms = mtp_stats.unwrap();
@@ -1820,7 +2784,10 @@ mod switch_measurement {
         let start = text.find(&format!("\"{key}\"")).expect("key in dump");
         let open = start + text[start..].find('[').unwrap();
         let close = open + text[open..].find(']').unwrap();
-        text[open + 1..close].split(',').map(|s| s.trim().parse().unwrap()).collect()
+        text[open + 1..close]
+            .split(',')
+            .map(|s| s.trim().parse().unwrap())
+            .collect()
     }
 
     fn stats3(v: &[f64]) -> (f64, f64, f64) {
@@ -1855,30 +2822,55 @@ mod switch_measurement {
             "lookup" => (Some(CatchUp::Lazy), None),
             other => panic!("unknown switch {other}"),
         };
-        let variant: DraftVocab = env::var("LWIE_MTP_VOCAB").unwrap_or_else(|_| "high:131072".into()).parse().unwrap();
+        let variant: DraftVocab = env::var("LWIE_MTP_VOCAB")
+            .unwrap_or_else(|_| "high:131072".into())
+            .parse()
+            .unwrap();
         let file = File::open(&gguf).unwrap();
         let size = file.metadata().unwrap().len();
-        let tokenizer = crate::bpe::ByteBpe::from_gguf(crate::gguf::read_tokenizer(&mut BufReader::new(file), size).unwrap()).unwrap();
+        let tokenizer = crate::bpe::ByteBpe::from_gguf(
+            crate::gguf::read_tokenizer(&mut BufReader::new(file), size).unwrap(),
+        )
+        .unwrap();
         let mut cases: Vec<(String, Vec<u32>, Option<Vec<u32>>)> = Vec::new();
         if let Some(dir) = env::var_os("LWIE_TEST_DUMPS") {
-            let mut paths: Vec<_> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+            let mut paths: Vec<_> = fs::read_dir(dir)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .collect();
             paths.sort();
             for path in paths {
                 let text = fs::read_to_string(&path).unwrap();
-                cases.push((path.file_stem().unwrap().to_string_lossy().into(),
-                    int_array(&text, "prompt_ids"), Some(int_array(&text, "output_ids"))));
+                cases.push((
+                    path.file_stem().unwrap().to_string_lossy().into(),
+                    int_array(&text, "prompt_ids"),
+                    Some(int_array(&text, "output_ids")),
+                ));
             }
         }
-        let deep = crate::text::encode(&tokenizer, include_str!("../tests/fixtures/quijote_deep_3000.txt")).unwrap();
+        let deep = crate::text::encode(
+            &tokenizer,
+            include_str!("../tests/fixtures/quijote_deep_3000.txt"),
+        )
+        .unwrap();
         cases.push(("quijote-deep".into(), deep, None));
         let mut failures = Vec::new();
         println!("MTP_SWITCH {switch} old={old:?} new={new:?} rounds={rounds} variant={variant:?}");
         let mut empty_timed = false;
         for (case, prompt, expected) in cases {
-            if only.as_ref().is_some_and(|o| !o.split(',').any(|c| c == case)) { continue; }
+            if only
+                .as_ref()
+                .is_some_and(|o| !o.split(',').any(|c| c == case))
+            {
+                continue;
+            }
             let max = 512;
-            let mut model = NativeModel::load(BufReader::new(File::open(&gguf).unwrap()), size,
-                prompt.len() + max + 2 * crate::speculate::MAX_WIDTH).unwrap();
+            let mut model = NativeModel::load(
+                BufReader::new(File::open(&gguf).unwrap()),
+                size,
+                prompt.len() + max + 2 * crate::speculate::MAX_WIDTH,
+            )
+            .unwrap();
             model.enable_speculation().unwrap();
             let mut head = MtpHead::load(&model, &head_path).unwrap();
             head.set_variants(&[variant]).unwrap();
@@ -1891,7 +2883,12 @@ mod switch_measurement {
                     command.end();
                     let t = Instant::now();
                     let mut error = [0; 1024];
-                    assert_eq!(unsafe { lwie_metal_submit(command.buffer.0, error.as_mut_ptr(), error.len()) }, 0);
+                    assert_eq!(
+                        unsafe {
+                            lwie_metal_submit(command.buffer.0, error.as_mut_ptr(), error.len())
+                        },
+                        0
+                    );
                     walls.push(t.elapsed().as_secs_f64() * 1e3);
                     gpus.push(unsafe { lwie_metal_gpu_seconds(command.buffer.0) } * 1e3);
                 }
@@ -1901,15 +2898,27 @@ mod switch_measurement {
             let first = prefill_with_head(&mut model, &mut head, &prompt).unwrap();
             let start = model.position;
             let ranges: Vec<_> = model.bindings.reset_ranges().collect();
-            let saved: Vec<Vec<u8>> = ranges.iter()
-                .map(|r| buffer_bytes(&mut model.buffers, r.start, r.byte_len).unwrap().to_vec()).collect();
+            let saved: Vec<Vec<u8>> = ranges
+                .iter()
+                .map(|r| {
+                    buffer_bytes(&mut model.buffers, r.start, r.byte_len)
+                        .unwrap()
+                        .to_vec()
+                })
+                .collect();
             let pending = head.plan.work().pending;
-            let saved_pending = buffer_bytes(&mut head.buffers, pending, WIDTH_BYTES).unwrap().to_vec();
+            let saved_pending = buffer_bytes(&mut head.buffers, pending, WIDTH_BYTES)
+                .unwrap()
+                .to_vec();
             let restore = |model: &mut NativeModel, head: &mut MtpHead| {
                 for (r, bytes) in ranges.iter().zip(&saved) {
-                    buffer_bytes(&mut model.buffers, r.start, r.byte_len).unwrap().copy_from_slice(bytes);
+                    buffer_bytes(&mut model.buffers, r.start, r.byte_len)
+                        .unwrap()
+                        .copy_from_slice(bytes);
                 }
-                buffer_bytes(&mut head.buffers, pending, WIDTH_BYTES).unwrap().copy_from_slice(&saved_pending);
+                buffer_bytes(&mut head.buffers, pending, WIDTH_BYTES)
+                    .unwrap()
+                    .copy_from_slice(&saved_pending);
                 model.position = start;
             };
             let reference = match expected {
@@ -1917,12 +2926,24 @@ mod switch_measurement {
                 None => {
                     restore(&mut model, &mut head);
                     let mut ids = vec![first];
-                    while ids.len() < max { let next = model.greedy(&[*ids.last().unwrap()]).unwrap(); ids.push(next); }
+                    while ids.len() < max {
+                        let next = model.greedy(&[*ids.last().unwrap()]).unwrap();
+                        ids.push(next);
+                    }
                     ids
                 }
             };
-            if first != reference[0] { failures.push(format!("{case}: first token {first} against {}", reference[0])); }
-            let lengths: &[usize] = if case == "quijote-deep" { &[60, 512] } else { &[512] };
+            if first != reference[0] {
+                failures.push(format!(
+                    "{case}: first token {first} against {}",
+                    reference[0]
+                ));
+            }
+            let lengths: &[usize] = if case == "quijote-deep" {
+                &[60, 512]
+            } else {
+                &[512]
+            };
             for &tokens in lengths {
                 let want = &reference[..tokens];
                 // Runs per round: old, new, old again.
@@ -1935,29 +2956,71 @@ mod switch_measurement {
                         restore(&mut model, &mut head);
                         let t = Instant::now();
                         let (got, stats) = match options {
-                            Some(catch_up) => generate_mtp(&mut model, &mut head, &prompt, first, tokens, u32::MAX, catch_up).unwrap(),
+                            Some(catch_up) => generate_mtp(
+                                &mut model,
+                                &mut head,
+                                &prompt,
+                                first,
+                                tokens,
+                                u32::MAX,
+                                catch_up,
+                            )
+                            .unwrap(),
                             None => {
-                                let mut proposer = crate::propose::SuffixLookup::new(Default::default());
+                                let mut proposer =
+                                    crate::propose::SuffixLookup::new(Default::default());
                                 proposer.reserve(model.capacity());
                                 crate::propose::Proposer::observe(&mut proposer, &prompt);
                                 crate::propose::Proposer::observe(&mut proposer, &[first]);
-                                let (got, s) = crate::speculate::generate(&mut model, &mut proposer, first, tokens, u32::MAX).unwrap();
-                                (got, LoopStats { passes: s.passes, lookup: (s.total(), s.proposed, s.accepted), ..Default::default() })
+                                let (got, s) = crate::speculate::generate(
+                                    &mut model,
+                                    &mut proposer,
+                                    first,
+                                    tokens,
+                                    u32::MAX,
+                                )
+                                .unwrap();
+                                (
+                                    got,
+                                    LoopStats {
+                                        passes: s.passes,
+                                        lookup: (s.total(), s.proposed, s.accepted),
+                                        ..Default::default()
+                                    },
+                                )
                             }
                         };
                         let seconds = t.elapsed().as_secs_f64();
                         if got != want {
-                            let at = got.iter().zip(want).position(|(a, b)| a != b).unwrap_or(got.len().min(want.len()));
-                            failures.push(format!("{case} {tokens} run {run}: first differing ID at {at}"));
+                            let at = got
+                                .iter()
+                                .zip(want)
+                                .position(|(a, b)| a != b)
+                                .unwrap_or(got.len().min(want.len()));
+                            failures.push(format!(
+                                "{case} {tokens} run {run}: first differing ID at {at}"
+                            ));
                         }
                         rates[run].push((tokens - 1) as f64 / seconds);
                         last[usize::from(run == 1)] = Some(stats);
                     }
                 }
-                let diff = |a: &[f64], b: &[f64]| stats3(&b.iter().zip(a).map(|(y, x)| (y / x - 1.0) * 100.0).collect::<Vec<_>>());
+                let diff = |a: &[f64], b: &[f64]| {
+                    stats3(
+                        &b.iter()
+                            .zip(a)
+                            .map(|(y, x)| (y / x - 1.0) * 100.0)
+                            .collect::<Vec<_>>(),
+                    )
+                };
                 let ((o, o0, o1), (n, n0, n1)) = (stats3(&rates[0]), stats3(&rates[1]));
-                let ((d, d0, d1), (aa, aa0, aa1)) = (diff(&rates[0], &rates[1]), diff(&rates[0], &rates[2]));
-                let aa_abs = rates[0].iter().zip(&rates[2]).map(|(x, y)| ((y / x - 1.0) * 100.0).abs()).fold(0.0, f64::max);
+                let ((d, d0, d1), (aa, aa0, aa1)) =
+                    (diff(&rates[0], &rates[1]), diff(&rates[0], &rates[2]));
+                let aa_abs = rates[0]
+                    .iter()
+                    .zip(&rates[2])
+                    .map(|(x, y)| ((y / x - 1.0) * 100.0).abs())
+                    .fold(0.0, f64::max);
                 println!("MTP_SWITCH_RATE {case} context={} tokens={tokens} old={o:.2} [{o0:.2},{o1:.2}] new={n:.2} [{n0:.2},{n1:.2}] \
                     diff={d:+.2}% [{d0:+.2},{d1:+.2}] aa={aa:+.2}% [{aa0:+.2},{aa1:+.2}] aa_max_abs={aa_abs:.2}%", prompt.len());
                 for (name, stats) in ["old", "new"].iter().zip(&last) {
@@ -1987,50 +3050,86 @@ mod prefill_feed_check {
     use std::{env, io::BufReader};
 
     #[derive(Clone, Copy, Debug, PartialEq)]
-    enum Mode { Serial, Blocked, Hybrid, Fp16 }
+    enum Mode {
+        Serial,
+        Blocked,
+        Hybrid,
+        Fp16,
+    }
 
     fn set(model: &mut NativeModel, mode: Mode) {
         model.set_fp16_prefill(false).unwrap();
         model.set_hybrid_prefill(false).unwrap();
         model.set_blocked_prefill(mode != Mode::Serial).unwrap();
-        if mode == Mode::Hybrid { model.set_hybrid_prefill(true).unwrap(); }
-        if mode == Mode::Fp16 { model.set_fp16_prefill(true).unwrap(); }
+        if mode == Mode::Hybrid {
+            model.set_hybrid_prefill(true).unwrap();
+        }
+        if mode == Mode::Fp16 {
+            model.set_fp16_prefill(true).unwrap();
+        }
     }
 
     /// The trunk's recurrent ranges and the K/V slots of every attention layer up to `len`.
     fn trunk(model: &mut NativeModel, len: usize) -> Vec<Vec<u8>> {
-        let mut ranges: Vec<(Slice, usize)> = model.bindings.reset_ranges().map(|r| (r.start, r.byte_len)).collect();
+        let mut ranges: Vec<(Slice, usize)> = model
+            .bindings
+            .reset_ranges()
+            .map(|r| (r.start, r.byte_len))
+            .collect();
         for layer in 0..model.bindings.layers().len() {
             if let Some(w) = model.bindings.workspace.attention(layer) {
                 ranges.push((w.key_cache, len * KV_SLOT_BYTES));
                 ranges.push((w.value_cache, len * KV_SLOT_BYTES));
             }
         }
-        ranges.iter().map(|&(s, n)| buffer_bytes(&mut model.buffers, s, n).unwrap().to_vec()).collect()
+        ranges
+            .iter()
+            .map(|&(s, n)| buffer_bytes(&mut model.buffers, s, n).unwrap().to_vec())
+            .collect()
     }
 
     fn values(bytes: &[u8]) -> Vec<f32> {
         if !KV_FP16_ENABLED {
-            return bytes.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
+            return bytes
+                .chunks_exact(4)
+                .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+                .collect();
         }
-        bytes.chunks_exact(2).map(|c| {
-            let h = u16::from_le_bytes([c[0], c[1]]);
-            let (sign, exp, man) = ((h >> 15) as u32, ((h >> 10) & 31) as i32, (h & 1023) as f32);
-            let magnitude = match exp {
-                0 => man * 2f32.powi(-24),
-                31 => if man == 0.0 { f32::INFINITY } else { f32::NAN },
-                _ => (1.0 + man / 1024.0) * 2f32.powi(exp - 15),
-            };
-            if sign == 1 { -magnitude } else { magnitude }
-        }).collect()
+        bytes
+            .chunks_exact(2)
+            .map(|c| {
+                let h = u16::from_le_bytes([c[0], c[1]]);
+                let (sign, exp, man) =
+                    ((h >> 15) as u32, ((h >> 10) & 31) as i32, (h & 1023) as f32);
+                let magnitude = match exp {
+                    0 => man * 2f32.powi(-24),
+                    31 => {
+                        if man == 0.0 {
+                            f32::INFINITY
+                        } else {
+                            f32::NAN
+                        }
+                    }
+                    _ => (1.0 + man / 1024.0) * 2f32.powi(exp - 15),
+                };
+                if sign == 1 {
+                    -magnitude
+                } else {
+                    magnitude
+                }
+            })
+            .collect()
     }
 
     /// The head's K and V slots `0..=len` (one past the prompt) and its pending row.
     fn head_state(head: &mut MtpHead, len: usize) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
         let work = *head.plan.work();
         let mut read = |s: Slice, n: usize| buffer_bytes(&mut head.buffers, s, n).unwrap().to_vec();
-        (read(work.key_cache, (len + 1) * KV_SLOT_BYTES), read(work.value_cache, (len + 1) * KV_SLOT_BYTES),
-         read(work.pending, WIDTH_BYTES))
+        (
+            read(work.key_cache, (len + 1) * KV_SLOT_BYTES),
+            read(work.value_cache, (len + 1) * KV_SLOT_BYTES),
+            read(work.pending, WIDTH_BYTES),
+        )
     }
 
     /// Largest share of the biggest value by which the head may differ from its own plain steps on the same
@@ -2040,17 +3139,36 @@ mod prefill_feed_check {
     const TRUNK_LIMIT: f64 = 0.4;
 
     /// The head's K and V slots of `tokens` as its plain steps write them, each from the row of the position before.
-    fn steps_from(model: &NativeModel, head: &mut MtpHead, tokens: &[u32], hidden: *const c_void) -> (Vec<u8>, Vec<u8>) {
+    fn steps_from(
+        model: &NativeModel,
+        head: &mut MtpHead,
+        tokens: &[u32],
+        hidden: *const c_void,
+    ) -> (Vec<u8>, Vec<u8>) {
         let mut handles = head.handles(model);
         let base = model.handles.len();
-        let rows = Slice { buffer: handles.len(), byte_offset: 0 };
+        let rows = Slice {
+            buffer: handles.len(),
+            byte_offset: 0,
+        };
         handles.push(hidden);
         for start in (1..tokens.len()).step_by(256) {
             let part = &tokens[start..tokens.len().min(start + 256)];
             let command = Pending::begin(&model.queue).unwrap();
             {
-                let mut e = unsafe { MetalEncoder::new(command.encoder.0, &model.pipelines, &handles).unwrap() };
-                head.encode_catch_up(&mut e, &model.bindings, base, start, part, MtpHead::at(rows, (start - 1) * WIDTH_BYTES), WIDTH_BYTES).unwrap();
+                let mut e = unsafe {
+                    MetalEncoder::new(command.encoder.0, &model.pipelines, &handles).unwrap()
+                };
+                head.encode_catch_up(
+                    &mut e,
+                    &model.bindings,
+                    base,
+                    start,
+                    part,
+                    MtpHead::at(rows, (start - 1) * WIDTH_BYTES),
+                    WIDTH_BYTES,
+                )
+                .unwrap();
             }
             command.finish().unwrap();
         }
@@ -2061,28 +3179,45 @@ mod prefill_feed_check {
     fn spoil(head: &mut MtpHead) {
         let work = *head.plan.work();
         for cache in [work.key_cache, work.value_cache] {
-            buffer_bytes(&mut head.buffers, cache, head.capacity * KV_SLOT_BYTES).unwrap().fill(0xff);
+            buffer_bytes(&mut head.buffers, cache, head.capacity * KV_SLOT_BYTES)
+                .unwrap()
+                .fill(0xff);
         }
     }
 
     /// Largest absolute difference and largest magnitude of the reference.
     fn compare(got: &[f32], want: &[f32]) -> (f64, f64) {
         got.iter().zip(want).fold((0.0, 0.0), |(d, m), (&a, &b)| {
-            (f64::max(d, f64::from((a - b).abs())), f64::max(m, f64::from(b.abs())))
+            (
+                f64::max(d, f64::from((a - b).abs())),
+                f64::max(m, f64::from(b.abs())),
+            )
         })
     }
 
     #[test]
     #[ignore = "loads OmniCoder and the MTP head; requires exclusive machine access"]
     fn compact_prefill_matches_disjoint_prefill_when_feeding_the_head() {
-        let file = File::open(env::var_os("LWIE_TEST_GGUF").expect("point at OmniCoder Q8_0")).unwrap();
+        let file =
+            File::open(env::var_os("LWIE_TEST_GGUF").expect("point at OmniCoder Q8_0")).unwrap();
         let size = file.metadata().unwrap().len();
         let mut reader = BufReader::new(file);
-        let tokenizer = crate::bpe::ByteBpe::from_gguf(crate::gguf::read_tokenizer(&mut reader, size).unwrap()).unwrap();
-        let ids = crate::text::encode(&tokenizer, include_str!("../tests/fixtures/python_decode_3000.py")).unwrap().repeat(2);
+        let tokenizer =
+            crate::bpe::ByteBpe::from_gguf(crate::gguf::read_tokenizer(&mut reader, size).unwrap())
+                .unwrap();
+        let ids = crate::text::encode(
+            &tokenizer,
+            include_str!("../tests/fixtures/python_decode_3000.py"),
+        )
+        .unwrap()
+        .repeat(2);
         let mut model = NativeModel::load(reader, size, 4123).unwrap();
         model.enable_speculation().unwrap();
-        let mut head = MtpHead::load(&model, env::var_os("LWIE_MTP_GGUF").expect("point at the MTP GGUF")).unwrap();
+        let mut head = MtpHead::load(
+            &model,
+            env::var_os("LWIE_MTP_GGUF").expect("point at the MTP GGUF"),
+        )
+        .unwrap();
         for width in [2048, 4096] {
             let n = width + 22;
             let mut arm = |compact: bool| {
@@ -2090,35 +3225,59 @@ mod prefill_feed_check {
                 set(&mut model, Mode::Fp16);
                 model.reset().unwrap();
                 spoil(&mut head);
-                if compact { env::remove_var("LWIE_TEST_DISJOINT_PREFILL"); }
-                else { env::set_var("LWIE_TEST_DISJOINT_PREFILL", "1"); }
+                if compact {
+                    env::remove_var("LWIE_TEST_DISJOINT_PREFILL");
+                } else {
+                    env::set_var("LWIE_TEST_DISJOINT_PREFILL", "1");
+                }
                 model.set_prefill_width(width).unwrap();
                 model.allocate_blocked_prefill(Some(width)).unwrap();
                 let scratch = model.blocked_prefill.as_ref().unwrap();
                 assert!(scratch.plan.has_wide_hybrid(width));
                 let bytes = scratch.plan.bytes();
-                let ptr = unsafe { super::super::lwie_metal_buffer_range(scratch._buffer.as_ref().unwrap().0, 0, bytes) };
+                let ptr = unsafe {
+                    super::super::lwie_metal_buffer_range(
+                        scratch._buffer.as_ref().unwrap().0,
+                        0,
+                        bytes,
+                    )
+                };
                 assert!(!ptr.is_null());
-                unsafe { std::slice::from_raw_parts_mut(ptr, bytes).fill(0xff); }
+                unsafe {
+                    std::slice::from_raw_parts_mut(ptr, bytes).fill(0xff);
+                }
                 crate::prefill::FED.with(|f| f.borrow_mut().clear());
                 super::super::hybrid::FIRST_RECURRENT_DICTIONARY.set((true, 0));
-                let first = prefill_with_head_as(&mut model, &mut head, &ids[..n], PrefillHead::Feed).unwrap();
+                let first =
+                    prefill_with_head_as(&mut model, &mut head, &ids[..n], PrefillHead::Feed)
+                        .unwrap();
                 assert_eq!(super::super::hybrid::FIRST_RECURRENT_DICTIONARY.get().1, 0);
                 assert_eq!(model.hybrid_dense.capacity(), 0);
                 let fed = crate::prefill::FED.with(|f| f.borrow_mut().split_off(0));
                 let trunk = trunk(&mut model, n);
                 let logits = model.bindings.workspace.output().logits;
-                let logits = buffer_bytes(&mut model.buffers, logits, crate::qwen35::VOCABULARY as usize * 4)
-                    .unwrap().to_vec();
+                let logits = buffer_bytes(
+                    &mut model.buffers,
+                    logits,
+                    crate::qwen35::VOCABULARY as usize * 4,
+                )
+                .unwrap()
+                .to_vec();
                 println!("P12_MTP width={width} positions={n} compact={compact} plan_bytes={bytes} first={first}");
                 (first, fed, trunk, head_state(&mut head, n), logits)
             };
-            assert!(arm(false) == arm(true), "MTP or trunk state changed at width {width}");
+            assert!(
+                arm(false) == arm(true),
+                "MTP or trunk state changed at width {width}"
+            );
         }
         env::remove_var("LWIE_TEST_DISJOINT_PREFILL");
         assert!(model.half_skipped_host_workspace);
         model.set_fp16_prefill(false).unwrap();
-        assert_eq!(model.hybrid_dense.len(), super::super::hybrid::WORKSPACE_WORDS);
+        assert_eq!(
+            model.hybrid_dense.len(),
+            super::super::hybrid::WORKSPACE_WORDS
+        );
     }
 
     #[test]
@@ -2128,122 +3287,247 @@ mod prefill_feed_check {
         let file = File::open(&gguf).unwrap();
         let size = file.metadata().unwrap().len();
         let mut reader = BufReader::new(file);
-        let tokenizer = crate::bpe::ByteBpe::from_gguf(crate::gguf::read_tokenizer(&mut reader, size).unwrap()).unwrap();
-        let python = crate::text::encode(&tokenizer, include_str!("../tests/fixtures/python_decode_3000.py")).unwrap();
+        let tokenizer =
+            crate::bpe::ByteBpe::from_gguf(crate::gguf::read_tokenizer(&mut reader, size).unwrap())
+                .unwrap();
+        let python = crate::text::encode(
+            &tokenizer,
+            include_str!("../tests/fixtures/python_decode_3000.py"),
+        )
+        .unwrap();
         // Serial only (13); one padded tile (20); a tile, a four-wide block
         // and serial steps (40); a tile and a padded tile (50); a hybrid
         // block, four-wide blocks and serial steps (300); a 512 block, a tile
         // and a padded tile (600); a 1,024 hybrid block (1,100); a 2,048 FP16
         // block, tiles and a padded tile (2,900).
         let lengths: Vec<usize> = env::var("LWIE_TEST_FEED_LENGTHS")
-            .map_or(vec![13, 20, 40, 50, 300, 600, 1100, 2900], |v| v.split(',').map(|s| s.parse().unwrap()).collect());
+            .map_or(vec![13, 20, 40, 50, 300, 600, 1100, 2900], |v| {
+                v.split(',').map(|s| s.parse().unwrap()).collect()
+            });
         let generate = 100;
         let longest = *lengths.iter().max().unwrap();
-        let mut model = NativeModel::load(reader, size, longest + generate + 2 * crate::speculate::MAX_WIDTH).unwrap();
+        let mut model = NativeModel::load(
+            reader,
+            size,
+            longest + generate + 2 * crate::speculate::MAX_WIDTH,
+        )
+        .unwrap();
         model.enable_speculation().unwrap();
-        let mut head = MtpHead::load(&model, env::var_os("LWIE_MTP_GGUF").expect("point at the MTP GGUF")).unwrap();
-        head.set_variants(&["high:131072".parse().unwrap()]).unwrap();
-        let mut kept_buffer = [super::super::object(unsafe { super::super::lwie_metal_shared_buffer(model.device.0, longest * WIDTH_BYTES) },
-            "Could not allocate the hidden rows of a check").unwrap()];
+        let mut head = MtpHead::load(
+            &model,
+            env::var_os("LWIE_MTP_GGUF").expect("point at the MTP GGUF"),
+        )
+        .unwrap();
+        head.set_variants(&["high:131072".parse().unwrap()])
+            .unwrap();
+        let mut kept_buffer = [super::super::object(
+            unsafe {
+                super::super::lwie_metal_shared_buffer(model.device.0, longest * WIDTH_BYTES)
+            },
+            "Could not allocate the hidden rows of a check",
+        )
+        .unwrap()];
         let mut failures = Vec::new();
         for &len in &lengths {
             let prompt = &python[..len];
-            let run = |model: &mut NativeModel, head: &mut MtpHead, mode: Mode, feed: PrefillHead| {
-                set(model, mode);
-                model.reset().unwrap();
-                spoil(head);
-                crate::prefill::FED.with(|f| f.borrow_mut().clear());
-                let first = prefill_with_head_as(model, head, prompt, feed).unwrap();
-                let fed = crate::prefill::FED.with(|f| f.borrow_mut().split_off(0));
-                let trunk = trunk(model, len);
-                let cache = head_state(head, len);
-                let (ids, stats) = generate_mtp(model, head, prompt, first, generate, u32::MAX, CatchUp::Lazy).unwrap();
-                (first, fed, trunk, cache, ids, stats)
-            };
+            let run =
+                |model: &mut NativeModel, head: &mut MtpHead, mode: Mode, feed: PrefillHead| {
+                    set(model, mode);
+                    model.reset().unwrap();
+                    spoil(head);
+                    crate::prefill::FED.with(|f| f.borrow_mut().clear());
+                    let first = prefill_with_head_as(model, head, prompt, feed).unwrap();
+                    let fed = crate::prefill::FED.with(|f| f.borrow_mut().split_off(0));
+                    let trunk = trunk(model, len);
+                    let cache = head_state(head, len);
+                    let (ids, stats) = generate_mtp(
+                        model,
+                        head,
+                        prompt,
+                        first,
+                        generate,
+                        u32::MAX,
+                        CatchUp::Lazy,
+                    )
+                    .unwrap();
+                    (first, fed, trunk, cache, ids, stats)
+                };
             let serial = run(&mut model, &mut head, Mode::Serial, PrefillHead::Feed);
-            let (serial_k, serial_v) = (values(&serial.3.0), values(&serial.3.1));
-            let serial_pending: Vec<f32> = serial.3.2.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
-            println!("FEED len={len} mode=Serial first={} head={:?} passes={}", serial.0, serial.5.head, serial.5.total());
+            let (serial_k, serial_v) = (values(&serial.3 .0), values(&serial.3 .1));
+            let serial_pending: Vec<f32> = serial
+                .3
+                 .2
+                .chunks_exact(4)
+                .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+                .collect();
+            println!(
+                "FEED len={len} mode=Serial first={} head={:?} passes={}",
+                serial.0,
+                serial.5.head,
+                serial.5.total()
+            );
             for mode in [Mode::Blocked, Mode::Hybrid, Mode::Fp16] {
                 let empty = run(&mut model, &mut head, mode, PrefillHead::Empty);
                 let kept_rows = (mode == Mode::Fp16).then_some(kept_buffer[0].0);
                 // A row that no block keeps must not pass with what an earlier run left there.
-                let all_rows = Slice { buffer: 0, byte_offset: 0 };
-                buffer_bytes(&mut kept_buffer, all_rows, longest * WIDTH_BYTES).unwrap().fill(0xff);
+                let all_rows = Slice {
+                    buffer: 0,
+                    byte_offset: 0,
+                };
+                buffer_bytes(&mut kept_buffer, all_rows, longest * WIDTH_BYTES)
+                    .unwrap()
+                    .fill(0xff);
                 super::super::hybrid::KEPT_ROWS_BUFFER.set(kept_rows);
                 let fed = run(&mut model, &mut head, mode, PrefillHead::Feed);
                 super::super::hybrid::KEPT_ROWS_BUFFER.set(None);
                 // Short prompts take another route, which keeps none.
                 let kept = crate::prefill::KEPT_ROWS.take().is_some();
                 let tag = format!("len={len} mode={mode:?}");
-                if empty.0 != fed.0 { failures.push(format!("{tag}: first token {} fed against {}", fed.0, empty.0)); }
-                if empty.2 != fed.2 { failures.push(format!("{tag}: the trunk's state or K/V differs when feeding")); }
-                if empty.4 != fed.4 { failures.push(format!("{tag}: generated IDs differ when feeding")); }
+                if empty.0 != fed.0 {
+                    failures.push(format!(
+                        "{tag}: first token {} fed against {}",
+                        fed.0, empty.0
+                    ));
+                }
+                if empty.2 != fed.2 {
+                    failures.push(format!(
+                        "{tag}: the trunk's state or K/V differs when feeding"
+                    ));
+                }
+                if empty.4 != fed.4 {
+                    failures.push(format!("{tag}: generated IDs differ when feeding"));
+                }
                 // Every position exactly once, in order.
                 let mut next = 0;
                 for &(start, n) in &fed.1 {
-                    if start != next { failures.push(format!("{tag}: catch-up at {start}, expected {next}")); }
+                    if start != next {
+                        failures.push(format!("{tag}: catch-up at {start}, expected {next}"));
+                    }
                     next = start + n;
                 }
-                if next != len { failures.push(format!("{tag}: catch-ups end at {next}, expected {len}")); }
-                let (k, v) = (values(&fed.3.0), values(&fed.3.1));
+                if next != len {
+                    failures.push(format!("{tag}: catch-ups end at {next}, expected {len}"));
+                }
+                let (k, v) = (values(&fed.3 .0), values(&fed.3 .1));
                 let slot = KV_SLOT_BYTES / if KV_FP16_ENABLED { 2 } else { 4 };
                 let written = |x: &[f32]| x[..len * slot].iter().all(|f| f.is_finite());
-                if !written(&k) || !written(&v) { failures.push(format!("{tag}: a prompt slot was left unwritten")); }
-                if fed.3.0[len * KV_SLOT_BYTES..].iter().any(|&b| b != 0xff) {
+                if !written(&k) || !written(&v) {
+                    failures.push(format!("{tag}: a prompt slot was left unwritten"));
+                }
+                if fed.3 .0[len * KV_SLOT_BYTES..].iter().any(|&b| b != 0xff) {
                     failures.push(format!("{tag}: the slot past the prompt was written"));
                 }
-                let pending: Vec<f32> = fed.3.2.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
+                let pending: Vec<f32> = fed
+                    .3
+                     .2
+                    .chunks_exact(4)
+                    .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+                    .collect();
                 let (kd, km) = compare(&k[..len * slot], &serial_k[..len * slot]);
                 let (vd, vm) = compare(&v[..len * slot], &serial_v[..len * slot]);
                 let (pd, pm) = compare(&pending, &serial_pending);
                 // Per position: the largest key difference, to see whether a
                 // block boundary or a path stands out.
-                let worst = (0..len).map(|p| compare(&k[p * slot..(p + 1) * slot], &serial_k[p * slot..(p + 1) * slot]).0)
-                    .enumerate().fold((0, 0.0), |(i, m), (j, d)| if d > m { (j, d) } else { (i, m) });
+                let worst = (0..len)
+                    .map(|p| {
+                        compare(
+                            &k[p * slot..(p + 1) * slot],
+                            &serial_k[p * slot..(p + 1) * slot],
+                        )
+                        .0
+                    })
+                    .enumerate()
+                    .fold(
+                        (0, 0.0),
+                        |(i, m), (j, d)| if d > m { (j, d) } else { (i, m) },
+                    );
                 println!("FEED {tag} catch_ups={:?} first={} key_max_diff={kd:.3e} (max {km:.3e}) value_max_diff={vd:.3e} (max {vm:.3e}) \
                     pending_max_diff={pd:.3e} (max {pm:.3e}) worst_key_position={} | head fed={:?} empty={:?} serial={:?} passes fed={} empty={} serial={}",
                     fed.1.len(), fed.0, worst.0, fed.5.head, empty.5.head, serial.5.head, fed.5.total(), empty.5.total(), serial.5.total());
                 // The head's state must be the serial one's up to the prefill's arithmetic.
                 if pd > 0.05 * pm {
-                    failures.push(format!("{tag}: the head's pending row is far from the serial one's"));
+                    failures.push(format!(
+                        "{tag}: the head's pending row is far from the serial one's"
+                    ));
                 }
                 let row = |x: &[f32], p: usize| x[p * slot..(p + 1) * slot].to_vec();
-                let share = |got: &[f32], want: &[f32], p: usize, max: f64| compare(&row(got, p), &row(want, p)).0 / max;
-                let from_serial = |p: usize| [share(&k, &serial_k, p, km), share(&v, &serial_v, p, vm)];
+                let share = |got: &[f32], want: &[f32], p: usize, max: f64| {
+                    compare(&row(got, p), &row(want, p)).0 / max
+                };
+                let from_serial =
+                    |p: usize| [share(&k, &serial_k, p, km), share(&v, &serial_v, p, vm)];
                 let far = |shares: [f64; 2], limit: f64| shares.iter().any(|&share| share > limit);
                 let rows: Vec<usize> = (0..len).filter(|&p| far(from_serial(p), 0.05)).collect();
                 // The blocks of the hybrid route kept the rows that they gave the head. Plain steps of the head
                 // read the same rows here, so what differs is the head's own arithmetic, whatever the trunk rounds.
                 let Some(kept_rows) = kept_rows.filter(|_| kept) else {
-                    if !rows.is_empty() { failures.push(format!("{tag}: the head's rows {rows:?} are far from the serial ones")); }
+                    if !rows.is_empty() {
+                        failures.push(format!(
+                            "{tag}: the head's rows {rows:?} are far from the serial ones"
+                        ));
+                    }
                     continue;
                 };
-                let blocks = fed.1.iter().filter(|&&(_, n)| n > 1).fold(0, |end, &(start, n)| {
-                    assert_eq!(start, end, "{tag}: the fed blocks leave a gap");
-                    start + n
-                });
+                let blocks = fed
+                    .1
+                    .iter()
+                    .filter(|&&(_, n)| n > 1)
+                    .fold(0, |end, &(start, n)| {
+                        assert_eq!(start, end, "{tag}: the fed blocks leave a gap");
+                        start + n
+                    });
                 let kept = buffer_bytes(&mut kept_buffer, all_rows, blocks * WIDTH_BYTES).unwrap();
-                assert!(kept.as_chunks::<4>().0.iter().all(|c| f32::from_le_bytes(*c).is_finite()),
-                    "{tag}: a block did not keep its rows");
+                assert!(
+                    kept.as_chunks::<4>()
+                        .0
+                        .iter()
+                        .all(|c| f32::from_le_bytes(*c).is_finite()),
+                    "{tag}: a block did not keep its rows"
+                );
                 // This writes over the head's cache. The next run resets and spoils the head first.
                 let steps = steps_from(&model, &mut head, &prompt[..blocks], kept_rows);
                 let (steps_k, steps_v) = (values(&steps.0), values(&steps.1));
                 let own = |p: usize| [share(&k, &steps_k, p, km), share(&v, &steps_v, p, vm)];
-                let largest = (1..blocks).map(|p| (p, own(p))).max_by(|a, b| a.1[0].max(a.1[1]).total_cmp(&b.1[0].max(b.1[1]))).unwrap();
+                let largest = (1..blocks)
+                    .map(|p| (p, own(p)))
+                    .max_by(|a, b| a.1[0].max(a.1[1]).total_cmp(&b.1[0].max(b.1[1])))
+                    .unwrap();
                 println!("FEED {tag} head_against_its_steps_on_the_same_rows: largest={:?} at {} of {blocks}, far_from_serial={}",
                     largest.1, largest.0, rows.len());
                 // Beside each far row, how far the trunk was at the position that the head reads: its last K/V.
-                let [.., trunk_k, trunk_v] = &fed.2[..] else { unreachable!() };
-                let [.., plain_k, plain_v] = &serial.2[..] else { unreachable!() };
-                let [trunk_k, trunk_v, plain_k, plain_v] = [trunk_k, trunk_v, plain_k, plain_v].map(|bytes| values(bytes));
+                let [.., trunk_k, trunk_v] = &fed.2[..] else {
+                    unreachable!()
+                };
+                let [.., plain_k, plain_v] = &serial.2[..] else {
+                    unreachable!()
+                };
+                let [trunk_k, trunk_v, plain_k, plain_v] =
+                    [trunk_k, trunk_v, plain_k, plain_v].map(|bytes| values(bytes));
                 let [trunk_km, trunk_vm] = [&plain_k, &plain_v].map(|x| compare(x, x).1);
-                let trunk_before = |p: usize| [share(&trunk_k, &plain_k, p - 1, trunk_km), share(&trunk_v, &plain_v, p - 1, trunk_vm)];
+                let trunk_before = |p: usize| {
+                    [
+                        share(&trunk_k, &plain_k, p - 1, trunk_km),
+                        share(&trunk_v, &plain_v, p - 1, trunk_vm),
+                    ]
+                };
                 let trunk_largest = (1..blocks).flat_map(trunk_before).fold(0.0, f64::max);
                 println!("FEED {tag} trunk_from_serial: largest={trunk_largest:.4}");
-                if trunk_largest > TRUNK_LIMIT { failures.push(format!("{tag}: the trunk's last K/V is {trunk_largest:.4} from the serial one")); }
-                for &p in rows.iter().flat_map(|p| [p.saturating_sub(1), *p, p + 1].into_iter().filter(|&p| p > 0 && p < blocks)
-                    .collect::<Vec<_>>()).collect::<std::collections::BTreeSet<_>>().iter().take(48)
+                if trunk_largest > TRUNK_LIMIT {
+                    failures.push(format!(
+                        "{tag}: the trunk's last K/V is {trunk_largest:.4} from the serial one"
+                    ));
+                }
+                for &p in rows
+                    .iter()
+                    .flat_map(|p| {
+                        [p.saturating_sub(1), *p, p + 1]
+                            .into_iter()
+                            .filter(|&p| p > 0 && p < blocks)
+                            .collect::<Vec<_>>()
+                    })
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .iter()
+                    .take(48)
                 {
                     println!("FEED {tag} position={p} head_from_serial={:.4?} head_from_its_steps={:.4?} trunk_before_from_serial={:.4?}",
                         from_serial(p), own(p), trunk_before(p));
@@ -2254,7 +3538,11 @@ mod prefill_feed_check {
                 }
                 // Row 0 reads no block, and plain steps wrote the rows after the blocks.
                 let alone: Vec<usize> = rows.into_iter().filter(|&p| p == 0).collect();
-                if !alone.is_empty() { failures.push(format!("{tag}: the head's first row is far from the serial one")); }
+                if !alone.is_empty() {
+                    failures.push(format!(
+                        "{tag}: the head's first row is far from the serial one"
+                    ));
+                }
             }
         }
         assert!(failures.is_empty(), "{failures:?}");
@@ -2278,32 +3566,66 @@ mod prefill_feed_check {
         let gguf = env::var_os("LWIE_TEST_GGUF").expect("point at OmniCoder Q8_0");
         let file = File::open(&gguf).unwrap();
         let size = file.metadata().unwrap().len();
-        let tokenizer = crate::bpe::ByteBpe::from_gguf(crate::gguf::read_tokenizer(&mut BufReader::new(file), size).unwrap()).unwrap();
+        let tokenizer = crate::bpe::ByteBpe::from_gguf(
+            crate::gguf::read_tokenizer(&mut BufReader::new(file), size).unwrap(),
+        )
+        .unwrap();
         let rounds: usize = env::var("LWIE_TEST_ROUNDS").map_or(7, |v| v.parse().unwrap());
         let mode = match env::var("LWIE_PREFILL").as_deref() {
-            Ok("blocked") => Mode::Blocked, Ok("hybrid") => Mode::Hybrid, _ => Mode::Fp16,
+            Ok("blocked") => Mode::Blocked,
+            Ok("hybrid") => Mode::Hybrid,
+            _ => Mode::Fp16,
         };
-        let mut cases = vec![("quijote-deep".to_string(),
-            crate::text::encode(&tokenizer, include_str!("../tests/fixtures/quijote_deep_3000.txt")).unwrap())];
+        let mut cases = vec![(
+            "quijote-deep".to_string(),
+            crate::text::encode(
+                &tokenizer,
+                include_str!("../tests/fixtures/quijote_deep_3000.txt"),
+            )
+            .unwrap(),
+        )];
         if let Some(dir) = env::var_os("LWIE_TEST_DUMPS") {
-            let mut paths: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+            let mut paths: Vec<_> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .collect();
             paths.sort();
             for path in paths {
                 let text = std::fs::read_to_string(&path).unwrap();
                 let start = text.find("\"prompt_ids\"").unwrap();
                 let open = start + text[start..].find('[').unwrap();
                 let close = open + text[open..].find(']').unwrap();
-                cases.push((path.file_stem().unwrap().to_string_lossy().into(),
-                    text[open + 1..close].split(',').map(|s| s.trim().parse().unwrap()).collect()));
+                cases.push((
+                    path.file_stem().unwrap().to_string_lossy().into(),
+                    text[open + 1..close]
+                        .split(',')
+                        .map(|s| s.trim().parse().unwrap())
+                        .collect(),
+                ));
             }
         }
         let only = env::var("LWIE_MTP_CASES").ok();
         for (case, prompt) in cases {
-            if only.as_ref().is_some_and(|o| !o.split(',').any(|c| c == case)) { continue; }
-            let mut model = NativeModel::load(BufReader::new(File::open(&gguf).unwrap()), size, prompt.len() + 16).unwrap();
+            if only
+                .as_ref()
+                .is_some_and(|o| !o.split(',').any(|c| c == case))
+            {
+                continue;
+            }
+            let mut model = NativeModel::load(
+                BufReader::new(File::open(&gguf).unwrap()),
+                size,
+                prompt.len() + 16,
+            )
+            .unwrap();
             model.enable_speculation().unwrap();
-            let mut head = MtpHead::load(&model, env::var_os("LWIE_MTP_GGUF").expect("point at the MTP GGUF")).unwrap();
-            head.set_variants(&["high:131072".parse().unwrap()]).unwrap();
+            let mut head = MtpHead::load(
+                &model,
+                env::var_os("LWIE_MTP_GGUF").expect("point at the MTP GGUF"),
+            )
+            .unwrap();
+            head.set_variants(&["high:131072".parse().unwrap()])
+                .unwrap();
             set(&mut model, mode);
             let time = |model: &mut NativeModel, head: &mut MtpHead, feed: PrefillHead| {
                 model.reset().unwrap();
@@ -2311,7 +3633,9 @@ mod prefill_feed_check {
                 let first = prefill_with_head_as(model, head, &prompt, feed).unwrap();
                 (started.elapsed().as_secs_f64() * 1e3, first)
             };
-            for feed in [PrefillHead::Feed, PrefillHead::Empty] { time(&mut model, &mut head, feed); }
+            for feed in [PrefillHead::Feed, PrefillHead::Empty] {
+                time(&mut model, &mut head, feed);
+            }
             let arms = [PrefillHead::Feed, PrefillHead::Empty, PrefillHead::Empty];
             let mut ms = [Vec::new(), Vec::new(), Vec::new()];
             let mut firsts = Vec::new();
@@ -2323,8 +3647,19 @@ mod prefill_feed_check {
                     firsts.push(first);
                 }
             }
-            assert!(firsts.windows(2).all(|w| w[0] == w[1]), "{case}: the first token changed");
-            let diff = |a: usize, b: usize| stats3(&ms[a].iter().zip(&ms[b]).map(|(x, y)| x - y).collect::<Vec<_>>());
+            assert!(
+                firsts.windows(2).all(|w| w[0] == w[1]),
+                "{case}: the first token changed"
+            );
+            let diff = |a: usize, b: usize| {
+                stats3(
+                    &ms[a]
+                        .iter()
+                        .zip(&ms[b])
+                        .map(|(x, y)| x - y)
+                        .collect::<Vec<_>>(),
+                )
+            };
             let ((f, f0, f1), (e, e0, e1)) = (stats3(&ms[0]), stats3(&ms[1]));
             let ((d, d0, d1), (aa, aa0, aa1)) = (diff(0, 1), diff(2, 1));
             println!("FEED_COST {case} context={} mode={mode:?} rounds={rounds} feed_ms={f:.1} [{f0:.1},{f1:.1}] empty_ms={e:.1} [{e0:.1},{e1:.1}] \
@@ -2345,36 +3680,72 @@ mod prefill_feed_check {
         let gguf = env::var_os("LWIE_TEST_GGUF").expect("point at OmniCoder Q8_0");
         let file = File::open(&gguf).unwrap();
         let size = file.metadata().unwrap().len();
-        let tokenizer = crate::bpe::ByteBpe::from_gguf(crate::gguf::read_tokenizer(&mut BufReader::new(file), size).unwrap()).unwrap();
+        let tokenizer = crate::bpe::ByteBpe::from_gguf(
+            crate::gguf::read_tokenizer(&mut BufReader::new(file), size).unwrap(),
+        )
+        .unwrap();
         let rounds: usize = env::var("LWIE_TEST_ROUNDS").map_or(5, |v| v.parse().unwrap());
-        let lengths: Vec<usize> = env::var("LWIE_MTP_TOKENS").map_or(vec![100, 512], |v| v.split(',').map(|s| s.parse().unwrap()).collect());
+        let lengths: Vec<usize> = env::var("LWIE_MTP_TOKENS").map_or(vec![100, 512], |v| {
+            v.split(',').map(|s| s.parse().unwrap()).collect()
+        });
         let only = env::var("LWIE_MTP_CASES").ok();
         let array = |text: &str, key: &str| -> Vec<u32> {
             let start = text.find(&format!("\"{key}\"")).unwrap();
             let open = start + text[start..].find('[').unwrap();
             let close = open + text[open..].find(']').unwrap();
-            text[open + 1..close].split(',').map(|s| s.trim().parse().unwrap()).collect()
+            text[open + 1..close]
+                .split(',')
+                .map(|s| s.trim().parse().unwrap())
+                .collect()
         };
         let mut cases: Vec<(String, Vec<u32>, Option<Vec<u32>>)> = Vec::new();
         if let Some(dir) = env::var_os("LWIE_TEST_DUMPS") {
-            let mut paths: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+            let mut paths: Vec<_> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .collect();
             paths.sort();
             for path in paths {
                 let text = std::fs::read_to_string(&path).unwrap();
-                cases.push((path.file_stem().unwrap().to_string_lossy().into(), array(&text, "prompt_ids"), Some(array(&text, "output_ids"))));
+                cases.push((
+                    path.file_stem().unwrap().to_string_lossy().into(),
+                    array(&text, "prompt_ids"),
+                    Some(array(&text, "output_ids")),
+                ));
             }
         }
-        cases.push(("quijote-deep".into(),
-            crate::text::encode(&tokenizer, include_str!("../tests/fixtures/quijote_deep_3000.txt")).unwrap(), None));
+        cases.push((
+            "quijote-deep".into(),
+            crate::text::encode(
+                &tokenizer,
+                include_str!("../tests/fixtures/quijote_deep_3000.txt"),
+            )
+            .unwrap(),
+            None,
+        ));
         let mut failures = Vec::new();
         for (case, prompt, expected) in cases {
-            if only.as_ref().is_some_and(|o| !o.split(',').any(|c| c == case)) { continue; }
+            if only
+                .as_ref()
+                .is_some_and(|o| !o.split(',').any(|c| c == case))
+            {
+                continue;
+            }
             let max = *lengths.iter().max().unwrap();
-            let mut model = NativeModel::load(BufReader::new(File::open(&gguf).unwrap()), size,
-                prompt.len() + max + 2 * crate::speculate::MAX_WIDTH).unwrap();
+            let mut model = NativeModel::load(
+                BufReader::new(File::open(&gguf).unwrap()),
+                size,
+                prompt.len() + max + 2 * crate::speculate::MAX_WIDTH,
+            )
+            .unwrap();
             model.enable_speculation().unwrap();
-            let mut head = MtpHead::load(&model, env::var_os("LWIE_MTP_GGUF").expect("point at the MTP GGUF")).unwrap();
-            head.set_variants(&["high:131072".parse().unwrap()]).unwrap();
+            let mut head = MtpHead::load(
+                &model,
+                env::var_os("LWIE_MTP_GGUF").expect("point at the MTP GGUF"),
+            )
+            .unwrap();
+            head.set_variants(&["high:131072".parse().unwrap()])
+                .unwrap();
             set(&mut model, Mode::Fp16);
             let ranges: Vec<_> = model.bindings.reset_ranges().collect();
             let work = *head.plan.work();
@@ -2384,24 +3755,52 @@ mod prefill_feed_check {
             for feed in [PrefillHead::Feed, PrefillHead::Empty] {
                 model.reset().unwrap();
                 let first = prefill_with_head_as(&mut model, &mut head, &prompt, feed).unwrap();
-                let trunk: Vec<Vec<u8>> = ranges.iter().map(|r| buffer_bytes(&mut model.buffers, r.start, r.byte_len).unwrap().to_vec()).collect();
-                let mut read = |s: Slice, n: usize| buffer_bytes(&mut head.buffers, s, n).unwrap().to_vec();
-                saved.push((trunk, read(work.key_cache, cache_bytes), read(work.value_cache, cache_bytes), read(work.pending, WIDTH_BYTES),
-                    head.origin, first));
+                let trunk: Vec<Vec<u8>> = ranges
+                    .iter()
+                    .map(|r| {
+                        buffer_bytes(&mut model.buffers, r.start, r.byte_len)
+                            .unwrap()
+                            .to_vec()
+                    })
+                    .collect();
+                let mut read =
+                    |s: Slice, n: usize| buffer_bytes(&mut head.buffers, s, n).unwrap().to_vec();
+                saved.push((
+                    trunk,
+                    read(work.key_cache, cache_bytes),
+                    read(work.value_cache, cache_bytes),
+                    read(work.pending, WIDTH_BYTES),
+                    head.origin,
+                    first,
+                ));
             }
-            assert!(saved[0].0 == saved[1].0 && saved[0].5 == saved[1].5, "{case}: the trunk differs when feeding");
+            assert!(
+                saved[0].0 == saved[1].0 && saved[0].5 == saved[1].5,
+                "{case}: the trunk differs when feeding"
+            );
             let first = saved[0].5;
             let start = model.position;
-            let restore = |model: &mut NativeModel, head: &mut MtpHead, s: &(Vec<Vec<u8>>, Vec<u8>, Vec<u8>, Vec<u8>, usize, u32)| {
-                for (r, bytes) in ranges.iter().zip(&s.0) {
-                    buffer_bytes(&mut model.buffers, r.start, r.byte_len).unwrap().copy_from_slice(bytes);
-                }
-                for (slice, bytes) in [(work.key_cache, &s.1), (work.value_cache, &s.2), (work.pending, &s.3)] {
-                    buffer_bytes(&mut head.buffers, slice, bytes.len()).unwrap().copy_from_slice(bytes);
-                }
-                head.origin = s.4;
-                model.position = start;
-            };
+            let restore =
+                |model: &mut NativeModel,
+                 head: &mut MtpHead,
+                 s: &(Vec<Vec<u8>>, Vec<u8>, Vec<u8>, Vec<u8>, usize, u32)| {
+                    for (r, bytes) in ranges.iter().zip(&s.0) {
+                        buffer_bytes(&mut model.buffers, r.start, r.byte_len)
+                            .unwrap()
+                            .copy_from_slice(bytes);
+                    }
+                    for (slice, bytes) in [
+                        (work.key_cache, &s.1),
+                        (work.value_cache, &s.2),
+                        (work.pending, &s.3),
+                    ] {
+                        buffer_bytes(&mut head.buffers, slice, bytes.len())
+                            .unwrap()
+                            .copy_from_slice(bytes);
+                    }
+                    head.origin = s.4;
+                    model.position = start;
+                };
             let mut reference = expected;
             for &tokens in &lengths {
                 // Runs per round: feed, empty, empty again.
@@ -2412,21 +3811,42 @@ mod prefill_feed_check {
                         let run = (round + slot) % 3;
                         restore(&mut model, &mut head, &saved[usize::from(run != 0)]);
                         let t = std::time::Instant::now();
-                        let (got, stats) = generate_mtp(&mut model, &mut head, &prompt, first, tokens, u32::MAX, CatchUp::Lazy).unwrap();
+                        let (got, stats) = generate_mtp(
+                            &mut model,
+                            &mut head,
+                            &prompt,
+                            first,
+                            tokens,
+                            u32::MAX,
+                            CatchUp::Lazy,
+                        )
+                        .unwrap();
                         let seconds = t.elapsed().as_secs_f64();
                         let want = reference.get_or_insert_with(|| got.clone());
                         let common = got.len().min(want.len());
                         if got[..common] != want[..common] {
-                            failures.push(format!("{case} {tokens} run {run}: IDs differ from the reference"));
+                            failures.push(format!(
+                                "{case} {tokens} run {run}: IDs differ from the reference"
+                            ));
                         }
-                        if got.len() > want.len() { *want = got.clone(); }
+                        if got.len() > want.len() {
+                            *want = got.clone();
+                        }
                         rates[run].push((tokens - 1) as f64 / seconds);
                         last[usize::from(run != 0)] = Some(stats);
                     }
                 }
-                let diff = |a: &[f64], b: &[f64]| stats3(&b.iter().zip(a).map(|(y, x)| (y / x - 1.0) * 100.0).collect::<Vec<_>>());
+                let diff = |a: &[f64], b: &[f64]| {
+                    stats3(
+                        &b.iter()
+                            .zip(a)
+                            .map(|(y, x)| (y / x - 1.0) * 100.0)
+                            .collect::<Vec<_>>(),
+                    )
+                };
                 let ((n, n0, n1), (o, o0, o1)) = (stats3(&rates[0]), stats3(&rates[1]));
-                let ((d, d0, d1), (aa, aa0, aa1)) = (diff(&rates[1], &rates[0]), diff(&rates[1], &rates[2]));
+                let ((d, d0, d1), (aa, aa0, aa1)) =
+                    (diff(&rates[1], &rates[0]), diff(&rates[1], &rates[2]));
                 let (fs, es) = (last[0].as_ref().unwrap(), last[1].as_ref().unwrap());
                 println!("FEED_RATE {case} context={} tokens={tokens} feed={n:.2} [{n0:.2},{n1:.2}] empty={o:.2} [{o0:.2},{o1:.2}] \
                     diff={d:+.2}% [{d0:+.2},{d1:+.2}] aa={aa:+.2}% [{aa0:+.2},{aa1:+.2}] | passes feed={} empty={} head feed={:?} empty={:?} \
@@ -2452,57 +3872,109 @@ mod lazy_check {
     #[test]
     #[ignore = "loads OmniCoder and the MTP head; requires exclusive machine access"]
     fn lazy_catch_up_leaves_the_eager_cache() {
-        let file = File::open(env::var_os("LWIE_TEST_GGUF").expect("point at OmniCoder Q8_0")).unwrap();
+        let file =
+            File::open(env::var_os("LWIE_TEST_GGUF").expect("point at OmniCoder Q8_0")).unwrap();
         let size = file.metadata().unwrap().len();
-        let prompt = [1642, 632, 32779, 401, 1147, 855, 6245, 11, 401, 185523, 12371, 874, 220];
+        let prompt = [
+            1642, 632, 32779, 401, 1147, 855, 6245, 11, 401, 185523, 12371, 874, 220,
+        ];
         let tokens = 400;
-        let mut model = NativeModel::load(BufReader::new(file), size, prompt.len() + tokens + 32).unwrap();
+        let mut model =
+            NativeModel::load(BufReader::new(file), size, prompt.len() + tokens + 32).unwrap();
         model.enable_speculation().unwrap();
-        let mut head = MtpHead::load(&model, env::var_os("LWIE_MTP_GGUF").expect("point at the MTP GGUF")).unwrap();
-        head.set_variants(&["high:131072".parse().unwrap()]).unwrap();
+        let mut head = MtpHead::load(
+            &model,
+            env::var_os("LWIE_MTP_GGUF").expect("point at the MTP GGUF"),
+        )
+        .unwrap();
+        head.set_variants(&["high:131072".parse().unwrap()])
+            .unwrap();
         let first = prefill_with_head(&mut model, &mut head, &prompt).unwrap();
         let start = model.position;
         let ranges: Vec<_> = model.bindings.reset_ranges().collect();
-        let saved: Vec<Vec<u8>> = ranges.iter()
-            .map(|r| buffer_bytes(&mut model.buffers, r.start, r.byte_len).unwrap().to_vec()).collect();
+        let saved: Vec<Vec<u8>> = ranges
+            .iter()
+            .map(|r| {
+                buffer_bytes(&mut model.buffers, r.start, r.byte_len)
+                    .unwrap()
+                    .to_vec()
+            })
+            .collect();
         let work = *head.plan.work();
-        let saved_pending = buffer_bytes(&mut head.buffers, work.pending, WIDTH_BYTES).unwrap().to_vec();
+        let saved_pending = buffer_bytes(&mut head.buffers, work.pending, WIDTH_BYTES)
+            .unwrap()
+            .to_vec();
         let mut runs = Vec::new();
         for lazy in [false, true] {
             for (r, bytes) in ranges.iter().zip(&saved) {
-                buffer_bytes(&mut model.buffers, r.start, r.byte_len).unwrap().copy_from_slice(bytes);
+                buffer_bytes(&mut model.buffers, r.start, r.byte_len)
+                    .unwrap()
+                    .copy_from_slice(bytes);
             }
-            buffer_bytes(&mut head.buffers, work.pending, WIDTH_BYTES).unwrap().copy_from_slice(&saved_pending);
+            buffer_bytes(&mut head.buffers, work.pending, WIDTH_BYTES)
+                .unwrap()
+                .copy_from_slice(&saved_pending);
             // Garbage in every slot past the prompt, so that a slot the
             // catch-up should have written and did not cannot pass.
             let fill = if lazy { 0x7f } else { 0x3c };
             for cache in [work.key_cache, work.value_cache] {
-                let past = Slice { byte_offset: cache.byte_offset + start * KV_SLOT_BYTES, ..cache };
-                buffer_bytes(&mut head.buffers, past, (tokens + 16) * KV_SLOT_BYTES).unwrap().fill(fill);
+                let past = Slice {
+                    byte_offset: cache.byte_offset + start * KV_SLOT_BYTES,
+                    ..cache
+                };
+                buffer_bytes(&mut head.buffers, past, (tokens + 16) * KV_SLOT_BYTES)
+                    .unwrap()
+                    .fill(fill);
             }
             model.position = start;
             head.ring = if lazy { 12 } else { BACKLOG_ROWS };
             let catch_up = if lazy { CatchUp::Lazy } else { CatchUp::Eager };
-            let (ids, stats) = generate_mtp(&mut model, &mut head, &prompt, first, tokens, u32::MAX, catch_up).unwrap();
+            let (ids, stats) = generate_mtp(
+                &mut model,
+                &mut head,
+                &prompt,
+                first,
+                tokens,
+                u32::MAX,
+                catch_up,
+            )
+            .unwrap();
             if lazy {
-                assert!(stats.flushes > 0, "the ring's bound never forced a catch-up");
+                assert!(
+                    stats.flushes > 0,
+                    "the ring's bound never forced a catch-up"
+                );
                 let end = model.position;
                 let handles = head.handles(&model);
                 let base = model.handles.len();
                 let command = Pending::begin(&model.queue).unwrap();
                 {
-                    let mut e = unsafe { MetalEncoder::new(command.encoder.0, &model.pipelines, &handles).unwrap() };
-                    head.encode_backlog(&mut e, &model.bindings, base, end).unwrap();
+                    let mut e = unsafe {
+                        MetalEncoder::new(command.encoder.0, &model.pipelines, &handles).unwrap()
+                    };
+                    head.encode_backlog(&mut e, &model.bindings, base, end)
+                        .unwrap();
                 }
                 command.finish().unwrap();
                 head.drop_backlog(end);
             }
             let end = model.position;
-            let cache: Vec<Vec<u8>> = [work.key_cache, work.value_cache].iter()
-                .map(|&c| buffer_bytes(&mut head.buffers, c, end * KV_SLOT_BYTES).unwrap().to_vec()).collect();
+            let cache: Vec<Vec<u8>> = [work.key_cache, work.value_cache]
+                .iter()
+                .map(|&c| {
+                    buffer_bytes(&mut head.buffers, c, end * KV_SLOT_BYTES)
+                        .unwrap()
+                        .to_vec()
+                })
+                .collect();
             println!("LAZY_CHECK lazy={lazy} end={end} passes={} lookup={:?} head={:?} drafted={} flushes={} tails={}",
                 stats.total(), stats.lookup, stats.head, stats.drafted, stats.flushes, stats.clock.submissions);
-            runs.push((ids, end, (stats.passes, stats.lookup, stats.head, stats.drafted), cache));
+            runs.push((
+                ids,
+                end,
+                (stats.passes, stats.lookup, stats.head, stats.drafted),
+                cache,
+            ));
         }
         head.ring = BACKLOG_ROWS;
         let (eager, lazy) = (&runs[0], &runs[1]);
@@ -2530,47 +4002,96 @@ mod measurement {
     #[test]
     #[ignore = "loads OmniCoder and the MTP head and times Metal work; requires exclusive inference access"]
     fn measure_draft_cost() {
-        let file = File::open(env::var_os("LWIE_TEST_GGUF").expect("point at OmniCoder Q8_0")).unwrap();
+        let file =
+            File::open(env::var_os("LWIE_TEST_GGUF").expect("point at OmniCoder Q8_0")).unwrap();
         let size = file.metadata().unwrap().len();
         let mut reader = BufReader::new(file);
-        let tokenizer = crate::bpe::ByteBpe::from_gguf(crate::gguf::read_tokenizer(&mut reader, size).unwrap()).unwrap();
-        let python = crate::text::encode(&tokenizer, include_str!("../tests/fixtures/python_decode_3000.py")).unwrap();
+        let tokenizer =
+            crate::bpe::ByteBpe::from_gguf(crate::gguf::read_tokenizer(&mut reader, size).unwrap())
+                .unwrap();
+        let python = crate::text::encode(
+            &tokenizer,
+            include_str!("../tests/fixtures/python_decode_3000.py"),
+        )
+        .unwrap();
         assert_eq!(python.len(), 3000);
-        let quijote = [1642, 632, 32779, 401, 1147, 855, 6245, 11, 401, 185523, 12371, 874, 220];
+        let quijote = [
+            1642, 632, 32779, 401, 1147, 855, 6245, 11, 401, 185523, 12371, 874, 220,
+        ];
         let rounds: usize = env::var("LWIE_TEST_ROUNDS").map_or(21, |v| v.parse().unwrap());
         let mut model = NativeModel::load(reader, size, 3100).unwrap();
-        let mut head = MtpHead::load(&model, env::var_os("LWIE_MTP_GGUF").expect("point at the MTP GGUF")).unwrap();
-        let variants = DraftVocab::parse_list(&env::var("LWIE_MTP_VOCAB").unwrap_or_else(|_| "exact".into())).unwrap();
+        let mut head = MtpHead::load(
+            &model,
+            env::var_os("LWIE_MTP_GGUF").expect("point at the MTP GGUF"),
+        )
+        .unwrap();
+        let variants =
+            DraftVocab::parse_list(&env::var("LWIE_MTP_VOCAB").unwrap_or_else(|_| "exact".into()))
+                .unwrap();
         head.set_variants(&variants).unwrap();
-        println!("MTP_COST kv_fp16={KV_FP16_ENABLED} resident_bytes={} variants={variants:?}", head.resident_bytes());
+        println!(
+            "MTP_COST kv_fp16={KV_FP16_ENABLED} resident_bytes={} variants={variants:?}",
+            head.resident_bytes()
+        );
         for (name, prompt) in [("quijote", &quijote[..]), ("python", &python[..])] {
             model.reset().unwrap();
             head.reset(0).unwrap();
             let shadow = head.shadow_greedy(&mut model, prompt, 4).unwrap();
-            let mut parts = vec![Part::Layer, Part::CatchUp { rows: 1 }, Part::CatchUp { rows: 4 }];
+            let mut parts = vec![
+                Part::Layer,
+                Part::CatchUp { rows: 1 },
+                Part::CatchUp { rows: 4 },
+            ];
             for v in 0..variants.len() {
                 parts.push(Part::Vocab { variant: v });
-                for k in 1..=4 { parts.push(Part::Chain { variant: v, k }); }
+                for k in 1..=4 {
+                    parts.push(Part::Chain { variant: v, k });
+                }
             }
             let mut times = vec![Vec::new(); parts.len()];
             let mut noise = Vec::new();
-            for _ in 0..2 { for &part in &parts { head.time(&mut model, part).unwrap(); } }
+            for _ in 0..2 {
+                for &part in &parts {
+                    head.time(&mut model, part).unwrap();
+                }
+            }
             for round in 0..rounds {
-                let order: Vec<usize> = if round % 2 == 0 { (0..parts.len()).collect() } else { (0..parts.len()).rev().collect() };
-                for i in order { times[i].push(head.time(&mut model, parts[i]).unwrap()); }
-                let a = head.time(&mut model, Part::Chain { variant: 0, k: 1 }).unwrap();
-                let b = head.time(&mut model, Part::Chain { variant: 0, k: 1 }).unwrap();
+                let order: Vec<usize> = if round % 2 == 0 {
+                    (0..parts.len()).collect()
+                } else {
+                    (0..parts.len()).rev().collect()
+                };
+                for i in order {
+                    times[i].push(head.time(&mut model, parts[i]).unwrap());
+                }
+                let a = head
+                    .time(&mut model, Part::Chain { variant: 0, k: 1 })
+                    .unwrap();
+                let b = head
+                    .time(&mut model, Part::Chain { variant: 0, k: 1 })
+                    .unwrap();
                 noise.push((a - b).abs());
             }
             // The timed chains drafted what the shadow step drafted.
-            assert_eq!(head.read_drafts(4).unwrap(), shadow.drafts, "{name}: timing changed the drafts");
+            assert_eq!(
+                head.read_drafts(4).unwrap(),
+                shadow.drafts,
+                "{name}: timing changed the drafts"
+            );
             for (part, t) in parts.iter().zip(&mut times) {
-                let (low, high) = (t.iter().copied().fold(f64::MAX, f64::min), t.iter().copied().fold(f64::MIN, f64::max));
+                let (low, high) = (
+                    t.iter().copied().fold(f64::MAX, f64::min),
+                    t.iter().copied().fold(f64::MIN, f64::max),
+                );
                 println!("MTP_COST text={name} context={} part={part:?} gpu_ms median={:.4} min={low:.4} max={high:.4} n={}",
                     prompt.len(), median(t), t.len());
             }
             let worst = noise.iter().copied().fold(0.0, f64::max);
-            println!("MTP_COST text={name} context={} aa_chain1_abs_diff_ms median={:.4} max={worst:.4}", prompt.len(), median(&mut noise));
+            println!(
+                "MTP_COST text={name} context={} aa_chain1_abs_diff_ms median={:.4} max={worst:.4}",
+                prompt.len(),
+                median(&mut noise)
+            );
         }
     }
 }
@@ -2589,22 +4110,41 @@ impl MtpHead {
     /// The two draft columns share projections. Attention and vocabulary
     /// retain their own sequence's cache, origin, policy and token slots.
     /// Both catch-ups must have consumed the trunk's final rows first.
-    pub(crate) fn encode_paired_drafts(&mut self, e: &mut impl Encoder, b: &Bindings, base: usize,
-        spec: &crate::speculate::Scratch, lanes: [DraftLane; 2], prepared: bool) -> io::Result<()>
-    {
-        if !KV_FP16_ENABLED || lanes[0].sequence == lanes[1].sequence ||
-            lanes.iter().any(|lane| !(1..=MAX_DRAFT).contains(&lane.length))
+    pub(crate) fn encode_paired_drafts(
+        &mut self,
+        e: &mut impl Encoder,
+        b: &Bindings,
+        base: usize,
+        spec: &crate::speculate::Scratch,
+        lanes: [DraftLane; 2],
+        prepared: bool,
+    ) -> io::Result<()> {
+        if !KV_FP16_ENABLED
+            || lanes[0].sequence == lanes[1].sequence
+            || lanes
+                .iter()
+                .any(|lane| !(1..=MAX_DRAFT).contains(&lane.length))
         {
             return Err(bad("Invalid paired MTP draft"));
         }
         for lane in lanes {
             self.select(lane.sequence)?;
-            self.slot(lane.position.checked_add(lane.length - 1).ok_or_else(|| bad("Draft position overflow"))?)?;
+            self.slot(
+                lane.position
+                    .checked_add(lane.length - 1)
+                    .ok_or_else(|| bad("Draft position overflow"))?,
+            )?;
         }
-        let prepared = prepared && b.vocab_prune.is_some() && lanes.iter().all(|lane| {
-            let subset = if lane.sequence == self.selected() { &self.subset } else { &self.parked[lane.sequence].subset };
-            self.prepared_subset(subset)
-        });
+        let prepared = prepared
+            && b.vocab_prune.is_some()
+            && lanes.iter().all(|lane| {
+                let subset = if lane.sequence == self.selected() {
+                    &self.subset
+                } else {
+                    &self.parked[lane.sequence].subset
+                };
+                self.prepared_subset(subset)
+            });
         let shared = lanes[0].length.min(lanes[1].length);
         let work = spec.mtp_draft_work();
         let weights = *self.plan.weights();
@@ -2614,12 +4154,23 @@ impl MtpHead {
                 let (token, hidden) = if index == 0 {
                     (Token::Host(lane.anchor), self.pending(base))
                 } else {
-                    (Token::Drafted(self.token_slot(base, 0, index - 1)),
-                     self.slice(self.plan.work().hidden_out, base))
+                    (
+                        Token::Drafted(self.token_slot(base, 0, index - 1)),
+                        self.slice(self.plan.work().hidden_out, base),
+                    )
                 };
                 self.encode_concat(e, b, base, token, hidden, work.query.at(column))?;
             }
-            self.encode_joint_layer(e, b, base, &weights, work, DraftProducts::PAIR, &lanes, index)?;
+            self.encode_joint_layer(
+                e,
+                b,
+                base,
+                &weights,
+                work,
+                DraftProducts::PAIR,
+                &lanes,
+                index,
+            )?;
             if prepared {
                 self.encode_prepared_pair_vocab(e, b, base, spec, work, lanes, index)?;
                 continue;
@@ -2627,74 +4178,178 @@ impl MtpHead {
             for (column, lane) in lanes.iter().enumerate() {
                 self.select(lane.sequence)?;
                 let hidden = self.slice(self.plan.work().hidden_out, base);
-                residual_rms::encode(e, work.residual.at(column), Some(work.projected.at(column)),
-                    self.slice(weights.shared_head_norm, base), hidden, EPSILON)?;
+                residual_rms::encode(
+                    e,
+                    work.residual.at(column),
+                    Some(work.projected.at(column)),
+                    self.slice(weights.shared_head_norm, base),
+                    hidden,
+                    EPSILON,
+                )?;
                 e.buffer_barrier()?;
                 self.encode_draft_row(e, b, base, index, lane.length)?;
                 self.encode_vocab(e, b, base, 0, self.token_slot(base, 0, index), false)?;
             }
         }
         for lane in lanes {
-            if lane.length == shared { continue; }
+            if lane.length == shared {
+                continue;
+            }
             self.select(lane.sequence)?;
             let previous = Token::Drafted(self.token_slot(base, 0, shared - 1));
             let hidden = self.slice(self.plan.work().hidden_out, base);
-            self.encode_draft_from(e, b, base, previous, hidden, lane.position, shared, lane.length, 0, prepared)?;
+            self.encode_draft_from(
+                e,
+                b,
+                base,
+                previous,
+                hidden,
+                lane.position,
+                shared,
+                lane.length,
+                0,
+                prepared,
+            )?;
         }
         Ok(())
     }
 
     /// The head's block for one draft of each lane, a column each, up to its last normalization.
     #[allow(clippy::too_many_arguments)] // One layer and where it runs.
-    fn encode_joint_layer(&mut self, e: &mut impl Encoder, b: &Bindings, base: usize,
-        w: &head::HeadWeights, work: crate::speculate::MtpDraftWork, products: DraftProducts,
-        lanes: &[DraftLane], index: usize) -> io::Result<()>
-    {
-        use crate::{metal::SpecLayout::{DownTile, GateUp, RowBlocks}, qwen35::{FFN, KV_WIDTH}};
+    fn encode_joint_layer(
+        &mut self,
+        e: &mut impl Encoder,
+        b: &Bindings,
+        base: usize,
+        w: &head::HeadWeights,
+        work: crate::speculate::MtpDraftWork,
+        products: DraftProducts,
+        lanes: &[DraftLane],
+        index: usize,
+    ) -> io::Result<()> {
+        use crate::{
+            metal::SpecLayout::{DownTile, GateUp, RowBlocks},
+            qwen35::{FFN, KV_WIDTH},
+        };
         let width = WIDTH as u32;
         let ffn = FFN as u32;
         let kv = KV_WIDTH as u32;
         let at = |s| rebase(s, base);
-        products.project(e, RowBlocks, [width, 2 * width], &[at(w.eh_proj)], work.query, work.residual)?;
+        products.project(
+            e,
+            RowBlocks,
+            [width, 2 * width],
+            &[at(w.eh_proj)],
+            work.query,
+            work.residual,
+        )?;
         e.buffer_barrier()?;
         for column in 0..lanes.len() {
-            residual_rms::encode(e, work.residual.at(column), None,
-                at(w.attn_norm), work.normalized.at(column), EPSILON)?;
+            residual_rms::encode(
+                e,
+                work.residual.at(column),
+                None,
+                at(w.attn_norm),
+                work.normalized.at(column),
+                EPSILON,
+            )?;
         }
         e.buffer_barrier()?;
-        products.project(e, RowBlocks, [2 * width, width], &[at(w.q)], work.normalized, work.query)?;
-        products.project(e, RowBlocks, [kv, width], &[at(w.k)], work.normalized, work.projected)?;
-        products.project(e, RowBlocks, [kv, width], &[at(w.v)], work.normalized, work.mixed)?;
+        products.project(
+            e,
+            RowBlocks,
+            [2 * width, width],
+            &[at(w.q)],
+            work.normalized,
+            work.query,
+        )?;
+        products.project(
+            e,
+            RowBlocks,
+            [kv, width],
+            &[at(w.k)],
+            work.normalized,
+            work.projected,
+        )?;
+        products.project(
+            e,
+            RowBlocks,
+            [kv, width],
+            &[at(w.v)],
+            work.normalized,
+            work.mixed,
+        )?;
         e.buffer_barrier()?;
 
         let attention_weights = attention::Weights {
-            query_gate: at(w.q), key: at(w.k), value: at(w.v),
-            query_norm: at(w.q_norm), key_norm: at(w.k_norm), output: at(w.output),
+            query_gate: at(w.q),
+            key: at(w.k),
+            value: at(w.v),
+            query_norm: at(w.q_norm),
+            key_norm: at(w.k_norm),
+            output: at(w.output),
         };
         for (column, lane) in lanes.iter().enumerate() {
             self.select(lane.sequence)?;
             let cache = self.plan.work();
-            let shared = b.workspace.attention(3).ok_or_else(|| bad("Layer 3 is not an attention layer"))?;
+            let shared = b
+                .workspace
+                .attention(3)
+                .ok_or_else(|| bad("Layer 3 is not an attention layer"))?;
             let lane_work = attention::Workspace {
-                input: work.normalized.at(column), query_gate: work.query.at(column),
-                key_cache: at(cache.key_cache), value_cache: at(cache.value_cache),
+                input: work.normalized.at(column),
+                query_gate: work.query.at(column),
+                key_cache: at(cache.key_cache),
+                value_cache: at(cache.value_cache),
                 rotation_table: Self::at(shared.rotation_table, self.origin * ROTATION_ROW_BYTES),
-                mixed: work.mixed.at(column), output: work.projected.at(column),
+                mixed: work.mixed.at(column),
+                output: work.projected.at(column),
                 ..shared
             };
-            self.attention.mix_projected(e, &attention_weights, &lane_work, lane.position + index - self.origin)?;
+            self.attention.mix_projected(
+                e,
+                &attention_weights,
+                &lane_work,
+                lane.position + index - self.origin,
+            )?;
         }
-        products.project(e, RowBlocks, [width, width], &[at(w.output)], work.mixed, work.projected)?;
+        products.project(
+            e,
+            RowBlocks,
+            [width, width],
+            &[at(w.output)],
+            work.mixed,
+            work.projected,
+        )?;
         e.buffer_barrier()?;
         for column in 0..lanes.len() {
-            residual_rms::encode(e, work.residual.at(column), Some(work.projected.at(column)),
-                at(w.post_attention_norm), work.normalized.at(column), EPSILON)?;
+            residual_rms::encode(
+                e,
+                work.residual.at(column),
+                Some(work.projected.at(column)),
+                at(w.post_attention_norm),
+                work.normalized.at(column),
+                EPSILON,
+            )?;
         }
         e.buffer_barrier()?;
-        products.project(e, GateUp, [ffn, width], &[at(w.ffn_gate), at(w.ffn_up)],
-            work.normalized, work.activated)?;
+        products.project(
+            e,
+            GateUp,
+            [ffn, width],
+            &[at(w.ffn_gate), at(w.ffn_up)],
+            work.normalized,
+            work.activated,
+        )?;
         e.buffer_barrier()?;
-        products.project(e, DownTile, [width, ffn], &[at(w.ffn_down)], work.activated, work.projected)?;
+        products.project(
+            e,
+            DownTile,
+            [width, ffn],
+            &[at(w.ffn_down)],
+            work.activated,
+            work.projected,
+        )?;
         e.buffer_barrier()
     }
 }
@@ -2712,10 +4367,19 @@ pub(crate) struct CatchUpLane<const N: usize> {
 #[cfg(all(feature = "sequences", feature = "kv-fp16"))]
 impl MtpHead {
     /// Share the three Q8 projections for an equal committed span on both lanes.
-    pub(crate) fn encode_paired_catch_up<const N: usize>(&mut self, e: &mut impl Encoder, b: &Bindings, base: usize,
-        spec: &crate::speculate::Scratch, lanes: [CatchUpLane<N>; 2]) -> io::Result<()>
-    {
-        use crate::{metal::{SpecLayout::RowBlocks, SpecWidth}, qwen35::KV_WIDTH, speculate::Plane};
+    pub(crate) fn encode_paired_catch_up<const N: usize>(
+        &mut self,
+        e: &mut impl Encoder,
+        b: &Bindings,
+        base: usize,
+        spec: &crate::speculate::Scratch,
+        lanes: [CatchUpLane<N>; 2],
+    ) -> io::Result<()> {
+        use crate::{
+            metal::{SpecLayout::RowBlocks, SpecWidth},
+            qwen35::KV_WIDTH,
+            speculate::Plane,
+        };
 
         if !KV_FP16_ENABLED || lanes[0].sequence == lanes[1].sequence {
             return Err(bad("Paired MTP catch-up requires two FP16 caches"));
@@ -2723,12 +4387,26 @@ impl MtpHead {
         let columns = match N {
             1 => SpecWidth::Two,
             2 => SpecWidth::Four,
-            _ => return Err(bad("Paired MTP catch-up requires one or two committed rows per lane")),
+            _ => {
+                return Err(bad(
+                    "Paired MTP catch-up requires one or two committed rows per lane",
+                ))
+            }
         };
-        let project = |e: &mut _, [rows, columns_in]: [u32; 2], weights: Slice, input: Plane, output: Plane| {
-            crate::spec_q8::Projection { layout: RowBlocks, width: columns, rows, columns: columns_in,
-                x_stride: input.stride as u32, y_stride: output.stride as u32 }
-                .encode(e, &[weights], input.at(0), output.at(0))
+        let project = |e: &mut _,
+                       [rows, columns_in]: [u32; 2],
+                       weights: Slice,
+                       input: Plane,
+                       output: Plane| {
+            crate::spec_q8::Projection {
+                layout: RowBlocks,
+                width: columns,
+                rows,
+                columns: columns_in,
+                x_stride: input.stride as u32,
+                y_stride: output.stride as u32,
+            }
+            .encode(e, &[weights], input.at(0), output.at(0))
         };
         let work = spec.mtp_draft_work();
         let w = *self.plan.weights();
@@ -2737,19 +4415,42 @@ impl MtpHead {
         // normalizing either residual into the aliased final-row plane.
         for (i, lane) in lanes.iter().enumerate() {
             self.select(lane.sequence)?;
-            let last = lane.position.checked_add(N - 1).ok_or_else(|| bad("Catch-up position overflow"))?;
+            let last = lane
+                .position
+                .checked_add(N - 1)
+                .ok_or_else(|| bad("Catch-up position overflow"))?;
             self.slot(last)?;
             for (j, token) in lane.tokens.into_iter().enumerate() {
-                self.encode_concat(e, b, base, Token::Host(token), lane.preceding[j], work.query.at(i * N + j))?;
+                self.encode_concat(
+                    e,
+                    b,
+                    base,
+                    Token::Host(token),
+                    lane.preceding[j],
+                    work.query.at(i * N + j),
+                )?;
             }
             self.encode_keep(e, base, lane.next_pending)?;
         }
         let width = WIDTH as u32;
         let kv = KV_WIDTH as u32;
-        project(e, [width, 2 * width], at(w.eh_proj), work.query, work.residual)?;
+        project(
+            e,
+            [width, 2 * width],
+            at(w.eh_proj),
+            work.query,
+            work.residual,
+        )?;
         e.buffer_barrier()?;
         for i in 0..2 * N {
-            residual_rms::encode(e, work.residual.at(i), None, at(w.attn_norm), work.normalized.at(i), EPSILON)?;
+            residual_rms::encode(
+                e,
+                work.residual.at(i),
+                None,
+                at(w.attn_norm),
+                work.normalized.at(i),
+                EPSILON,
+            )?;
         }
         e.buffer_barrier()?;
         project(e, [kv, width], at(w.k), work.normalized, work.projected)?;
@@ -2764,13 +4465,29 @@ impl MtpHead {
                 let key = Self::at(at(cache.key_cache), slot.byte_offset);
                 let value = Self::at(at(cache.value_cache), slot.byte_offset);
                 let column = i * N + j;
-                let rotation = Self::at(b.workspace.rotation().start, position * ROTATION_ROW_BYTES);
-                e.dispatch(Kernel::PrepareHeads, ATTENTION_INPUTS_THREADGROUPS, ATTENTION_INPUTS_THREADS_PER_GROUP,
-                    &[work.query.at(column), work.projected.at(column), at(w.q_norm), at(w.k_norm), rotation],
-                    Some((5, &self.epsilon)))?;
+                let rotation =
+                    Self::at(b.workspace.rotation().start, position * ROTATION_ROW_BYTES);
+                e.dispatch(
+                    Kernel::PrepareHeads,
+                    ATTENTION_INPUTS_THREADGROUPS,
+                    ATTENTION_INPUTS_THREADS_PER_GROUP,
+                    &[
+                        work.query.at(column),
+                        work.projected.at(column),
+                        at(w.q_norm),
+                        at(w.k_norm),
+                        rotation,
+                    ],
+                    Some((5, &self.epsilon)),
+                )?;
                 e.buffer_barrier()?;
-                e.dispatch(Kernel::PackKvF16, 2, 128,
-                    &[work.projected.at(column), work.mixed.at(column), key, value], None)?;
+                e.dispatch(
+                    Kernel::PackKvF16,
+                    2,
+                    128,
+                    &[work.projected.at(column), work.mixed.at(column), key, value],
+                    None,
+                )?;
                 e.buffer_barrier()?;
             }
         }
@@ -2789,23 +4506,41 @@ struct DraftProducts {
 
 #[cfg(feature = "sequences")]
 impl DraftProducts {
-    const PAIR: Self = Self { width: crate::metal::SpecWidth::Two, matrix: false };
+    const PAIR: Self = Self {
+        width: crate::metal::SpecWidth::Two,
+        matrix: false,
+    };
 
     #[cfg(feature = "kv-fp16")]
     fn for_columns(n: usize, matrix: bool) -> io::Result<Self> {
         let width = crate::speculate::width_within(n, usize::MAX, matrix)
             .ok_or_else(|| bad("More MTP columns than a pass holds"))?;
-        Ok(Self { width, matrix: matrix && crate::spec_matrix::kernels(width).is_some() })
+        Ok(Self {
+            width,
+            matrix: matrix && crate::spec_matrix::kernels(width).is_some(),
+        })
     }
 
-    fn project(self, e: &mut impl Encoder, layout: crate::metal::SpecLayout, [rows, columns]: [u32; 2],
-        weights: &[Slice], input: crate::speculate::Plane, output: crate::speculate::Plane) -> io::Result<()>
-    {
+    fn project(
+        self,
+        e: &mut impl Encoder,
+        layout: crate::metal::SpecLayout,
+        [rows, columns]: [u32; 2],
+        weights: &[Slice],
+        input: crate::speculate::Plane,
+        output: crate::speculate::Plane,
+    ) -> io::Result<()> {
         let projection = crate::spec_q8::Projection {
-            layout, width: self.width, rows, columns,
-            x_stride: input.stride as u32, y_stride: output.stride as u32,
+            layout,
+            width: self.width,
+            rows,
+            columns,
+            x_stride: input.stride as u32,
+            y_stride: output.stride as u32,
         };
-        if self.matrix { return projection.encode_matrix(e, weights, input.at(0), output.at(0)); }
+        if self.matrix {
+            return projection.encode_matrix(e, weights, input.at(0), output.at(0));
+        }
         projection.encode(e, weights, input.at(0), output.at(0))
     }
 }
@@ -2830,85 +4565,193 @@ impl MtpHead {
     /// head's weights catches all of them up, and one makes a draft for each.
     /// `matrix` lets products of more than four columns round.
     #[allow(clippy::too_many_arguments)] // One group and where it runs.
-    pub(crate) fn encode_group_tails(&mut self, e: &mut impl Encoder, b: &Bindings, base: usize,
-        spec: &crate::speculate::Scratch, tails: &[GroupTail<'_>], matrix: bool, prepared: bool) -> io::Result<()>
-    {
-        if tails.iter().enumerate().any(|(i, t)| tails[..i].iter().any(|o| o.sequence == t.sequence)) {
+    pub(crate) fn encode_group_tails(
+        &mut self,
+        e: &mut impl Encoder,
+        b: &Bindings,
+        base: usize,
+        spec: &crate::speculate::Scratch,
+        tails: &[GroupTail<'_>],
+        matrix: bool,
+        prepared: bool,
+    ) -> io::Result<()> {
+        if tails
+            .iter()
+            .enumerate()
+            .any(|(i, t)| tails[..i].iter().any(|o| o.sequence == t.sequence))
+        {
             return Err(bad("A sequence appears twice in a group of drafts"));
         }
         self.encode_group_catch_up(e, b, base, spec, tails, matrix)?;
         // Longer drafts first, so the lanes that still draft are always the first columns.
-        let mut lanes: Vec<DraftLane> = tails.iter().filter(|t| t.depth > 0).map(|t| DraftLane { sequence: t.sequence,
-            position: t.start + t.kept.len(), anchor: t.anchor, length: t.depth }).collect();
+        let mut lanes: Vec<DraftLane> = tails
+            .iter()
+            .filter(|t| t.depth > 0)
+            .map(|t| DraftLane {
+                sequence: t.sequence,
+                position: t.start + t.kept.len(),
+                anchor: t.anchor,
+                length: t.depth,
+            })
+            .collect();
         lanes.sort_by_key(|lane| std::cmp::Reverse(lane.length));
         // Two lanes also share the read of the vocabulary.
-        if let [a, b_lane] = lanes[..] { return self.encode_paired_drafts(e, b, base, spec, [a, b_lane], prepared); }
+        if let [a, b_lane] = lanes[..] {
+            return self.encode_paired_drafts(e, b, base, spec, [a, b_lane], prepared);
+        }
         self.encode_group_drafts(e, b, base, spec, &lanes, matrix, prepared)
     }
 
-    fn encode_group_catch_up(&mut self, e: &mut impl Encoder, b: &Bindings, base: usize,
-        spec: &crate::speculate::Scratch, tails: &[GroupTail<'_>], matrix: bool) -> io::Result<()>
-    {
+    fn encode_group_catch_up(
+        &mut self,
+        e: &mut impl Encoder,
+        b: &Bindings,
+        base: usize,
+        spec: &crate::speculate::Scratch,
+        tails: &[GroupTail<'_>],
+        matrix: bool,
+    ) -> io::Result<()> {
         use crate::{metal::SpecLayout::RowBlocks, qwen35::KV_WIDTH};
         // Sequence, position, token and the hidden state before it: a column each.
         let mut rows = Vec::new();
         for tail in tails {
             self.select(tail.sequence)?;
-            for (r, &token) in tail.kept.iter().enumerate().skip(usize::from(tail.reuse_anchor)) {
+            for (r, &token) in tail
+                .kept
+                .iter()
+                .enumerate()
+                .skip(usize::from(tail.reuse_anchor))
+            {
                 let position = tail.start + r;
-                if position < self.origin { continue; }
+                if position < self.origin {
+                    continue;
+                }
                 self.slot(position)?;
-                let hidden = if r == 0 { self.pending(base) } else { spec.final_row(tail.column + r - 1) };
+                let hidden = if r == 0 {
+                    self.pending(base)
+                } else {
+                    spec.final_row(tail.column + r - 1)
+                };
                 rows.push((tail.sequence, position, token, hidden));
             }
         }
-        if rows.len() > spec.columns() { return Err(bad("More MTP columns than a pass holds")); }
+        if rows.len() > spec.columns() {
+            return Err(bad("More MTP columns than a pass holds"));
+        }
         let work = spec.mtp_draft_work();
         let w = *self.plan.weights();
         let at = |s| rebase(s, base);
         // Every predecessor is read before a normalization writes over the final rows.
         for (column, &(sequence, _, token, hidden)) in rows.iter().enumerate() {
             self.select(sequence)?;
-            self.encode_concat(e, b, base, Token::Host(token), hidden, work.query.at(column))?;
+            self.encode_concat(
+                e,
+                b,
+                base,
+                Token::Host(token),
+                hidden,
+                work.query.at(column),
+            )?;
         }
         for tail in tails.iter().filter(|t| !t.kept.is_empty()) {
             self.select(tail.sequence)?;
             self.encode_keep(e, base, spec.final_row(tail.column + tail.kept.len() - 1))?;
         }
-        if rows.is_empty() { return Ok(()); }
+        if rows.is_empty() {
+            return Ok(());
+        }
         let products = DraftProducts::for_columns(rows.len(), matrix)?;
         let (width, kv) = (WIDTH as u32, KV_WIDTH as u32);
-        products.project(e, RowBlocks, [width, 2 * width], &[at(w.eh_proj)], work.query, work.residual)?;
+        products.project(
+            e,
+            RowBlocks,
+            [width, 2 * width],
+            &[at(w.eh_proj)],
+            work.query,
+            work.residual,
+        )?;
         e.buffer_barrier()?;
         for column in 0..rows.len() {
-            residual_rms::encode(e, work.residual.at(column), None, at(w.attn_norm), work.normalized.at(column), EPSILON)?;
+            residual_rms::encode(
+                e,
+                work.residual.at(column),
+                None,
+                at(w.attn_norm),
+                work.normalized.at(column),
+                EPSILON,
+            )?;
         }
         e.buffer_barrier()?;
-        products.project(e, RowBlocks, [kv, width], &[at(w.k)], work.normalized, work.projected)?;
-        products.project(e, RowBlocks, [kv, width], &[at(w.v)], work.normalized, work.mixed)?;
+        products.project(
+            e,
+            RowBlocks,
+            [kv, width],
+            &[at(w.k)],
+            work.normalized,
+            work.projected,
+        )?;
+        products.project(
+            e,
+            RowBlocks,
+            [kv, width],
+            &[at(w.v)],
+            work.normalized,
+            work.mixed,
+        )?;
         e.buffer_barrier()?;
         for (column, &(_, position, ..)) in rows.iter().enumerate() {
             let rotation = Self::at(b.workspace.rotation().start, position * ROTATION_ROW_BYTES);
-            e.dispatch(Kernel::PrepareHeads, ATTENTION_INPUTS_THREADGROUPS, ATTENTION_INPUTS_THREADS_PER_GROUP,
-                &[work.query.at(column), work.projected.at(column), at(w.q_norm), at(w.k_norm), rotation],
-                Some((5, &self.epsilon)))?;
+            e.dispatch(
+                Kernel::PrepareHeads,
+                ATTENTION_INPUTS_THREADGROUPS,
+                ATTENTION_INPUTS_THREADS_PER_GROUP,
+                &[
+                    work.query.at(column),
+                    work.projected.at(column),
+                    at(w.q_norm),
+                    at(w.k_norm),
+                    rotation,
+                ],
+                Some((5, &self.epsilon)),
+            )?;
         }
         e.buffer_barrier()?;
         for (column, &(sequence, position, ..)) in rows.iter().enumerate() {
             self.select(sequence)?;
             let (cache, slot) = (*self.plan.work(), self.slot(position)?);
-            e.dispatch(Kernel::PackKvF16, 2, 128, &[work.projected.at(column), work.mixed.at(column),
-                Self::at(at(cache.key_cache), slot.byte_offset), Self::at(at(cache.value_cache), slot.byte_offset)], None)?;
+            e.dispatch(
+                Kernel::PackKvF16,
+                2,
+                128,
+                &[
+                    work.projected.at(column),
+                    work.mixed.at(column),
+                    Self::at(at(cache.key_cache), slot.byte_offset),
+                    Self::at(at(cache.value_cache), slot.byte_offset),
+                ],
+                None,
+            )?;
         }
         e.buffer_barrier()
     }
 
     /// `lanes` come with the longest draft first.
     #[allow(clippy::too_many_arguments)] // One group and where it runs.
-    fn encode_group_drafts(&mut self, e: &mut impl Encoder, b: &Bindings, base: usize,
-        spec: &crate::speculate::Scratch, lanes: &[DraftLane], matrix: bool, prepared: bool) -> io::Result<()>
-    {
-        if lanes.len() > spec.columns() || lanes.iter().any(|lane| !(1..=MAX_DRAFT).contains(&lane.length)) {
+    fn encode_group_drafts(
+        &mut self,
+        e: &mut impl Encoder,
+        b: &Bindings,
+        base: usize,
+        spec: &crate::speculate::Scratch,
+        lanes: &[DraftLane],
+        matrix: bool,
+        prepared: bool,
+    ) -> io::Result<()> {
+        if lanes.len() > spec.columns()
+            || lanes
+                .iter()
+                .any(|lane| !(1..=MAX_DRAFT).contains(&lane.length))
+        {
             return Err(bad("Invalid group of MTP drafts"));
         }
         for lane in lanes {
@@ -2924,15 +4767,33 @@ impl MtpHead {
                 let (token, hidden) = if index == 0 {
                     (Token::Host(lane.anchor), self.pending(base))
                 } else {
-                    (Token::Drafted(self.token_slot(base, 0, index - 1)), self.slice(self.plan.work().hidden_out, base))
+                    (
+                        Token::Drafted(self.token_slot(base, 0, index - 1)),
+                        self.slice(self.plan.work().hidden_out, base),
+                    )
                 };
                 self.encode_concat(e, b, base, token, hidden, work.query.at(column))?;
             }
-            self.encode_joint_layer(e, b, base, &weights, work, DraftProducts::for_columns(live.len(), matrix)?, live, index)?;
+            self.encode_joint_layer(
+                e,
+                b,
+                base,
+                &weights,
+                work,
+                DraftProducts::for_columns(live.len(), matrix)?,
+                live,
+                index,
+            )?;
             for (column, lane) in live.iter().enumerate() {
                 self.select(lane.sequence)?;
-                residual_rms::encode(e, work.residual.at(column), Some(work.projected.at(column)),
-                    self.slice(weights.shared_head_norm, base), self.slice(self.plan.work().hidden_out, base), EPSILON)?;
+                residual_rms::encode(
+                    e,
+                    work.residual.at(column),
+                    Some(work.projected.at(column)),
+                    self.slice(weights.shared_head_norm, base),
+                    self.slice(self.plan.work().hidden_out, base),
+                    EPSILON,
+                )?;
             }
             e.buffer_barrier()?;
             for lane in live {
@@ -2972,17 +4833,28 @@ struct PreparedVocabColumn {
 #[cfg(feature = "sequences")]
 impl MtpHead {
     fn prepared_subset(&self, subset: &DraftSubset) -> bool {
-        !subset.full && self.variants == [DraftVocab::Context(PREPARED_VOCAB_PREFIX)]
-            && subset.canonical_vocab.as_ref().zip(self.prepared_vocab.as_ref())
+        !subset.full
+            && self.variants == [DraftVocab::Context(PREPARED_VOCAB_PREFIX)]
+            && subset
+                .canonical_vocab
+                .as_ref()
+                .zip(self.prepared_vocab.as_ref())
                 .is_some_and(|(subset, head)| std::rc::Rc::ptr_eq(subset, head))
     }
 
     fn encode_prepared_pair_vocab(
-        &mut self, e: &mut impl Encoder, b: &Bindings, base: usize,
-        spec: &crate::speculate::Scratch, work: crate::speculate::MtpDraftWork,
-        lanes: [DraftLane; 2], index: usize,
+        &mut self,
+        e: &mut impl Encoder,
+        b: &Bindings,
+        base: usize,
+        spec: &crate::speculate::Scratch,
+        work: crate::speculate::MtpDraftWork,
+        lanes: [DraftLane; 2],
+        index: usize,
     ) -> io::Result<()> {
-        let arena = b.vocab_prune.ok_or_else(|| bad("Prepared MTP scoring requires packed vocabulary"))?;
+        let arena = b
+            .vocab_prune
+            .ok_or_else(|| bad("Prepared MTP scoring requires packed vocabulary"))?;
         let tiles = b.workspace.output().tiles;
         let weights = self.plan.weights().shared_head_norm;
         let mut columns = [None; 2];
@@ -2990,13 +4862,22 @@ impl MtpHead {
             self.select(lane.sequence)?;
             let k = self.plan.work();
             let normalized = self.slice(k.hidden_out, base);
-            residual_rms::encode(e, work.residual.at(i), Some(work.projected.at(i)),
-                self.slice(weights, base), normalized, EPSILON)?;
+            residual_rms::encode(
+                e,
+                work.residual.at(i),
+                Some(work.projected.at(i)),
+                self.slice(weights, base),
+                normalized,
+                EPSILON,
+            )?;
             columns[i] = Some(PreparedVocabColumn {
-                normalized, high: self.slice(k.vocab_rows, base), rows: self.subset.ids.len() as u32,
+                normalized,
+                high: self.slice(k.vocab_rows, base),
+                rows: self.subset.ids.len() as u32,
                 scores: spec.logits(i),
                 length: Self::at(arena, prune::NORM + i * 4),
-                mapping: self.slice(k.vocab_ids, base), token: self.token_slot(base, 0, index),
+                mapping: self.slice(k.vocab_ids, base),
+                token: self.token_slot(base, 0, index),
             });
         }
         let [Some(a), Some(b_column)] = columns else {
@@ -3007,28 +4888,55 @@ impl MtpHead {
             self.select(lane.sequence)?;
             self.encode_draft_row(e, b, base, index, lane.length)?;
         }
-        for c in [a,b_column] {
+        for c in [a, b_column] {
             e.dispatch(Kernel::VocabNorm, 1, 128, &[c.normalized, c.length], None)?;
         }
         e.buffer_barrier()?;
         // Both shortlists start with the identical immutable packed rows.
         // Verification and catch-up have consumed both speculative logits.
-        e.dispatch(Kernel::MtpHighPair, PREPARED_VOCAB_PREFIX / 16, 256, &[
-            b.output, a.normalized, b_column.normalized, a.scores, b_column.scores, a.length, b_column.length,
-        ], Some((7, &PREPARED_VOCAB_PREFIX.to_le_bytes())))?;
+        e.dispatch(
+            Kernel::MtpHighPair,
+            PREPARED_VOCAB_PREFIX / 16,
+            256,
+            &[
+                b.output,
+                a.normalized,
+                b_column.normalized,
+                a.scores,
+                b_column.scores,
+                a.length,
+                b_column.length,
+            ],
+            Some((7, &PREPARED_VOCAB_PREFIX.to_le_bytes())),
+        )?;
         e.buffer_barrier()?;
         let edge = PREPARED_VOCAB_PREFIX as usize;
-        for c in [a,b_column] {
+        for c in [a, b_column] {
             if c.rows > PREPARED_VOCAB_PREFIX {
-                e.dispatch(Kernel::VocabHigh, (c.rows - PREPARED_VOCAB_PREFIX).div_ceil(4), 128, &[
-                    Self::at(c.high, edge * head::HIGH_ROW_BYTES), c.normalized,
-                    Self::at(arena, edge * 8), Self::at(c.scores, edge * 4),
-                    Self::at(arena, prune::BOUNDS + edge * 4), c.length,
-                ], None)?;
+                e.dispatch(
+                    Kernel::VocabHigh,
+                    (c.rows - PREPARED_VOCAB_PREFIX).div_ceil(4),
+                    128,
+                    &[
+                        Self::at(c.high, edge * head::HIGH_ROW_BYTES),
+                        c.normalized,
+                        Self::at(arena, edge * 8),
+                        Self::at(c.scores, edge * 4),
+                        Self::at(arena, prune::BOUNDS + edge * 4),
+                        c.length,
+                    ],
+                    None,
+                )?;
                 e.buffer_barrier()?;
             }
             encode_argmax(e, c.scores, tiles, c.token, c.rows)?;
-            e.dispatch(Kernel::MtpMap, 1, 32, &[c.token, c.mapping], Some((2, &c.rows.to_le_bytes())))?;
+            e.dispatch(
+                Kernel::MtpMap,
+                1,
+                32,
+                &[c.token, c.mapping],
+                Some((2, &c.rows.to_le_bytes())),
+            )?;
             e.buffer_barrier()?;
         }
         Ok(())

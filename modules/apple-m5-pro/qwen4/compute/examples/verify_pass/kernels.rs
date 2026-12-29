@@ -20,7 +20,13 @@ struct Arm {
 }
 
 fn arm(name: String, order: Order, apart: bool) -> Arm {
-    Arm { name, replay: Replay { played: Played { order, apart }, ..Replay::WHOLE } }
+    Arm {
+        name,
+        replay: Replay {
+            played: Played { order, apart },
+            ..Replay::WHOLE
+        },
+    }
 }
 
 fn arms() -> Vec<Arm> {
@@ -37,7 +43,10 @@ fn arms() -> Vec<Arm> {
 /// The same comparison for each kernel that a pass runs often: all its groups stand
 /// together, and the others keep their order. So only this kernel finds its code there.
 fn each(table: &[Kernel]) -> Vec<Arm> {
-    let mut arms = vec![arm("as run".into(), Order::AsRun, false), arm("again".into(), Order::AsRun, false)];
+    let mut arms = vec![
+        arm("as run".into(), Order::AsRun, false),
+        arm("again".into(), Order::AsRun, false),
+    ];
     let mut found: Vec<&Kernel> = Vec::new();
     for kernel in table {
         if found.contains(&kernel) {
@@ -45,7 +54,11 @@ fn each(table: &[Kernel]) -> Vec<Arm> {
         }
         let dispatches = table.iter().filter(|one| *one == kernel).count();
         if dispatches >= OFTEN {
-            arms.push(arm(format!("{} {}, {dispatches} dispatches", found.len(), kernel.name), Order::Together(found.len()), false));
+            arms.push(arm(
+                format!("{} {}, {dispatches} dispatches", found.len(), kernel.name),
+                Order::Together(found.len()),
+                false,
+            ));
         }
         found.push(kernel);
     }
@@ -62,13 +75,23 @@ fn compare(engine: &mut Engine, text: &Text, rows: usize, arms: &[Arm]) -> io::R
     let mut counts = vec![(0, 0, 0); arms.len()];
     let mut table = Vec::new();
     for index in 0..text.passes {
-        let own = pass(Kind::Tree, &text.tokens, &text.best, session.tokens() as usize, rows);
+        let own = pass(
+            Kind::Tree,
+            &text.tokens,
+            &text.best,
+            session.tokens() as usize,
+            rows,
+        );
         // The second time every expert is there.
         engine.verify(&mut session, &own.tokens, &own.parents)?;
         keep(engine, &mut session, &[])?;
         let stepped = engine.verify(&mut session, &own.tokens, &own.parents)?;
         for turn in 0..if stepped.reads == 0 { arms.len() } else { 0 } {
-            let place = if index % 2 == 0 { turn } else { arms.len() - 1 - turn };
+            let place = if index % 2 == 0 {
+                turn
+            } else {
+                arms.len() - 1 - turn
+            };
             let arm = (index / 2 + place) % arms.len();
             let (time, kernels) = engine.replay(&session, &mut spare, arms[arm].replay)?;
             times[arm].push((time.end - time.start) * 1e3);
@@ -79,18 +102,30 @@ fn compare(engine: &mut Engine, text: &Text, rows: usize, arms: &[Arm]) -> io::R
         }
         keep(engine, &mut session, &own.kept)?;
     }
-    println!("# {rows} rows: {} of {} passes missed no expert", times[0].len(), text.passes);
+    println!(
+        "# {rows} rows: {} of {} passes missed no expert",
+        times[0].len(),
+        text.passes
+    );
     if times[0].len() < 2 {
         return Err(io::Error::other("Too few passes found every expert"));
     }
     for ((arm, own), (dispatches, barriers, changes)) in arms.iter().zip(&times).zip(counts) {
-        let less: Vec<_> = times[0].iter().zip(own).map(|(whole, own)| whole - own).collect();
+        let less: Vec<_> = times[0]
+            .iter()
+            .zip(own)
+            .map(|(whole, own)| whole - own)
+            .collect();
         let count = less.len() as f64;
         let mean = less.iter().sum::<f64>() / count;
-        let error = (less.iter().map(|one| (one - mean).powi(2)).sum::<f64>() / (count - 1.0) / count).sqrt();
+        let error =
+            (less.iter().map(|one| (one - mean).powi(2)).sum::<f64>() / (count - 1.0) / count)
+                .sqrt();
         println!(
             "{rows}\t{}\t{dispatches}\t{barriers}\t{changes}\t{:.3}\t{:.3}\t{mean:.3}\t{error:.3}",
-            arm.name, median(own.clone()), median(less),
+            arm.name,
+            median(own.clone()),
+            median(less),
         );
     }
     Ok(table)

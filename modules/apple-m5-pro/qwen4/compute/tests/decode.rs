@@ -38,7 +38,12 @@ const FIXTURES: [Fixture; 9] = [
 
 impl Fixture {
     fn expected(&self) -> Vec<u32> {
-        self.values.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).collect()
+        self.values
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| u32::from_le_bytes(*b))
+            .collect()
     }
 }
 
@@ -47,9 +52,12 @@ fn bits(values: &[f32]) -> Vec<u32> {
 }
 
 fn digest(values: &[f32]) -> u64 {
-    values.iter().flat_map(|value| value.to_le_bytes()).fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
-    })
+    values
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+        })
 }
 
 #[test]
@@ -58,11 +66,20 @@ fn every_format_matches_the_reference_bit_for_bit() {
         let expected = fixture.expected();
         let blocks = fixture.blocks.len() / fixture.format.block_bytes();
         assert!(blocks >= 15, "{:?}", fixture.format);
-        assert_eq!(expected.len(), blocks * fixture.format.block_values(), "{:?}", fixture.format);
+        assert_eq!(
+            expected.len(),
+            blocks * fixture.format.block_values(),
+            "{:?}",
+            fixture.format
+        );
         let mut output = vec![0.0; expected.len()];
         fixture.format.decode(fixture.blocks, &mut output).unwrap();
         for (i, (got, want)) in bits(&output).into_iter().zip(expected).enumerate() {
-            assert_eq!(got, want, "{:?} value {i}: {got:08x} against {want:08x}", fixture.format);
+            assert_eq!(
+                got, want,
+                "{:?} value {i}: {got:08x} against {want:08x}",
+                fixture.format
+            );
         }
     }
 }
@@ -82,12 +99,27 @@ fn a_range_can_start_and_end_inside_a_block() {
     for fixture in &FIXTURES {
         let expected = fixture.expected();
         let width = fixture.format.block_values();
-        for first in [0, 1, width / 2, width - 1, width, width + 1, 2 * width + width / 3] {
+        for first in [
+            0,
+            1,
+            width / 2,
+            width - 1,
+            width,
+            width + 1,
+            2 * width + width / 3,
+        ] {
             for count in [0, 1, width - 1, width, width + 1, 3 * width + 5] {
                 let mut output = vec![0.0; count];
-                fixture.format.decode_from(fixture.blocks, first, &mut output).unwrap();
-                assert_eq!(bits(&output), expected[first..first + count],
-                    "{:?} from {first}, {count} values", fixture.format);
+                fixture
+                    .format
+                    .decode_from(fixture.blocks, first, &mut output)
+                    .unwrap();
+                assert_eq!(
+                    bits(&output),
+                    expected[first..first + count],
+                    "{:?} from {first}, {count} values",
+                    fixture.format
+                );
             }
         }
     }
@@ -101,11 +133,18 @@ fn an_expert_is_one_contiguous_byte_range() {
         (Format::Q4_K, 512, 2048, 589_824),   // down
     ] {
         for expert in 0..256 {
-            assert_eq!(format.row_bytes(width, expert * rows..(expert + 1) * rows).unwrap(),
-                expert * bytes..(expert + 1) * bytes);
+            assert_eq!(
+                format
+                    .row_bytes(width, expert * rows..(expert + 1) * rows)
+                    .unwrap(),
+                expert * bytes..(expert + 1) * bytes
+            );
         }
     }
-    assert_eq!(Format::IQ4_XS.row_bytes(2048, 0..512 * 256).unwrap(), 0..142_606_336);
+    assert_eq!(
+        Format::IQ4_XS.row_bytes(2048, 0..512 * 256).unwrap(),
+        0..142_606_336
+    );
 }
 
 #[test]
@@ -121,9 +160,18 @@ fn an_expert_decodes_from_its_offset_alone() {
         for expert in 0..3 {
             let range = format.row_bytes(512, expert * 2..(expert + 1) * 2).unwrap();
             let mut output = vec![0.0; 1024];
-            format.decode(&tensor[range.start as usize..range.end as usize], &mut output).unwrap();
+            format
+                .decode(
+                    &tensor[range.start as usize..range.end as usize],
+                    &mut output,
+                )
+                .unwrap();
             let first = expert as usize * 1024;
-            assert_eq!(bits(&output), expected[first..first + 1024], "{format:?} expert {expert}");
+            assert_eq!(
+                bits(&output),
+                expected[first..first + 1024],
+                "{format:?} expert {expert}"
+            );
         }
     }
 }
@@ -139,7 +187,12 @@ fn an_n_gram_row_is_72_bytes() {
     let fixture = &FIXTURES[8];
     let range = row(2);
     let mut output = [0.0; 128];
-    fixture.format.decode(&fixture.blocks[range.start as usize..range.end as usize], &mut output)
+    fixture
+        .format
+        .decode(
+            &fixture.blocks[range.start as usize..range.end as usize],
+            &mut output,
+        )
         .unwrap();
     assert_eq!(bits(&output), fixture.expected()[256..384]);
 }
@@ -148,30 +201,63 @@ fn an_n_gram_row_is_72_bytes() {
 fn invalid_shapes_and_scales_are_errors() {
     let kind = |result: std::io::Result<()>| result.unwrap_err().kind();
     let mut output = [0.0; 32];
-    assert_eq!(kind(Format::Q8_0.decode(&[0; 33], &mut output)), ErrorKind::InvalidInput);
-    assert_eq!(kind(Format::Q8_0.decode(&[0; 35], &mut output)), ErrorKind::InvalidInput);
-    assert_eq!(kind(Format::Q8_0.decode(&[0; 68], &mut output)), ErrorKind::InvalidInput);
-    assert_eq!(kind(Format::Q8_0.decode_from(&[0; 34], 1, &mut output)), ErrorKind::InvalidInput);
-    assert_eq!(kind(Format::Q8_0.decode_from(&[0; 34], usize::MAX, &mut output)),
-        ErrorKind::InvalidInput);
+    assert_eq!(
+        kind(Format::Q8_0.decode(&[0; 33], &mut output)),
+        ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        kind(Format::Q8_0.decode(&[0; 35], &mut output)),
+        ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        kind(Format::Q8_0.decode(&[0; 68], &mut output)),
+        ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        kind(Format::Q8_0.decode_from(&[0; 34], 1, &mut output)),
+        ErrorKind::InvalidInput
+    );
+    assert_eq!(
+        kind(Format::Q8_0.decode_from(&[0; 34], usize::MAX, &mut output)),
+        ErrorKind::InvalidInput
+    );
     let ranges = [(0, 0..1), (255, 0..1), (256, 0..u64::MAX)];
     for (width, rows) in ranges {
-        assert_eq!(Format::Q4_K.row_bytes(width, rows).unwrap_err().kind(), ErrorKind::InvalidInput);
+        assert_eq!(
+            Format::Q4_K.row_bytes(width, rows).unwrap_err().kind(),
+            ErrorKind::InvalidInput
+        );
     }
-    assert_eq!(Format::F32.row_bytes(u64::MAX, 0..1).unwrap_err().kind(), ErrorKind::InvalidInput);
+    assert_eq!(
+        Format::F32.row_bytes(u64::MAX, 0..1).unwrap_err().kind(),
+        ErrorKind::InvalidInput
+    );
     let reversed = std::ops::Range { start: 2, end: 1 };
-    assert_eq!(Format::Q4_K.row_bytes(256, reversed).unwrap_err().kind(), ErrorKind::InvalidInput);
+    assert_eq!(
+        Format::Q4_K.row_bytes(256, reversed).unwrap_err().kind(),
+        ErrorKind::InvalidInput
+    );
 
     // The offsets of every F16 scale and minimum.
-    for (format, at) in [(Format::Q8_0, 0), (Format::IQ4_NL, 0), (Format::IQ4_XS, 0),
-        (Format::Q4_K, 0), (Format::Q4_K, 2), (Format::Q5_K, 0), (Format::Q5_K, 2),
-        (Format::Q6_K, 208)]
-    {
+    for (format, at) in [
+        (Format::Q8_0, 0),
+        (Format::IQ4_NL, 0),
+        (Format::IQ4_XS, 0),
+        (Format::Q4_K, 0),
+        (Format::Q4_K, 2),
+        (Format::Q5_K, 0),
+        (Format::Q5_K, 2),
+        (Format::Q6_K, 208),
+    ] {
         for half in [0x7c00u16, 0xfc00, 0x7e00] {
             let mut block = vec![0; format.block_bytes()];
             block[at..at + 2].copy_from_slice(&half.to_le_bytes());
             let mut output = vec![0.0; format.block_values()];
-            assert_eq!(kind(format.decode(&block, &mut output)), ErrorKind::InvalidData, "{format:?}");
+            assert_eq!(
+                kind(format.decode(&block, &mut output)),
+                ErrorKind::InvalidData,
+                "{format:?}"
+            );
         }
     }
 }

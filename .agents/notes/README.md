@@ -214,3 +214,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Check a replacement before the loaded model goes](2026-12-29-checked-replacement.md)
 - [Describe a number where it is checked](2026-12-29-one-domain.md)
 - [Guess in Qwen4 prompts of up to 959 tokens](2026-12-29-qwen4-guess-range.md)
+- [Keep the daemon when a client leaves at once](2026-12-29-early-leavers.md)

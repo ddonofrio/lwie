@@ -63,7 +63,8 @@ impl Step {
     pub const WEIGHTS: usize = offset_of!(Self, weights);
     pub const STALLED: usize = offset_of!(Self, stalled);
     /// The counts of the ended work, one after another, which a pass leaves at zero.
-    pub const COUNTS: std::ops::Range<usize> = offset_of!(Self, routed)..offset_of!(Self, converting);
+    pub const COUNTS: std::ops::Range<usize> =
+        offset_of!(Self, routed)..offset_of!(Self, converting);
 }
 
 /// The record of a block, which the host reads while the pass runs.
@@ -85,11 +86,20 @@ impl Record {
             return None;
         }
         let word = |index: usize| words[index].load(Ordering::Relaxed);
-        let uses = (0..(word(MOST_USED) as usize).min(MOST_USED)).map(|index| {
-            let packed = word(index);
-            Use { key: packed & 0xFFFF, rows: packed >> 16 }
-        }).collect();
-        Some(Self { uses, missing: word(MOST_USED + 1) as usize, stalled: word(MOST_USED + 2) != 0 })
+        let uses = (0..(word(MOST_USED) as usize).min(MOST_USED))
+            .map(|index| {
+                let packed = word(index);
+                Use {
+                    key: packed & 0xFFFF,
+                    rows: packed >> 16,
+                }
+            })
+            .collect();
+        Some(Self {
+            uses,
+            missing: word(MOST_USED + 1) as usize,
+            stalled: word(MOST_USED + 2) != 0,
+        })
     }
 }
 
@@ -112,7 +122,15 @@ impl Arrival {
     pub fn write(&self, words: &[AtomicU32], ticket: u32) {
         let (room, place) = self.staged.unwrap_or_default();
         let [gate, up, down] = place.map(|start| (room + start) as u32);
-        let values = [self.slot, self.key, self.evicted.unwrap_or(ABSENT), gate, up, down, u32::from(self.staged.is_none())];
+        let values = [
+            self.slot,
+            self.key,
+            self.evicted.unwrap_or(ABSENT),
+            gate,
+            up,
+            down,
+            u32::from(self.staged.is_none()),
+        ];
         for (word, value) in words[1..Self::WORDS].iter().zip(values) {
             word.store(value, Ordering::Relaxed);
         }
@@ -121,7 +139,13 @@ impl Arrival {
 
     /// Tells that the expert will not come.
     pub fn refuse(words: &[AtomicU32], ticket: u32) {
-        Self { key: 0, slot: ABSENT, evicted: None, staged: None }.write(words, ticket);
+        Self {
+            key: 0,
+            slot: ABSENT,
+            evicted: None,
+            staged: None,
+        }
+        .write(words, ticket);
     }
 }
 
@@ -157,7 +181,8 @@ impl Guess {
         Self {
             same: (word(0) != ABSENT).then(|| (word(0), score(1))),
             last: score(2),
-            next: next.then(|| std::array::from_fn(|place| (word(3 + place), score(3 + USED + place)))),
+            next: next
+                .then(|| std::array::from_fn(|place| (word(3 + place), score(3 + USED + place)))),
         }
     }
 }
@@ -171,7 +196,10 @@ mod tests {
         // 27 + 6 + 32 * 16 + 128 words come before the slots of the missing experts.
         assert_eq!(offset_of!(Step, slot), 673 * 4);
         assert_eq!(offset_of!(Step, tile), (673 + 128) * 4);
-        assert_eq!(size_of::<Step>(), (673 + 128 + 130 * 4 + 3 * 144 + 128 + 130 * 33) * 4);
+        assert_eq!(
+            size_of::<Step>(),
+            (673 + 128 + 130 * 4 + 3 * 144 + 128 + 130 * 33) * 4
+        );
         assert_eq!(Step::groups(Tiles::Missing, Product::Down), 21 * 4);
     }
 
@@ -184,7 +212,14 @@ mod tests {
         set(MOST_USED + 1, 1);
         assert_eq!(Record::read(&words, 7), None);
         set(MOST_USED + 3, 7);
-        let expected = Record { uses: vec![Use { key: 10_239, rows: 16 }], missing: 1, stalled: false };
+        let expected = Record {
+            uses: vec![Use {
+                key: 10_239,
+                rows: 16,
+            }],
+            missing: 1,
+            stalled: false,
+        };
         assert_eq!(Record::read(&words, 7), Some(expected));
     }
 
@@ -203,10 +238,27 @@ mod tests {
     #[test]
     fn an_arrival_ends_with_its_ticket() {
         let words: Vec<_> = (0..Arrival::WORDS).map(|_| AtomicU32::new(9)).collect();
-        let read = || words.iter().map(|word| word.load(Ordering::Relaxed)).collect::<Vec<_>>();
-        Arrival { key: 300, slot: 4, evicted: Some(5), staged: Some((1000, [1, 2, 3])) }.write(&words, 8);
+        let read = || {
+            words
+                .iter()
+                .map(|word| word.load(Ordering::Relaxed))
+                .collect::<Vec<_>>()
+        };
+        Arrival {
+            key: 300,
+            slot: 4,
+            evicted: Some(5),
+            staged: Some((1000, [1, 2, 3])),
+        }
+        .write(&words, 8);
         assert_eq!(read(), [8, 4, 300, 5, 1001, 1002, 1003, 0]);
-        Arrival { key: 300, slot: 4, evicted: None, staged: None }.write(&words, 9);
+        Arrival {
+            key: 300,
+            slot: 4,
+            evicted: None,
+            staged: None,
+        }
+        .write(&words, 9);
         assert_eq!(read(), [9, 4, 300, ABSENT, 0, 0, 0, 1]);
         Arrival::refuse(&words, 10);
         assert_eq!(read()[..2], [10, ABSENT]);

@@ -4,8 +4,8 @@ use super::links;
 use super::list::LISTED;
 use super::pack::packed_bytes;
 use super::{
-    Folder, Vocabulary, BLOCK, CANDIDATES, DYNAMIC, HEAD, HEADS, INNER, KV, KV_HEADS, LEVELS, MOST_ROWS, QKV, RANK,
-    WIDTH, WINDOW,
+    Folder, Vocabulary, BLOCK, CANDIDATES, DYNAMIC, HEAD, HEADS, INNER, KV, KV_HEADS, LEVELS,
+    MOST_ROWS, QKV, RANK, WIDTH, WINDOW,
 };
 use crate::decode::Format;
 use crate::qwen4::VOCABULARY;
@@ -62,9 +62,31 @@ pub enum Work {
 
 impl Work {
     pub const ALL: [Self; 25] = [
-        Self::Step, Self::Rope, Self::Open, Self::Captures, Self::Context, Self::ContextKv, Self::Stream, Self::InputA,
-        Self::InputB, Self::Dynamic, Self::Middle, Self::Qkv, Self::Queries, Self::Partial, Self::Marks, Self::Hidden, Self::Keys,
-        Self::Listed, Self::Changed, Self::Logits, Self::TileBests, Self::Ids, Self::Scores, Self::Table, Self::Odds,
+        Self::Step,
+        Self::Rope,
+        Self::Open,
+        Self::Captures,
+        Self::Context,
+        Self::ContextKv,
+        Self::Stream,
+        Self::InputA,
+        Self::InputB,
+        Self::Dynamic,
+        Self::Middle,
+        Self::Qkv,
+        Self::Queries,
+        Self::Partial,
+        Self::Marks,
+        Self::Hidden,
+        Self::Keys,
+        Self::Listed,
+        Self::Changed,
+        Self::Logits,
+        Self::TileBests,
+        Self::Ids,
+        Self::Scores,
+        Self::Table,
+        Self::Odds,
     ];
 
     pub fn bytes(self, layers: usize, targets: usize) -> usize {
@@ -95,8 +117,14 @@ impl Work {
 }
 
 /// The matrices of one layer, in the order of their use.
-const LAYER_MATRICES: [(usize, usize); 6] =
-    [(DYNAMIC, WIDTH), (QKV, WIDTH), (WIDTH, HEADS * HEAD), (DYNAMIC, WIDTH), (2 * INNER, WIDTH), (WIDTH, INNER)];
+const LAYER_MATRICES: [(usize, usize); 6] = [
+    (DYNAMIC, WIDTH),
+    (QKV, WIDTH),
+    (WIDTH, HEADS * HEAD),
+    (DYNAMIC, WIDTH),
+    (2 * INNER, WIDTH),
+    (WIDTH, INNER),
+];
 /// The norms of queries and keys, a norm for each part, and the taps of both.
 const LAYER_VECTORS: usize = 2 * HEAD + 2 * WIDTH + 2 * 4 * WIDTH;
 
@@ -156,14 +184,22 @@ pub struct Sizes {
 impl Sizes {
     pub fn new(folder: &Folder, window: Window) -> Self {
         let (layers, targets) = (folder.layers, folder.targets.len());
-        let own: usize = LAYER_MATRICES.iter().map(|&(outputs, inputs)| packed_bytes(outputs, inputs)).sum();
+        let own: usize = LAYER_MATRICES
+            .iter()
+            .map(|&(outputs, inputs)| packed_bytes(outputs, inputs))
+            .sum();
         Self {
-            matrices: packed_bytes(WIDTH, targets * WIDTH) + layers * own + packed_bytes(RANK, WIDTH),
+            matrices: packed_bytes(WIDTH, targets * WIDTH)
+                + layers * own
+                + packed_bytes(RANK, WIDTH),
             vectors: (WIDTH + layers * LAYER_VECTORS) * F32,
             books: 2 * VOCABULARY as usize * RANK * 2,
             cache: layers * window.bytes(),
             listed: LISTED * WIDTH / Format::Q6_K.block_values() * Format::Q6_K.block_bytes(),
-            work: Work::ALL.iter().map(|part| part.bytes(layers, targets).next_multiple_of(ALIGNMENT)).sum(),
+            work: Work::ALL
+                .iter()
+                .map(|part| part.bytes(layers, targets).next_multiple_of(ALIGNMENT))
+                .sum(),
         }
     }
 
@@ -180,7 +216,10 @@ impl Sizes {
 
     /// With the two tables in their file.
     pub fn streaming(self) -> Self {
-        Self { books: links::BYTES, ..self }
+        Self {
+            books: links::BYTES,
+            ..self
+        }
     }
 
     pub fn total(&self) -> usize {

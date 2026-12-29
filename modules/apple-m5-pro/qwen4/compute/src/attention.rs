@@ -12,7 +12,9 @@
 //! tokens in all blocks at once. It has to come before the next pass.
 
 use crate::memory::{EXTENT_TOKENS, KEY_VALUE_BYTES};
-use crate::qwen4::{ATTENTION_INTERVAL, HEAD, HEADS, INDEXER_HEAD, INDEXER_HEADS, KV_HEADS, LAYERS};
+use crate::qwen4::{
+    ATTENTION_INTERVAL, HEAD, HEADS, INDEXER_HEAD, INDEXER_HEADS, KV_HEADS, LAYERS,
+};
 
 /// Blocks with attention in the trunk. Kernels count them from zero.
 pub const BLOCKS: usize = LAYERS / ATTENTION_INTERVAL;
@@ -49,11 +51,18 @@ impl Rows {
     /// row that follows the committed tokens. Panics on no rows, on more than
     /// `ROWS` and on a parent that is not an earlier row.
     pub fn new(committed: u32, parents: &[Option<usize>]) -> Self {
-        assert!((1..=ROWS).contains(&parents.len()), "A pass has 1 to {ROWS} rows, not {}", parents.len());
+        assert!(
+            (1..=ROWS).contains(&parents.len()),
+            "A pass has 1 to {ROWS} rows, not {}",
+            parents.len()
+        );
         let mut paths: Vec<Vec<usize>> = Vec::with_capacity(parents.len());
         for (row, parent) in parents.iter().enumerate() {
             let mut path = parent.map_or(Vec::new(), |parent| {
-                assert!(parent < row, "Row {row} follows row {parent}, which does not come before it");
+                assert!(
+                    parent < row,
+                    "Row {row} follows row {parent}, which does not come before it"
+                );
                 paths[parent].clone()
             });
             path.push(row);
@@ -64,7 +73,10 @@ impl Rows {
 
     /// Rows that follow each other.
     pub fn chain(committed: u32, count: usize) -> Self {
-        Self::new(committed, &(0..count).map(|row| row.checked_sub(1)).collect::<Vec<_>>())
+        Self::new(
+            committed,
+            &(0..count).map(|row| row.checked_sub(1)).collect::<Vec<_>>(),
+        )
     }
 
     pub fn committed(&self) -> u32 {
@@ -90,7 +102,10 @@ impl Rows {
     }
 
     /// The path in two words. Four bits hold the row at each depth.
-    #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
+    #[cfg_attr(
+        not(all(target_os = "macos", target_arch = "aarch64")),
+        allow(dead_code)
+    )]
     fn packed(&self, row: usize) -> [u32; 2] {
         let mut words = [0; 2];
         for (depth, row) in self.paths[row].iter().enumerate() {
@@ -110,7 +125,10 @@ pub mod choice;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
-    use super::{Rows, ATTENDED, BLOCKS, INDEX_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH, REGION_BYTES, ROWS};
+    use super::{
+        Rows, ATTENDED, BLOCKS, INDEX_WIDTH, KEY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH, REGION_BYTES,
+        ROWS,
+    };
     use crate::memory::{extent_bytes, EXTENT_TOKENS};
     use crate::metal::{Buffer, Command, Device, Pipeline, View, HARDWARE};
     use crate::qwen4::{HEAD, HEADS, KV_HEADS};
@@ -139,12 +157,17 @@ mod device {
 
     /// The cosines of a position and then its sines.
     pub fn rotation(position: u32) -> [f32; 2 * PAIRS] {
-        static STEPS: LazyLock<[f64; PAIRS]> =
-            LazyLock::new(|| std::array::from_fn(|pair| ROPE_BASE.powf(-2.0 * pair as f64 / (2 * PAIRS) as f64)));
+        static STEPS: LazyLock<[f64; PAIRS]> = LazyLock::new(|| {
+            std::array::from_fn(|pair| ROPE_BASE.powf(-2.0 * pair as f64 / (2 * PAIRS) as f64))
+        });
         let steps: &[f64; PAIRS] = &STEPS;
         std::array::from_fn(|index| {
             let angle = f64::from(position) * steps[index % PAIRS];
-            if index < PAIRS { angle.cos() as f32 } else { angle.sin() as f32 }
+            if index < PAIRS {
+                angle.cos() as f32
+            } else {
+                angle.sin() as f32
+            }
         })
     }
 
@@ -196,7 +219,11 @@ mod device {
                 // SAFETY: the new position is at most 15 past the committed tokens, so
                 // the place held one at least 49 before them. The commands that can
                 // still run are two passes back at most, and read from 35 before them.
-                unsafe { self.rotations.whole().write(place * 2 * PAIRS, &rotation(position)) };
+                unsafe {
+                    self.rotations
+                        .whole()
+                        .write(place * 2 * PAIRS, &rotation(position))
+                };
                 self.held[place] = Some(position);
             }
             Ok(())
@@ -206,9 +233,16 @@ mod device {
         pub fn reserve(&mut self, device: &Device, tokens: u64) -> io::Result<Vec<View>> {
             while (self.extents.len() as u64) * EXTENT_TOKENS < tokens {
                 let extent = device.buffer(extent_bytes() as usize)?;
-                assert!(self.extents.len() < EXTENTS, "A sequence holds at most {MOST_TOKENS} tokens");
+                assert!(
+                    self.extents.len() < EXTENTS,
+                    "A sequence holds at most {MOST_TOKENS} tokens"
+                );
                 // SAFETY: no command has read the place of a new extent.
-                unsafe { self.addresses.whole().write(self.extents.len(), &[extent.whole().address()?]) };
+                unsafe {
+                    self.addresses
+                        .whole()
+                        .write(self.extents.len(), &[extent.whole().address()?])
+                };
                 self.extents.push(extent);
             }
             Ok(self.extents.iter().map(Buffer::whole).collect())
@@ -217,7 +251,8 @@ mod device {
         /// Gives back the memory past `tokens` tokens. Every command that uses the
         /// cache has ended, and no token past them is committed.
         pub(crate) fn release(&mut self, tokens: u64) {
-            self.extents.truncate(tokens.div_ceil(EXTENT_TOKENS) as usize);
+            self.extents
+                .truncate(tokens.div_ceil(EXTENT_TOKENS) as usize);
         }
 
         /// The raw index keys of a block's last tokens, by position modulo four.
@@ -232,7 +267,11 @@ mod device {
 
         /// The raw index keys of a pass, and the place of its index keys.
         pub(super) fn index_views(&self, block: usize) -> io::Result<[View; 2]> {
-            Ok([self.index_rows(block)?, self.rows.view(block * ROW_BYTES + RAW_BYTES, ROW_BYTES - RAW_BYTES)?])
+            Ok([
+                self.index_rows(block)?,
+                self.rows
+                    .view(block * ROW_BYTES + RAW_BYTES, ROW_BYTES - RAW_BYTES)?,
+            ])
         }
 
         /// What a block stores for the first `tokens` tokens, for comparisons.
@@ -249,24 +288,41 @@ mod device {
                 let region = buffer.view(block * REGION_BYTES as usize, REGION_BYTES as usize)?;
                 // SAFETY: the caller keeps writers away.
                 let (keys, values, scales, index_keys) = unsafe {
-                    let scales = region.part(2 * codes, 2 * heads * extent * FLOAT)?.read::<f32>(0, 2 * heads * extent);
-                    let index_keys = region.part(2 * codes + scales.len() * FLOAT, extent / POOL as usize * INDEX_WIDTH * 2)?;
+                    let scales = region
+                        .part(2 * codes, 2 * heads * extent * FLOAT)?
+                        .read::<f32>(0, 2 * heads * extent);
+                    let index_keys = region.part(
+                        2 * codes + scales.len() * FLOAT,
+                        extent / POOL as usize * INDEX_WIDTH * 2,
+                    )?;
                     (
-                        region.read::<i8>(0, codes), region.read::<i8>(codes, codes), scales,
+                        region.read::<i8>(0, codes),
+                        region.read::<i8>(codes, codes),
+                        scales,
                         index_keys.read::<u16>(0, count / POOL as usize * INDEX_WIDTH),
                     )
                 };
                 for token in 0..count {
                     for head in 0..heads {
-                        let (place, scale) = (head * extent + token, |part: usize| scales[(part * heads + head) * extent + token]);
+                        let (place, scale) = (head * extent + token, |part: usize| {
+                            scales[(part * heads + head) * extent + token]
+                        });
                         let key = &keys[place * HEAD as usize..][..HEAD as usize];
-                        read.keys.extend(key.iter().map(|&code| f32::from(code) * scale(0)));
+                        read.keys
+                            .extend(key.iter().map(|&code| f32::from(code) * scale(0)));
                         // The values of a page's tokens lie together for each dimension.
                         let page = &values[(head * extent + token / PAGE * PAGE) * HEAD as usize..];
-                        read.values.extend((0..HEAD as usize).map(|i| f32::from(page[i * PAGE + token % PAGE]) * scale(1)));
+                        read.values.extend(
+                            (0..HEAD as usize)
+                                .map(|i| f32::from(page[i * PAGE + token % PAGE]) * scale(1)),
+                        );
                     }
                 }
-                read.block_keys.extend(index_keys.iter().map(|&bits| f32::from_bits(u32::from(bits) << 16)));
+                read.block_keys.extend(
+                    index_keys
+                        .iter()
+                        .map(|&bits| f32::from_bits(u32::from(bits) << 16)),
+                );
             }
             Ok(read)
         }
@@ -276,11 +332,19 @@ mod device {
         ///
         /// # Safety
         /// No command that uses the cache runs during the call.
-        pub unsafe fn write_block_keys(&self, block: usize, first: usize, keys: &[[u16; INDEX_WIDTH]]) -> io::Result<()> {
+        pub unsafe fn write_block_keys(
+            &self,
+            block: usize,
+            first: usize,
+            keys: &[[u16; INDEX_WIDTH]],
+        ) -> io::Result<()> {
             let blocks = (EXTENT_TOKENS / u64::from(POOL)) as usize;
             let index = REGION_BYTES as usize - blocks * INDEX_WIDTH * size_of::<u16>();
             for (place, key) in (first..).zip(keys) {
-                let region = self.extents[place / blocks].view(block * REGION_BYTES as usize + index, REGION_BYTES as usize - index)?;
+                let region = self.extents[place / blocks].view(
+                    block * REGION_BYTES as usize + index,
+                    REGION_BYTES as usize - index,
+                )?;
                 // SAFETY: the caller keeps commands away.
                 unsafe { region.write(place % blocks * INDEX_WIDTH, key) };
             }
@@ -334,10 +398,16 @@ mod device {
     /// that the GPU can run. The macro `size` tells the source, and a given one is the
     /// only one tried. `build` takes the macros and the threads of a group.
     pub(super) fn in_largest_groups<T>(
-        size: &str, macros: &[(&str, i64)], build: impl Fn(&[(&str, i64)], usize) -> io::Result<T>,
+        size: &str,
+        macros: &[(&str, i64)],
+        build: impl Fn(&[(&str, i64)], usize) -> io::Result<T>,
     ) -> io::Result<T> {
         let build = |simds: i64| {
-            let mut macros: Vec<_> = macros.iter().copied().filter(|(name, _)| *name != size).collect();
+            let mut macros: Vec<_> = macros
+                .iter()
+                .copied()
+                .filter(|(name, _)| *name != size)
+                .collect();
             macros.push((size, simds));
             build(&macros, 32 * simds as usize)
         };
@@ -402,7 +472,10 @@ mod device {
                 5..=12 => 4,
                 _ => 2,
             };
-            let parts = (tokens as usize).div_ceil(TURN).next_power_of_two().min(most);
+            let parts = (tokens as usize)
+                .div_ceil(TURN)
+                .next_power_of_two()
+                .min(most);
             Self::Units { parts }
         }
     }
@@ -422,27 +495,65 @@ mod device {
     impl Units {
         /// With the lists of `choice`, a group takes one row and not two, because each
         /// row has blocks of its own.
-        fn attend(&self, command: &mut Command, step: &Step<'_>, lists: Option<&View>, output: &View, parts: usize) {
-            let Step { cache, block, rows, products, queries } = *step;
+        fn attend(
+            &self,
+            command: &mut Command,
+            step: &Step<'_>,
+            lists: Option<&View>,
+            output: &View,
+            parts: usize,
+        ) {
+            let Step {
+                cache,
+                block,
+                rows,
+                products,
+                queries,
+            } = *step;
             let count = rows.count();
             assert!((1..=PARTS).contains(&parts) && count * parts <= PARTED);
             let partial = self.partial.whole();
-            let constants: Vec<_> = constants(block, rows).into_iter().chain([parts as u32]).collect();
+            let constants: Vec<_> = constants(block, rows)
+                .into_iter()
+                .chain([parts as u32])
+                .collect();
             let groups = parts * KV_HEADS as usize;
             if let Some(lists) = lists {
                 command.dispatch(
-                    &self.chosen, &[&cache.addresses.whole(), queries, products.queries, output, &partial, lists], &constants,
+                    &self.chosen,
+                    &[
+                        &cache.addresses.whole(),
+                        queries,
+                        products.queries,
+                        output,
+                        &partial,
+                        lists,
+                    ],
+                    &constants,
                     count * groups,
                 );
             } else {
                 command.dispatch(
-                    &self.attend, &[&cache.extents[0].whole(), queries, products.queries, output, &partial], &constants,
+                    &self.attend,
+                    &[
+                        &cache.extents[0].whole(),
+                        queries,
+                        products.queries,
+                        output,
+                        &partial,
+                    ],
+                    &constants,
                     (count * (HEADS / KV_HEADS) as usize).div_ceil(TILE) * groups,
                 );
             }
             if parts > 1 {
                 command.barrier();
-                command.dispatch(&self.join, &[&partial, products.queries, output], &[parts as u32], count * HEADS as usize);
+                command.dispatch(
+                    &self.join,
+                    &[&partial, products.queries, output],
+                    &[parts as u32],
+                    count * HEADS as usize,
+                );
             }
         }
     }
@@ -473,27 +584,55 @@ mod device {
         /// The attention to every token and the one to chosen blocks take the same size,
         /// because the size changes the order of the sums and so the bits of a row.
         pub fn compile(device: &Device, macros: &[(&str, i64)]) -> io::Result<Self> {
-            let value = |name| macros.iter().find(|(known, _)| *known == name).map(|(_, value)| *value);
+            let value = |name| {
+                macros
+                    .iter()
+                    .find(|(known, _)| *known == name)
+                    .map(|(_, value)| *value)
+            };
             // Only the outputs of `attend` and `chosen` may add in another order.
-            let library = if value("PRECISE") == Some(1) { Device::safe_library } else { Device::library };
+            let library = if value("PRECISE") == Some(1) {
+                Device::safe_library
+            } else {
+                Device::library
+            };
             let [attend, chosen] = in_largest_groups("SIMDS", macros, |macros, threads| {
                 let build = |heads, chosen| {
-                    library(device, SOURCE, &[macros, &[("QUERIES", heads), ("CHOSEN", chosen)]].concat())?.pipeline("lwie_attention", threads)
+                    library(
+                        device,
+                        SOURCE,
+                        &[macros, &[("QUERIES", heads), ("CHOSEN", chosen)]].concat(),
+                    )?
+                    .pipeline("lwie_attention", threads)
                 };
                 Ok([[build(1, 0)?, build(2, 0)?], [build(1, 1)?, build(2, 1)?]])
             })?;
             let exact = device.safe_library(SOURCE, macros)?;
             let units = if device.name() == HARDWARE {
-                let macros: Vec<_> = macros.iter().copied().chain([("TILE", TILE as i64)]).collect();
+                let macros: Vec<_> = macros
+                    .iter()
+                    .copied()
+                    .chain([("TILE", TILE as i64)])
+                    .collect();
                 let library = device.library(SOURCE, &macros)?;
                 // One row has eight queries for each key head.
-                let chosen: Vec<_> = macros.iter().copied().filter(|(name, _)| *name != "TILE").chain([("TILE", 8), ("CHOSEN", 1)]).collect();
+                let chosen: Vec<_> = macros
+                    .iter()
+                    .copied()
+                    .filter(|(name, _)| *name != "TILE")
+                    .chain([("TILE", 8), ("CHOSEN", 1)])
+                    .collect();
                 Some(Units {
-                    store: device.safe_library(SOURCE, &macros)?.pipeline("lwie_attention_store", 32)?,
+                    store: device
+                        .safe_library(SOURCE, &macros)?
+                        .pipeline("lwie_attention_store", 32)?,
                     attend: library.pipeline("lwie_attention_units", 256)?,
-                    chosen: device.library(&format!("{SOURCE}\n{CHOSEN_UNITS}"), &chosen)?.pipeline("lwie_attention_chosen", 256)?,
+                    chosen: device
+                        .library(&format!("{SOURCE}\n{CHOSEN_UNITS}"), &chosen)?
+                        .pipeline("lwie_attention_chosen", 256)?,
                     join: library.pipeline("lwie_attention_join", 32)?,
-                    partial: device.buffer(PARTED * HEADS as usize * (HEAD as usize + 2) * FLOAT)?,
+                    partial: device
+                        .buffer(PARTED * HEADS as usize * (HEAD as usize + 2) * FLOAT)?,
                 })
             } else {
                 None
@@ -505,7 +644,11 @@ mod device {
                 units,
                 form: None,
                 keep: exact.pipeline("lwie_attention_keep", 32)?,
-                value: if value("ROUNDED") == Some(1) { 2 } else { FLOAT },
+                value: if value("ROUNDED") == Some(1) {
+                    2
+                } else {
+                    FLOAT
+                },
             })
         }
 
@@ -513,8 +656,14 @@ mod device {
         /// give the bits of a plain step. Panics on the matrix units of a GPU without
         /// them.
         pub fn always(self, form: Form) -> Self {
-            assert!(matches!(form, Form::Registers { .. }) || self.units.is_some(), "This GPU has no matrix units");
-            Self { form: Some(form), ..self }
+            assert!(
+                matches!(form, Form::Registers { .. }) || self.units.is_some(),
+                "This GPU has no matrix units"
+            );
+            Self {
+                form: Some(form),
+                ..self
+            }
         }
 
         /// Keeps the partial sums where `other` does. The two then never run at once.
@@ -529,7 +678,9 @@ mod device {
         /// writes the queries in the order that the form reads.
         fn choose(&self, rows: &Rows) -> Form {
             match self.form.unwrap_or_else(|| Form::new(rows)) {
-                Form::Units { .. } if self.units.is_none() => Form::Registers { heads: rows.count().min(2) },
+                Form::Units { .. } if self.units.is_none() => Form::Registers {
+                    heads: rows.count().min(2),
+                },
                 form => form,
             }
         }
@@ -540,11 +691,24 @@ mod device {
         }
 
         /// Stores the keys and values of the rows, and writes `Step::queries`.
-        pub fn store(&self, command: &mut Command, step: &Step<'_>, norms: Norms<'_>) -> io::Result<()> {
-            let Step { cache, block, rows, products, queries } = *step;
+        pub fn store(
+            &self,
+            command: &mut Command,
+            step: &Step<'_>,
+            norms: Norms<'_>,
+        ) -> io::Result<()> {
+            let Step {
+                cache,
+                block,
+                rows,
+                products,
+                queries,
+            } = *step;
             let count = rows.count();
             assert!(products.queries.length() >= count * QUERY_WIDTH * FLOAT);
-            assert!(products.keys.length().min(products.values.length()) >= count * KEY_WIDTH * FLOAT);
+            assert!(
+                products.keys.length().min(products.values.length()) >= count * KEY_WIDTH * FLOAT
+            );
             assert!(queries.length() >= count * OUTPUT_WIDTH * FLOAT);
             let [index_in, index_out] = cache.index_views(block)?;
             let [extent, next] = cache.around(rows.committed());
@@ -552,11 +716,26 @@ mod device {
                 (Form::Units { .. }, Some(units)) => &units.store,
                 _ => &self.store,
             };
-            command.dispatch(store, &[
-                products.queries, products.keys, products.values, norms[0], norms[1], norms[2],
-                &cache.rotations.whole(), &index_in, &cache.open.view(block * OPEN_BYTES, OPEN_BYTES)?,
-                queries, &index_out, &extent, &next,
-            ], &constants(block, rows), count * (HEADS + 2 * KV_HEADS + 1) as usize);
+            command.dispatch(
+                store,
+                &[
+                    products.queries,
+                    products.keys,
+                    products.values,
+                    norms[0],
+                    norms[1],
+                    norms[2],
+                    &cache.rotations.whole(),
+                    &index_in,
+                    &cache.open.view(block * OPEN_BYTES, OPEN_BYTES)?,
+                    queries,
+                    &index_out,
+                    &extent,
+                    &next,
+                ],
+                &constants(block, rows),
+                count * (HEADS + 2 * KV_HEADS + 1) as usize,
+            );
             Ok(())
         }
 
@@ -564,24 +743,51 @@ mod device {
         /// `output` takes `OUTPUT_WIDTH` values for each row, of f32, or of BF16 with
         /// the macro `ROUNDED`. A form with parts has a barrier inside.
         pub fn attend(&self, command: &mut Command, step: &Step<'_>, output: &View) {
-            assert!(step.rows.longest() <= ATTENDED, "A row that sees {} tokens has to choose among them", step.rows.longest());
+            assert!(
+                step.rows.longest() <= ATTENDED,
+                "A row that sees {} tokens has to choose among them",
+                step.rows.longest()
+            );
             self.attend_to(command, step, None, output);
         }
 
         /// Attends to the blocks of `lists`, or to every token without them.
-        pub(super) fn attend_to(&self, command: &mut Command, step: &Step<'_>, lists: Option<&View>, output: &View) {
-            let Step { cache, block, rows, products, queries } = *step;
+        pub(super) fn attend_to(
+            &self,
+            command: &mut Command,
+            step: &Step<'_>,
+            lists: Option<&View>,
+            output: &View,
+        ) {
+            let Step {
+                cache,
+                block,
+                rows,
+                products,
+                queries,
+            } = *step;
             let count = rows.count();
-            assert!(queries.length() >= count * OUTPUT_WIDTH * FLOAT && output.length() >= count * OUTPUT_WIDTH * self.value);
+            assert!(
+                queries.length() >= count * OUTPUT_WIDTH * FLOAT
+                    && output.length() >= count * OUTPUT_WIDTH * self.value
+            );
             assert!(products.queries.length() >= count * QUERY_WIDTH * FLOAT);
             let heads = match (self.choose(rows), &self.units) {
-                (Form::Units { parts }, Some(units)) => return units.attend(command, step, lists, output, parts),
+                (Form::Units { parts }, Some(units)) => {
+                    return units.attend(command, step, lists, output, parts)
+                }
                 (Form::Registers { heads }, _) => heads,
                 _ => unreachable!("The units were asked of a GPU that has none"),
             };
             let (constants, groups) = (constants(block, rows), count * HEADS as usize / heads);
             if let Some(lists) = lists {
-                let views = [&cache.addresses.whole(), queries, products.queries, output, lists];
+                let views = [
+                    &cache.addresses.whole(),
+                    queries,
+                    products.queries,
+                    output,
+                    lists,
+                ];
                 command.dispatch(&self.chosen[heads - 1], &views, &constants, groups);
             } else {
                 let views = [&cache.extents[0].whole(), queries, products.queries, output];
@@ -599,8 +805,16 @@ mod device {
             let parts = if moves { 1 + KV_HEADS as usize } else { 1 };
             let [extent, next] = cache.around(rows.committed());
             command.dispatch(
-                &self.keep, &[&cache.rows.whole(), &cache.open.whole(), &extent, &next],
-                &[BLOCKS as u32, rows.committed(), path.len() as u32, low, high], BLOCKS * parts,
+                &self.keep,
+                &[&cache.rows.whole(), &cache.open.whole(), &extent, &next],
+                &[
+                    BLOCKS as u32,
+                    rows.committed(),
+                    path.len() as u32,
+                    low,
+                    high,
+                ],
+                BLOCKS * parts,
             );
         }
     }

@@ -10,9 +10,9 @@ mod awake;
 mod files;
 mod replacement;
 mod residency;
-mod uses;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod slots;
+mod uses;
 
 /// Slots that share a buffer. The last chunk can have fewer.
 pub const CHUNK: usize = 32;
@@ -21,6 +21,6 @@ pub use awake::{Held, KeepAwake};
 pub use files::{Arrived, ExpertFiles, Place, Reading, PAGE, STAGE_BYTES};
 pub use replacement::{Recent, Replacement};
 pub use residency::{first_fill, Admission, Counters, Move, Placed, Release, Residency, ABSENT};
-pub use uses::{model_mark, ReplyUses, SavedUses, UsesAtStart, UsesFile};
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub use slots::{Filled, Growth, Served, Slots, SLOTS_SOURCE, STAGED};
+pub use uses::{model_mark, ReplyUses, SavedUses, UsesAtStart, UsesFile};

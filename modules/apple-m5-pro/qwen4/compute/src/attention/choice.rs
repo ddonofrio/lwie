@@ -12,7 +12,9 @@
 //! The rows of the pass that see fewer tokens take the same way and give the same
 //! bits as `Kernels::attend` in registers.
 
-use super::device::{constants, in_largest_groups, Cache, Kernels, Step, FLOAT, OPEN_BYTES, SOURCE as ATTENTION};
+use super::device::{
+    constants, in_largest_groups, Cache, Kernels, Step, FLOAT, OPEN_BYTES, SOURCE as ATTENTION,
+};
 use super::{Rows, ATTENDED, BLOCKS, INDEX_QUERY_WIDTH, ROWS};
 use crate::memory::EXTENT_TOKENS;
 use crate::metal::{Command, Device, Pipeline, Pool, View, HARDWARE};
@@ -52,7 +54,11 @@ pub enum Seen<'a> {
     /// stores a prompt's index keys has to write the raw keys of the open block of
     /// four too, as `Kernels::keep` does. In one command, a barrier is enough.
     /// `rotations` has 32 cosines and then 32 sines for each row.
-    Prompt { first: u32, rows: usize, rotations: &'a View },
+    Prompt {
+        first: u32,
+        rows: usize,
+        rotations: &'a View,
+    },
 }
 
 impl Seen<'_> {
@@ -129,11 +135,23 @@ impl NearMemory {
     /// has more rows at once, `most` of them.
     fn sizes(most: usize, rows: usize, stride: usize, beside: usize) -> [usize; 5] {
         let queries = most * INDEX_QUERY_WIDTH;
-        [queries * FLOAT, queries * size_of::<u16>(), most * FLOAT, stride * FLOAT, rows * stride / NEIGHBORS.min(beside) * 2 * FLOAT]
+        [
+            queries * FLOAT,
+            queries * size_of::<u16>(),
+            most * FLOAT,
+            stride * FLOAT,
+            rows * stride / NEIGHBORS.min(beside) * 2 * FLOAT,
+        ]
     }
 
     fn all(&self) -> [&View; 5] {
-        [&self.exact, &self.rounded, &self.bounds, &self.sizes, &self.peaks]
+        [
+            &self.exact,
+            &self.rounded,
+            &self.bounds,
+            &self.sizes,
+            &self.peaks,
+        ]
     }
 }
 
@@ -166,7 +184,12 @@ impl Choice {
     /// one group: 64, 128, 256 or 512. A GPU that refuses groups of
     /// 1,024 threads gets smaller ones, as in `Kernels::compile`.
     pub fn compile(device: &Device, macros: &[(&str, i64)]) -> io::Result<Self> {
-        let value = |name| macros.iter().find(|(known, _)| *known == name).map(|(_, value)| *value as usize);
+        let value = |name| {
+            macros
+                .iter()
+                .find(|(known, _)| *known == name)
+                .map(|(_, value)| *value as usize)
+        };
         let scorers = value("SCORERS").unwrap_or(8);
         let source = format!("{ATTENTION}\n{SOURCE}");
         // Equal scores have to be equal bits, and the reference states their sums.
@@ -175,8 +198,15 @@ impl Choice {
         let crossed = value("CROSSED").unwrap_or(usize::from(device.name() == HARDWARE)) as i64;
         let holding = |held| {
             let own = [("HELD", held), ("CROSSED", crossed)];
-            let macros: Vec<_> = macros.iter().copied().filter(|(name, _)| *name != "CROSSED").chain(own).collect();
-            device.safe_library(&source, &macros)?.pipeline("lwie_choice_score", 32 * scorers)
+            let macros: Vec<_> = macros
+                .iter()
+                .copied()
+                .filter(|(name, _)| *name != "CROSSED")
+                .chain(own)
+                .collect();
+            device
+                .safe_library(&source, &macros)?
+                .pipeline("lwie_choice_score", 32 * scorers)
         };
         let near = if device.name() == HARDWARE {
             let library = device.safe_library(&format!("{source}\n{UNITS}\n{SIFT}"), macros)?;
@@ -184,20 +214,42 @@ impl Choice {
             let run = 1024 / value("SET").unwrap_or(8);
             let three = |names: [&str; 3], run: usize| -> io::Result<[Pipeline; 3]> {
                 let [queries, near, settle] = names;
-                Ok([library.pipeline(queries, 128)?, library.pipeline(near, run)?, library.pipeline(settle, 256)?])
+                Ok([
+                    library.pipeline(queries, 128)?,
+                    library.pipeline(near, run)?,
+                    library.pipeline(settle, 256)?,
+                ])
             };
             let few = match value("SET") {
                 None => {
-                    let own: Vec<_> = macros.iter().copied().chain([("SET", FEW as i64)]).collect();
-                    Some(device.safe_library(&format!("{source}\n{UNITS}\n{SIFT}"), &own)?.pipeline("lwie_sift_near", 1024 / FEW)?)
+                    let own: Vec<_> = macros
+                        .iter()
+                        .copied()
+                        .chain([("SET", FEW as i64)])
+                        .collect();
+                    Some(
+                        device
+                            .safe_library(&format!("{source}\n{UNITS}\n{SIFT}"), &own)?
+                            .pipeline("lwie_sift_near", 1024 / FEW)?,
+                    )
                 }
                 Some(_) => None,
             };
             Some(Near {
                 few,
                 kernels: [
-                    three(["lwie_choice_queries", "lwie_choice_near", "lwie_choice_settle"], NEAR_RUN)?,
-                    three(["lwie_sift_queries", "lwie_sift_near", "lwie_sift_settle"], run)?,
+                    three(
+                        [
+                            "lwie_choice_queries",
+                            "lwie_choice_near",
+                            "lwie_choice_settle",
+                        ],
+                        NEAR_RUN,
+                    )?,
+                    three(
+                        ["lwie_sift_queries", "lwie_sift_near", "lwie_sift_settle"],
+                        run,
+                    )?,
                 ],
                 beside: value("BESIDE").unwrap_or(8),
                 rows: value("NEAR_ROWS").unwrap_or(16),
@@ -210,14 +262,20 @@ impl Choice {
             near,
             scoring: None,
             score: [holding(1)?, holding(2)?],
-            own: device.safe_library(&source, macros)?.pipeline("lwie_choice_score_own", 32 * scorers)?,
+            own: device
+                .safe_library(&source, macros)?
+                .pipeline("lwie_choice_score_own", 32 * scorers)?,
             select: in_largest_groups("COUNTERS", macros, |macros, threads| {
-                device.safe_library(&source, macros)?.pipeline("lwie_choice_select", threads)
+                device
+                    .safe_library(&source, macros)?
+                    .pipeline("lwie_choice_select", threads)
             })?,
             run: value("RUN_BLOCKS"),
             scores: None,
             stride: 0,
-            lists: device.buffer(PROMPT_ROWS[1] * LIST * size_of::<u16>())?.whole(),
+            lists: device
+                .buffer(PROMPT_ROWS[1] * LIST * size_of::<u16>())?
+                .whole(),
         })
     }
 
@@ -230,7 +288,10 @@ impl Choice {
 
     /// As `always`, from the next `prepare` on. `None` leaves it to each pass.
     pub fn set_scoring(&mut self, scoring: Option<Scoring>) {
-        assert!(matches!(scoring, None | Some(Scoring::Exact)) || self.near.is_some(), "This GPU has no matrix units");
+        assert!(
+            matches!(scoring, None | Some(Scoring::Exact)) || self.near.is_some(),
+            "This GPU has no matrix units"
+        );
         self.scoring = scoring;
     }
 
@@ -263,7 +324,11 @@ impl Choice {
             Seen::Prompt { .. } => (PROMPT_ROWS[1], Self::rows_in(PROMPT_SCORES, stride)),
         };
         let bytes = rows * stride * FLOAT;
-        if self.scores.as_ref().is_none_or(|scores| scores.length() < bytes) {
+        if self
+            .scores
+            .as_ref()
+            .is_none_or(|scores| scores.length() < bytes)
+        {
             // The old buffer goes back first. A command that still runs holds its own reference.
             self.scores = None;
             self.scores = Some(pool.view(bytes)?);
@@ -275,10 +340,22 @@ impl Choice {
         };
         if let (true, Some(near)) = (needed, &mut self.near) {
             let sizes = NearMemory::sizes(most, rows, stride, near.beside);
-            if near.memory.as_ref().is_none_or(|memory| memory.all().into_iter().zip(sizes).any(|(part, size)| part.length() < size)) {
+            if near.memory.as_ref().is_none_or(|memory| {
+                memory
+                    .all()
+                    .into_iter()
+                    .zip(sizes)
+                    .any(|(part, size)| part.length() < size)
+            }) {
                 near.memory = None;
                 let [exact, rounded, bounds, sizes, peaks] = sizes.map(|size| pool.view(size));
-                near.memory = Some(NearMemory { exact: exact?, rounded: rounded?, bounds: bounds?, sizes: sizes?, peaks: peaks? });
+                near.memory = Some(NearMemory {
+                    exact: exact?,
+                    rounded: rounded?,
+                    bounds: bounds?,
+                    sizes: sizes?,
+                    peaks: peaks?,
+                });
             }
         }
         self.stride = stride;
@@ -290,7 +367,11 @@ impl Choice {
         let places = Self::places(longest);
         let rows = Self::rows_in(PROMPT_SCORES, places);
         let near = match (self.scoring, &self.near) {
-            (Some(Scoring::Near | Scoring::Sifted), Some(near)) => NearMemory::sizes(PROMPT_ROWS[1], rows, places, near.beside).iter().sum(),
+            (Some(Scoring::Near | Scoring::Sifted), Some(near)) => {
+                NearMemory::sizes(PROMPT_ROWS[1], rows, places, near.beside)
+                    .iter()
+                    .sum()
+            }
             _ => 0,
         };
         rows * places * FLOAT + near
@@ -316,7 +397,11 @@ impl Choice {
 
     /// Bytes of the scores and the lists, and of what the near scores need.
     pub fn bytes(&self) -> usize {
-        let near = self.near.as_ref().and_then(|near| near.memory.as_ref()).map_or(0, |memory| memory.all().map(View::length).iter().sum());
+        let near = self
+            .near
+            .as_ref()
+            .and_then(|near| near.memory.as_ref())
+            .map_or(0, |memory| memory.all().map(View::length).iter().sum());
         self.lists.length() + self.scores.as_ref().map_or(0, View::length) + near
     }
 
@@ -324,7 +409,12 @@ impl Choice {
     /// `Attention::indexer_q`, `INDEX_QUERY_WIDTH` values for each row, and `norms`
     /// are `Attention::indexer_q_norm` and `Attention::indexer_k_norm`.
     pub fn score(
-        &self, command: &mut Command, cache: &Cache, block: usize, seen: Seen<'_>, index_queries: &View,
+        &self,
+        command: &mut Command,
+        cache: &Cache,
+        block: usize,
+        seen: Seen<'_>,
+        index_queries: &View,
         norms: [&View; 2],
     ) -> io::Result<()> {
         let count = seen.count();
@@ -332,21 +422,36 @@ impl Choice {
         let own = cache.rotations.whole();
         let rotations = match &seen {
             Seen::Pass(_) => &own,
-            Seen::Prompt { rows, rotations, .. } => {
+            Seen::Prompt {
+                rows, rotations, ..
+            } => {
                 assert!(rotations.length() >= rows * 64 * FLOAT);
                 rotations
             }
         };
         let [index_in, _] = cache.index_views(block)?;
         // `open` is bound so that the command waits for the one that wrote the last keys.
-        let (scores, open) = (self.scores().clone(), cache.open.view(block * OPEN_BYTES, OPEN_BYTES)?);
+        let (scores, open) = (
+            self.scores().clone(),
+            cache.open.view(block * OPEN_BYTES, OPEN_BYTES)?,
+        );
         let stored = seen.stored() as usize;
         let run = self.run.unwrap_or_else(|| run_of(stored, count));
         let constants = self.constants(block, seen, [count, 0, run]);
         if matches!(seen, Seen::Pass(_)) && seen.longest() / POOL > seen.stored() {
             command.dispatch(
-                &self.own, &[index_queries, norms[0], norms[1], rotations, &index_in, &open, &scores],
-                &constants, count.div_ceil(OWN_ROWS),
+                &self.own,
+                &[
+                    index_queries,
+                    norms[0],
+                    norms[1],
+                    rotations,
+                    &index_in,
+                    &open,
+                    &scores,
+                ],
+                &constants,
+                count.div_ceil(OWN_ROWS),
             );
         }
         if stored == 0 {
@@ -356,21 +461,59 @@ impl Choice {
             let [exact, rounded, bounds, sizes, peaks] = memory.all().map(View::clone);
             let sifted = self.scoring_of(seen) == Scoring::Sifted;
             let [queries, scoring, _] = &near.kernels[usize::from(sifted)];
-            let scoring = near.few.as_ref().filter(|_| sifted && count <= FEW).unwrap_or(scoring);
+            let scoring = near
+                .few
+                .as_ref()
+                .filter(|_| sifted && count <= FEW)
+                .unwrap_or(scoring);
             // The views that one of the two ways alone takes come last.
-            let views = [index_queries, norms[0], rotations, &exact, &rounded, &bounds, &sizes];
-            command.dispatch(queries, &views[..6 + usize::from(sifted)], &constants, count);
+            let views = [
+                index_queries,
+                norms[0],
+                rotations,
+                &exact,
+                &rounded,
+                &bounds,
+                &sizes,
+            ];
+            command.dispatch(
+                queries,
+                &views[..6 + usize::from(sifted)],
+                &constants,
+                count,
+            );
             command.barrier();
-            let views = [&rounded, &open, &cache.addresses.whole(), &scores, &sizes, &peaks, &bounds];
-            command.dispatch(scoring, &views[..7 - usize::from(sifted)], &constants, stored.div_ceil(scoring.threads()) * count.div_ceil(near.rows));
+            let views = [
+                &rounded,
+                &open,
+                &cache.addresses.whole(),
+                &scores,
+                &sizes,
+                &peaks,
+                &bounds,
+            ];
+            command.dispatch(
+                scoring,
+                &views[..7 - usize::from(sifted)],
+                &constants,
+                stored.div_ceil(scoring.threads()) * count.div_ceil(near.rows),
+            );
             return Ok(());
         }
         let mut dispatch = |held: usize, start: usize, rows: usize| {
             if rows > 0 {
                 command.dispatch(
                     &self.score[held - 1],
-                    &[index_queries, norms[0], rotations, &open, &cache.addresses.whole(), &scores],
-                    &self.constants(block, seen, [rows, start, run]), stored.div_ceil(run) * rows.div_ceil(2 * held),
+                    &[
+                        index_queries,
+                        norms[0],
+                        rotations,
+                        &open,
+                        &cache.addresses.whole(),
+                        &scores,
+                    ],
+                    &self.constants(block, seen, [rows, start, run]),
+                    stored.div_ceil(run) * rows.div_ceil(2 * held),
                 );
             }
         };
@@ -386,13 +529,34 @@ impl Choice {
     }
 
     /// As `select`, into `LIST` places of 16 bits for each row.
-    pub(crate) fn select_into(&self, command: &mut Command, cache: &Cache, block: usize, seen: Seen<'_>, lists: &View) {
-        let (scores, constants) = (self.scores().clone(), self.constants(block, seen, [seen.count(), 0, 0]));
+    pub(crate) fn select_into(
+        &self,
+        command: &mut Command,
+        cache: &Cache,
+        block: usize,
+        seen: Seen<'_>,
+        lists: &View,
+    ) {
+        let (scores, constants) = (
+            self.scores().clone(),
+            self.constants(block, seen, [seen.count(), 0, 0]),
+        );
         assert!(lists.length() >= seen.count() * LIST * size_of::<u16>());
         if let Some((near, memory)) = self.near(seen) {
             let [exact, _, bounds, sizes, peaks] = memory.all().map(View::clone);
             command.dispatch(
-                &near.kernels[usize::from(self.scoring_of(seen) == Scoring::Sifted)][2], &[&exact, &bounds, &sizes, &peaks, &cache.addresses.whole(), &scores, lists], &constants, seen.count(),
+                &near.kernels[usize::from(self.scoring_of(seen) == Scoring::Sifted)][2],
+                &[
+                    &exact,
+                    &bounds,
+                    &sizes,
+                    &peaks,
+                    &cache.addresses.whole(),
+                    &scores,
+                    lists,
+                ],
+                &constants,
+                seen.count(),
             );
         } else {
             command.dispatch(&self.select, &[&scores, lists], &constants, seen.count());
@@ -401,8 +565,16 @@ impl Choice {
 
     /// The near ways and their memory, if one of them scores these rows.
     fn near(&self, seen: Seen<'_>) -> Option<(&Near, &NearMemory)> {
-        let near = self.near.as_ref().filter(|_| self.scoring_of(seen) != Scoring::Exact)?;
-        Some((near, near.memory.as_ref().expect("`prepare` makes room for the near scores")))
+        let near = self
+            .near
+            .as_ref()
+            .filter(|_| self.scoring_of(seen) != Scoring::Exact)?;
+        Some((
+            near,
+            near.memory
+                .as_ref()
+                .expect("`prepare` makes room for the near scores"),
+        ))
     }
 
     fn scoring_of(&self, seen: Seen<'_>) -> Scoring {
@@ -441,7 +613,11 @@ impl Choice {
     /// # Safety
     /// No command that writes them runs during the call.
     pub unsafe fn near_scores(&self, row: usize, blocks: usize) -> (Vec<f32>, Vec<f32>) {
-        let memory = self.near.as_ref().and_then(|near| near.memory.as_ref()).expect("the scores are near ones");
+        let memory = self
+            .near
+            .as_ref()
+            .and_then(|near| near.memory.as_ref())
+            .expect("the scores are near ones");
         // SAFETY: the caller keeps writers away.
         unsafe {
             let bound = memory.bounds.read::<f32>(row, 1)[0];
@@ -449,7 +625,10 @@ impl Choice {
                 Some(Scoring::Sifted) => vec![memory.sizes.read::<f32>(0, 1)[0]; blocks],
                 _ => memory.sizes.read::<f32>(0, blocks),
             };
-            (self.scored(row, blocks), sizes.iter().map(|size| bound * size).collect())
+            (
+                self.scored(row, blocks),
+                sizes.iter().map(|size| bound * size).collect(),
+            )
         }
     }
 
@@ -463,13 +642,18 @@ impl Choice {
     }
 
     fn scores(&self) -> &View {
-        self.scores.as_ref().expect("`prepare` makes room for the scores")
+        self.scores
+            .as_ref()
+            .expect("`prepare` makes room for the scores")
     }
 
     /// `scored` has the rows to score, the first of them, and the blocks of a group.
     fn constants(&self, block: usize, seen: Seen<'_>, scored: [usize; 3]) -> Vec<u32> {
         assert!(block < BLOCKS);
-        assert!(seen.longest() as usize / POOL as usize <= self.stride, "`prepare` was called for fewer tokens");
+        assert!(
+            seen.longest() as usize / POOL as usize <= self.stride,
+            "`prepare` was called for fewer tokens"
+        );
         // A list holds blocks in 16 bits.
         assert!(seen.longest() / POOL <= u32::from(u16::MAX));
         let count = seen.count();
@@ -477,11 +661,32 @@ impl Choice {
             Seen::Pass(rows) => (rows.committed(), true),
             Seen::Prompt { first, .. } => (first, false),
         };
-        assert!((1..=if tree { ROWS } else { self.prompt_rows(seen.longest() as usize) }).contains(&count));
-        assert!(self.scoring_of(seen) == Scoring::Exact || seen.longest() / POOL <= NEAR_BLOCKS, "the near scores take a shorter history");
+        assert!((1..=if tree {
+            ROWS
+        } else {
+            self.prompt_rows(seen.longest() as usize)
+        })
+            .contains(&count));
+        assert!(
+            self.scoring_of(seen) == Scoring::Exact || seen.longest() / POOL <= NEAR_BLOCKS,
+            "the near scores take a shorter history"
+        );
         let [rows, start, run] = scored.map(|value| value as u32);
-        let stride = if tree { self.stride } else { Self::places(seen.longest() as usize) };
-        let mut all = vec![block as u32, first, rows, seen.stored(), stride as u32, tree.into(), start, run];
+        let stride = if tree {
+            self.stride
+        } else {
+            Self::places(seen.longest() as usize)
+        };
+        let mut all = vec![
+            block as u32,
+            first,
+            rows,
+            seen.stored(),
+            stride as u32,
+            tree.into(),
+            start,
+            run,
+        ];
         if let Seen::Pass(rows) = seen {
             all.extend(&constants(block, rows)[2..]);
         }
@@ -496,7 +701,9 @@ impl Choice {
 /// history do not earn back. They took less time than the near ones at every size.
 fn scoring_for(stored: u32, count: usize) -> Scoring {
     match (count, stored) {
-        (6.., 6_000..=NEAR_BLOCKS) | (4.., 8_000..=NEAR_BLOCKS) | (2.., 24_000..=NEAR_BLOCKS) => Scoring::Sifted,
+        (6.., 6_000..=NEAR_BLOCKS) | (4.., 8_000..=NEAR_BLOCKS) | (2.., 24_000..=NEAR_BLOCKS) => {
+            Scoring::Sifted
+        }
         _ => Scoring::Exact,
     }
 }
@@ -511,8 +718,11 @@ fn run_of(stored: usize, count: usize) -> usize {
         2 | 3 => (32, 512, 512),
         _ => (32, 512, 256),
     };
-    [64, 128, 256, 512].into_iter().filter(|&run| run <= longest)
-        .find(|&run| stored.div_ceil(run) * sets <= groups).unwrap_or(past)
+    [64, 128, 256, 512]
+        .into_iter()
+        .filter(|&run| run <= longest)
+        .find(|&run| stored.div_ceil(run) * sets <= groups)
+        .unwrap_or(past)
 }
 
 /// Whether a row of the pass sees more tokens than it can attend to.

@@ -20,7 +20,11 @@ const LOST_AT: usize = 2;
 fn new_experts(experts: &[u32]) -> Vec<usize> {
     let mut seen = std::collections::HashSet::new();
     let used = experts.chunks(experts.len() / TEXT.len());
-    used.enumerate().filter_map(|(token, used)| (used.iter().filter(|&&one| seen.insert(one)).count() > 0).then_some(token)).collect()
+    used.enumerate()
+        .filter_map(|(token, used)| {
+            (used.iter().filter(|&&one| seen.insert(one)).count() > 0).then_some(token)
+        })
+        .collect()
 }
 
 /// The model is of use only if its rows neither vanish nor grow, and if its
@@ -29,7 +33,10 @@ fn new_experts(experts: &[u32]) -> Vec<usize> {
 fn the_small_model_has_rows_of_a_usual_size() {
     let small = Small::new(&TEXT);
     let reference = small.reference();
-    assert_eq!((reference.blocks(), reference.vocabulary()), (BLOCKS, VOCABULARY as usize));
+    assert_eq!(
+        (reference.blocks(), reference.vocabulary()),
+        (BLOCKS, VOCABULARY as usize)
+    );
     let run = reference.run(&TEXT, KeyValues::Int8, &CAPTURES).unwrap();
     for row in run.captures.iter().chain([&run.hidden]) {
         let size = (row.iter().map(|value| value * value).sum::<f32>() / row.len() as f32).sqrt();
@@ -48,17 +55,19 @@ fn the_small_model_has_rows_of_a_usual_size() {
 mod device {
     use super::*;
     use expected::{blocks_agree, Expected, Found};
-    use small::{form, CAPTURES, SLOTS};
     use lwie_qwen4_metal::dense::Layout;
     use lwie_qwen4_metal::dense_product::Choice;
-    use lwie_qwen4_metal::engine::{state_bytes, Engine, Form, Part, Plain, Replay, Session, Settings};
+    use lwie_qwen4_metal::engine::{
+        state_bytes, Engine, Form, Part, Plain, Replay, Session, Settings,
+    };
     use lwie_qwen4_metal::expert_step::{Mechanism, Options};
     use lwie_qwen4_metal::expert_store::{STAGED, STAGE_BYTES};
-    use lwie_qwen4_metal::metal::{Device, Played};
     use lwie_qwen4_metal::memory::{extent_bytes, Parts, EXPERT_BYTES};
+    use lwie_qwen4_metal::metal::{Device, Played};
     use lwie_qwen4_metal::order::{changes, Order};
     use lwie_qwen4_metal::output::best_of;
     use lwie_qwen4_metal::stream_mix::{Half, Norm, StreamMixes};
+    use small::{form, CAPTURES, SLOTS};
 
     const WIDTH: usize = 2048;
     /// What the choice of blocks holds before a text is long: 520 places of 16 bits for
@@ -66,7 +75,14 @@ mod device {
     const CHOICE_LISTS: u64 = 532_480;
 
     fn engine(device: &Device, small: &Small, experts: Options) -> Engine {
-        small::engine(device, small, Settings { experts, ..Settings::default() })
+        small::engine(
+            device,
+            small,
+            Settings {
+                experts,
+                ..Settings::default()
+            },
+        )
     }
 
     /// What a step gives, for each token of a text.
@@ -96,18 +112,32 @@ mod device {
     }
 
     fn read_noting(engine: &mut Engine, text: &[u32]) -> Read {
-        let mut experts = vec![Vec::new(); if engine.experts().scratches() >= BLOCKS { BLOCKS } else { 0 }];
+        let mut experts = vec![
+            Vec::new();
+            if engine.experts().scratches() >= BLOCKS {
+                BLOCKS
+            } else {
+                0
+            }
+        ];
         let mut routed = vec![Vec::new(); experts.len()];
         let mut repeated = Vec::new();
         let mut session = engine.session().unwrap();
-        let mut rows = Rows { captures: vec![Vec::new(); CAPTURES.len()], ..Rows::default() };
+        let mut rows = Rows {
+            captures: vec![Vec::new(); CAPTURES.len()],
+            ..Rows::default()
+        };
         for (position, &token) in text.iter().enumerate() {
             let stepped = engine.step(&mut session, token).unwrap();
             if stepped.repeated {
                 repeated.push(position);
             }
             let scores = engine.scores();
-            assert_eq!(stepped.best, best_of(&scores, None, 20), "position {position}");
+            assert_eq!(
+                stepped.best,
+                best_of(&scores, None, 20),
+                "position {position}"
+            );
             for (block, all) in rows.captures.iter_mut().enumerate() {
                 let first = (Session::place(position as u32) * CAPTURES.len() + block) * WIDTH;
                 // SAFETY: the step has ended.
@@ -125,7 +155,12 @@ mod device {
         assert_eq!(session.tokens() as usize, text.len());
         engine.settle(&mut session).unwrap();
         rows.state = (0..3).flat_map(|index| session.state(index)).collect();
-        Read { rows, repeated, experts, routed }
+        Read {
+            rows,
+            repeated,
+            experts,
+            routed,
+        }
     }
 
     /// One test, because the model takes a while to write.
@@ -134,23 +169,47 @@ mod device {
         let small = Small::new(&TEXT);
         let expected = Expected::new(small.reference(), &TEXT, &CAPTURES);
         let agrees = |read: &Read| {
-            let Rows { captures, hidden, scores, .. } = &read.rows;
-            expected.agrees(Found { experts: &read.experts, routed: &read.routed, captures, hidden, scores })
+            let Rows {
+                captures,
+                hidden,
+                scores,
+                ..
+            } = &read.rows;
+            expected.agrees(Found {
+                experts: &read.experts,
+                routed: &read.routed,
+                captures,
+                hidden,
+                scores,
+            })
         };
         let device = Device::open().unwrap();
         the_plan_has_room_for_the_buffers(&device, &small);
-        let mut engine = engine(&device, &small, Options { scratches: BLOCKS, ..Options::default() });
+        let mut engine = engine(
+            &device,
+            &small,
+            Options {
+                scratches: BLOCKS,
+                ..Options::default()
+            },
+        );
         let missing = read_noting(&mut engine, &TEXT);
         assert!(agrees(&missing));
         let reads = engine.counters().read;
         assert!(reads > 0);
         let resident = read_noting(&mut engine, &TEXT);
-        assert!(resident.rows == missing.rows, "experts in memory give other bits than missing ones");
+        assert!(
+            resident.rows == missing.rows,
+            "experts in memory give other bits than missing ones"
+        );
         assert_eq!(engine.counters().read, reads);
         // The tape sums the state's rows in another order, so the last bits differ.
         for patience in [0, 16] {
             engine.form = Form { patience, ..form() };
-            assert!(agrees(&read_noting(&mut engine, &TEXT)), "the state waits for {patience} rows");
+            assert!(
+                agrees(&read_noting(&mut engine, &TEXT)),
+                "the state waits for {patience} rows"
+            );
         }
         engine.form = form();
         // Another token before a row changes it.
@@ -163,13 +222,38 @@ mod device {
 
         // With the default options the blocks share a scratch.
         let mut engine = self::engine(&device, &small, Options::default());
-        println!("{:?}, {:?}", engine.experts().mechanism(), engine.experts().reason());
-        assert!(read(&mut engine, &TEXT) == missing.rows, "blocks that share a scratch differ");
+        println!(
+            "{:?}, {:?}",
+            engine.experts().mechanism(),
+            engine.experts().reason()
+        );
+        assert!(
+            read(&mut engine, &TEXT) == missing.rows,
+            "blocks that share a scratch differ"
+        );
         for (name, form) in [
             ("shared scratch", form()),
-            ("one command", Form { early: false, ..form() }),
-            ("parts apart", Form { apart: true, ..form() }),
-            ("host step", Form { host_step: true, ..form() }),
+            (
+                "one command",
+                Form {
+                    early: false,
+                    ..form()
+                },
+            ),
+            (
+                "parts apart",
+                Form {
+                    apart: true,
+                    ..form()
+                },
+            ),
+            (
+                "host step",
+                Form {
+                    host_step: true,
+                    ..form()
+                },
+            ),
         ] {
             engine.form = form;
             assert!(read(&mut engine, &TEXT) == resident.rows, "{name} differs");
@@ -206,23 +290,43 @@ mod device {
         let reference = small.reference();
         for width in [1, 2, 4, 8, TEXT.len()] {
             let mut session = engine.session().unwrap();
-            let (mut streams, mut experts, mut hidden) = (vec![Vec::new(); BLOCKS + 1], vec![Vec::new(); BLOCKS], Vec::new());
+            let (mut streams, mut experts, mut hidden) = (
+                vec![Vec::new(); BLOCKS + 1],
+                vec![Vec::new(); BLOCKS],
+                Vec::new(),
+            );
             for tokens in TEXT.chunks(width) {
                 let parents: Vec<_> = (0..tokens.len()).map(|row| row.checked_sub(1)).collect();
                 engine.verify(&mut session, tokens, &parents).unwrap();
                 for row in 0..tokens.len() {
-                    streams.iter_mut().enumerate().for_each(|(blocks, all)| all.extend(engine.streams_at(blocks, row)));
+                    streams
+                        .iter_mut()
+                        .enumerate()
+                        .for_each(|(blocks, all)| all.extend(engine.streams_at(blocks, row)));
                     hidden.extend(engine.hidden_after(row));
                 }
                 // SAFETY: the pass has ended, and each block has a scratch of its own.
-                experts.iter_mut().enumerate().for_each(|(block, all)| all.extend(unsafe { engine.experts().routes(block, tokens.len()) }.0));
+                experts.iter_mut().enumerate().for_each(|(block, all)| {
+                    all.extend(unsafe { engine.experts().routes(block, tokens.len()) }.0)
+                });
                 let mut command = engine.device().command().unwrap();
                 // SAFETY: the command ends here, before another pass.
-                unsafe { engine.keep(&mut command, &mut session, &(0..tokens.len()).collect::<Vec<_>>()).unwrap() };
+                unsafe {
+                    engine
+                        .keep(
+                            &mut command,
+                            &mut session,
+                            &(0..tokens.len()).collect::<Vec<_>>(),
+                        )
+                        .unwrap()
+                };
                 command.commit().wait().unwrap();
             }
             println!("Passes of {width} rows");
-            assert!(blocks_agree(&reference, &TEXT, &streams, &experts, &hidden), "passes of {width} rows");
+            assert!(
+                blocks_agree(&reference, &TEXT, &streams, &experts, &hidden),
+                "passes of {width} rows"
+            );
         }
     }
 
@@ -230,7 +334,14 @@ mod device {
     /// and the recurrent state must not keep what the lost pass left, also when
     /// rows of earlier tokens wait on the tape.
     fn a_lost_pass_runs_again(device: &Device, small: &Small, first: &Read) {
-        let mut engine = engine(device, small, Options { loses_at: Some(LOST_AT), ..Options::default() });
+        let mut engine = engine(
+            device,
+            small,
+            Options {
+                loses_at: Some(LOST_AT),
+                ..Options::default()
+            },
+        );
         let Read { rows, repeated, .. } = read_noting(&mut engine, &TEXT);
         assert_eq!(repeated, new_experts(&first.experts[LOST_AT]));
         assert!(rows == first.rows, "a pass that ran again differs");
@@ -244,21 +355,32 @@ mod device {
         let weights = Layout::new(&small.trunk()).total();
         let store = SLOTS as u64 * EXPERT_BYTES + (STAGED * STAGE_BYTES) as u64;
         // The head of this model has fewer scores, so it takes less than its part.
-        let planned = state_bytes(3) + CHOICE_LISTS + Parts::planned(0).head * u64::from(VOCABULARY) / 248_320;
+        let planned = state_bytes(3)
+            + CHOICE_LISTS
+            + Parts::planned(0).head * u64::from(VOCABULARY) / 248_320;
         let held = device.buffers() - weights - store - extent_bytes();
         println!("The buffers hold {held} bytes, and the plan {planned}");
         // Metal rounds them up to pages and also counts the kernels. The plan has these
         // bytes in the part of the process.
-        println!("Metal allocates {} bytes more", device.allocated() - device.buffers());
+        println!(
+            "Metal allocates {} bytes more",
+            device.allocated() - device.buffers()
+        );
         // Without the matrix units the attention needs 1,056,768 bytes less.
-        assert!(held <= planned && held * 10 >= planned * 9, "{held} bytes are not within 10% below {planned}");
+        assert!(
+            held <= planned && held * 10 >= planned * 9,
+            "{held} bytes are not within 10% below {planned}"
+        );
     }
 
     /// The mixes that norm first can add the outputs of a block. Their kernels round in
     /// another way than the others, so they are compared with each other.
     fn a_plain_row_changes_no_bit(engine: &mut Engine, agrees: &impl Fn(&Read) -> bool) {
         let before = |rounded| {
-            let choose = |half: Half, _, _| Choice { rounded: rounded && half == Half::Up, ..half.in_registers() };
+            let choose = |half: Half, _, _| Choice {
+                rounded: rounded && half == Half::Up,
+                ..half.in_registers()
+            };
             StreamMixes::with(engine.device(), choose, |_| Norm::Before).unwrap()
         };
         let mixes = [before(false), before(true)];
@@ -270,18 +392,34 @@ mod device {
         // The same for a pass of eight rows.
         let chain: Vec<_> = (0..8).map(|row: usize| row.checked_sub(1)).collect();
         let [apart, joined, whole] = [Plain::None, Plain::Mixers, Plain::All].map(|plain| {
-            engine.form = Form { plain, ..Form::default() };
+            engine.form = Form {
+                plain,
+                ..Form::default()
+            };
             let mut session = engine.session().unwrap();
             engine.verify(&mut session, &TEXT[..8], &chain).unwrap();
-            (0..8).map(|row| engine.hidden_after(row)).collect::<Vec<_>>()
+            (0..8)
+                .map(|row| engine.hidden_after(row))
+                .collect::<Vec<_>>()
         });
         engine.replace_mixes(usual);
         for (name, rows) in [("mixers", &joined), ("all", &whole)] {
-            let largest = apart.iter().flatten().zip(rows.iter().flatten()).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
-            assert!(*rows == apart, "plain rows of {name} change a pass of eight rows by up to {largest:e}");
+            let largest = apart
+                .iter()
+                .flatten()
+                .zip(rows.iter().flatten())
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f32::max);
+            assert!(
+                *rows == apart,
+                "plain rows of {name} change a pass of eight rows by up to {largest:e}"
+            );
         }
         assert!(agrees(&none));
-        assert!(mixers.rows == none.rows && all.rows == none.rows, "a plain row changes the result");
+        assert!(
+            mixers.rows == none.rows && all.rows == none.rows,
+            "a plain row changes the result"
+        );
     }
 
     /// 12 dispatches for a recurrent block, 15 for one with attention, and 16 around them.
@@ -292,16 +430,33 @@ mod device {
         let stepped = engine.step(&mut session, TEXT[0]).unwrap();
         if engine.experts().mechanism() == Mechanism::Spin {
             assert_eq!(stepped.times.len(), 2);
-            assert_eq!(stepped.times.iter().map(|times| times.dispatches).sum::<usize>(), 3 * 12 + 15 + 16);
+            assert_eq!(
+                stepped
+                    .times
+                    .iter()
+                    .map(|times| times.dispatches)
+                    .sum::<usize>(),
+                3 * 12 + 15 + 16
+            );
         }
     }
 
     fn parts_name_each_command(engine: &mut Engine) {
-        engine.form = Form { apart: true, ..form() };
+        engine.form = Form {
+            apart: true,
+            ..form()
+        };
         let mut session = engine.session().unwrap();
         let stepped = engine.step(&mut session, TEXT[0]).unwrap();
         let count = |part| stepped.parts.iter().filter(|&&own| own == part).count();
-        assert_eq!((count(Part::Mixes), count(Part::Experts), count(Part::Recurrent)), (18, 4, 3));
+        assert_eq!(
+            (
+                count(Part::Mixes),
+                count(Part::Experts),
+                count(Part::Recurrent)
+            ),
+            (18, 4, 3)
+        );
         if engine.experts().mechanism() == Mechanism::Spin {
             assert_eq!(stepped.times.len(), stepped.parts.len());
         }
@@ -309,17 +464,29 @@ mod device {
 
     /// Its own outputs are of no use, so this only holds it to its dispatches.
     fn a_replay_leaves_the_steps_as_they_are(device: &Device, small: &Small, hidden: &[f32]) {
-        let options = Options { scratches: 2 * BLOCKS, ..Options::default() };
+        let options = Options {
+            scratches: 2 * BLOCKS,
+            ..Options::default()
+        };
         let mut engine = engine(device, small, options);
         read(&mut engine, &TEXT);
         let (mut session, mut spare) = (engine.session().unwrap(), engine.session().unwrap());
         let whole = Replay::WHOLE;
-        let played = |order| Replay { played: Played { order, ..whole.played }, ..whole };
+        let played = |order| Replay {
+            played: Played {
+                order,
+                ..whole.played
+            },
+            ..whole
+        };
         let passes = 3 * BLOCKS;
         let rest = 3 * 12 + 15 + 16 - 3 * BLOCKS;
         for (position, &token) in TEXT.iter().enumerate() {
             let stepped = engine.step(&mut session, token).unwrap();
-            assert!(engine.hidden() == hidden[position * WIDTH..][..WIDTH], "position {position} differs after a replay");
+            assert!(
+                engine.hidden() == hidden[position * WIDTH..][..WIDTH],
+                "position {position} differs after a replay"
+            );
             if stepped.reads > 0 {
                 continue;
             }
@@ -330,30 +497,67 @@ mod device {
             };
             let (dispatches, barriers, changed) = count(whole);
             assert_eq!(dispatches, rest + passes);
-            let free = count(Replay { waits: false, ..whole });
+            let free = count(Replay {
+                waits: false,
+                ..whole
+            });
             assert_eq!((free.0, free.1), (rest + passes, 0));
-            assert_eq!(count(Replay { passes: false, ..whole }).0, rest);
-            assert_eq!(count(Replay { rest: false, ..whole }).0, passes);
+            assert_eq!(
+                count(Replay {
+                    passes: false,
+                    ..whole
+                })
+                .0,
+                rest
+            );
+            assert_eq!(
+                count(Replay {
+                    rest: false,
+                    ..whole
+                })
+                .0,
+                passes
+            );
 
             // The same groups with the same barriers in another order.
-            let [by_kernel, in_blocks] = [Order::ByKernel, Order::InBlocks].map(|order| count(played(order)));
-            assert_eq!([(by_kernel.0, by_kernel.1), (in_blocks.0, in_blocks.1)], [(dispatches, barriers); 2]);
-            assert!(by_kernel.2 < in_blocks.2 && in_blocks.2 <= changed, "{} and {} of {changed} changes", by_kernel.2, in_blocks.2);
+            let [by_kernel, in_blocks] =
+                [Order::ByKernel, Order::InBlocks].map(|order| count(played(order)));
+            assert_eq!(
+                [(by_kernel.0, by_kernel.1), (in_blocks.0, in_blocks.1)],
+                [(dispatches, barriers); 2]
+            );
+            assert!(
+                by_kernel.2 < in_blocks.2 && in_blocks.2 <= changed,
+                "{} and {} of {changed} changes",
+                by_kernel.2,
+                in_blocks.2
+            );
             let together = count(played(Order::Together(1)));
             assert_eq!((together.0, together.1), (dispatches, barriers));
-            let apart = Replay { played: Played { apart: true, ..whole.played }, ..whole };
+            let apart = Replay {
+                played: Played {
+                    apart: true,
+                    ..whole.played
+                },
+                ..whole
+            };
             assert_eq!(count(apart), (dispatches, dispatches - 1, changed));
         }
 
         // A pass of four rows, before its rows are kept.
         let mut verify = |engine: &mut Engine, session: &mut Session, replays: &[Order]| {
-            let stepped = engine.verify(session, &TEXT[..4], &[None, Some(0), Some(1), Some(1)]).unwrap();
+            let stepped = engine
+                .verify(session, &TEXT[..4], &[None, Some(0), Some(1), Some(1)])
+                .unwrap();
             let rows: Vec<_> = (0..4).map(|row| engine.hidden_after(row)).collect();
-            let counts: Vec<_> = replays.iter().map(|&order| {
-                assert_eq!(stepped.reads, 0, "the pass before read its experts");
-                let (times, ran) = engine.replay(session, &mut spare, played(order)).unwrap();
-                (times.dispatches, times.barriers, ran.len())
-            }).collect();
+            let counts: Vec<_> = replays
+                .iter()
+                .map(|&order| {
+                    assert_eq!(stepped.reads, 0, "the pass before read its experts");
+                    let (times, ran) = engine.replay(session, &mut spare, played(order)).unwrap();
+                    (times.dispatches, times.barriers, ran.len())
+                })
+                .collect();
             let mut command = engine.device().command().unwrap();
             // SAFETY: the command ends here, before another pass.
             unsafe { engine.keep(&mut command, session, &[]).unwrap() };
@@ -364,10 +568,17 @@ mod device {
         for _ in 0..2 {
             verify(&mut engine, &mut session, &[]);
         }
-        let (best, rows, counts) = verify(&mut engine, &mut session, &[Order::AsRun, Order::ByKernel, Order::InBlocks]);
+        let (best, rows, counts) = verify(
+            &mut engine,
+            &mut session,
+            &[Order::AsRun, Order::ByKernel, Order::InBlocks],
+        );
         assert!(counts.iter().all(|one| *one == counts[0]), "{counts:?}");
         let again = verify(&mut engine, &mut session, &[]);
-        assert!((best, rows) == (again.0, again.1), "a replay changes a pass of four rows");
+        assert!(
+            (best, rows) == (again.0, again.1),
+            "a replay changes a pass of four rows"
+        );
     }
 
     /// Kernels that leave out code which a pass does not run, compiled beside the usual ones.

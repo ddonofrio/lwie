@@ -44,7 +44,9 @@ impl Session {
     pub fn predicted(&self, token: usize, block: usize) -> Option<(&[u16], &[f32])> {
         let start = (token * (BLOCKS - 1) + block) * PREDICTED;
         let range = start..start + PREDICTED;
-        self.predictions.as_ref().map(|all| (&all.experts[range.clone()], &all.scores[range]))
+        self.predictions
+            .as_ref()
+            .map(|all| (&all.experts[range.clone()], &all.scores[range]))
     }
 
     pub fn generated(&self) -> std::ops::Range<usize> {
@@ -57,13 +59,28 @@ fn invalid(message: String) -> Error {
 }
 
 /// The rows of one record file, `row` values of `N` bytes for each token.
-fn values<const N: usize, T>(path: &Path, tokens: usize, row: usize, read: fn([u8; N]) -> T) -> io::Result<Vec<T>> {
-    let bytes = fs::read(path).map_err(|error| Error::new(error.kind(), format!("{}: {error}", path.display())))?;
+fn values<const N: usize, T>(
+    path: &Path,
+    tokens: usize,
+    row: usize,
+    read: fn([u8; N]) -> T,
+) -> io::Result<Vec<T>> {
+    let bytes = fs::read(path)
+        .map_err(|error| Error::new(error.kind(), format!("{}: {error}", path.display())))?;
     let expected = tokens * row * N;
     if bytes.len() != expected {
-        return Err(invalid(format!("{}: {} bytes instead of {expected}", path.display(), bytes.len())));
+        return Err(invalid(format!(
+            "{}: {} bytes instead of {expected}",
+            path.display(),
+            bytes.len()
+        )));
     }
-    Ok(bytes.as_chunks::<N>().0.iter().map(|value| read(*value)).collect())
+    Ok(bytes
+        .as_chunks::<N>()
+        .0
+        .iter()
+        .map(|value| read(*value))
+        .collect())
 }
 
 /// Each row must name different experts of a block.
@@ -71,8 +88,13 @@ fn check(path: &Path, experts: &[u16], row: usize) -> io::Result<()> {
     for (index, row) in experts.chunks_exact(row).enumerate() {
         let mut seen = [false; EXPERTS];
         for &expert in row {
-            if usize::from(expert) >= EXPERTS || std::mem::replace(&mut seen[usize::from(expert)], true) {
-                return Err(invalid(format!("{}: row {index} repeats or exceeds an expert: {row:?}", path.display())));
+            if usize::from(expert) >= EXPERTS
+                || std::mem::replace(&mut seen[usize::from(expert)], true)
+            {
+                return Err(invalid(format!(
+                    "{}: row {index} repeats or exceeds an expert: {row:?}",
+                    path.display()
+                )));
             }
         }
     }
@@ -83,9 +105,15 @@ fn check(path: &Path, experts: &[u16], row: usize) -> io::Result<()> {
 /// until the caller sets `prompt`.
 pub fn read(folder: &Path) -> io::Result<Vec<Session>> {
     let path = folder.join("sequences.txt");
-    let text = fs::read_to_string(&path).map_err(|error| Error::new(error.kind(), format!("{}: {error}", path.display())))?;
-    let sequences = text.lines()
-        .map(|line| line.split_whitespace().map(str::parse).collect::<Result<Vec<u32>, _>>())
+    let text = fs::read_to_string(&path)
+        .map_err(|error| Error::new(error.kind(), format!("{}: {error}", path.display())))?;
+    let sequences = text
+        .lines()
+        .map(|line| {
+            line.split_whitespace()
+                .map(str::parse)
+                .collect::<Result<Vec<u32>, _>>()
+        })
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| invalid(format!("{}: {error}", path.display())))?;
     let tokens = sequences.iter().map(Vec::len).sum();
@@ -99,32 +127,47 @@ pub fn read(folder: &Path) -> io::Result<Vec<Session>> {
         check(&path, &experts, PREDICTED)?;
         let path = folder.join("next-scores.f32");
         let scores = values(&path, tokens, (BLOCKS - 1) * PREDICTED, f32::from_le_bytes)?;
-        if scores.as_chunks::<PREDICTED>().0.iter().any(|row| !row.is_sorted_by(|a, b| a >= b)) {
-            return Err(invalid(format!("{}: a row is not sorted from the best", path.display())));
+        if scores
+            .as_chunks::<PREDICTED>()
+            .0
+            .iter()
+            .any(|row| !row.is_sorted_by(|a, b| a >= b))
+        {
+            return Err(invalid(format!(
+                "{}: a row is not sorted from the best",
+                path.display()
+            )));
         }
         Some(Predictions { experts, scores })
     } else {
         None
     };
 
-    let name = folder.file_name().unwrap_or(folder.as_os_str()).to_string_lossy();
+    let name = folder
+        .file_name()
+        .unwrap_or(folder.as_os_str())
+        .to_string_lossy();
     let mut start = 0;
-    Ok(sequences.into_iter().enumerate().map(|(index, tokens)| {
-        let rows = start..start + tokens.len();
-        start = rows.end;
-        let part = |row: usize| rows.start * row..rows.end * row;
-        let ahead = (BLOCKS - 1) * PREDICTED;
-        Session {
-            name: format!("{name}/{index}"),
-            prompt: 0,
-            tokens,
-            experts: experts[part(BLOCKS * USED)].to_vec(),
-            predictions: predictions.as_ref().map(|all| Predictions {
-                experts: all.experts[part(ahead)].to_vec(),
-                scores: all.scores[part(ahead)].to_vec(),
-            }),
-        }
-    }).collect())
+    Ok(sequences
+        .into_iter()
+        .enumerate()
+        .map(|(index, tokens)| {
+            let rows = start..start + tokens.len();
+            start = rows.end;
+            let part = |row: usize| rows.start * row..rows.end * row;
+            let ahead = (BLOCKS - 1) * PREDICTED;
+            Session {
+                name: format!("{name}/{index}"),
+                prompt: 0,
+                tokens,
+                experts: experts[part(BLOCKS * USED)].to_vec(),
+                predictions: predictions.as_ref().map(|all| Predictions {
+                    experts: all.experts[part(ahead)].to_vec(),
+                    scores: all.scores[part(ahead)].to_vec(),
+                }),
+            }
+        })
+        .collect())
 }
 
 /// How many times the given tokens use each expert, by key.
@@ -195,7 +238,10 @@ pub fn recalled(sessions: &[Session], depth: usize) -> Option<f64> {
             for block in 1..BLOCKS {
                 let (predicted, _) = session.predicted(token, block - 1)?;
                 let chosen = session.chosen(token, block);
-                found += chosen.iter().filter(|expert| predicted[..depth].contains(expert)).count();
+                found += chosen
+                    .iter()
+                    .filter(|expert| predicted[..depth].contains(expert))
+                    .count();
                 all += chosen.len();
             }
         }
@@ -205,7 +251,10 @@ pub fn recalled(sessions: &[Session], depth: usize) -> Option<f64> {
 
 /// The mean number of different experts that a block uses for some rows, each
 /// one a token of a session. `None` without rows.
-pub fn distinct(groups: impl IntoIterator<Item = Vec<(usize, usize)>>, sessions: &[&Session]) -> Option<f64> {
+pub fn distinct(
+    groups: impl IntoIterator<Item = Vec<(usize, usize)>>,
+    sessions: &[&Session],
+) -> Option<f64> {
     let (mut found, mut blocks) = (0, 0);
     for rows in groups {
         for block in 0..BLOCKS {

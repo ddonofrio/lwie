@@ -11,7 +11,14 @@ const MAP_SHARED: c_int = 1;
 const MS_INVALIDATE: c_int = 2;
 
 unsafe extern "C" {
-    fn mmap(address: *mut c_void, length: usize, protection: c_int, flags: c_int, file: c_int, offset: i64) -> *mut c_void;
+    fn mmap(
+        address: *mut c_void,
+        length: usize,
+        protection: c_int,
+        flags: c_int,
+        file: c_int,
+        offset: i64,
+    ) -> *mut c_void;
     fn msync(address: *mut c_void, length: usize, flags: c_int) -> c_int;
     fn munmap(address: *mut c_void, length: usize) -> c_int;
 }
@@ -26,11 +33,29 @@ pub fn forget(path: &Path) -> io::Result<()> {
     let file = File::open(path)?;
     let length = usize::try_from(file.metadata()?.len()).map_err(io::Error::other)?;
     // SAFETY: a new mapping of a file, which nothing reads and which ends below.
-    let address = unsafe { mmap(std::ptr::null_mut(), length, PROT_READ, MAP_SHARED, file.as_raw_fd(), 0) };
+    let address = unsafe {
+        mmap(
+            std::ptr::null_mut(),
+            length,
+            PROT_READ,
+            MAP_SHARED,
+            file.as_raw_fd(),
+            0,
+        )
+    };
     if address as isize == -1 {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: the mapping is live, and the calls take its whole length.
-    let results = unsafe { [msync(address, length, MS_INVALIDATE), munmap(address, length)] };
-    if results == [0, 0] { Ok(()) } else { Err(io::Error::last_os_error()) }
+    let results = unsafe {
+        [
+            msync(address, length, MS_INVALIDATE),
+            munmap(address, length),
+        ]
+    };
+    if results == [0, 0] {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }

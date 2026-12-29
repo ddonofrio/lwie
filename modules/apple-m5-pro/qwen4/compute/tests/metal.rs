@@ -19,9 +19,16 @@ kernel void add(device const uint *input [[buffer(0)]], device uint *output [[bu
 #[test]
 fn dispatches_and_commands_run_in_order() {
     let device = Device::open().unwrap();
-    let add = device.library(ADD, &[("MACRO", 1000)]).unwrap().pipeline("add", 32).unwrap();
+    let add = device
+        .library(ADD, &[("MACRO", 1000)])
+        .unwrap()
+        .pipeline("add", 32)
+        .unwrap();
     let numbers: Vec<u32> = (0..128).collect();
-    let (first, second) = (device.buffer_of(&numbers).unwrap(), device.buffer(4 * 128 + 256).unwrap());
+    let (first, second) = (
+        device.buffer_of(&numbers).unwrap(),
+        device.buffer(4 * 128 + 256).unwrap(),
+    );
     let shifted = second.view(256, 4 * 128).unwrap();
     let mut command = device.command().unwrap();
     command.dispatch(&add, &[&first.whole(), &shifted], &[1_u32], 4);
@@ -34,7 +41,13 @@ fn dispatches_and_commands_run_in_order() {
     assert!(times.end >= times.start);
     // SAFETY: the last command has ended, and with it the earlier one.
     let found: Vec<u32> = unsafe { shifted.read(0, 128) };
-    assert_eq!(found, numbers.iter().map(|number| number + 3006).collect::<Vec<_>>());
+    assert_eq!(
+        found,
+        numbers
+            .iter()
+            .map(|number| number + 3006)
+            .collect::<Vec<_>>()
+    );
     earlier.wait().unwrap();
     // A command that is dropped leaves nothing behind.
     drop(device.command().unwrap());
@@ -43,14 +56,21 @@ fn dispatches_and_commands_run_in_order() {
 #[test]
 fn the_host_reads_the_clock_of_the_commands() {
     let device = Device::open().unwrap();
-    let add = device.library(ADD, &[("MACRO", 1)]).unwrap().pipeline("add", 32).unwrap();
+    let add = device
+        .library(ADD, &[("MACRO", 1)])
+        .unwrap()
+        .pipeline("add", 32)
+        .unwrap();
     let numbers = device.buffer_of(&[0_u32; 128]).unwrap().whole();
     let before = now();
     let mut command = device.command().unwrap();
     command.dispatch(&add, &[&numbers, &numbers], &[1_u32], 4);
     let times = command.commit().wait().unwrap();
     let after = now();
-    assert!(before <= times.start && times.start <= times.end && times.end <= after, "{before} {times:?} {after}");
+    assert!(
+        before <= times.start && times.start <= times.end && times.end <= after,
+        "{before} {times:?} {after}"
+    );
 }
 
 #[test]
@@ -80,23 +100,42 @@ fn a_kernel_finds_buffers_by_their_addresses() {
             output[i] = places[i % 2].values[i];
         }";
     let device = Device::open().unwrap();
-    let copy = device.library(COPY, &[]).unwrap().pipeline("copy", 32).unwrap();
+    let copy = device
+        .library(COPY, &[])
+        .unwrap()
+        .pipeline("copy", 32)
+        .unwrap();
     let output = device.buffer(4 * 32).unwrap().whole();
     let first = device.buffer_of(&(0..64).collect::<Vec<u32>>()).unwrap();
     // The second buffer changes from one command to the next, and the old one goes away.
-    for (start, attached) in [(100, true), (200, true), (300, false), (400, false), (500, true)] {
+    for (start, attached) in [
+        (100, true),
+        (200, true),
+        (300, false),
+        (400, false),
+        (500, true),
+    ] {
         assert!(!device.attach(attached) || attached);
-        let second = device.buffer_of(&(start..start + 32).collect::<Vec<u32>>()).unwrap();
+        let second = device
+            .buffer_of(&(start..start + 32).collect::<Vec<u32>>())
+            .unwrap();
         // The view starts inside its buffer.
         let views = [first.view(16, 128).unwrap(), second.whole()];
-        let places = device.buffer_of(&views.each_ref().map(|view| view.address().unwrap())).unwrap();
+        let places = device
+            .buffer_of(&views.each_ref().map(|view| view.address().unwrap()))
+            .unwrap();
         let mut command = device.command().unwrap();
         command.dispatch::<u32>(&copy, &[&places.whole(), &output], &[], 1);
         let times = command.commit().wait().unwrap();
         assert!(times.start <= times.end);
         // SAFETY: the command has ended.
         let found: Vec<u32> = unsafe { output.read(0, 32) };
-        assert_eq!(found, (0..32).map(|i| if i % 2 == 0 { i + 4 } else { start + i }).collect::<Vec<_>>());
+        assert_eq!(
+            found,
+            (0..32)
+                .map(|i| if i % 2 == 0 { i + 4 } else { start + i })
+                .collect::<Vec<_>>()
+        );
     }
 }
 
@@ -120,10 +159,17 @@ fn views_stay_inside_their_buffer() {
 #[test]
 fn a_kernel_that_does_not_build_says_why() {
     let device = Device::open().unwrap();
-    let error = device.library("kernel void broken() { missing(); }", &[]).unwrap_err().to_string();
+    let error = device
+        .library("kernel void broken() { missing(); }", &[])
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("missing"), "{error}");
     let library = device.library(ADD, &[("MACRO", 0)]).unwrap();
-    assert!(library.pipeline("subtract", 32).unwrap_err().to_string().contains("subtract"));
+    assert!(library
+        .pipeline("subtract", 32)
+        .unwrap_err()
+        .to_string()
+        .contains("subtract"));
     assert!(library.pipeline("add", 1 << 20).is_err());
 }
 
@@ -133,20 +179,33 @@ fn the_embedding_equals_the_scalar_decoder_and_zeros_do_not() {
     let blocks = Q5_K.as_chunks::<176>().0;
     // 24 rows of eight blocks, each starting at another block of the fixture.
     let rows = 24;
-    let matrix: Vec<u8> = (0..rows * 8).flat_map(|index| blocks[(index + index / 8) % blocks.len()]).collect();
+    let matrix: Vec<u8> = (0..rows * 8)
+        .flat_map(|index| blocks[(index + index / 8) % blocks.len()])
+        .collect();
     let tokens = [3_u32, 0, 23, 3, 11];
     let mut expected = Vec::new();
     for &token in &tokens {
         let mut row = vec![0.0; 2048];
-        Format::Q5_K.decode(&matrix[token as usize * 1408..][..1408], &mut row).unwrap();
+        Format::Q5_K
+            .decode(&matrix[token as usize * 1408..][..1408], &mut row)
+            .unwrap();
         expected.extend(row.repeat(4));
     }
-    let (matrix, tokens) = (device.buffer_of(&matrix).unwrap(), device.buffer_of(&tokens).unwrap());
+    let (matrix, tokens) = (
+        device.buffer_of(&matrix).unwrap(),
+        device.buffer_of(&tokens).unwrap(),
+    );
     for (macros, passes) in [(&[][..], true), (&[("ZEROS", 1)][..], false)] {
         let kernel = Embedding::compile(&device, macros).unwrap();
         let streams = device.buffer(5 * ROW_BYTES).unwrap();
         let mut command = device.command().unwrap();
-        kernel.encode(&mut command, &matrix.whole(), &tokens.whole(), &streams.whole(), 5);
+        kernel.encode(
+            &mut command,
+            &matrix.whole(),
+            &tokens.whole(),
+            &streams.whole(),
+            5,
+        );
         command.commit().wait().unwrap();
         // SAFETY: the only command that uses the streams has ended.
         let found = unsafe { streams.whole().read(0, expected.len()) };
@@ -182,7 +241,12 @@ fn safe_math_keeps_the_order_of_the_source() {
         let inputs = [&x, &y, &z].map(|values| device.buffer_of(values).unwrap().whole());
         let outputs = [(); 2].map(|()| device.buffer(128).unwrap().whole());
         let mut command = device.command().unwrap();
-        command.dispatch::<u32>(&pipeline, &[&inputs[0], &inputs[1], &inputs[2], &outputs[0], &outputs[1]], &[], 1);
+        command.dispatch::<u32>(
+            &pipeline,
+            &[&inputs[0], &inputs[1], &inputs[2], &outputs[0], &outputs[1]],
+            &[],
+            1,
+        );
         command.commit().wait().unwrap();
         // SAFETY: the only command that uses the outputs has ended.
         outputs.map(|output| unsafe { output.read::<f32>(0, 32) })
@@ -193,7 +257,10 @@ fn safe_math_keeps_the_order_of_the_source() {
     let option = run(device.safe_library(ROUNDING, &[("PRAGMA", 0)]).unwrap());
     let pragma = run(device.library(ROUNDING, &[("PRAGMA", 1)]).unwrap());
     println!("fast math keeps the order: {}", fast[0] == sums);
-    println!("the option alone fuses: {}", option[1].iter().any(|value| *value != 0.0));
+    println!(
+        "the option alone fuses: {}",
+        option[1].iter().any(|value| *value != 0.0)
+    );
     assert_eq!(option[0], sums);
     assert_eq!(pragma[0], sums);
     assert_eq!(pragma[1], vec![0.0; 32]);

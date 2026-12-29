@@ -23,17 +23,35 @@ pub fn check(setup: &Setup<'_>) -> io::Result<Box<dyn Check>> {
 }
 
 impl Check for Store {
-    fn stage(&mut self, setup: &Setup<'_>, stage: Stage<'_>, report: &mut Report) -> io::Result<()> {
-        let Stage::Experts { block, experts, .. } = stage else { return Ok(()) };
+    fn stage(
+        &mut self,
+        setup: &Setup<'_>,
+        stage: Stage<'_>,
+        report: &mut Report,
+    ) -> io::Result<()> {
+        let Stage::Experts { block, experts, .. } = stage else {
+            return Ok(());
+        };
         let mut rows = BTreeMap::new();
         for &expert in &experts.chosen {
             *rows.entry(expert).or_insert(0) += 1;
         }
         let first = block as u32 * EXPERTS as u32;
-        let uses: Vec<_> = rows.into_iter().map(|(expert, rows)| Use { key: first + expert, rows }).collect();
+        let uses: Vec<_> = rows
+            .into_iter()
+            .map(|(expert, rows)| Use {
+                key: first + expert,
+                rows,
+            })
+            .collect();
         let load = Load {
-            uses: 0..uses.len(), session: 0, token: 0, rows: experts.chosen.len() / setup.reference.config().experts_used,
-            block, counted: true, clock: 0,
+            uses: 0..uses.len(),
+            session: 0,
+            token: 0,
+            rows: experts.chosen.len() / setup.reference.config().experts_used,
+            block,
+            counted: true,
+            clock: 0,
         };
         // SAFETY: no command uses this store.
         unsafe { self.0.serve(&load, &uses)? };
@@ -45,16 +63,26 @@ impl Check for Store {
             for tensor in [layer.gate, layer.up, layer.down] {
                 let bytes = tensor.bytes / EXPERTS;
                 let mut span = vec![0; bytes as usize];
-                setup.files.read(tensor, u64::from(one.key - first) * bytes, &mut span)?;
+                setup
+                    .files
+                    .read(tensor, u64::from(one.key - first) * bytes, &mut span)?;
                 stored.extend(span);
             }
             let expected = arrange(Layout::Tiles, &stored)?;
-            let slot = self.0.expert(one.key).expect("the store has every expert of the load");
+            let slot = self
+                .0
+                .expert(one.key)
+                .expect("the store has every expert of the load");
             // SAFETY: no command uses the store.
             let found = unsafe { slot.read::<u8>(0, slot.length()) };
             wrong.push(expected.iter().zip(&found).filter(|(a, b)| a != b).count() as f32);
         }
-        report.compare(format!("wrong bytes, block {block}"), 0.0, &vec![0.0; wrong.len()], &wrong);
+        report.compare(
+            format!("wrong bytes, block {block}"),
+            0.0,
+            &vec![0.0; wrong.len()],
+            &wrong,
+        );
         Ok(())
     }
 }

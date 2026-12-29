@@ -30,7 +30,12 @@ pub fn pass(engine: &mut Engine, session: &mut Session, tokens: &[u32]) -> io::R
 }
 
 /// Reads tokens as a chain and keeps the first `kept` of them.
-pub fn pass_keeping(engine: &mut Engine, session: &mut Session, tokens: &[u32], kept: usize) -> io::Result<Verified> {
+pub fn pass_keeping(
+    engine: &mut Engine,
+    session: &mut Session,
+    tokens: &[u32],
+    kept: usize,
+) -> io::Result<Verified> {
     let parents: Vec<_> = (0..tokens.len()).map(|row| row.checked_sub(1)).collect();
     let stepped = engine.verify(session, tokens, &parents)?;
     let mut command = engine.device().command()?;
@@ -43,9 +48,16 @@ pub fn pass_keeping(engine: &mut Engine, session: &mut Session, tokens: &[u32], 
 /// What a further row costs at the length that the session has. Passes of each number
 /// of rows take turns over the text. Each runs twice over the same tokens: the first
 /// time with the experts that it misses, and then with all of them in memory.
-fn rows(engine: &mut Engine, session: &mut Session, text: &[u32], sizes: &[usize], passes: usize) -> io::Result<()> {
+fn rows(
+    engine: &mut Engine,
+    session: &mut Session,
+    text: &[u32],
+    sizes: &[usize],
+    passes: usize,
+) -> io::Result<()> {
     let tokens = session.tokens();
-    let mut found: Vec<[Vec<Verified>; 2]> = sizes.iter().map(|_| [Vec::new(), Vec::new()]).collect();
+    let mut found: Vec<[Vec<Verified>; 2]> =
+        sizes.iter().map(|_| [Vec::new(), Vec::new()]).collect();
     for round in 0..passes {
         for turn in 0..sizes.len() {
             let index = (round + turn) % sizes.len();
@@ -61,10 +73,16 @@ fn rows(engine: &mut Engine, session: &mut Session, text: &[u32], sizes: &[usize
             let present: Vec<_> = all.iter().filter(|one| one.reads == 0).map(total).collect();
             println!(
                 "row\t{tokens}\t{size}\t{reading}\t{:.3}\t{:.3}\t{:.2}\t{:.2}\t{}\t{:.3}",
-                median(all.iter().map(total).collect()), all.iter().map(total).sum::<f64>() / passes as f64,
+                median(all.iter().map(total).collect()),
+                all.iter().map(total).sum::<f64>() / passes as f64,
                 all.iter().map(|one| one.reads).sum::<usize>() as f64 / passes as f64,
                 all.iter().map(|one| one.waits).sum::<usize>() as f64 / passes as f64,
-                present.len(), if present.is_empty() { f64::NAN } else { median(present) },
+                present.len(),
+                if present.is_empty() {
+                    f64::NAN
+                } else {
+                    median(present)
+                },
             );
         }
     }
@@ -90,21 +108,34 @@ fn read(engine: &mut Engine, session: &mut Session, text: &[u32], end: usize) ->
     let near = |from: usize, to: usize| {
         let near = &passes[from.min(passes.len())..to.min(passes.len())];
         let time = near.iter().map(|(_, time)| time).sum::<f64>() / near.len().max(1) as f64;
-        format!("{}\t{time:.3}", near.iter().map(|(reads, _)| reads).sum::<usize>())
+        format!(
+            "{}\t{time:.3}",
+            near.iter().map(|(reads, _)| reads).sum::<usize>()
+        )
     };
     for (index, from, before, after, time) in changes {
         println!(
-            "room\t{from}\t{before}\t{after}\t{:.3}\t{}\t{}", time.as_secs_f64() * 1e3,
-            near(index.saturating_sub(NEAR / READ), index), near(index, index + NEAR / READ),
+            "room\t{from}\t{before}\t{after}\t{:.3}\t{}\t{}",
+            time.as_secs_f64() * 1e3,
+            near(index.saturating_sub(NEAR / READ), index),
+            near(index, index + NEAR / READ),
         );
     }
     Ok(())
 }
 
 /// Times passes at the length that the session has. They add their tokens to it.
-fn visits(engine: &mut Engine, session: &mut Session, text: &[u32], passes: usize) -> io::Result<()> {
+fn visits(
+    engine: &mut Engine,
+    session: &mut Session,
+    text: &[u32],
+    passes: usize,
+) -> io::Result<()> {
     for apart in [false, true] {
-        engine.form = Form { apart, ..Form::default() };
+        engine.form = Form {
+            apart,
+            ..Form::default()
+        };
         for (visit, rows) in VISITS.into_iter().enumerate() {
             let tokens = session.tokens();
             let mut found = Vec::with_capacity(passes);
@@ -117,12 +148,15 @@ fn visits(engine: &mut Engine, session: &mut Session, text: &[u32], passes: usiz
                 continue;
             }
             let of = |part: fn(&Verified) -> f64| median(found.iter().map(part).collect());
-            let mean = |part: fn(&Verified) -> usize| found.iter().map(part).sum::<usize>() as f64 / passes as f64;
+            let mean = |part: fn(&Verified) -> usize| {
+                found.iter().map(part).sum::<usize>() as f64 / passes as f64
+            };
             println!(
                 "pass\t{tokens}\t{visit}\t{rows}\t{:.3}\t{:.3}\t{:.2}\t{:.2}",
                 of(|one| one.total.as_secs_f64() * 1e3),
                 of(|one| (one.times[one.times.len() - 1].end - one.times[0].start) * 1e3),
-                mean(|one| one.reads), mean(|one| one.waits),
+                mean(|one| one.reads),
+                mean(|one| one.waits),
             );
         }
     }
@@ -142,21 +176,35 @@ fn parts(tokens: u32, visit: usize, rows: usize, found: &[Verified]) {
         for (part, times) in one.parts.iter().zip(&one.times) {
             *sums.entry(*part).or_default() += (times.end - times.start) * 1e3;
         }
-        sums.into_iter().for_each(|(part, time)| all.entry(part).or_default().push(time));
+        sums.into_iter()
+            .for_each(|(part, time)| all.entry(part).or_default().push(time));
     }
     for (part, times) in all {
-        println!("part\t{tokens}\t{visit}\t{rows}\t{part:?}\t{:.3}", median(times));
+        println!(
+            "part\t{tokens}\t{visit}\t{rows}\t{part:?}\t{:.3}",
+            median(times)
+        );
     }
 }
 
 fn memory(engine: &Engine, session: &Session) -> io::Result<()> {
-    println!("memory\t{}\t{}\t{}", session.tokens(), engine.slots(), footprint()?);
+    println!(
+        "memory\t{}\t{}\t{}",
+        session.tokens(),
+        engine.slots(),
+        footprint()?
+    );
     Ok(())
 }
 
 fn option<'a>(arguments: &'a [String], name: &str, default: &'a str) -> Result<&'a str, String> {
-    let Some(at) = arguments.iter().position(|argument| argument == name) else { return Ok(default) };
-    arguments.get(at + 1).map(String::as_str).ok_or_else(|| format!("{name} needs a value"))
+    let Some(at) = arguments.iter().position(|argument| argument == name) else {
+        return Ok(default);
+    };
+    arguments
+        .get(at + 1)
+        .map(String::as_str)
+        .ok_or_else(|| format!("{name} needs a value"))
 }
 
 pub fn main() -> Result<(), Box<dyn Error>> {
@@ -166,25 +214,53 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     };
     let line: usize = option(rest, "--line", "0")?.parse()?;
     let passes: usize = option(rest, "--passes", "64")?.parse()?;
-    let stops = option(rest, "--at", "1000,32000,100000")?.split(',').map(str::parse).collect::<Result<Vec<usize>, _>>()?;
-    let text = fs::read_to_string(sequences)?.lines().nth(line).ok_or_else(|| format!("There is no line {line}"))?
-        .split_whitespace().map(str::parse).collect::<Result<Vec<u32>, _>>()?;
-    let sizes = option(rest, "--rows", "")?.split(',').filter(|size| !size.is_empty()).map(str::parse).collect::<Result<Vec<usize>, _>>()?;
+    let stops = option(rest, "--at", "1000,32000,100000")?
+        .split(',')
+        .map(str::parse)
+        .collect::<Result<Vec<usize>, _>>()?;
+    let text = fs::read_to_string(sequences)?
+        .lines()
+        .nth(line)
+        .ok_or_else(|| format!("There is no line {line}"))?
+        .split_whitespace()
+        .map(str::parse)
+        .collect::<Result<Vec<u32>, _>>()?;
+    let sizes = option(rest, "--rows", "")?
+        .split(',')
+        .filter(|size| !size.is_empty())
+        .map(str::parse)
+        .collect::<Result<Vec<usize>, _>>()?;
     // The visits run twice, whole and in parts.
-    let timed = passes * if sizes.is_empty() { 2 * VISITS.iter().sum::<usize>() } else { sizes.iter().sum() };
+    let timed = passes
+        * if sizes.is_empty() {
+            2 * VISITS.iter().sum::<usize>()
+        } else {
+            sizes.iter().sum()
+        };
     if passes == 0 || stops[0] == 0 || stops.windows(2).any(|pair| pair[1] < pair[0] + timed) {
-        return Err(format!("The lengths have to rise by {timed} tokens or more, which their passes read").into());
+        return Err(format!(
+            "The lengths have to rise by {timed} tokens or more, which their passes read"
+        )
+        .into());
     }
     let needed = stops[stops.len() - 1] + timed;
     if needed > text.len() {
-        return Err(format!("The passes need {needed} tokens, and the text has {}", text.len()).into());
+        return Err(format!(
+            "The passes need {needed} tokens, and the text has {}",
+            text.len()
+        )
+        .into());
     }
 
     let directory = gguf::open(Path::new(path))?;
     let dense = Layout::new(&qwen4::bind(&directory)?.trunk).total();
     let plan = Plan::new(Limits::default(), Parts::planned(dense))?;
     let mut engine = Engine::load(Model::load(directory, plan)?, 0, Settings::default())?;
-    println!("# {:?} {:?}", engine.experts().mechanism(), engine.experts().reason());
+    println!(
+        "# {:?} {:?}",
+        engine.experts().mechanism(),
+        engine.experts().reason()
+    );
     println!("# room\ttokens\tslots before\tslots after\tms\tmissing in {NEAR} tokens before\tms of a pass\tmissing after\tms of a pass");
     println!("# pass\ttokens\tvisit\trows\ttotal\tdevice\tmissing\twaits");
     println!("# part\ttokens\tvisit\trows\tpart\tms");
@@ -198,7 +274,9 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         for &stop in &stops {
             let from = session.tokens() as usize;
             engine.prompt(&mut session, &text[from..stop], &Default::default())?;
-            std::thread::sleep(std::time::Duration::from_secs(stop.saturating_sub(from) as u64 / 5000));
+            std::thread::sleep(std::time::Duration::from_secs(
+                stop.saturating_sub(from) as u64 / 5000,
+            ));
             scorings::compare(&mut engine, &mut session, &text, &sizes, passes, &mut arms)?;
         }
         return memory(&engine, &session).map_err(Into::into);

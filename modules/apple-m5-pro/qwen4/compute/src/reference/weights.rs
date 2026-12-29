@@ -23,7 +23,14 @@ const PROT_READ: c_int = 1;
 const MAP_PRIVATE: c_int = 2;
 
 unsafe extern "C" {
-    fn mmap(address: *mut c_void, length: usize, protection: c_int, flags: c_int, file: c_int, offset: i64) -> *mut c_void;
+    fn mmap(
+        address: *mut c_void,
+        length: usize,
+        protection: c_int,
+        flags: c_int,
+        file: c_int,
+        offset: i64,
+    ) -> *mut c_void;
     fn munmap(address: *mut c_void, length: usize) -> c_int;
 }
 
@@ -44,11 +51,23 @@ impl Mapping {
         let file = File::open(path)?;
         let length = usize::try_from(file.metadata()?.len()).map_err(io::Error::other)?;
         // SAFETY: a new private mapping of an open file. The mapping outlives the descriptor.
-        let address = unsafe { mmap(std::ptr::null_mut(), length, PROT_READ, MAP_PRIVATE, file.as_raw_fd(), 0) };
+        let address = unsafe {
+            mmap(
+                std::ptr::null_mut(),
+                length,
+                PROT_READ,
+                MAP_PRIVATE,
+                file.as_raw_fd(),
+                0,
+            )
+        };
         if address as isize == -1 {
             return Err(io::Error::last_os_error());
         }
-        Ok(Self { address: address.cast(), length })
+        Ok(Self {
+            address: address.cast(),
+            length,
+        })
     }
 
     fn bytes(&self) -> &[u8] {
@@ -73,11 +92,19 @@ pub(super) struct Weights {
 
 impl Weights {
     pub fn open<P: AsRef<Path>>(paths: &[P]) -> io::Result<Self> {
-        let files = paths.iter().map(|path| {
-            let path = path.as_ref();
-            Mapping::open(path).map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
-        }).collect::<io::Result<_>>()?;
-        Ok(Self { files, threads: std::thread::available_parallelism().map_or(1, usize::from) })
+        let files = paths
+            .iter()
+            .map(|path| {
+                let path = path.as_ref();
+                Mapping::open(path).map_err(|error| {
+                    io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+                })
+            })
+            .collect::<io::Result<_>>()?;
+        Ok(Self {
+            files,
+            threads: std::thread::available_parallelism().map_or(1, usize::from),
+        })
     }
 
     /// Decodes consecutive rows, counted over the whole tensor.
@@ -85,15 +112,26 @@ impl Weights {
         let mut read = || {
             let width = tensor.dimensions[0];
             let first = first as u64;
-            let range = tensor.format.row_bytes(width, first..first + output.len() as u64 / width)?;
+            let range = tensor
+                .format
+                .row_bytes(width, first..first + output.len() as u64 / width)?;
             let start = tensor.offset + range.start;
-            let packed = self.files.get(tensor.part).map(Mapping::bytes)
+            let packed = self
+                .files
+                .get(tensor.part)
+                .map(Mapping::bytes)
                 .filter(|_| range.end <= tensor.bytes)
-                .and_then(|file| file.get(start as usize..(start + range.end - range.start) as usize))
-                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Rows extend past the tensor"))?;
+                .and_then(|file| {
+                    file.get(start as usize..(start + range.end - range.start) as usize)
+                })
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "Rows extend past the tensor")
+                })?;
             tensor.format.decode(packed, output)
         };
-        read().map_err(|error| io::Error::new(error.kind(), format!("Tensor {}: {error}", tensor.name)))
+        read().map_err(|error| {
+            io::Error::new(error.kind(), format!("Tensor {}: {error}", tensor.name))
+        })
     }
 
     pub fn whole(&self, tensor: &Tensor) -> io::Result<Vec<f32>> {
@@ -104,7 +142,13 @@ impl Weights {
 
     /// Multiplies each input row by `rows` rows of the tensor from row `first`.
     /// The output has `rows` values for each input row.
-    pub fn multiply(&self, tensor: &Tensor, first: usize, rows: usize, input: &[f32]) -> io::Result<Vec<f32>> {
+    pub fn multiply(
+        &self,
+        tensor: &Tensor,
+        first: usize,
+        rows: usize,
+        input: &[f32],
+    ) -> io::Result<Vec<f32>> {
         self.multiply_rounded(tensor, first, rows, input, |_| {})
     }
 
@@ -119,7 +163,10 @@ impl Weights {
     ) -> io::Result<Vec<f32>> {
         let width = tensor.dimensions[0] as usize;
         let mut output = vec![0.0; input.len() / width * rows];
-        for (input, output) in input.chunks(POSITIONS * width).zip(output.chunks_mut(POSITIONS * rows)) {
+        for (input, output) in input
+            .chunks(POSITIONS * width)
+            .zip(output.chunks_mut(POSITIONS * rows))
+        {
             let positions = input.len() / width;
             // One line for each weight row, so that a row is decoded once.
             let mut lines = vec![0.0; output.len()];
@@ -148,22 +195,33 @@ impl Weights {
         F: Fn(usize, &mut [f32]) -> io::Result<()> + Sync,
     {
         let pieces = output.len() / width;
-        let threads = if pieces.saturating_mul(cost) < PARALLEL_WORK { 1 } else { self.threads };
+        let threads = if pieces.saturating_mul(cost) < PARALLEL_WORK {
+            1
+        } else {
+            self.threads
+        };
         let share = pieces.div_ceil(threads).max(1);
         let run = |first: usize, output: &mut [f32]| {
-            output.chunks_exact_mut(width).enumerate().try_for_each(|(piece, output)| work(first + piece, output))
+            output
+                .chunks_exact_mut(width)
+                .enumerate()
+                .try_for_each(|(piece, output)| work(first + piece, output))
         };
         if threads == 1 {
             return run(0, output);
         }
         std::thread::scope(|scope| {
-            let handles: Vec<_> = output.chunks_mut(share * width).enumerate()
+            let handles: Vec<_> = output
+                .chunks_mut(share * width)
+                .enumerate()
                 .map(|(index, output)| {
                     let run = &run;
                     scope.spawn(move || run(index * share, output))
                 })
                 .collect();
-            handles.into_iter().try_for_each(|handle| handle.join().expect("a worker does not panic"))
+            handles
+                .into_iter()
+                .try_for_each(|handle| handle.join().expect("a worker does not panic"))
         })
     }
 }

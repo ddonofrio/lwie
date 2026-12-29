@@ -15,12 +15,28 @@ pub fn check(setup: &Setup<'_>, zeros: bool) -> io::Result<Box<dyn Check>> {
 }
 
 impl Check for Rows {
-    fn stage(&mut self, setup: &Setup<'_>, stage: Stage<'_>, report: &mut Report) -> io::Result<()> {
-        let Stage::Embedding { tokens, streams } = stage else { return Ok(()) };
-        let (input, output) = (setup.device.buffer_of(tokens)?, setup.device.buffer(tokens.len() * ROW_BYTES)?);
+    fn stage(
+        &mut self,
+        setup: &Setup<'_>,
+        stage: Stage<'_>,
+        report: &mut Report,
+    ) -> io::Result<()> {
+        let Stage::Embedding { tokens, streams } = stage else {
+            return Ok(());
+        };
+        let (input, output) = (
+            setup.device.buffer_of(tokens)?,
+            setup.device.buffer(tokens.len() * ROW_BYTES)?,
+        );
         let matrix = setup.weights.view(setup.model.trunk.embedding)?;
         let mut command = setup.device.command()?;
-        self.0.encode(&mut command, matrix, &input.whole(), &output.whole(), tokens.len());
+        self.0.encode(
+            &mut command,
+            matrix,
+            &input.whole(),
+            &output.whole(),
+            tokens.len(),
+        );
         command.commit().wait()?;
         // SAFETY: the only command that uses the output has ended.
         let found = unsafe { output.whole().read(0, streams.len()) };

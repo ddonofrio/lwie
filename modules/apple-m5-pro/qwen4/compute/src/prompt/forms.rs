@@ -26,10 +26,22 @@ impl Forms {
     pub const ATTENTION_TILES: Self = Self(1 << 7);
     /// Those that won on whole prompts.
     pub const BEST: Self = Self(
-        Self::SORT.0 | Self::ROUTER.0 | Self::ROUTER_TWO.0 | Self::ROUTER_SHARED.0 | Self::EXPERTS.0
-            | Self::GROUPED.0 | Self::STATE_SUMS.0 | Self::STATE_JOINED.0 | Self::NEAR_BLOCKS.0 | Self::SIFTED_BLOCKS.0
-            | Self::MIXES.0 | Self::MIX_ONCE.0 | Self::MIX_INJECT.0
-            | Self::ATTENTION_TILES.0 | Self::PAIR_LISTS.0 | Self::ONE_SUM.0,
+        Self::SORT.0
+            | Self::ROUTER.0
+            | Self::ROUTER_TWO.0
+            | Self::ROUTER_SHARED.0
+            | Self::EXPERTS.0
+            | Self::GROUPED.0
+            | Self::STATE_SUMS.0
+            | Self::STATE_JOINED.0
+            | Self::NEAR_BLOCKS.0
+            | Self::SIFTED_BLOCKS.0
+            | Self::MIXES.0
+            | Self::MIX_ONCE.0
+            | Self::MIX_INJECT.0
+            | Self::ATTENTION_TILES.0
+            | Self::PAIR_LISTS.0
+            | Self::ONE_SUM.0,
     );
     /// A mix takes three dispatches: the small step after each product runs in its
     /// kernel, `staged.metal` with `MIX`.
@@ -43,14 +55,26 @@ impl Forms {
     /// Every form with the name that `plain_step prompt --arms` takes. A name says
     /// what the form changes.
     pub const NAMES: &'static [(&'static str, Self)] = &[
-        ("experts", Self::EXPERTS), ("grouped", Self::GROUPED), ("one_sum", Self::ONE_SUM),
-        ("sort", Self::SORT), ("router", Self::ROUTER), ("router_two", Self::ROUTER_TWO),
+        ("experts", Self::EXPERTS),
+        ("grouped", Self::GROUPED),
+        ("one_sum", Self::ONE_SUM),
+        ("sort", Self::SORT),
+        ("router", Self::ROUTER),
+        ("router_two", Self::ROUTER_TWO),
         ("router_shared", Self::ROUTER_SHARED),
-        ("state_sums", Self::STATE_SUMS), ("state_pairs", Self::STATE_PAIRS), ("state_blocks", Self::STATE_BLOCKS),
-        ("state_rounded", Self::STATE_ROUNDED), ("state_joined", Self::STATE_JOINED),
-        ("near_blocks", Self::NEAR_BLOCKS), ("sifted_blocks", Self::SIFTED_BLOCKS), ("pair_lists", Self::PAIR_LISTS), ("four_lists", Self::FOUR_LISTS),
+        ("state_sums", Self::STATE_SUMS),
+        ("state_pairs", Self::STATE_PAIRS),
+        ("state_blocks", Self::STATE_BLOCKS),
+        ("state_rounded", Self::STATE_ROUNDED),
+        ("state_joined", Self::STATE_JOINED),
+        ("near_blocks", Self::NEAR_BLOCKS),
+        ("sifted_blocks", Self::SIFTED_BLOCKS),
+        ("pair_lists", Self::PAIR_LISTS),
+        ("four_lists", Self::FOUR_LISTS),
         ("attention_tiles", Self::ATTENTION_TILES),
-        ("mixes", Self::MIXES), ("mixonce", Self::MIX_ONCE), ("mixinject", Self::MIX_INJECT),
+        ("mixes", Self::MIXES),
+        ("mixonce", Self::MIX_ONCE),
+        ("mixinject", Self::MIX_INJECT),
     ];
 
     /// Scores the blocks of tokens in the matrix units first, where rows choose among them.
@@ -97,7 +121,10 @@ impl Forms {
 
     /// The form with this name.
     pub fn named(name: &str) -> Option<Self> {
-        Self::NAMES.iter().find(|(known, _)| *known == name).map(|&(_, form)| form)
+        Self::NAMES
+            .iter()
+            .find(|(known, _)| *known == name)
+            .map(|&(_, form)| form)
     }
 
     /// Neighboring rows with one list of blocks, 1, 2 or 4, if the attention takes tiles.
@@ -114,7 +141,9 @@ impl Forms {
 
     /// All the forms.
     pub fn all() -> Self {
-        Self::NAMES.iter().fold(Self::NONE, |all, &(_, form)| all | form)
+        Self::NAMES
+            .iter()
+            .fold(Self::NONE, |all, &(_, form)| all | form)
     }
 
     /// These forms but for those of `other`.
@@ -149,8 +178,16 @@ mod tests {
         for (index, &(name, form)) in Forms::NAMES.iter().enumerate() {
             assert_eq!(form.0.count_ones(), 1, "{name}");
             assert!(!seen.has(form), "{name} shares its bit");
-            assert!(!name.contains(['+', '-', ',']), "{name} cannot be told apart in an arm");
-            assert!(Forms::NAMES[..index].iter().all(|(other, _)| *other != name), "{name} comes twice");
+            assert!(
+                !name.contains(['+', '-', ',']),
+                "{name} cannot be told apart in an arm"
+            );
+            assert!(
+                Forms::NAMES[..index]
+                    .iter()
+                    .all(|(other, _)| *other != name),
+                "{name} comes twice"
+            );
             seen = seen | form;
         }
         assert!(Forms::all().has(Forms::BEST));

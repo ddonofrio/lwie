@@ -47,16 +47,28 @@ fn boundary(position: usize, len: usize, width: usize) -> usize {
 /// up to which later prompts are likely to repeat this one, most useful
 /// first; the end of the prompt goes before all of them. At most `limit`
 /// copies exist afterwards.
-pub fn plan(common: usize, len: usize, width: usize, held: &[usize], stable: &[usize], limit: usize) -> Plan {
-    let mut valid: Vec<_> = held.iter().copied()
-        .filter(|&p| p != 0 && p <= boundary(common, len, width)).collect();
+pub fn plan(
+    common: usize,
+    len: usize,
+    width: usize,
+    held: &[usize],
+    stable: &[usize],
+    limit: usize,
+) -> Plan {
+    let mut valid: Vec<_> = held
+        .iter()
+        .copied()
+        .filter(|&p| p != 0 && p <= boundary(common, len, width))
+        .collect();
     valid.sort_unstable_by(|a, b| b.cmp(a));
     valid.dedup();
     let resume = valid.first().copied().unwrap_or(0);
     let mut wanted = Vec::new();
     for position in std::iter::once(len).chain(stable.iter().copied()) {
         let at = boundary(position, len, width);
-        if at != 0 && !wanted.contains(&at) && (at > resume || valid.contains(&at)) { wanted.push(at); }
+        if at != 0 && !wanted.contains(&at) && (at > resume || valid.contains(&at)) {
+            wanted.push(at);
+        }
     }
     wanted.truncate(limit);
     let mut capture: Vec<_> = wanted.iter().copied().filter(|&p| p > resume).collect();
@@ -64,14 +76,24 @@ pub fn plan(common: usize, len: usize, width: usize, held: &[usize], stable: &[u
     let mut keep: Vec<_> = wanted.into_iter().filter(|&p| p <= resume).collect();
     // Spare room holds the longest other prefixes.
     for p in valid {
-        if keep.len() + capture.len() >= limit { break; }
-        if !keep.contains(&p) { keep.push(p); }
+        if keep.len() + capture.len() >= limit {
+            break;
+        }
+        if !keep.contains(&p) {
+            keep.push(p);
+        }
     }
-    Plan { resume, keep, capture }
+    Plan {
+        resume,
+        keep,
+        capture,
+    }
 }
 
 /// IDs both prompts start with.
-pub fn common(a: &[u32], b: &[u32]) -> usize { a.iter().zip(b).take_while(|(a, b)| a == b).count() }
+pub fn common(a: &[u32], b: &[u32]) -> usize {
+    a.iter().zip(b).take_while(|(a, b)| a == b).count()
+}
 
 #[cfg(test)]
 mod tests {
@@ -79,11 +101,24 @@ mod tests {
 
     #[test]
     fn a_fresh_prompt_copies_its_last_full_block_and_the_stable_ends() {
-        assert_eq!(plan(0, 10_000, 2048, &[], &[], 3), Plan { resume: 0, keep: vec![], capture: vec![8192] });
+        assert_eq!(
+            plan(0, 10_000, 2048, &[], &[], 3),
+            Plan {
+                resume: 0,
+                keep: vec![],
+                capture: vec![8192]
+            }
+        );
         // Query end in block 3 and system end in block 2.
-        assert_eq!(plan(0, 10_000, 2048, &[], &[7000, 5000], 3).capture, [4096, 6144, 8192]);
+        assert_eq!(
+            plan(0, 10_000, 2048, &[], &[7000, 5000], 3).capture,
+            [4096, 6144, 8192]
+        );
         // The end of the prompt and then the first listed position win.
-        assert_eq!(plan(0, 10_000, 2048, &[], &[7000, 5000], 2).capture, [6144, 8192]);
+        assert_eq!(
+            plan(0, 10_000, 2048, &[], &[7000, 5000], 2).capture,
+            [6144, 8192]
+        );
         // Positions in the same block share one copy; the first block has none before it.
         assert_eq!(plan(0, 10_000, 2048, &[], &[9000, 2000], 3).capture, [8192]);
     }
@@ -100,7 +135,14 @@ mod tests {
     #[test]
     fn a_prompt_resumes_at_the_longest_copy_inside_the_shared_ids() {
         let next = plan(9000, 14_000, 2048, &[8192, 4096], &[], 3);
-        assert_eq!(next, Plan { resume: 8192, keep: vec![8192, 4096], capture: vec![12_288] });
+        assert_eq!(
+            next,
+            Plan {
+                resume: 8192,
+                keep: vec![8192, 4096],
+                capture: vec![12_288]
+            }
+        );
         assert_eq!(plan(8191, 14_000, 2048, &[8192, 4096], &[], 3).resume, 4096);
         assert_eq!(plan(4095, 14_000, 2048, &[8192, 4096], &[], 3).resume, 0);
     }
@@ -108,9 +150,19 @@ mod tests {
     #[test]
     fn copies_past_the_shared_ids_are_never_kept() {
         for shared in 0..20_000 {
-            let p = plan(shared, 20_001, 2048, &[2048, 6144, 12_288, 18_432], &[13_000, 3000], 3);
+            let p = plan(
+                shared,
+                20_001,
+                2048,
+                &[2048, 6144, 12_288, 18_432],
+                &[13_000, 3000],
+                3,
+            );
             assert!(p.keep.iter().all(|&k| k <= shared && k <= p.resume));
-            assert!(p.capture.iter().all(|&c| c > p.resume && c < 20_001 && c % 2048 == 0));
+            assert!(p
+                .capture
+                .iter()
+                .all(|&c| c > p.resume && c < 20_001 && c % 2048 == 0));
             assert!(p.keep.len() + p.capture.len() <= 3);
             assert!(p.capture.windows(2).all(|w| w[0] < w[1]));
         }
@@ -129,9 +181,15 @@ mod tests {
         held.sort_unstable();
         assert_eq!(held, [2048, 4096, 16_384]);
         // The next query drops the reasoning after the previous one.
-        assert_eq!(plan(5000, 12_000, 2048, &held, &[11_990, 2100], 3).resume, 4096);
+        assert_eq!(
+            plan(5000, 12_000, 2048, &held, &[11_990, 2100], 3).resume,
+            4096
+        );
         // Another conversation shares the system instructions.
-        assert_eq!(plan(2100, 12_000, 2048, &held, &[11_990, 2100], 3).resume, 2048);
+        assert_eq!(
+            plan(2100, 12_000, 2048, &held, &[11_990, 2100], 3).resume,
+            2048
+        );
     }
 
     #[test]

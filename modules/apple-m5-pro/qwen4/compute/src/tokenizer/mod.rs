@@ -67,9 +67,11 @@ fn alphabet() -> [char; 256] {
 }
 
 fn hash(bytes: impl IntoIterator<Item = u8>) -> usize {
-    let hash = bytes.into_iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
-    });
+    let hash = bytes
+        .into_iter()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+        });
     (hash ^ hash >> 32) as usize
 }
 
@@ -139,7 +141,9 @@ impl Builder {
         self.scratch.clear();
         for c in text.chars() {
             let byte = self.values.get(c as usize).copied().flatten();
-            self.scratch.push(byte.ok_or_else(|| invalid(format!("Token {text:?} is not spelled in bytes")))?);
+            self.scratch.push(
+                byte.ok_or_else(|| invalid(format!("Token {text:?} is not spelled in bytes")))?,
+            );
         }
         Ok(())
     }
@@ -148,7 +152,8 @@ impl Builder {
     fn token(&mut self, text: &str) -> io::Result<()> {
         let tokenizer = &mut self.tokenizer;
         tokenizer.bytes.extend(text.as_bytes());
-        let end = u32::try_from(tokenizer.bytes.len()).map_err(|_| invalid("The vocabulary is too long"))?;
+        let end = u32::try_from(tokenizer.bytes.len())
+            .map_err(|_| invalid("The vocabulary is too long"))?;
         tokenizer.ends.push(end);
         Ok(())
     }
@@ -157,7 +162,10 @@ impl Builder {
     fn types(&mut self, types: &[u64]) -> io::Result<()> {
         let count = self.tokenizer.ends.len();
         if types.len() != count {
-            return Err(invalid(format!("tokenizer.ggml.token_type has {} items; expected {count}", types.len())));
+            return Err(invalid(format!(
+                "tokenizer.ggml.token_type has {} items; expected {count}",
+                types.len()
+            )));
         }
         let stored = std::mem::take(&mut self.tokenizer.bytes);
         let ends = std::mem::take(&mut self.tokenizer.ends);
@@ -183,7 +191,10 @@ impl Builder {
             }
             let place = tokenizer.word(&self.scratch);
             if tokenizer.words.0[place] != NONE {
-                return Err(invalid(format!("Token {id} repeats token {}", tokenizer.words.0[place])));
+                return Err(invalid(format!(
+                    "Token {id} repeats token {}",
+                    tokenizer.words.0[place]
+                )));
             }
             tokenizer.words.0[place] = id as u32;
             if let [byte] = self.scratch[..] {
@@ -204,7 +215,11 @@ impl Builder {
 
     /// Takes the next merge, its two tokens with a space between them.
     fn merge(&mut self, text: &str) -> io::Result<()> {
-        let unknown = || invalid(format!("Merge {text:?} is not two tokens that make a third"));
+        let unknown = || {
+            invalid(format!(
+                "Merge {text:?} is not two tokens that make a third"
+            ))
+        };
         let (left, right) = text.split_once(' ').ok_or_else(unknown)?;
         let mut find = |text: &str| {
             self.unmap(text)?;
@@ -302,11 +317,14 @@ impl Tokenizer {
     /// The bytes of a token that ordinary text can become, and `None` for any other, such as
     /// a control token.
     pub fn text(&self, id: u32) -> Option<&[u8]> {
-        self.bytes(id).filter(|bytes| self.ordinary(bytes) == Some(id))
+        self.bytes(id)
+            .filter(|bytes| self.ordinary(bytes) == Some(id))
     }
 
     fn word(&self, text: &[u8]) -> usize {
-        self.words.place(hash(text.iter().copied()), |id| self.bytes(id) == Some(text))
+        self.words.place(hash(text.iter().copied()), |id| {
+            self.bytes(id) == Some(text)
+        })
     }
 
     fn ordinary(&self, text: &[u8]) -> Option<u32> {
@@ -315,7 +333,8 @@ impl Tokenizer {
 
     fn pair(&self, pair: [u32; 2]) -> usize {
         let bytes = pair.into_iter().flat_map(u32::to_le_bytes);
-        self.merges.place(hash(bytes), |rank| self.pairs[rank as usize] == pair)
+        self.merges
+            .place(hash(bytes), |rank| self.pairs[rank as usize] == pair)
     }
 
     /// Adds the ordinary tokens of `text` to `ids`. The text between two control tokens
@@ -333,7 +352,13 @@ impl Tokenizer {
 
     /// Applies the merges of a piece, best rank first and leftmost among equals.
     fn merge(&self, piece: &[u8], scratch: &mut Scratch, ids: &mut Vec<u32>) {
-        let Scratch { tokens, next, previous, ranks, edges } = scratch;
+        let Scratch {
+            tokens,
+            next,
+            previous,
+            ranks,
+            edges,
+        } = scratch;
         let count = piece.len() as u32;
         for list in [&mut *tokens, &mut *next, &mut *previous, &mut *ranks] {
             list.clear();
@@ -385,14 +410,24 @@ struct Places {
 }
 
 impl Places {
-    fn take(&mut self, key: &str, kind: u32, place: u64, value: crate::gguf::Value) -> io::Result<()> {
+    fn take(
+        &mut self,
+        key: &str,
+        kind: u32,
+        place: u64,
+        value: crate::gguf::Value,
+    ) -> io::Result<()> {
         use crate::gguf::Value;
         let slot = match key {
             "tokenizer.ggml.tokens" => &mut self.tokens,
             "tokenizer.ggml.token_type" => &mut self.types,
             "tokenizer.ggml.merges" => &mut self.merges,
             "tokenizer.ggml.model" | "tokenizer.ggml.pre" => {
-                let expected = if key.ends_with("model") { "gpt2" } else { "qwen4" };
+                let expected = if key.ends_with("model") {
+                    "gpt2"
+                } else {
+                    "qwen4"
+                };
                 return match value {
                     Value::Text(found) if found == expected => Ok(()),
                     _ => Err(invalid(format!("{key} is {value:?}; expected {expected}"))),
@@ -410,13 +445,17 @@ impl Places {
     fn build(self, part: &crate::gguf::Part) -> io::Result<Tokenizer> {
         // The list at `place`, after its item type and its count.
         let open = |name: &str, place: Option<u64>, expected: u32| {
-            let place = place.ok_or_else(|| invalid(format!("Missing metadata tokenizer.ggml.{name}")))?;
+            let place =
+                place.ok_or_else(|| invalid(format!("Missing metadata tokenizer.ggml.{name}")))?;
             let mut file = File::open(&part.path)?;
             file.seek(SeekFrom::Start(place))?;
-            let mut header = Header::new(BufReader::with_capacity(1 << 16, file), place, part.bytes);
+            let mut header =
+                Header::new(BufReader::with_capacity(1 << 16, file), place, part.bytes);
             let kind = header.u32()?;
             if kind != expected {
-                return Err(invalid(format!("tokenizer.ggml.{name} has items of type {kind}; expected {expected}")));
+                return Err(invalid(format!(
+                    "tokenizer.ggml.{name} has items of type {kind}; expected {expected}"
+                )));
             }
             let count = header.u64()?;
             Ok((header, count))
@@ -427,7 +466,9 @@ impl Places {
             builder.token(&list.string()?)?;
         }
         let (mut list, count) = open("token_type", self.types, 5)?;
-        let types = (0..count).map(|_| list.u32().map(u64::from)).collect::<io::Result<Vec<_>>>()?;
+        let types = (0..count)
+            .map(|_| list.u32().map(u64::from))
+            .collect::<io::Result<Vec<_>>>()?;
         builder.types(&types)?;
         let (mut list, count) = open("merges", self.merges, 8)?;
         builder.expect_merges(count as usize);
@@ -438,7 +479,9 @@ impl Places {
         for (id, text) in CONTROLS {
             let ordinary = types.get(id as usize) == Some(&ORDINARY);
             if ordinary || tokenizer.bytes(id) != Some(text.as_bytes()) {
-                return Err(invalid(format!("Token {id} is not the control token {text}")));
+                return Err(invalid(format!(
+                    "Token {id} is not the control token {text}"
+                )));
             }
         }
         Ok(tokenizer)

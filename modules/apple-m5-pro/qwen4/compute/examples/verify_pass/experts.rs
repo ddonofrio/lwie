@@ -13,22 +13,74 @@ pub fn run(engine: &mut Engine, text: &Text, arguments: &[String]) -> Result<(),
     let forms = [
         ("plain", plain),
         ("again", plain),
-        ("narrow", Form { narrow: true, ..plain }),
-        ("narrow-wide", Form { ahead: false, rounded: false, ..usual }),
-        ("unrounded", Form { rounded: false, ..usual }),
+        (
+            "narrow",
+            Form {
+                narrow: true,
+                ..plain
+            },
+        ),
+        (
+            "narrow-wide",
+            Form {
+                ahead: false,
+                rounded: false,
+                ..usual
+            },
+        ),
+        (
+            "unrounded",
+            Form {
+                rounded: false,
+                ..usual
+            },
+        ),
         ("usual", usual),
         ("usual-again", usual),
-        ("long-route", Form { short_route: false, ..usual }),
+        (
+            "long-route",
+            Form {
+                short_route: false,
+                ..usual
+            },
+        ),
     ];
     let chosen = match arguments.iter().position(|argument| argument == "--forms") {
-        Some(at) => arguments.get(at + 1).ok_or("--forms needs names")?.split(',')
-            .map(|name| forms.into_iter().find(|form| form.0 == name).ok_or(format!("Unknown form {name}"))).collect::<Result<_, _>>()?,
+        Some(at) => arguments
+            .get(at + 1)
+            .ok_or("--forms needs names")?
+            .split(',')
+            .map(|name| {
+                forms
+                    .into_iter()
+                    .find(|form| form.0 == name)
+                    .ok_or(format!("Unknown form {name}"))
+            })
+            .collect::<Result<_, _>>()?,
         None => forms.to_vec(),
     };
-    let mut arms = chosen.into_iter()
-        .map(|(name, form)| Ok((name, ExpertStep::new(engine.device(), &Options { form, ..Options::default() })?)))
+    let mut arms = chosen
+        .into_iter()
+        .map(|(name, form)| {
+            Ok((
+                name,
+                ExpertStep::new(
+                    engine.device(),
+                    &Options {
+                        form,
+                        ..Options::default()
+                    },
+                )?,
+            ))
+        })
         .collect::<Result<Vec<(&str, ExpertStep)>, std::io::Error>>()?;
-    compare(engine, text, &sizes(arguments)?, &mut arms, |engine, experts, _| {
-        engine.exchange_experts(experts);
-    })
+    compare(
+        engine,
+        text,
+        &sizes(arguments)?,
+        &mut arms,
+        |engine, experts, _| {
+            engine.exchange_experts(experts);
+        },
+    )
 }

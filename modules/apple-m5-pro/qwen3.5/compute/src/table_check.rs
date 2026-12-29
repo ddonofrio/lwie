@@ -8,10 +8,14 @@ use std::{env, fs::File, io::BufReader, time::Instant};
 struct Unmapped(BufReader<File>);
 
 impl Read for Unmapped {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> { self.0.read(buffer) }
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buffer)
+    }
 }
 impl Seek for Unmapped {
-    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> { self.0.seek(to) }
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.0.seek(to)
+    }
 }
 impl ModelSource for Unmapped {}
 
@@ -25,14 +29,25 @@ fn replies(mapped: bool, prompts: &[Vec<u32>], tokens: usize) -> Vec<Reply> {
     let reader = BufReader::new(file);
     let capacity = prompts.iter().map(Vec::len).max().unwrap() + tokens + 32;
     let start = Instant::now();
-    let mut model = if mapped { NativeModel::load(reader, size, capacity) } else {
+    let mut model = if mapped {
+        NativeModel::load(reader, size, capacity)
+    } else {
         NativeModel::load(Unmapped(reader), size, capacity)
-    }.unwrap();
-    println!("TABLE mapped={mapped} load_ms={:.0}", start.elapsed().as_secs_f64() * 1e3);
+    }
+    .unwrap();
+    println!(
+        "TABLE mapped={mapped} load_ms={:.0}",
+        start.elapsed().as_secs_f64() * 1e3
+    );
     assert_eq!(model.bindings.embedding.held_rows().is_some(), mapped);
     model.enable_speculation().unwrap();
-    let mut head = mtp::MtpHead::load(&model, env::var_os("LWIE_MTP_GGUF").expect("point at the prediction head")).unwrap();
-    head.set_variants(&[crate::mtp::DraftVocab::Context(16_384)]).unwrap();
+    let mut head = mtp::MtpHead::load(
+        &model,
+        env::var_os("LWIE_MTP_GGUF").expect("point at the prediction head"),
+    )
+    .unwrap();
+    head.set_variants(&[crate::mtp::DraftVocab::Context(16_384)])
+        .unwrap();
     model.set_fp16_prefill(true).unwrap();
     prompts.iter().map(|prompt| {
         model.reset().unwrap();
@@ -57,15 +72,29 @@ fn a_mapped_table_leaves_the_bits_of_a_resident_one() {
     let file = File::open(env::var_os("LWIE_TEST_GGUF").expect("point at OmniCoder Q8_0")).unwrap();
     let size = file.metadata().unwrap().len();
     let data = gguf::read_tokenizer(&mut BufReader::new(file), size).unwrap();
-    let code = crate::text::encode(&crate::bpe::ByteBpe::from_gguf(data).unwrap(),
-        include_str!("../tests/fixtures/python_decode_3000.py")).unwrap();
+    let code = crate::text::encode(
+        &crate::bpe::ByteBpe::from_gguf(data).unwrap(),
+        include_str!("../tests/fixtures/python_decode_3000.py"),
+    )
+    .unwrap();
     // Every token of the vocabulary's end is new to the listed one.
     let rare = |n: usize| (0..n as u32).map(|i| 100_000 + i * 7).collect::<Vec<_>>();
-    let prompts = [code[..9].to_vec(), code.clone(), rare(1_500), rare(17_000), code];
+    let prompts = [
+        code[..9].to_vec(),
+        code.clone(),
+        rare(1_500),
+        rare(17_000),
+        code,
+    ];
     let mapped = replies(true, &prompts, 256);
     let resident = replies(false, &prompts, 256);
     for (i, (a, b)) in mapped.iter().zip(&resident).enumerate() {
-        assert!(a.0.iter().zip(&b.0).all(|(x, y)| x.to_bits() == y.to_bits()), "hidden state of prompt {i}");
+        assert!(
+            a.0.iter()
+                .zip(&b.0)
+                .all(|(x, y)| x.to_bits() == y.to_bits()),
+            "hidden state of prompt {i}"
+        );
         assert_eq!((&a.1, &a.2), (&b.1, &b.2), "reply or drafts of prompt {i}");
     }
 }
@@ -80,8 +109,13 @@ fn a_restored_prefix_drafts_after_the_trim_as_a_whole_prompt() {
     let size = file.metadata().unwrap().len();
     let mut model = NativeModel::load(BufReader::new(file), size, 14_000).unwrap();
     model.enable_speculation().unwrap();
-    let mut head = mtp::MtpHead::load(&model, env::var_os("LWIE_MTP_GGUF").expect("point at the prediction head")).unwrap();
-    head.set_variants(&[crate::mtp::DraftVocab::Context(16_384)]).unwrap();
+    let mut head = mtp::MtpHead::load(
+        &model,
+        env::var_os("LWIE_MTP_GGUF").expect("point at the prediction head"),
+    )
+    .unwrap();
+    head.set_variants(&[crate::mtp::DraftVocab::Context(16_384)])
+        .unwrap();
     model.set_fp16_prefill(true).unwrap();
     model.set_prefix_snapshots(3).unwrap();
     let first: Vec<u32> = (0..12_000).map(|i| 100_000 + i * 7).collect();
@@ -92,18 +126,50 @@ fn a_restored_prefix_drafts_after_the_trim_as_a_whole_prompt() {
         let before = model.bindings.embedding.held_rows().unwrap();
         let id = model.prompt(prompt).unwrap();
         head.follow(&mut model, id).unwrap();
-        let (ids, stats) = mtp::generate_mtp(&mut model, &mut head, prompt, id, TOKENS, u32::MAX, mtp::CatchUp::Lazy).unwrap();
-        (before, model.bindings.embedding.trims(), ids, format!("{:?} {:?} {:?}", stats.passes, stats.lookup, stats.head))
+        let (ids, stats) = mtp::generate_mtp(
+            &mut model,
+            &mut head,
+            prompt,
+            id,
+            TOKENS,
+            u32::MAX,
+            mtp::CatchUp::Lazy,
+        )
+        .unwrap();
+        (
+            before,
+            model.bindings.embedding.trims(),
+            ids,
+            format!("{:?} {:?} {:?}", stats.passes, stats.lookup, stats.head),
+        )
     };
     let filled = run(&first, 0);
     let resumed = run(&next, 8_192);
     // The restore trimmed the rows of the first request.
-    assert_eq!((filled.1, resumed.0, resumed.1), (0, crate::embedding_table::FIRST_ROWS, 1));
+    assert_eq!(
+        (filled.1, resumed.0, resumed.1),
+        (0, crate::embedding_table::FIRST_ROWS, 1)
+    );
     model.start_afresh().unwrap();
     model.set_prefix_snapshots(0).unwrap();
     assert_eq!(model.begin(&next, &[]).unwrap(), 0);
     let id = model.prompt(&next).unwrap();
     head.follow(&mut model, id).unwrap();
-    let (ids, stats) = mtp::generate_mtp(&mut model, &mut head, &next, id, TOKENS, u32::MAX, mtp::CatchUp::Lazy).unwrap();
-    assert_eq!((resumed.2, resumed.3), (ids, format!("{:?} {:?} {:?}", stats.passes, stats.lookup, stats.head)));
+    let (ids, stats) = mtp::generate_mtp(
+        &mut model,
+        &mut head,
+        &next,
+        id,
+        TOKENS,
+        u32::MAX,
+        mtp::CatchUp::Lazy,
+    )
+    .unwrap();
+    assert_eq!(
+        (resumed.2, resumed.3),
+        (
+            ids,
+            format!("{:?} {:?} {:?}", stats.passes, stats.lookup, stats.head)
+        )
+    );
 }

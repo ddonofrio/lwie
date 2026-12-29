@@ -18,7 +18,9 @@ use crate::qwen4::{self, LayoutError, Prediction, Trunk};
 use std::{io, path::Path};
 use weights::Weights;
 
-pub use blocks::{ngram_rows, AttentionOutput, ExpertsOutput, Mixed, RecurrentOutput, Stored, NO_EXPERT};
+pub use blocks::{
+    ngram_rows, AttentionOutput, ExpertsOutput, Mixed, RecurrentOutput, Stored, NO_EXPERT,
+};
 pub use draft::DraftStep;
 pub use opinion::{round_to_q4, Form};
 
@@ -66,12 +68,15 @@ impl Config {
         let fail = |key: &str, expected: &str| {
             let found = directory.metadata.get(&format!("qwen4exp.{key}"));
             let shown = found.map_or("missing".into(), |value| format!("{value:?}"));
-            Err(LayoutError(format!("Metadata qwen4exp.{key} is {shown}; expected {expected}")))
+            Err(LayoutError(format!(
+                "Metadata qwen4exp.{key} is {shown}; expected {expected}"
+            )))
         };
         let get = |key: &str| directory.metadata.get(&format!("qwen4exp.{key}"));
 
         const EPSILON: f32 = 1e-6;
-        if !matches!(get("attention.layer_norm_rms_epsilon"), Some(Value::Float(value)) if *value as f32 == EPSILON) {
+        if !matches!(get("attention.layer_norm_rms_epsilon"), Some(Value::Float(value)) if *value as f32 == EPSILON)
+        {
             return fail("attention.layer_norm_rms_epsilon", "1e-6");
         }
         // Text gives the three position axes the same value, so only the number
@@ -79,13 +84,20 @@ impl Config {
         let sections = "sections of 32 rotated pairs over the first three axes";
         match get("rope.dimension_sections") {
             Some(Value::Integers(values))
-                if values.iter().take(3).sum::<u64>() == 32 && values.iter().skip(3).all(|&pairs| pairs == 0) => {}
+                if values.iter().take(3).sum::<u64>() == 32
+                    && values.iter().skip(3).all(|&pairs| pairs == 0) => {}
             _ => return fail("rope.dimension_sections", sections),
         }
         // llama.cpp reads these keys when a file has them. The supported formulas
         // use the neutral value of each.
-        for (key, neutral) in [("expert_weights_scale", 1.0), ("rope.scaling.factor", 1.0), ("attention.scale", 0.0)] {
-            if !matches!(get(key), None | Some(Value::Float(0.0))) && get(key) != Some(&Value::Float(neutral)) {
+        for (key, neutral) in [
+            ("expert_weights_scale", 1.0),
+            ("rope.scaling.factor", 1.0),
+            ("attention.scale", 0.0),
+        ] {
+            if !matches!(get(key), None | Some(Value::Float(0.0)))
+                && get(key) != Some(&Value::Float(neutral))
+            {
                 return fail(key, "no value");
             }
         }
@@ -96,17 +108,27 @@ impl Config {
         if get("rope.scaling.type").is_some_and(|value| *value != Value::Text("none".into())) {
             return fail("rope.scaling.type", "no value");
         }
-        let attends = |block: usize| block % qwen4::ATTENTION_INTERVAL == qwen4::ATTENTION_INTERVAL - 1;
+        let attends =
+            |block: usize| block % qwen4::ATTENTION_INTERVAL == qwen4::ATTENTION_INTERVAL - 1;
         // The prediction block, the last one, has full attention too.
-        let blocks = || (0..=qwen4::LAYERS).map(|block| attends(block) || block == qwen4::PREDICTION_BLOCK);
+        let blocks =
+            || (0..=qwen4::LAYERS).map(|block| attends(block) || block == qwen4::PREDICTION_BLOCK);
         let recurrent = blocks().map(|attends| u64::from(!attends)).collect();
         if get("attention.recurrent_layers") != Some(&Value::Integers(recurrent)) {
-            return fail("attention.recurrent_layers", "0 in every fourth block and in block 40, and 1 in the others");
+            return fail(
+                "attention.recurrent_layers",
+                "0 in every fourth block and in block 40, and 1 in the others",
+            );
         }
         const POOL: u64 = 4;
-        let ratios = blocks().map(|attends| if attends { POOL } else { 0 }).collect();
+        let ratios = blocks()
+            .map(|attends| if attends { POOL } else { 0 })
+            .collect();
         if get("attention.compress_ratios") != Some(&Value::Integers(ratios)) {
-            return fail("attention.compress_ratios", "4 in every fourth block and in block 40, and 0 in the others");
+            return fail(
+                "attention.compress_ratios",
+                "4 in every fourth block and in block 40, and 0 in the others",
+            );
         }
         Ok(Self {
             width: qwen4::WIDTH as usize,
@@ -174,17 +196,24 @@ impl Weakest {
     /// best first, and add up to one.
     pub fn apply(&self, weights: &mut [f32]) {
         let kept = match self.rule {
-            Rule::Under(limit) => weights.iter().take_while(|&&weight| weight >= limit).count(),
+            Rule::Under(limit) => weights
+                .iter()
+                .take_while(|&&weight| weight >= limit)
+                .count(),
             Rule::Best(count) => count.min(weights.len()),
             Rule::Share(share) => {
                 let mut before = 0.0;
-                weights.iter().take_while(|&&weight| {
-                    let needed = before < f64::from(share);
-                    before += f64::from(weight);
-                    needed
-                }).count()
+                weights
+                    .iter()
+                    .take_while(|&&weight| {
+                        let needed = before < f64::from(share);
+                        before += f64::from(weight);
+                        needed
+                    })
+                    .count()
             }
-        }.max(1);
+        }
+        .max(1);
         weights[kept..].fill(0.0);
         if self.scaled {
             let sum: f32 = weights.iter().sum();
@@ -226,16 +255,42 @@ pub struct Run {
 /// One stage of a pass with what it reads and gives, a row for each token.
 #[derive(Debug, Clone, Copy)]
 pub enum Stage<'a> {
-    Embedding { tokens: &'a [u32], streams: &'a [f32] },
+    Embedding {
+        tokens: &'a [u32],
+        streams: &'a [f32],
+    },
     /// The n-gram embedding, which is added to the streams.
-    Ngrams { tokens: &'a [u32], before: &'a [f32], after: &'a [f32] },
-    MixerMix { block: usize, streams: &'a [f32], mixed: &'a Mixed },
+    Ngrams {
+        tokens: &'a [u32],
+        before: &'a [f32],
+        after: &'a [f32],
+    },
+    MixerMix {
+        block: usize,
+        streams: &'a [f32],
+        mixed: &'a Mixed,
+    },
     /// The recurrent step or the attention of a block.
-    Mixer { block: usize, input: &'a [f32], output: &'a [f32] },
-    ExpertMix { block: usize, streams: &'a [f32], mixed: &'a Mixed },
-    Experts { block: usize, input: &'a [f32], experts: &'a ExpertsOutput },
+    Mixer {
+        block: usize,
+        input: &'a [f32],
+        output: &'a [f32],
+    },
+    ExpertMix {
+        block: usize,
+        streams: &'a [f32],
+        mixed: &'a Mixed,
+    },
+    Experts {
+        block: usize,
+        input: &'a [f32],
+        experts: &'a ExpertsOutput,
+    },
     /// The final mix. `Reference::logits` gives the scores of `hidden`.
-    OutputMix { streams: &'a [f32], hidden: &'a [f32] },
+    OutputMix {
+        streams: &'a [f32],
+        hidden: &'a [f32],
+    },
 }
 
 fn invalid(message: String) -> io::Error {
@@ -250,7 +305,13 @@ impl<'a> Reference<'a> {
         prediction: Prediction<'a>,
         files: &[P],
     ) -> io::Result<Self> {
-        Ok(Self { config, trunk, prediction, weights: Weights::open(files)?, weakest: None })
+        Ok(Self {
+            config,
+            trunk,
+            prediction,
+            weights: Weights::open(files)?,
+            weakest: None,
+        })
     }
 
     /// Leaves the weakest experts out in every later run. The prediction block keeps all.
@@ -271,7 +332,12 @@ impl<'a> Reference<'a> {
     }
 
     /// Runs a sequence from its start. `captures` lists blocks before the last one.
-    pub fn run(&self, tokens: &[u32], key_values: KeyValues, captures: &[usize]) -> io::Result<Run> {
+    pub fn run(
+        &self,
+        tokens: &[u32],
+        key_values: KeyValues,
+        captures: &[usize],
+    ) -> io::Result<Run> {
         self.collect(tokens, key_values, captures, None, |_| Ok(()))
     }
 
@@ -287,7 +353,10 @@ impl<'a> Reference<'a> {
     ) -> io::Result<Run> {
         let used = tokens.len() * self.config.experts_used;
         if experts.len() != self.blocks() || experts.iter().any(|block| block.len() != used) {
-            return Err(invalid(format!("Each of the {} blocks needs {used} experts", self.blocks())));
+            return Err(invalid(format!(
+                "Each of the {} blocks needs {used} experts",
+                self.blocks()
+            )));
         }
         self.collect(tokens, key_values, captures, Some(experts), see)
     }
@@ -301,7 +370,9 @@ impl<'a> Reference<'a> {
         mut see: impl FnMut(Stage<'_>) -> io::Result<()>,
     ) -> io::Result<Run> {
         if let Some(block) = captures.iter().find(|&&block| block + 1 >= self.blocks()) {
-            return Err(invalid(format!("Block {block} has no next block to capture from")));
+            return Err(invalid(format!(
+                "Block {block} has no next block to capture from"
+            )));
         }
         let mut run = Run {
             experts: Vec::new(),
@@ -316,12 +387,18 @@ impl<'a> Reference<'a> {
             see(stage)?;
             match stage {
                 Stage::MixerMix { block, mixed, .. } => {
-                    for (capture, _) in run.captures.iter_mut().zip(captures).filter(|(_, at)| **at + 1 == block) {
+                    for (capture, _) in run
+                        .captures
+                        .iter_mut()
+                        .zip(captures)
+                        .filter(|(_, at)| **at + 1 == block)
+                    {
                         capture.clone_from(&mixed.output);
                     }
                 }
                 Stage::ExpertMix { block, mixed, .. } if block + 1 < self.blocks() => {
-                    let (chosen, scores) = self.best_experts(block + 1, &mixed.output, NEXT_EXPERTS)?;
+                    let (chosen, scores) =
+                        self.best_experts(block + 1, &mixed.output, NEXT_EXPERTS)?;
                     run.next_experts.push(chosen);
                     run.next_scores.push(scores);
                 }
@@ -359,12 +436,25 @@ impl<'a> Reference<'a> {
         mut see: impl FnMut(Stage<'_>) -> io::Result<()>,
     ) -> io::Result<()> {
         let mut streams = self.embed(tokens)?;
-        see(Stage::Embedding { tokens, streams: &streams })?;
+        see(Stage::Embedding {
+            tokens,
+            streams: &streams,
+        })?;
         for block in 0..self.blocks() {
-            self.block(block, tokens, &mut streams, key_values, given.map(|given| &given[block][..]), &mut see)?;
+            self.block(
+                block,
+                tokens,
+                &mut streams,
+                key_values,
+                given.map(|given| &given[block][..]),
+                &mut see,
+            )?;
         }
         let hidden = self.output_mix(&streams)?;
-        see(Stage::OutputMix { streams: &streams, hidden: &hidden })
+        see(Stage::OutputMix {
+            streams: &streams,
+            hidden: &hidden,
+        })
     }
 
     /// Runs one block over `streams`, which are those before it for every token from the
@@ -383,23 +473,56 @@ impl<'a> Reference<'a> {
         if block == self.config.ngram_block {
             let before = streams.to_vec();
             self.add_ngrams(tokens, streams)?;
-            see(Stage::Ngrams { tokens, before: &before, after: streams })?;
+            see(Stage::Ngrams {
+                tokens,
+                before: &before,
+                after: streams,
+            })?;
         }
         let mixed = self.mix(&layer.mixer_mix, streams)?;
-        see(Stage::MixerMix { block, streams, mixed: &mixed })?;
+        see(Stage::MixerMix {
+            block,
+            streams,
+            mixed: &mixed,
+        })?;
         let output = self.mixer(block, &mixed.output, key_values)?;
-        see(Stage::Mixer { block, input: &mixed.output, output: &output })?;
+        see(Stage::Mixer {
+            block,
+            input: &mixed.output,
+            output: &output,
+        })?;
         self.combine(streams, &mixed, &output);
 
         let mixed = self.mix(&layer.expert_mix, streams)?;
-        see(Stage::ExpertMix { block, streams, mixed: &mixed })?;
-        let weakest = self.weakest.as_ref()
-            .filter(|weakest| weakest.blocks.as_ref().is_none_or(|blocks| blocks.contains(&block)));
-        let experts = self.route(&layer.experts, &mixed.output, &Form::default(), given, weakest)?;
-        see(Stage::Experts { block, input: &mixed.output, experts: &experts })?;
+        see(Stage::ExpertMix {
+            block,
+            streams,
+            mixed: &mixed,
+        })?;
+        let weakest = self.weakest.as_ref().filter(|weakest| {
+            weakest
+                .blocks
+                .as_ref()
+                .is_none_or(|blocks| blocks.contains(&block))
+        });
+        let experts = self.route(
+            &layer.experts,
+            &mixed.output,
+            &Form::default(),
+            given,
+            weakest,
+        )?;
+        see(Stage::Experts {
+            block,
+            input: &mixed.output,
+            experts: &experts,
+        })?;
         self.combine(streams, &mixed, &experts.output);
         if streams.iter().any(|value| !value.is_finite()) {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("Block {block} gives a non-finite value")));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Block {block} gives a non-finite value"),
+            ));
         }
         Ok(())
     }
@@ -412,7 +535,8 @@ impl<'a> Reference<'a> {
     /// The streams before the first block: copies of each token's embedding.
     pub fn embed(&self, tokens: &[u32]) -> io::Result<Vec<f32>> {
         let embeddings = self.embeddings(tokens)?;
-        Ok(embeddings.chunks_exact(self.config.width)
+        Ok(embeddings
+            .chunks_exact(self.config.width)
             .flat_map(|row| row.repeat(self.config.streams))
             .collect())
     }
@@ -420,11 +544,14 @@ impl<'a> Reference<'a> {
     fn embeddings(&self, tokens: &[u32]) -> io::Result<Vec<f32>> {
         let vocabulary = self.trunk.embedding.dimensions[1];
         if let Some(token) = tokens.iter().find(|&&token| u64::from(token) >= vocabulary) {
-            return Err(invalid(format!("Token {token} is outside the vocabulary of {vocabulary}")));
+            return Err(invalid(format!(
+                "Token {token} is outside the vocabulary of {vocabulary}"
+            )));
         }
         let mut rows = vec![0.0; tokens.len() * self.config.width];
         for (&token, row) in tokens.iter().zip(rows.chunks_exact_mut(self.config.width)) {
-            self.weights.rows(self.trunk.embedding, token as usize, row)?;
+            self.weights
+                .rows(self.trunk.embedding, token as usize, row)?;
         }
         Ok(rows)
     }

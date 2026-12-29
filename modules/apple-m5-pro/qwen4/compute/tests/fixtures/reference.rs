@@ -2,7 +2,9 @@
 
 use lwie_qwen4_metal::decode::Format;
 use lwie_qwen4_metal::gguf::Tensor;
-use lwie_qwen4_metal::qwen4::{Attention, Experts, Layer, Mix, Mixer, Ngram, Prediction, Recurrent, Trunk};
+use lwie_qwen4_metal::qwen4::{
+    Attention, Experts, Layer, Mix, Mixer, Ngram, Prediction, Recurrent, Trunk,
+};
 use lwie_qwen4_metal::reference::{Config, Reference};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -16,7 +18,11 @@ const EXPERTS: u64 = 8;
 const SHARED_WIDTH: u64 = 10;
 const RANK: u64 = 8;
 const TABLE: [u64; 2] = [4, 64];
-pub const MULTIPLIERS: [u64; 3] = [98_765_432_109_876_543, 123_456_789_012_345_677, 55_555_555_555_555_555];
+pub const MULTIPLIERS: [u64; 3] = [
+    98_765_432_109_876_543,
+    123_456_789_012_345_677,
+    55_555_555_555_555_555,
+];
 pub const OFFSETS: [u64; 4] = [0, 11, 24, 41];
 pub const SIZES: [u64; 4] = [11, 13, 17, 19];
 
@@ -77,8 +83,16 @@ impl Drop for Tiny {
 impl Tiny {
     pub fn new() -> Self {
         static COUNT: AtomicU32 = AtomicU32::new(0);
-        let name = format!("lwie-qwen4-reference-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
-        let mut tiny = Self { tensors: HashMap::new(), path: std::env::temp_dir().join(name), data: vec![0; 32] };
+        let name = format!(
+            "lwie-qwen4-reference-{}-{}",
+            std::process::id(),
+            COUNT.fetch_add(1, Ordering::Relaxed)
+        );
+        let mut tiny = Self {
+            tensors: HashMap::new(),
+            path: std::env::temp_dir().join(name),
+            data: vec![0; 32],
+        };
         let c = config();
         let size = |value: usize| value as u64;
         let (width, wide) = (size(c.width), size(c.width * c.streams));
@@ -94,9 +108,13 @@ impl Tiny {
         let (taps, expert) = (size(c.taps), size(c.expert_width));
         for block in 0..=PREDICTION_BLOCK {
             let name = |suffix: &str| format!("blk.{block}.{suffix}");
-            let mut matrix = |suffix: &str, dimensions: &[u64]| tiny.matrix(&name(suffix), dimensions, 0.5);
+            let mut matrix =
+                |suffix: &str, dimensions: &[u64]| tiny.matrix(&name(suffix), dimensions, 0.5);
             for part in ["attn", "ffn"] {
-                matrix(&format!("hc_{part}_down_inject.weight"), &[wide, RANK + size(c.streams)]);
+                matrix(
+                    &format!("hc_{part}_down_inject.weight"),
+                    &[wide, RANK + size(c.streams)],
+                );
                 matrix(&format!("hc_{part}_up.weight"), &[RANK, wide]);
             }
             matrix("ffn_gate_inp.weight", &[width, EXPERTS]);
@@ -112,7 +130,10 @@ impl Tiny {
                 matrix("attn_k.weight", &[width, key]);
                 matrix("attn_v.weight", &[width, key]);
                 matrix("attn_output.weight", &[query / 2, width]);
-                matrix("indexer.q_proj.weight", &[width, size(c.indexer_heads * c.indexer_head)]);
+                matrix(
+                    "indexer.q_proj.weight",
+                    &[width, size(c.indexer_heads * c.indexer_head)],
+                );
                 matrix("indexer.k_proj.weight", &[width, size(c.indexer_head)]);
                 for suffix in ["attn_q_norm.weight", "attn_k_norm.weight"] {
                     tiny.norm(&name(suffix), size(c.head));
@@ -123,10 +144,18 @@ impl Tiny {
             } else {
                 matrix("attn_qkv_gate.weight", &[width, channels + values]);
                 matrix("ssm_conv1d.weight", &[taps, channels]);
-                matrix("ssm_beta_alpha.weight", &[width, size(2 * c.recurrent_value_heads)]);
+                matrix(
+                    "ssm_beta_alpha.weight",
+                    &[width, size(2 * c.recurrent_value_heads)],
+                );
                 matrix("ssm_out.weight", &[values, width]);
                 tiny.add(&name("ssm_a"), &[size(c.recurrent_value_heads)], -1.0, 0.5);
-                tiny.add(&name("ssm_dt.bias"), &[size(c.recurrent_value_heads)], 0.0, 1.0);
+                tiny.add(
+                    &name("ssm_dt.bias"),
+                    &[size(c.recurrent_value_heads)],
+                    0.0,
+                    1.0,
+                );
                 tiny.norm(&name("ssm_norm.weight"), size(c.recurrent_head));
             }
             if block == PREDICTION_BLOCK {
@@ -141,7 +170,11 @@ impl Tiny {
                 tiny.matrix(&name("ple_key.weight"), &[width, wide], 0.5);
                 tiny.matrix(&name("ple_value.weight"), &[width, width], 0.5);
                 tiny.matrix(&name("ple_conv1d.weight"), &[taps, wide], 0.5);
-                for suffix in ["ple_norm_conv.weight", "ple_norm_key.weight", "ple_norm_query.weight"] {
+                for suffix in [
+                    "ple_norm_conv.weight",
+                    "ple_norm_key.weight",
+                    "ple_norm_query.weight",
+                ] {
                     tiny.norm(&name(suffix), wide);
                 }
             }
@@ -171,8 +204,12 @@ impl Tiny {
             offset: self.data.len() as u64,
             bytes: 4 * values,
         };
-        self.data.extend(weights(name, values, base, scale).flat_map(f32::to_le_bytes));
-        assert!(self.tensors.insert(name.into(), tensor).is_none(), "{name} is added once");
+        self.data
+            .extend(weights(name, values, base, scale).flat_map(f32::to_le_bytes));
+        assert!(
+            self.tensors.insert(name.into(), tensor).is_none(),
+            "{name} is added once"
+        );
     }
 
     /// The f32 values of a tensor.
@@ -180,7 +217,11 @@ impl Tiny {
         let tensor = &self.tensors[name];
         let start = tensor.offset as usize;
         self.data[start..start + tensor.bytes as usize]
-            .as_chunks::<4>().0.iter().map(|bytes| f32::from_le_bytes(*bytes)).collect()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|bytes| f32::from_le_bytes(*bytes))
+            .collect()
     }
 
     /// Changes a tensor's stored form in place of its values.
@@ -196,7 +237,11 @@ impl Tiny {
 
     fn mix(&self, block: usize, part: &str) -> Mix<'_> {
         let get = |suffix: &str| &self.tensors[&format!("blk.{block}.hc_{part}_{suffix}.weight")];
-        Mix { norm: get("norm"), down: get("down_inject"), up: get("up") }
+        Mix {
+            norm: get("norm"),
+            down: get("down_inject"),
+            up: get("up"),
+        }
     }
 
     fn attention(&self, block: usize) -> Attention<'_> {
@@ -230,7 +275,8 @@ impl Tiny {
     }
 
     pub fn prediction(&self) -> Prediction<'_> {
-        let get = |suffix: &str| &self.tensors[&format!("blk.{PREDICTION_BLOCK}.nextn.{suffix}.weight")];
+        let get =
+            |suffix: &str| &self.tensors[&format!("blk.{PREDICTION_BLOCK}.nextn.{suffix}.weight")];
         Prediction {
             projection: get("eh_proj"),
             embedding_norm: get("enorm"),
@@ -239,34 +285,40 @@ impl Tiny {
             attention: self.attention(PREDICTION_BLOCK),
             expert_mix: self.mix(PREDICTION_BLOCK, "ffn"),
             experts: self.experts(PREDICTION_BLOCK),
-            output_mix: Mix { norm: get("hc_head_norm"), down: get("hc_head_down"), up: get("hc_head_up") },
+            output_mix: Mix {
+                norm: get("hc_head_norm"),
+                down: get("hc_head_down"),
+                up: get("hc_head_up"),
+            },
         }
     }
 
     pub fn trunk(&self) -> Trunk<'_> {
         let get = |name: &str| &self.tensors[name];
-        let layers = (0..BLOCKS).map(|block| {
-            let get = |suffix: &str| &self.tensors[&format!("blk.{block}.{suffix}")];
-            let mixer = if block == ATTENTION_BLOCK {
-                Mixer::Attention(self.attention(block))
-            } else {
-                Mixer::Recurrent(Recurrent {
-                    qkv_gate: get("attn_qkv_gate.weight"),
-                    convolution: get("ssm_conv1d.weight"),
-                    beta_alpha: get("ssm_beta_alpha.weight"),
-                    a: get("ssm_a"),
-                    dt_bias: get("ssm_dt.bias"),
-                    norm: get("ssm_norm.weight"),
-                    output: get("ssm_out.weight"),
-                })
-            };
-            Layer {
-                mixer_mix: self.mix(block, "attn"),
-                mixer,
-                expert_mix: self.mix(block, "ffn"),
-                experts: self.experts(block),
-            }
-        }).collect();
+        let layers = (0..BLOCKS)
+            .map(|block| {
+                let get = |suffix: &str| &self.tensors[&format!("blk.{block}.{suffix}")];
+                let mixer = if block == ATTENTION_BLOCK {
+                    Mixer::Attention(self.attention(block))
+                } else {
+                    Mixer::Recurrent(Recurrent {
+                        qkv_gate: get("attn_qkv_gate.weight"),
+                        convolution: get("ssm_conv1d.weight"),
+                        beta_alpha: get("ssm_beta_alpha.weight"),
+                        a: get("ssm_a"),
+                        dt_bias: get("ssm_dt.bias"),
+                        norm: get("ssm_norm.weight"),
+                        output: get("ssm_out.weight"),
+                    })
+                };
+                Layer {
+                    mixer_mix: self.mix(block, "attn"),
+                    mixer,
+                    expert_mix: self.mix(block, "ffn"),
+                    experts: self.experts(block),
+                }
+            })
+            .collect();
         Trunk {
             embedding: get("token_embd.weight"),
             layers,
@@ -292,6 +344,7 @@ impl Tiny {
     }
 
     pub fn reference(&self) -> Reference<'_> {
-        Reference::new(config(), self.trunk(), self.prediction(), &[&self.path]).expect("map the tiny model")
+        Reference::new(config(), self.trunk(), self.prediction(), &[&self.path])
+            .expect("map the tiny model")
     }
 }

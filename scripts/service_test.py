@@ -108,6 +108,12 @@ class LocalService(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_a_client_that_leaves_at_once_ends_no_service(self):
+        for _ in range(50):
+            self.assertTrue(self.accepts())
+        self.assertIsNone(self.daemon.poll())
+        self.assertIn('base_url', self.call('status'))
+
     def test_reasoning_has_its_own_field(self):
         self.load()
 

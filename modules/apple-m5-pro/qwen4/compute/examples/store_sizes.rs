@@ -20,10 +20,23 @@ use std::ops::Range;
 use std::path::Path;
 
 /// Tokens of a prompt, and the slots of the module's plan there.
-const POINTS: [(usize, usize); 6] = [(1_000, 9_404), (4_000, 9_378), (8_000, 9_378), (16_000, 9_351), (32_000, 9_351), (96_000, 8_993)];
+const POINTS: [(usize, usize); 6] = [
+    (1_000, 9_404),
+    (4_000, 9_378),
+    (8_000, 9_378),
+    (16_000, 9_351),
+    (32_000, 9_351),
+    (96_000, 8_993),
+];
 const SIZES: [usize; 6] = [8_960, 8_832, 8_704, 8_576, 8_448, 8_320];
 /// The last one knows the future.
-const RULES: [Policy; 5] = [Policy::Recent, Policy::Switching(256.0), Policy::Frequent(256.0), Policy::Frequent(4096.0), Policy::Optimum];
+const RULES: [Policy; 5] = [
+    Policy::Recent,
+    Policy::Switching(256.0),
+    Policy::Frequent(256.0),
+    Policy::Frequent(4096.0),
+    Policy::Optimum,
+];
 const ROWS: [usize; 3] = [1, 4, 8];
 /// Tokens of a session whose uses the file of a new process gets as one reply.
 const REPLY: usize = 8192;
@@ -39,8 +52,13 @@ impl Store {
     fn new(mut rule: Box<dyn Replacement>, slots: usize, best: &[u32]) -> Self {
         let mut held = vec![false; KEYS];
         let even = (0..KEYS as u32).map(|at| at % 40 * 256 + at / 40);
-        let mut keys: Vec<_> = best.iter().copied().chain(even)
-            .filter(|&key| !std::mem::replace(&mut held[key as usize], true)).take(slots).collect();
+        let mut keys: Vec<_> = best
+            .iter()
+            .copied()
+            .chain(even)
+            .filter(|&key| !std::mem::replace(&mut held[key as usize], true))
+            .take(slots)
+            .collect();
         // The first of the list leaves first.
         keys.reverse();
         rule.fill(&keys);
@@ -49,21 +67,29 @@ impl Store {
 
     fn load(&mut self, load: &Load, uses: &[Use]) -> usize {
         let (mut missed, mut evicted) = (Vec::new(), Vec::new());
-        self.rule.load(self.loads, load, uses, &mut missed, &mut evicted);
+        self.rule
+            .load(self.loads, load, uses, &mut missed, &mut evicted);
         self.loads += 1;
         missed.len()
     }
 
     fn read(&mut self, replay: &Replay) -> usize {
-        replay.loads.iter().map(|load| self.load(load, &replay.uses[load.uses.clone()])).sum()
+        replay
+            .loads
+            .iter()
+            .map(|load| self.load(load, &replay.uses[load.uses.clone()]))
+            .sum()
     }
 }
 
 fn part(session: &Session, tokens: Range<usize>) -> Session {
     let row = session.experts.len() / session.tokens.len();
     Session {
-        name: session.name.clone(), prompt: 0, tokens: session.tokens[tokens.clone()].to_vec(),
-        experts: session.experts[tokens.start * row..tokens.end * row].to_vec(), predictions: None,
+        name: session.name.clone(),
+        prompt: 0,
+        tokens: session.tokens[tokens.clone()].to_vec(),
+        experts: session.experts[tokens.start * row..tokens.end * row].to_vec(),
+        predictions: None,
     }
 }
 
@@ -74,10 +100,20 @@ fn passes(session: &Session, tokens: Range<usize>, rows: usize) -> Replay {
 /// The uses of every text but one, the experts used most first.
 fn others(sessions: &[Session], but: usize) -> Vec<u32> {
     let mut saved = SavedUses::new(0);
-    for (_, session) in sessions.iter().enumerate().filter(|(index, _)| *index != but) {
+    for (_, session) in sessions
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| *index != but)
+    {
         for from in (0..session.tokens.len()).step_by(REPLY) {
-            let (replay, mut uses) = (passes(session, from..session.tokens.len().min(from + REPLY), 16), ReplyUses::default());
-            replay.loads.iter().for_each(|load| uses.add(load, &replay.uses[load.uses.clone()]));
+            let (replay, mut uses) = (
+                passes(session, from..session.tokens.len().min(from + REPLY), 16),
+                ReplyUses::default(),
+            );
+            replay
+                .loads
+                .iter()
+                .for_each(|load| uses.add(load, &replay.uses[load.uses.clone()]));
             saved.add(&uses);
         }
     }
@@ -88,13 +124,25 @@ fn others(sessions: &[Session], but: usize) -> Vec<u32> {
 fn absent(store: &Store, session: &Session, tokens: Range<usize>) -> f64 {
     let rows = tokens.len();
     let replay = passes(session, tokens, rows);
-    let count = replay.uses.iter().filter(|one| !store.rule.holds(one.key)).count();
+    let count = replay
+        .uses
+        .iter()
+        .filter(|one| !store.rule.holds(one.key))
+        .count();
     count as f64 / replay.loads.len() as f64
 }
 
-fn count(session: &Session, best: &[u32], prompt: usize, planned: usize, reply: usize, lent: usize) {
+fn count(
+    session: &Session,
+    best: &[u32],
+    prompt: usize,
+    planned: usize,
+    reply: usize,
+    lent: usize,
+) {
     // An earlier reply of the conversation, which ended 1,024 tokens before the prompt does.
-    let earlier = (prompt >= 4_000).then(|| passes(session, prompt - 1_024 - reply..prompt - 1_024, 8));
+    let earlier =
+        (prompt >= 4_000).then(|| passes(session, prompt - 1_024 - reply..prompt - 1_024, 8));
     let primed = passes(session, prompt - PRIMED..prompt, 1);
     for (start, earlier) in [("new", None), ("after a reply", earlier.as_ref())] {
         if start != "new" && earlier.is_none() {
@@ -112,8 +160,10 @@ fn count(session: &Session, best: &[u32], prompt: usize, planned: usize, reply: 
             let store = ready(recent(slots), slots);
             let last = prompt.saturating_sub(GROUP)..prompt;
             println!(
-                "prompt\t{}\t{prompt}\t{slots}\t{start}\t{:.1}\t{:.1}", session.name,
-                absent(&store, session, 0..prompt.min(GROUP)), absent(&store, session, last),
+                "prompt\t{}\t{prompt}\t{slots}\t{start}\t{:.1}\t{:.1}",
+                session.name,
+                absent(&store, session, 0..prompt.min(GROUP)),
+                absent(&store, session, last),
             );
             for hand in [false, true] {
                 let missed = ROWS.map(|rows| {
@@ -124,9 +174,17 @@ fn count(session: &Session, best: &[u32], prompt: usize, planned: usize, reply: 
                     }
                     store.rule.resize(slots, &mut Vec::new());
                     let replay = passes(session, prompt..prompt + reply, rows);
-                    format!("{:.2}", store.read(&replay) as f64 / reply.div_ceil(rows) as f64)
+                    format!(
+                        "{:.2}",
+                        store.read(&replay) as f64 / reply.div_ceil(rows) as f64
+                    )
                 });
-                println!("reply\t{}\t{prompt}\t{slots}\t{start}\tRecent{}\t{}", session.name, if hand { ", primed" } else { "" }, missed.join("\t"));
+                println!(
+                    "reply\t{}\t{prompt}\t{slots}\t{start}\tRecent{}\t{}",
+                    session.name,
+                    if hand { ", primed" } else { "" },
+                    missed.join("\t")
+                );
             }
         }
         // Other rules do not know the text before the reply: only a new process, and no loan.
@@ -135,10 +193,18 @@ fn count(session: &Session, best: &[u32], prompt: usize, planned: usize, reply: 
                 for policy in &RULES {
                     let missed = ROWS.map(|rows| {
                         let replay = passes(session, prompt..prompt + reply, rows);
-                        let mut store = Store::new(replacement(policy, slots, &replay), slots, best);
-                        format!("{:.2}", store.read(&replay) as f64 / reply.div_ceil(rows) as f64)
+                        let mut store =
+                            Store::new(replacement(policy, slots, &replay), slots, best);
+                        format!(
+                            "{:.2}",
+                            store.read(&replay) as f64 / reply.div_ceil(rows) as f64
+                        )
                     });
-                    println!("reply\t{}\t{prompt}\t{slots}\tnew, nothing lent\t{policy:?}\t{}", session.name, missed.join("\t"));
+                    println!(
+                        "reply\t{}\t{prompt}\t{slots}\tnew, nothing lent\t{policy:?}\t{}",
+                        session.name,
+                        missed.join("\t")
+                    );
                 }
             }
         }
@@ -157,7 +223,10 @@ fn main() -> Result<(), Box<dyn Error>> {
                 continue;
             }
         };
-        *place = arguments.next().ok_or_else(|| format!("{argument} needs a value"))?.parse()?;
+        *place = arguments
+            .next()
+            .ok_or_else(|| format!("{argument} needs a value"))?
+            .parse()?;
     }
     let mut sessions = Vec::new();
     for folder in &folders {
@@ -170,7 +239,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!("# prompt\ttext\tprompt\tslots\tstart\tabsent in the first group\tin the last");
     for (index, session) in sessions.iter().enumerate() {
         let best = others(&sessions, index);
-        for (prompt, planned) in POINTS.into_iter().filter(|(prompt, _)| prompt + reply <= session.tokens.len()) {
+        for (prompt, planned) in POINTS
+            .into_iter()
+            .filter(|(prompt, _)| prompt + reply <= session.tokens.len())
+        {
             count(session, &best, prompt, planned, reply, lent);
         }
     }

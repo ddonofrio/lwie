@@ -36,9 +36,21 @@ impl Matrix {
 
 /// Gate, up and down, in stored order.
 pub const MATRICES: [Matrix; 3] = [
-    Matrix { format: Format::IQ4_XS, inputs: WIDTH as usize, rows: EXPERT_WIDTH as usize },
-    Matrix { format: Format::IQ4_XS, inputs: WIDTH as usize, rows: EXPERT_WIDTH as usize },
-    Matrix { format: Format::Q4_K, inputs: EXPERT_WIDTH as usize, rows: WIDTH as usize },
+    Matrix {
+        format: Format::IQ4_XS,
+        inputs: WIDTH as usize,
+        rows: EXPERT_WIDTH as usize,
+    },
+    Matrix {
+        format: Format::IQ4_XS,
+        inputs: WIDTH as usize,
+        rows: EXPERT_WIDTH as usize,
+    },
+    Matrix {
+        format: Format::Q4_K,
+        inputs: EXPERT_WIDTH as usize,
+        rows: WIDTH as usize,
+    },
 ];
 
 pub const BYTES: usize = MATRICES[0].bytes() + MATRICES[1].bytes() + MATRICES[2].bytes();
@@ -62,7 +74,13 @@ pub enum Layout {
 }
 
 impl Layout {
-    pub const ALL: [Self; 5] = [Self::File, Self::Planes, Self::Columns, Self::Nibbles, Self::Tiles];
+    pub const ALL: [Self; 5] = [
+        Self::File,
+        Self::Planes,
+        Self::Columns,
+        Self::Nibbles,
+        Self::Tiles,
+    ];
 
     pub const fn name(self) -> &'static str {
         match self {
@@ -78,13 +96,21 @@ impl Layout {
 /// Writes an expert in `layout` from its bytes in the file's order.
 pub fn arrange(layout: Layout, expert: &[u8]) -> io::Result<Vec<u8>> {
     if expert.len() != BYTES {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Expert has another size"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Expert has another size",
+        ));
     }
     let mut output = vec![0; BYTES];
     let mut base = 0;
     for matrix in MATRICES {
         let range = base..base + matrix.bytes();
-        arrange_matrix(layout, matrix, &expert[range.clone()], &mut output[range.clone()]);
+        arrange_matrix(
+            layout,
+            matrix,
+            &expert[range.clone()],
+            &mut output[range.clone()],
+        );
         base = range.end;
     }
     Ok(output)
@@ -105,7 +131,10 @@ fn arrange_matrix(layout: Layout, matrix: Matrix, source: &[u8], output: &mut [u
     let header = block_bytes - CODES;
     if layout == Layout::Nibbles {
         let tile_bytes = LANES * blocks * block_bytes;
-        for (source, output) in source.chunks_exact(tile_bytes).zip(output.chunks_exact_mut(tile_bytes)) {
+        for (source, output) in source
+            .chunks_exact(tile_bytes)
+            .zip(output.chunks_exact_mut(tile_bytes))
+        {
             arrange_nibbles(blocks, header, source, output);
         }
         return;
@@ -140,7 +169,8 @@ fn arrange_nibbles(blocks: usize, header: usize, source: &[u8], output: &mut [u8
         for group in 0..8 {
             let start = ((block * 8 + group) * LANES + row) * RUN / 2;
             for (pair, out) in codes[start..][..RUN / 2].iter_mut().enumerate() {
-                let code = |input: usize| stored_codes[group / 2 * RUN + input] >> (4 * (group % 2)) & 15;
+                let code =
+                    |input: usize| stored_codes[group / 2 * RUN + input] >> (4 * (group % 2)) & 15;
                 *out = code(2 * pair) | code(2 * pair + 1) << 4;
             }
         }

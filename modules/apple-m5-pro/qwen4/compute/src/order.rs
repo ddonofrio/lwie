@@ -23,12 +23,15 @@ impl Order {
     /// the barriers between the groups are those of the pass.
     pub fn arrange<K: Hash + Ord + Clone>(self, groups: &[(usize, Vec<K>)]) -> Vec<usize> {
         let mut found = HashMap::new();
-        let ranks: Vec<_> = groups.iter().map(|(_, kernels)| {
-            let mut kernels = kernels.clone();
-            kernels.sort_unstable();
-            let next = found.len();
-            *found.entry(kernels).or_insert(next)
-        }).collect();
+        let ranks: Vec<_> = groups
+            .iter()
+            .map(|(_, kernels)| {
+                let mut kernels = kernels.clone();
+                kernels.sort_unstable();
+                let next = found.len();
+                *found.entry(kernels).or_insert(next)
+            })
+            .collect();
         let mut places: Vec<_> = (0..groups.len()).collect();
         match self {
             Self::AsRun => {}
@@ -61,14 +64,30 @@ mod tests {
 
     #[test]
     fn groups_of_the_same_kernels_stand_together() {
-        let block = |index| [(index, vec!['m']), (index, vec!['a', 'b']), (index, vec!['m']), (index, vec!['b', 'a'])];
+        let block = |index| {
+            [
+                (index, vec!['m']),
+                (index, vec!['a', 'b']),
+                (index, vec!['m']),
+                (index, vec!['b', 'a']),
+            ]
+        };
         let pass: Vec<_> = [vec![(0, vec!['e'])], block(0).to_vec(), block(1).to_vec()].concat();
         assert_eq!(Order::AsRun.arrange(&pass), [0, 1, 2, 3, 4, 5, 6, 7, 8]);
         assert_eq!(Order::ByKernel.arrange(&pass), [0, 1, 3, 5, 7, 2, 4, 6, 8]);
         assert_eq!(Order::InBlocks.arrange(&pass), [0, 1, 3, 2, 4, 5, 7, 6, 8]);
-        assert_eq!(Order::Together(1).arrange(&pass), [1, 3, 5, 7, 0, 2, 4, 6, 8]);
-        assert_eq!(Order::Together(3).arrange(&pass), [2, 4, 6, 8, 0, 1, 3, 5, 7]);
-        assert_eq!(Order::Together(4).arrange(&pass), Order::AsRun.arrange(&pass));
+        assert_eq!(
+            Order::Together(1).arrange(&pass),
+            [1, 3, 5, 7, 0, 2, 4, 6, 8]
+        );
+        assert_eq!(
+            Order::Together(3).arrange(&pass),
+            [2, 4, 6, 8, 0, 1, 3, 5, 7]
+        );
+        assert_eq!(
+            Order::Together(4).arrange(&pass),
+            Order::AsRun.arrange(&pass)
+        );
     }
 
     #[test]

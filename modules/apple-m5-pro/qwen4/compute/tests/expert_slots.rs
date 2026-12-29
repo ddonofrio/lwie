@@ -5,7 +5,9 @@
 mod fixture;
 
 use lwie_qwen4_metal::expert::{arrange, Layout};
-use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots, ABSENT, CHUNK, SLOTS_SOURCE, STAGED, STAGE_BYTES};
+use lwie_qwen4_metal::expert_store::{
+    ExpertFiles, Reading, Recent, Slots, ABSENT, CHUNK, SLOTS_SOURCE, STAGED, STAGE_BYTES,
+};
 use lwie_qwen4_metal::memory::EXPERT_BYTES;
 use lwie_qwen4_metal::metal::Device;
 use lwie_qwen4_metal::routing::store::{Load, Use};
@@ -29,10 +31,12 @@ kernel void copy(device const uint *table [[buffer(0)]], device const LwieChunk 
 
 fn expert(key: u32) -> Vec<u8> {
     let mut state = key.wrapping_mul(2_654_435_761) | 1;
-    (0..SLOT).map(|_| {
-        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-        (state >> 24) as u8
-    }).collect()
+    (0..SLOT)
+        .map(|_| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 24) as u8
+        })
+        .collect()
 }
 
 #[test]
@@ -52,32 +56,57 @@ fn the_device_finds_every_expert_in_tiles() {
         let mut start = 0;
         for tensor in [layer.gate, layer.up, layer.down] {
             let size = (tensor.bytes / 256) as usize;
-            let file = std::fs::OpenOptions::new().write(true).open(&directory.parts[tensor.part].path).unwrap();
-            file.write_all_at(&bytes[start..start + size], tensor.offset + u64::from(key % 256) * size as u64).unwrap();
+            let file = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&directory.parts[tensor.part].path)
+                .unwrap();
+            file.write_all_at(
+                &bytes[start..start + size],
+                tensor.offset + u64::from(key % 256) * size as u64,
+            )
+            .unwrap();
             start += size;
         }
         stored.insert(key, arrange(Layout::Tiles, &bytes).unwrap());
     }
 
     let device = Device::open().unwrap();
-    let copy = device.library(&format!("{SLOTS_SOURCE}{COPY}"), &[]).unwrap().pipeline("copy", 256).unwrap();
+    let copy = device
+        .library(&format!("{SLOTS_SOURCE}{COPY}"), &[])
+        .unwrap()
+        .pipeline("copy", 256)
+        .unwrap();
     let experts = ExpertFiles::open(&directory, &bound.trunk, Reading::default()).unwrap();
     // Nine whole chunks and one of 12 slots.
     let mut store = Slots::new(&device, experts, 300, Box::new(Recent::new(300))).unwrap();
     let again = ExpertFiles::open(&directory, &bound.trunk, Reading::default()).unwrap();
-    let mut lending = Slots::with_front(&device, again, 350, Box::new(Recent::new(350)), 3).unwrap();
+    let mut lending =
+        Slots::with_front(&device, again, 350, Box::new(Recent::new(350)), 3).unwrap();
     let check = |store: &Slots, keys: &[u32]| {
         let list = device.buffer_of(keys).unwrap();
         let output = device.buffer(keys.len() * SLOT).unwrap();
         let mut command = device.command().unwrap();
-        command.dispatch::<u32>(&copy, &[&store.table(), &store.chunks(), &list.whole(), &output.whole()], &[], keys.len());
+        command.dispatch::<u32>(
+            &copy,
+            &[
+                &store.table(),
+                &store.chunks(),
+                &list.whole(),
+                &output.whole(),
+            ],
+            &[],
+            keys.len(),
+        );
         command.commit().wait().unwrap();
         for (index, key) in keys.iter().enumerate() {
             // SAFETY: the only command that writes the output has ended.
             let found = unsafe { output.whole().read::<u8>(index * SLOT, SLOT) };
             assert!(found == stored[key], "expert {key}");
             // SAFETY: no command uses the store.
-            assert!(unsafe { store.expert(*key).unwrap().read::<u8>(0, SLOT) } == stored[key], "slot of expert {key}");
+            assert!(
+                unsafe { store.expert(*key).unwrap().read::<u8>(0, SLOT) } == stored[key],
+                "slot of expert {key}"
+            );
         }
     };
     assert_eq!(store.fill(&keys[1..2]).unwrap().experts, 300);
@@ -86,13 +115,29 @@ fn the_device_finds_every_expert_in_tiles() {
     let mut used = keys[1..].to_vec();
     used.sort_unstable();
     let uses: Vec<_> = used.iter().map(|&key| Use { key, rows: 1 }).collect();
-    let load = Load { uses: 0..uses.len(), session: 0, token: 0, rows: 4, block: 39, counted: true, clock: 0 };
+    let load = Load {
+        uses: 0..uses.len(),
+        session: 0,
+        token: 0,
+        rows: 4,
+        block: 39,
+        counted: true,
+        clock: 0,
+    };
     // SAFETY: no command uses the store.
     let served = unsafe { store.serve(&load, &uses) }.unwrap();
     assert_eq!(served.each.len(), STAGED + 2);
     assert!(served.total >= served.read && !served.read.is_zero());
     let counters = store.counters();
-    assert_eq!((counters.routed, counters.read, counters.replaced, counters.waits), (STAGED as u64 + 3, STAGED as u64 + 2, STAGED as u64 + 2, 1));
+    assert_eq!(
+        (
+            counters.routed,
+            counters.read,
+            counters.replaced,
+            counters.waits
+        ),
+        (STAGED as u64 + 3, STAGED as u64 + 2, STAGED as u64 + 2, 1)
+    );
     assert_eq!(counters.bytes, (STAGED as u64 + 2) * EXPERT_BYTES);
     check(&store, &used);
     // SAFETY: as above.
@@ -111,7 +156,18 @@ fn the_device_finds_every_expert_in_tiles() {
     // The store is full, so the next experts take the new slots.
     let step = |keys: &[u32]| {
         let uses: Vec<_> = keys.iter().map(|&key| Use { key, rows: 1 }).collect();
-        (Load { uses: 0..uses.len(), session: 0, token: 0, rows: 4, block: 38, counted: true, clock: 0 }, uses)
+        (
+            Load {
+                uses: 0..uses.len(),
+                session: 0,
+                token: 0,
+                rows: 4,
+                block: 38,
+                counted: true,
+                clock: 0,
+            },
+            uses,
+        )
     };
     let ((first, first_uses), (second, second_uses)) = (step(&more[..2]), step(&more[2..]));
     // SAFETY: as above, and the one command that is encoded here ends before
@@ -130,13 +186,22 @@ fn the_device_finds_every_expert_in_tiles() {
         // Another thread can bring the memory. It fits only the store that it was planned for.
         let late = store.growth(280).unwrap();
         let growth = store.growth(300).unwrap();
-        let growth = std::thread::spawn(move || growth.allocate()).join().unwrap().unwrap();
+        let growth = std::thread::spawn(move || growth.allocate())
+            .join()
+            .unwrap()
+            .unwrap();
         assert_eq!((store.slots(), growth.slots()), (261, 300));
         assert_eq!(store.attach(growth).unwrap(), 39 * SLOT);
         assert!(store.attach(late.allocate().unwrap()).is_err());
         let mut command = device.command().unwrap();
         // As an expert that the caller read into its own room.
-        store.encode_from(&mut command, change.reads[0], &store.staging().part(0, STAGE_BYTES).unwrap()).unwrap();
+        store
+            .encode_from(
+                &mut command,
+                change.reads[0],
+                &store.staging().part(0, STAGE_BYTES).unwrap(),
+            )
+            .unwrap();
         command.commit().wait().unwrap();
         assert!(store.grow(301).is_err() && store.release_chunk().is_err());
         store.publish(&change.reads);
@@ -155,7 +220,10 @@ fn the_device_finds_every_expert_in_tiles() {
         for round in 0..2 {
             let replaced = lending.counters().replaced;
             let memory = lending.lend(CHUNK * SLOT + 1).unwrap();
-            assert_eq!((memory.length(), lending.lent(), lending.slots()), (2 * CHUNK * SLOT, 2 * CHUNK, 350));
+            assert_eq!(
+                (memory.length(), lending.lent(), lending.slots()),
+                (2 * CHUNK * SLOT, 2 * CHUNK, 350)
+            );
             memory.bytes_mut().fill(0xa5);
             check(&lending, &used);
             assert!((0..lending.slots() as u32).all(|slot| lending.slot(slot).length() == SLOT));
@@ -168,7 +236,11 @@ fn the_device_finds_every_expert_in_tiles() {
             assert_eq!(lending.lent(), 0);
             // The new experts find an empty slot.
             let ((load, uses), found) = (step(&more), lending.expert(more[0]).is_some());
-            assert_eq!(lending.serve(&load, &uses).unwrap().each.len(), if found { 0 } else { more.len() }, "round {round}");
+            assert_eq!(
+                lending.serve(&load, &uses).unwrap().each.len(),
+                if found { 0 } else { more.len() },
+                "round {round}"
+            );
             assert_eq!(lending.counters().replaced, replaced);
             check(&lending, &more);
         }

@@ -2,17 +2,29 @@ use std::io::{self, Read};
 
 #[target_feature(enable = "dotprod")]
 pub(super) unsafe fn pack(
-    source: &mut impl Read, dest: &mut [u8], norms: &mut [u8], rows: usize, blocks: usize,
+    source: &mut impl Read,
+    dest: &mut [u8],
+    norms: &mut [u8],
+    rows: usize,
+    blocks: usize,
 ) -> io::Result<()> {
-    super::pack_rows(source, dest, norms, rows, blocks,
-        |raw, upper, lower| unsafe { emit_dot(raw, upper, lower) })
+    super::pack_rows(
+        source,
+        dest,
+        norms,
+        rows,
+        blocks,
+        |raw, upper, lower| unsafe { emit_dot(raw, upper, lower) },
+    )
 }
 
 use std::arch::{aarch64::*, asm};
 
 #[target_feature(enable = "dotprod")]
 pub(super) unsafe fn emit_dot(
-    raw: &[u8; 32], upper: &mut [u8; 16], lower: &mut [u8; 16],
+    raw: &[u8; 32],
+    upper: &mut [u8; 16],
+    lower: &mut [u8; 16],
 ) -> (i32, i32) {
     // The deinterleaving load reads one Q8 block's 32 code bytes.
     let codes = unsafe { vld2q_u8(raw.as_ptr()) };
@@ -24,9 +36,12 @@ pub(super) unsafe fn emit_dot(
         vst1q_u8(lower.as_mut_ptr(), lo);
     }
     let low_nibble = vdupq_n_u8(0x0f);
-    let residual = |code| vreinterpretq_s8_u8(vsubq_u8(
-        vshlq_n_u8::<1>(vandq_u8(code, low_nibble)), low_nibble,
-    ));
+    let residual = |code| {
+        vreinterpretq_s8_u8(vsubq_u8(
+            vshlq_n_u8::<1>(vandq_u8(code, low_nibble)),
+            low_nibble,
+        ))
+    };
     let (ra, rb) = (residual(a), residual(b));
     let (qa, qb) = (vreinterpretq_s8_u8(a), vreinterpretq_s8_u8(b));
     let mut err = vdupq_n_s32(0);

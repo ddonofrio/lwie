@@ -52,11 +52,15 @@ pub struct Recorder<'a> {
 }
 
 fn write_values(file: &mut Output, values: &[f32]) -> io::Result<()> {
-    values.iter().try_for_each(|value| file.write_all(&value.to_le_bytes()))
+    values
+        .iter()
+        .try_for_each(|value| file.write_all(&value.to_le_bytes()))
 }
 
 fn write_experts(file: &mut Output, experts: &[u32]) -> io::Result<()> {
-    experts.iter().try_for_each(|&expert| file.write_all(&(expert as u16).to_le_bytes()))
+    experts
+        .iter()
+        .try_for_each(|&expert| file.write_all(&(expert as u16).to_le_bytes()))
 }
 
 /// Turns one row for each block into one for each token.
@@ -98,8 +102,9 @@ impl<'a> Recorder<'a> {
         reference: &'a Reference<'a>,
         mut options: Options,
     ) -> io::Result<Self> {
-        std::fs::create_dir(folder)
-            .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", folder.display())))?;
+        std::fs::create_dir(folder).map_err(|error| {
+            io::Error::new(error.kind(), format!("{}: {error}", folder.display()))
+        })?;
         let file = |name: &str| File::create_new(folder.join(name)).map(BufWriter::new);
         options.shortest = options.shortest.max(1);
         if options.compact {
@@ -119,15 +124,25 @@ impl<'a> Recorder<'a> {
             next_scores: file("next-scores.f32")?,
             hidden: file("hidden.f32")?,
             residual: large("residual.f32")?,
-            draft: if options.draft > 0 { Some((file("draft-top20.tsv")?, file("draft-experts.u16")?)) } else { None },
-            captured: options.captures.iter().map(|block| file(&format!("block-{block}.f32"))).collect::<io::Result<_>>()?,
+            draft: if options.draft > 0 {
+                Some((file("draft-top20.tsv")?, file("draft-experts.u16")?))
+            } else {
+                None
+            },
+            captured: options
+                .captures
+                .iter()
+                .map(|block| file(&format!("block-{block}.f32")))
+                .collect::<io::Result<_>>()?,
             options,
         })
     }
 
     /// Runs one sequence and appends its rows.
     pub fn add(&mut self, tokens: &[u32]) -> io::Result<()> {
-        let run = self.reference.run(tokens, self.options.key_values, &self.options.captures)?;
+        let run = self
+            .reference
+            .run(tokens, self.options.key_values, &self.options.captures)?;
         let ids: Vec<_> = tokens.iter().map(u32::to_string).collect();
         writeln!(self.text, "{}", ids.join(" "))?;
 
@@ -143,12 +158,29 @@ impl<'a> Recorder<'a> {
             }
             for (prefix, scores) in prefixes.iter().zip(logits.chunks_exact(vocabulary)) {
                 writeln!(self.records, "{} {prefix}", self.sequences)?;
-                writeln!(self.best, "{}\t{prefix}{}", self.sequences, best_tokens(scores))?;
+                writeln!(
+                    self.best,
+                    "{}\t{prefix}{}",
+                    self.sequences,
+                    best_tokens(scores)
+                )?;
             }
         }
 
-        write_routes(&mut self.experts, &mut self.expert_weights, tokens.len(), &run.experts, &run.expert_weights)?;
-        write_routes(&mut self.next_experts, &mut self.next_scores, tokens.len(), &run.next_experts, &run.next_scores)?;
+        write_routes(
+            &mut self.experts,
+            &mut self.expert_weights,
+            tokens.len(),
+            &run.experts,
+            &run.expert_weights,
+        )?;
+        write_routes(
+            &mut self.next_experts,
+            &mut self.next_scores,
+            tokens.len(),
+            &run.next_experts,
+            &run.next_scores,
+        )?;
         write_values(&mut self.hidden, &run.hidden)?;
         if let Some(file) = &mut self.residual {
             write_values(file, &run.residual)?;
@@ -163,25 +195,54 @@ impl<'a> Recorder<'a> {
 
     /// Appends the drafts of a sequence, by start and then by depth.
     fn add_draft(&mut self, tokens: &[u32], residual: &[f32]) -> io::Result<()> {
-        let Some((best, experts)) = &mut self.draft else { return Ok(()) };
-        let Options { key_values, shortest, draft, .. } = self.options;
+        let Some((best, experts)) = &mut self.draft else {
+            return Ok(());
+        };
+        let Options {
+            key_values,
+            shortest,
+            draft,
+            ..
+        } = self.options;
         let config = self.reference.config();
-        let (width, used, vocabulary) = (config.width, config.experts_used, self.reference.vocabulary());
+        let (width, used, vocabulary) = (
+            config.width,
+            config.experts_used,
+            self.reference.vocabulary(),
+        );
         // The rows of a depth from `shortest` whose guess the text holds.
         let mut depths = Vec::new();
-        for (step, rows) in self.reference.draft(tokens, residual, key_values, shortest, draft)?.iter().enumerate() {
+        for (step, rows) in self
+            .reference
+            .draft(tokens, residual, key_values, shortest, draft)?
+            .iter()
+            .enumerate()
+        {
             let first = shortest - rows.starts[0];
-            let last = (tokens.len() - step).saturating_sub(rows.starts[0]).max(first);
+            let last = (tokens.len() - step)
+                .saturating_sub(rows.starts[0])
+                .max(first);
             let mut lines = Vec::with_capacity(last - first);
             for hidden in rows.hidden[first * width..last * width].chunks(PREFIXES * width) {
-                lines.extend(self.reference.logits(hidden)?.chunks_exact(vocabulary).map(best_tokens));
+                lines.extend(
+                    self.reference
+                        .logits(hidden)?
+                        .chunks_exact(vocabulary)
+                        .map(best_tokens),
+                );
             }
             depths.push((lines, rows.experts[first * used..last * used].to_vec()));
         }
         for row in 0..depths.first().map_or(0, |(lines, _)| lines.len()) {
             for (step, (lines, chosen)) in depths.iter().enumerate() {
                 let Some(line) = lines.get(row) else { break };
-                writeln!(best, "{}\t{}\t{}{line}", self.sequences, shortest + row, step + 1)?;
+                writeln!(
+                    best,
+                    "{}\t{}\t{}{line}",
+                    self.sequences,
+                    shortest + row,
+                    step + 1
+                )?;
                 write_experts(experts, &chosen[row * used..][..used])?;
             }
         }
@@ -191,13 +252,24 @@ impl<'a> Recorder<'a> {
     /// Writes what the buffers still hold.
     pub fn finish(mut self) -> io::Result<()> {
         [
-            &mut self.text, &mut self.records, &mut self.best, &mut self.experts, &mut self.expert_weights,
-            &mut self.next_experts, &mut self.next_scores, &mut self.hidden,
-        ].into_iter()
-            .chain(&mut self.logits)
-            .chain(&mut self.residual)
-            .chain(&mut self.captured)
-            .chain(self.draft.iter_mut().flat_map(|(best, experts)| [best, experts]))
-            .try_for_each(Write::flush)
+            &mut self.text,
+            &mut self.records,
+            &mut self.best,
+            &mut self.experts,
+            &mut self.expert_weights,
+            &mut self.next_experts,
+            &mut self.next_scores,
+            &mut self.hidden,
+        ]
+        .into_iter()
+        .chain(&mut self.logits)
+        .chain(&mut self.residual)
+        .chain(&mut self.captured)
+        .chain(
+            self.draft
+                .iter_mut()
+                .flat_map(|(best, experts)| [best, experts]),
+        )
+        .try_for_each(Write::flush)
     }
 }

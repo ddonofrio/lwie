@@ -11,9 +11,17 @@ use tokio::time::timeout;
 
 pub async fn accept(listener: UnixListener, app: App) -> Result<()> {
     loop {
-        let (socket, _) = listener.accept().await.map_err(|e| e.to_string())?;
+        let socket = match listener.accept().await {
+            Ok((socket, _)) => socket,
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionAborted => continue,
+            Err(e) => return Err(e.to_string()),
+        };
+        // macOS has no user for a client that has left already. Whoever it was gets no answer.
         // SAFETY: geteuid reads the effective user ID without accessing caller memory.
-        if socket.peer_cred().map_err(|e| e.to_string())?.uid() != unsafe { libc::geteuid() } {
+        if !socket
+            .peer_cred()
+            .is_ok_and(|user| user.uid() == unsafe { libc::geteuid() })
+        {
             continue;
         }
         let app = app.clone();

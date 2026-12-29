@@ -33,7 +33,10 @@ pub struct ReplyUses {
 
 impl Default for ReplyUses {
     fn default() -> Self {
-        Self { counts: vec![0; KEYS], tokens: 0 }
+        Self {
+            counts: vec![0; KEYS],
+            tokens: 0,
+        }
     }
 }
 
@@ -43,7 +46,8 @@ impl ReplyUses {
         if load.block == 0 {
             self.tokens += load.rows;
         }
-        uses.iter().for_each(|one| self.counts[one.key as usize] += one.rows);
+        uses.iter()
+            .for_each(|one| self.counts[one.key as usize] += one.rows);
     }
 
     pub fn tokens(&self) -> usize {
@@ -58,8 +62,16 @@ pub fn model_mark(directory: &Directory, trunk: &Trunk<'_>) -> io::Result<u64> {
     for part in &directory.parts {
         bytes.extend(std::fs::metadata(&part.path)?.len().to_le_bytes());
     }
-    for tensor in trunk.layers.iter().flat_map(|layer| [layer.experts.gate, layer.experts.up, layer.experts.down]) {
-        bytes.extend([tensor.part as u64, tensor.offset, tensor.bytes].iter().flat_map(|value| value.to_le_bytes()));
+    for tensor in trunk
+        .layers
+        .iter()
+        .flat_map(|layer| [layer.experts.gate, layer.experts.up, layer.experts.down])
+    {
+        bytes.extend(
+            [tensor.part as u64, tensor.offset, tensor.bytes]
+                .iter()
+                .flat_map(|value| value.to_le_bytes()),
+        );
     }
     if let Some(layer) = trunk.layers.first() {
         let mut first = vec![0; layer.experts.gate.bytes.min(4096) as usize];
@@ -81,7 +93,11 @@ pub struct SavedUses {
 impl SavedUses {
     /// Without a reply yet. [`model_mark`] gives `model`.
     pub fn new(model: u64) -> Self {
-        Self { model, weight: 0.0, chances: vec![0.0; KEYS] }
+        Self {
+            model,
+            weight: 0.0,
+            chances: vec![0.0; KEYS],
+        }
     }
 
     pub fn add(&mut self, reply: &ReplyUses) {
@@ -103,8 +119,14 @@ impl SavedUses {
 
     /// Every expert that a reply has used, the likeliest first and the lower one among equals.
     pub fn best(&self) -> Vec<u32> {
-        let mut best: Vec<_> = (0..KEYS as u32).filter(|&key| self.chances[key as usize] > 0.0).collect();
-        best.sort_by(|&a, &b| self.chances[b as usize].total_cmp(&self.chances[a as usize]).then(a.cmp(&b)));
+        let mut best: Vec<_> = (0..KEYS as u32)
+            .filter(|&key| self.chances[key as usize] > 0.0)
+            .collect();
+        best.sort_by(|&a, &b| {
+            self.chances[b as usize]
+                .total_cmp(&self.chances[a as usize])
+                .then(a.cmp(&b))
+        });
         best
     }
 
@@ -112,31 +134,63 @@ impl SavedUses {
     /// write, or not for this model.
     pub fn read(path: &Path, model: u64) -> io::Result<Self> {
         let bytes = std::fs::read(path)?;
-        let damaged = || io::Error::new(io::ErrorKind::InvalidData, format!("{} does not hold the uses of this model's experts", path.display()));
+        let damaged = || {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "{} does not hold the uses of this model's experts",
+                    path.display()
+                ),
+            )
+        };
         if bytes.len() != BYTES || !bytes.starts_with(MARK) {
             return Err(damaged());
         }
         let (content, sum) = bytes.split_at(BYTES - size_of::<u64>());
-        if sum != checksum(content).to_le_bytes() || content[MARK.len()..HEAD] != model.to_le_bytes() {
+        if sum != checksum(content).to_le_bytes()
+            || content[MARK.len()..HEAD] != model.to_le_bytes()
+        {
             return Err(damaged());
         }
-        let mut values = content[HEAD..].as_chunks::<4>().0.iter().map(|value| f32::from_le_bytes(*value));
+        let mut values = content[HEAD..]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|value| f32::from_le_bytes(*value));
         let weight = values.next().ok_or_else(damaged)?;
-        Ok(Self { model, weight, chances: values.collect() })
+        Ok(Self {
+            model,
+            weight,
+            chances: values.collect(),
+        })
     }
 
     /// Replaces the file in one step, so a reader never finds half of it.
     pub fn write(&self, path: &Path) -> io::Result<()> {
         let mut bytes = MARK.to_vec();
         bytes.extend(self.model.to_le_bytes());
-        bytes.extend(std::iter::once(&self.weight).chain(&self.chances).flat_map(|value| value.to_le_bytes()));
+        bytes.extend(
+            std::iter::once(&self.weight)
+                .chain(&self.chances)
+                .flat_map(|value| value.to_le_bytes()),
+        );
         bytes.extend(checksum(&bytes).to_le_bytes());
-        let mut name = path.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "The uses need the name of a file"))?.to_os_string();
+        let mut name = path
+            .file_name()
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "The uses need the name of a file",
+                )
+            })?
+            .to_os_string();
         name.push(format!(".{}", std::process::id()));
         let new = path.with_file_name(name);
-        std::fs::write(&new, bytes).and_then(|()| std::fs::rename(&new, path)).inspect_err(|_| {
-            let _ = std::fs::remove_file(&new);
-        })
+        std::fs::write(&new, bytes)
+            .and_then(|()| std::fs::rename(&new, path))
+            .inspect_err(|_| {
+                let _ = std::fs::remove_file(&new);
+            })
     }
 }
 
@@ -184,11 +238,21 @@ impl UsesFile {
             Err(error) if error.kind() == io::ErrorKind::NotFound => (SavedUses::new(model), None),
             Err(error) => (SavedUses::new(model), Some(error.to_string())),
         };
-        let start = UsesAtStart { experts: uses.best().len(), refused };
+        let start = UsesAtStart {
+            experts: uses.best().len(),
+            refused,
+        };
         let shared = Arc::new(Shared::default());
         let own = shared.clone();
-        let writer = std::thread::Builder::new().name("lwie-expert-uses".into()).spawn(move || own.write(&path))?;
-        Ok(Self { uses, start, shared, writer: Some(writer) })
+        let writer = std::thread::Builder::new()
+            .name("lwie-expert-uses".into())
+            .spawn(move || own.write(&path))?;
+        Ok(Self {
+            uses,
+            start,
+            shared,
+            writer: Some(writer),
+        })
     }
 
     pub fn uses(&self) -> &SavedUses {
@@ -229,7 +293,9 @@ impl Drop for UsesFile {
 
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn write(&self, path: &Path) {
@@ -246,7 +312,10 @@ impl Shared {
             } else if state.stopping {
                 return;
             } else {
-                state = self.changed.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
+                state = self
+                    .changed
+                    .wait(state)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
             }
         }
     }
@@ -254,5 +323,7 @@ impl Shared {
 
 /// FNV-1a.
 fn checksum(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |sum, &byte| (sum ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3))
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |sum, &byte| {
+        (sum ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+    })
 }

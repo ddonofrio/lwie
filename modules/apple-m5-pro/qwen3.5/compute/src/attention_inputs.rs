@@ -4,11 +4,13 @@ pub const HEAD: usize = 256;
 pub const ROTARY_PAIRS: usize = 32;
 /// Batch verification still compares full FP32 cache and logits.
 pub const KV_FP16_ENABLED: bool = cfg!(all(feature = "kv-fp16", not(feature = "batch-verify")));
-pub const KV_SLOT_BYTES: usize = 4 * HEAD * if KV_FP16_ENABLED {
-    std::mem::size_of::<u16>()
-} else {
-    std::mem::size_of::<f32>()
-};
+pub const KV_SLOT_BYTES: usize = 4
+    * HEAD
+    * if KV_FP16_ENABLED {
+        std::mem::size_of::<u16>()
+    } else {
+        std::mem::size_of::<f32>()
+    };
 const ROPE_BASE: f32 = 10_000_000.0;
 
 /// One reusable row of (cos, sin) pairs for all layers at this absolute
@@ -32,7 +34,9 @@ pub struct KvSlot {
 
 impl KvSlot {
     pub fn new(position: usize, capacity: usize) -> Option<Self> {
-        if position >= capacity { return None; }
+        if position >= capacity {
+            return None;
+        }
         capacity.checked_mul(KV_SLOT_BYTES)?;
         Some(Self {
             byte_offset: position.checked_mul(KV_SLOT_BYTES)?,
@@ -50,7 +54,9 @@ pub fn prepare_head(
 ) {
     let sum: f32 = head.iter().map(|x| x * x).sum();
     let r = (sum / HEAD as f32 + epsilon).sqrt().recip();
-    for (x, w) in head.iter_mut().zip(weights) { *x = (*x * r) * w; }
+    for (x, w) in head.iter_mut().zip(weights) {
+        *x = (*x * r) * w;
+    }
     for (pair, &[cos, sin]) in rotation.iter().enumerate() {
         let a = head[pair];
         let b = head[pair + ROTARY_PAIRS];

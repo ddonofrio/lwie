@@ -46,15 +46,25 @@ struct Text {
 
 fn words(path: &Path) -> Result<Vec<u32>> {
     let bytes = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    Ok(bytes.as_chunks::<4>().0.iter().map(|&word| u32::from_le_bytes(word)).collect())
+    Ok(bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&word| u32::from_le_bytes(word))
+        .collect())
 }
 
 fn write(path: &Path, words: impl Iterator<Item = u32>) -> Result<()> {
-    Ok(fs::write(path, words.flat_map(u32::to_le_bytes).collect::<Vec<_>>())?)
+    Ok(fs::write(
+        path,
+        words.flat_map(u32::to_le_bytes).collect::<Vec<_>>(),
+    )?)
 }
 
 fn json(path: &Path) -> Result<Value> {
-    Ok(serde_json::from_slice(&fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?)?)
+    Ok(serde_json::from_slice(&fs::read(path).map_err(
+        |error| format!("{}: {error}", path.display()),
+    )?)?)
 }
 
 /// The prompt that a text answers. The sampled and the greedy text of a prompt
@@ -104,41 +114,73 @@ fn seen(form: &Value, row: usize, prompt: usize) -> Vec<usize> {
 /// The `count` experts that rows of other prompts use most.
 fn most_used(texts: &[Text], routes: &[Vec<u32>], text: &Text, count: usize) -> Vec<bool> {
     let mut uses = vec![0usize; EXPERTS];
-    for (_, routes) in texts.iter().zip(routes).filter(|(other, _)| asked(&other.name) != asked(&text.name)) {
+    for (_, routes) in texts
+        .iter()
+        .zip(routes)
+        .filter(|(other, _)| asked(&other.name) != asked(&text.name))
+    {
         routes.iter().for_each(|&expert| uses[expert as usize] += 1);
     }
     let mut order: Vec<_> = (0..EXPERTS).collect();
     order.sort_by_key(|&expert| std::cmp::Reverse(uses[expert]));
     let mut present = vec![false; EXPERTS];
-    order[..count.min(EXPERTS)].iter().for_each(|&expert| present[expert] = true);
+    order[..count.min(EXPERTS)]
+        .iter()
+        .for_each(|&expert| present[expert] = true);
     present
 }
 
 fn load(reference: &Reference, texts: &Path, candidates: &Path, out: &Path) -> Result<Vec<Text>> {
     let starts = json(&candidates.join("lattices.json"))?;
-    json(&texts.join("texts.json"))?.as_array().ok_or("texts.json holds no list")?.iter().map(|entry| {
-        let name = entry["name"].as_str().ok_or("a text has no name")?.to_owned();
-        let known = starts["texts"].as_array().into_iter().flatten().find(|text| text["name"] == entry["name"]);
-        let first = known.and_then(|text| text["starts"][0].as_u64()).ok_or_else(|| format!("{name} has no candidates"))?;
-        let tokens = words(&texts.join(format!("{name}.u32")))?;
-        let path = out.join(format!("{name}.streams.f32"));
-        let begin = Instant::now();
-        let streams = if path.exists() {
-            words(&path)?.into_iter().map(f32::from_bits).collect()
-        } else {
-            let streams = reference.run(&tokens, KeyValues::Int8, &[])?.residual;
-            write(&path, streams.iter().map(|value| value.to_bits()))?;
-            streams
-        };
-        eprintln!("{name}: {} tokens, {:.0} s", tokens.len(), begin.elapsed().as_secs_f64());
-        let runs = words(&candidates.join(format!("{name}.ids.u32")))?;
-        Ok(Text {
-            prompt: entry["prompt"].as_u64().ok_or("a text has no prompt")? as usize,
-            first: first as usize,
-            candidates: runs.as_chunks::<{ LEVELS * CANDIDATES }>().0.iter().flat_map(|run| &run[..CANDIDATES]).copied().collect(),
-            name, tokens, streams,
+    json(&texts.join("texts.json"))?
+        .as_array()
+        .ok_or("texts.json holds no list")?
+        .iter()
+        .map(|entry| {
+            let name = entry["name"]
+                .as_str()
+                .ok_or("a text has no name")?
+                .to_owned();
+            let known = starts["texts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|text| text["name"] == entry["name"]);
+            let first = known
+                .and_then(|text| text["starts"][0].as_u64())
+                .ok_or_else(|| format!("{name} has no candidates"))?;
+            let tokens = words(&texts.join(format!("{name}.u32")))?;
+            let path = out.join(format!("{name}.streams.f32"));
+            let begin = Instant::now();
+            let streams = if path.exists() {
+                words(&path)?.into_iter().map(f32::from_bits).collect()
+            } else {
+                let streams = reference.run(&tokens, KeyValues::Int8, &[])?.residual;
+                write(&path, streams.iter().map(|value| value.to_bits()))?;
+                streams
+            };
+            eprintln!(
+                "{name}: {} tokens, {:.0} s",
+                tokens.len(),
+                begin.elapsed().as_secs_f64()
+            );
+            let runs = words(&candidates.join(format!("{name}.ids.u32")))?;
+            Ok(Text {
+                prompt: entry["prompt"].as_u64().ok_or("a text has no prompt")? as usize,
+                first: first as usize,
+                candidates: runs
+                    .as_chunks::<{ LEVELS * CANDIDATES }>()
+                    .0
+                    .iter()
+                    .flat_map(|run| &run[..CANDIDATES])
+                    .copied()
+                    .collect(),
+                name,
+                tokens,
+                streams,
+            })
         })
-    }).collect()
+        .collect()
 }
 
 fn main() -> Result<()> {
@@ -152,12 +194,28 @@ fn main() -> Result<()> {
     let directory = gguf::open(model)?;
     let layout = qwen4::bind(&directory)?;
     let files: Vec<_> = directory.parts.iter().map(|part| &part.path).collect();
-    let reference = Reference::new(Config::supported(&directory)?, layout.trunk, layout.prediction, &files)?;
+    let reference = Reference::new(
+        Config::supported(&directory)?,
+        layout.trunk,
+        layout.prediction,
+        &files,
+    )?;
     let width = reference.config().width;
 
     let texts = load(&reference, texts, candidates, out)?;
-    let whole: Vec<_> = texts.iter()
-        .map(|text| Ok(reference.opinion(&text.tokens, &text.streams, KeyValues::Int8, &Form::default(), |row| (0..=row).collect())?.experts))
+    let whole: Vec<_> = texts
+        .iter()
+        .map(|text| {
+            Ok(reference
+                .opinion(
+                    &text.tokens,
+                    &text.streams,
+                    KeyValues::Int8,
+                    &Form::default(),
+                    |row| (0..=row).collect(),
+                )?
+                .experts)
+        })
         .collect::<Result<_>>()?;
     for form in forms {
         let name = form["name"].as_str().ok_or("a form has no name")?;
@@ -167,19 +225,37 @@ fn main() -> Result<()> {
         for text in &texts {
             let runs = Form {
                 experts: form["experts"].as_u64().map(|count| count as usize),
-                present: form["present"].as_u64().map(|count| most_used(&texts, &whole, text, count as usize)),
+                present: form["present"]
+                    .as_u64()
+                    .map(|count| most_used(&texts, &whole, text, count as usize)),
                 refill: form["absent"] == "next",
                 hold: form["absent"] == "hold",
                 coarse: form["coarse"] == true,
             };
-            let rows = reference.opinion(&text.tokens, &text.streams, KeyValues::Int8, &runs, |row| seen(form, row, text.prompt))?;
+            let rows =
+                reference.opinion(&text.tokens, &text.streams, KeyValues::Int8, &runs, |row| {
+                    seen(form, row, text.prompt)
+                })?;
             let mut scores = Vec::with_capacity(text.candidates.len());
-            for (start, tokens) in text.candidates.as_chunks::<CANDIDATES>().0.iter().enumerate() {
+            for (start, tokens) in text
+                .candidates
+                .as_chunks::<CANDIDATES>()
+                .0
+                .iter()
+                .enumerate()
+            {
                 let row = text.first + start - 1;
-                scores.extend(reference.token_scores(&rows.hidden[row * width..][..width], tokens)?);
+                scores
+                    .extend(reference.token_scores(&rows.hidden[row * width..][..width], tokens)?);
             }
-            write(&folder.join(format!("{}.scores.f32", text.name)), scores.into_iter().map(f32::to_bits))?;
-            write(&folder.join(format!("{}.experts.u32", text.name)), rows.experts.iter().copied())?;
+            write(
+                &folder.join(format!("{}.scores.f32", text.name)),
+                scores.into_iter().map(f32::to_bits),
+            )?;
+            write(
+                &folder.join(format!("{}.experts.u32", text.name)),
+                rows.experts.iter().copied(),
+            )?;
         }
         eprintln!("{name}: {:.1} s", begin.elapsed().as_secs_f64());
     }

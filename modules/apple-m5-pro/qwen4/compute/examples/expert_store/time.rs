@@ -17,7 +17,9 @@ fn miss(store: &mut Slots, draws: &mut Draws, count: usize) -> Result<Served, Bo
         let block = draws.below(BLOCKS);
         // SAFETY: no command uses the store.
         let row = unsafe { store.table().read::<u32>(block * EXPERTS, EXPERTS) };
-        let mut absent: Vec<_> = (0..EXPERTS).filter(|&expert| row[expert] == ABSENT).collect();
+        let mut absent: Vec<_> = (0..EXPERTS)
+            .filter(|&expert| row[expert] == ABSENT)
+            .collect();
         if absent.len() < count {
             continue;
         }
@@ -25,8 +27,22 @@ fn miss(store: &mut Slots, draws: &mut Draws, count: usize) -> Result<Served, Bo
             absent.swap_remove(draws.below(absent.len()));
         }
         absent.sort_unstable();
-        let uses: Vec<_> = absent.iter().map(|expert| Use { key: (block * EXPERTS + expert) as u32, rows: 1 }).collect();
-        let load = Load { uses: 0..count, session: 0, token: 0, rows: count, block, counted: true, clock: 0 };
+        let uses: Vec<_> = absent
+            .iter()
+            .map(|expert| Use {
+                key: (block * EXPERTS + expert) as u32,
+                rows: 1,
+            })
+            .collect();
+        let load = Load {
+            uses: 0..count,
+            session: 0,
+            token: 0,
+            rows: count,
+            block,
+            counted: true,
+            clock: 0,
+        };
         // SAFETY: as above.
         let served = unsafe { store.serve(&load, &uses)? };
         assert_eq!(served.each.len(), count);
@@ -38,7 +54,11 @@ fn milliseconds(times: impl Iterator<Item = Duration>) -> String {
     let mut times: Vec<_> = times.map(|time| time.as_secs_f64() * 1000.0).collect();
     times.sort_by(f64::total_cmp);
     let middle = (times[(times.len() - 1) / 2] + times[times.len() / 2]) / 2.0;
-    format!("{middle:.3} ({:.3} to {:.3})", times[times.len() / 10], times[times.len() - 1 - times.len() / 10])
+    format!(
+        "{middle:.3} ({:.3} to {:.3})",
+        times[times.len() / 10],
+        times[times.len() - 1 - times.len() / 10]
+    )
 }
 
 pub fn main(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>> {
@@ -56,10 +76,19 @@ pub fn main(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error
     let before = footprint()?;
     let mut store = Slots::new(&device, files, slots, Box::new(Recent::new(slots)))?;
     let filled = store.fill(&[])?;
-    let (seconds, bytes) = (filled.total.as_secs_f64(), filled.experts as u64 * EXPERT_BYTES);
-    println!("First fill: {} experts, {bytes} bytes in {seconds:.2} s, {:.2} GB/s", filled.experts, bytes as f64 / seconds / 1e9);
-    println!("Conversion on the device: {:.3} ms for each expert, 32 to a command, beside the reads",
-        filled.convert.as_secs_f64() * 1000.0 / filled.experts as f64);
+    let (seconds, bytes) = (
+        filled.total.as_secs_f64(),
+        filled.experts as u64 * EXPERT_BYTES,
+    );
+    println!(
+        "First fill: {} experts, {bytes} bytes in {seconds:.2} s, {:.2} GB/s",
+        filled.experts,
+        bytes as f64 / seconds / 1e9
+    );
+    println!(
+        "Conversion on the device: {:.3} ms for each expert, 32 to a command, beside the reads",
+        filled.convert.as_secs_f64() * 1000.0 / filled.experts as f64
+    );
     let after = footprint()?;
     println!("Footprint: {before} bytes before the store and {after} with it full, {} more than its slots",
         after as i64 - before as i64 - bytes as i64);
@@ -69,7 +98,11 @@ pub fn main(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error
     miss(&mut store, &mut draws, 1)?; // The threads have just started.
     for round in 0..rounds {
         for step in 0..MISSES.len() {
-            let at = if round % 2 == 1 { MISSES.len() - 1 - step } else { step };
+            let at = if round % 2 == 1 {
+                MISSES.len() - 1 - step
+            } else {
+                step
+            };
             results[at].push(miss(&mut store, &mut draws, MISSES[at])?);
         }
     }
@@ -77,10 +110,17 @@ pub fn main(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error
     println!("| Missing | Total | Read | Conversion on the device | The rest |");
     println!("| ---: | ---: | ---: | ---: | ---: |");
     for (missing, loads) in MISSES.iter().zip(&results) {
-        println!("| {missing} | {} | {} | {} | {} |",
-            milliseconds(loads.iter().map(|load| load.total)), milliseconds(loads.iter().map(|load| load.read)),
+        println!(
+            "| {missing} | {} | {} | {} | {} |",
+            milliseconds(loads.iter().map(|load| load.total)),
+            milliseconds(loads.iter().map(|load| load.read)),
             milliseconds(loads.iter().map(|load| load.convert)),
-            milliseconds(loads.iter().map(|load| load.total.saturating_sub(load.read + load.convert))));
+            milliseconds(
+                loads
+                    .iter()
+                    .map(|load| load.total.saturating_sub(load.read + load.convert))
+            )
+        );
     }
     println!("\nFootprint after the loads: {} bytes", footprint()?);
     Ok(())
