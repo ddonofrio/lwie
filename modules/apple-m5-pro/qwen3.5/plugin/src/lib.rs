@@ -211,6 +211,7 @@ impl Module for Qwen {
     }
     fn check(&self, req: &Value) -> Result<()> {
         settings(&req["module"])?;
+        // The sampler is in the compute library, which only the device builds.
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         metal::sampling(&req["generation"]).map_err(|e| e.to_string())?;
         Ok(())
