@@ -139,3 +139,69 @@ fn accepted_drafts_by_prompt_mode_and_vocabulary() {
         }
     }
 }
+
+/// Whole replies with each attention reader, by plain steps and by the fixed
+/// loop: whether both give the same tokens, where the readers part, and the
+/// seconds after the first token. `LWIE_MTP_INPUTS` and `LWIE_MTP_TOKENS` as above.
+/// A `NAME-ref.json` beside `NAME.json` holds the reply of stock llama.cpp in `ids`.
+#[cfg(all(test, feature = "attention-matrix"))]
+#[test]
+#[ignore = "loads OmniCoder and its head and requires exclusive GPU access"]
+fn replies_by_attention_reader() {
+    use super::{prefill_with_head_as, PrefillHead};
+    use crate::attention_dispatch::MatrixReader;
+    use std::{env, fs::File, io::BufReader};
+    let gguf = env::var_os("LWIE_TEST_GGUF").expect("point at OmniCoder Q8_0");
+    let max: usize = env::var("LWIE_MTP_TOKENS").map_or(1024, |v| v.parse().unwrap());
+    let matrix = MatrixReader::From(std::num::NonZeroU32::new(MatrixReader::DEFAULT_FROM).unwrap());
+    for path in env::var("LWIE_MTP_INPUTS").expect("point at JSON arrays of IDs").split(',') {
+        let text = std::fs::read_to_string(path).unwrap();
+        let prompt: Vec<u32> = text.trim().trim_matches(['[', ']']).split(',').map(|s| s.trim().parse().unwrap()).collect();
+        let file = File::open(&gguf).unwrap();
+        let size = file.metadata().unwrap().len();
+        let mut model = NativeModel::load(BufReader::new(file), size, prompt.len() + max + 16).unwrap();
+        model.enable_speculation().unwrap();
+        let mut head = MtpHead::load(&model, env::var_os("LWIE_MTP_GGUF").expect("point at the MTP GGUF")).unwrap();
+        head.set_variants(&["context:16384".parse().unwrap()]).unwrap();
+        model.set_fp16_prefill(true).unwrap();
+        let mut replies: Vec<(String, Vec<u32>)> = Vec::new();
+        let stored: Option<Vec<u32>> = std::fs::read_to_string(path.replace("-d.json", ".json").replace(".json", "-ref.json")).ok()
+            // A text with a `-d` form has the stored reply of that one.
+            .filter(|_| path.ends_with("-d.json") || !std::path::Path::new(&path.replace(".json", "-d.json")).exists()).and_then(|text| {
+                let ids = text.split_once("\"ids\"")?.1.split_once('[')?.1.split_once(']')?.0;
+                Some(ids.split(',').map(|id| id.trim().parse().unwrap()).collect())
+            });
+        for (reader, policy) in [("chunked", MatrixReader::Off), ("matrix", matrix)] {
+            for drafted in [false, true] {
+                model.reset().unwrap();
+                model.set_matrix_reader(policy).unwrap();
+                let first = prefill_with_head_as(&mut model, &mut head, &prompt, PrefillHead::Empty).unwrap();
+                let mut output = vec![first];
+                let began = Instant::now();
+                let mut verifications = 0;
+                if drafted {
+                    verifications = run(&mut model, &mut head, &prompt, first, max - 1, |id| { output.push(id); Ok(true) }).unwrap().len();
+                } else {
+                    while output.len() < max { let next = model.greedy(&[*output.last().unwrap()]).unwrap(); output.push(next); }
+                }
+                let seconds = began.elapsed().as_secs_f64();
+                output.truncate(max);
+                let parts: Vec<String> = replies.iter().map(|(name, other)|
+                    format!("{name}:{:?}", output.iter().zip(other).position(|(a, b)| a != b))).collect();
+                // The stored reply of stock llama.cpp, or none.
+                let stock = stored.as_ref().map(|stock| output.iter().zip(stock).position(|(a, b)| a != b));
+                println!("READER_REPLY input={path} prompt={} reader={reader} drafted={drafted} seconds={seconds:.3} tokens_s={:.2} \
+                    verifications={verifications} first_difference={} from_stock={stock:?}", prompt.len(), (max - 1) as f64 / seconds, parts.join(","));
+                replies.push((format!("{reader}-{}", if drafted { "mtp" } else { "plain" }), output));
+            }
+            // First choices along one text, the stored reply or the first one here, so that one near tie counts once.
+            let text = stored.as_ref().unwrap_or(&replies[0].1);
+            model.reset().unwrap();
+            model.set_matrix_reader(policy).unwrap();
+            let first = prefill_with_head_as(&mut model, &mut head, &prompt, PrefillHead::Empty).unwrap();
+            let mut other = usize::from(first != text[0]);
+            for pair in text.windows(2) { other += usize::from(model.greedy(&pair[..1]).unwrap() != pair[1]); }
+            println!("READER_CHOICES input={path} prompt={} reader={reader} positions={} other_choice={other}", prompt.len(), text.len());
+        }
+    }
+}

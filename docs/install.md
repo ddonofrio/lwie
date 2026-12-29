@@ -100,7 +100,7 @@ printf '%s  %s\n' 3bb360f0d5bf788503dcd751e704760173298a35b26602dfb939474d877457
 
 Continue only after `OK`. If the download stops, run the block again and it continues where it stopped. The `.gguf` symlink reuses existing weights in place.
 
-The module drafts tokens with a prediction head when `nextn-only.gguf` is in the model's folder. Generation then verifies several tokens per pass and returns the same output. Create the 259 MB file with the script below. It reads 15 tensors from the [pinned donor](../benchmarks/omnicoder-mtp.md) and writes the file after its SHA-256 matches. With a full local copy of the donor, add `--donor` and its path. The head and its workspace use about 0.84 GB more device memory at the default context. Generation runs plain steps when the file is absent.
+The module drafts tokens with a prediction head when `nextn-only.gguf` is in the model's folder. Generation then verifies several tokens per pass against the model. From 3,000 tokens of context [rounding](../modules/apple-m5-pro/qwen3.5/plugin/README.md#multi-token-prediction) can settle a near tie another way. Create the 259 MB file with the script below. It reads 15 tensors from the [pinned donor](../benchmarks/omnicoder-mtp.md) and writes the file after its SHA-256 matches. With a full local copy of the donor, add `--donor` and its path. The head and its workspace use about 0.84 GB more device memory at the default context. Generation runs plain steps when the file is absent.
 
 ```sh
 python3 -B scripts/prediction_head.py "$MODEL"

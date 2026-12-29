@@ -109,9 +109,18 @@ impl MatrixReader {
     /// Measured crossing: from this table length on the matrix reader is
     /// faster than the chunked one for every lane width from 1 to 8.
     pub const DEFAULT_FROM: u32 = 2048;
+    /// The same with a prediction head, where plain steps change reader too: the
+    /// shortest timed length at which no width of a pass loses (ATTN-04).
+    pub const DRAFTED_FROM: u32 = 3000;
 
     pub fn auto() -> Self {
         Self::Lanes(std::num::NonZeroU32::new(Self::DEFAULT_FROM).unwrap())
+    }
+
+    /// The automatic choice of a session with a prediction head. The position alone
+    /// decides, so a token has one reader whether a plain step or a pass computes it.
+    pub fn drafted() -> Self {
+        Self::From(std::num::NonZeroU32::new(Self::DRAFTED_FROM).unwrap())
     }
 
     /// Rows of a lane at `start..start + rows` that the chunked reader takes;
