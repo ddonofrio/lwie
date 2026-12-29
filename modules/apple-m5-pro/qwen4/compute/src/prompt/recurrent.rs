@@ -33,8 +33,6 @@ pub enum StateForm {
     /// The same operations and bits, laid out so that a thread reads fewer keys and
     /// queries.
     Sums,
-    /// The same with two value heads in a SIMD group, those that share their keys.
-    Pairs,
     /// In blocks of 16 rows in the matrix units, with keys and queries as two FP16
     /// parts. The state differs from that of `Rows` by rounding.
     Blocks,
@@ -47,7 +45,7 @@ pub enum StateForm {
 }
 
 impl StateForm {
-    pub const ALL: [Self; 6] = [Self::Rows, Self::Sums, Self::Pairs, Self::Blocks, Self::Rounded, Self::Joined];
+    pub const ALL: [Self; 5] = [Self::Rows, Self::Sums, Self::Blocks, Self::Rounded, Self::Joined];
 
     /// The first of these forms that the set has.
     pub fn of(forms: Forms) -> Self {
@@ -55,8 +53,6 @@ impl StateForm {
             Self::Rounded
         } else if forms.has(Forms::STATE_BLOCKS) {
             Self::Blocks
-        } else if forms.has(Forms::STATE_PAIRS) {
-            Self::Pairs
         } else if forms.has(Forms::STATE_JOINED) {
             Self::Joined
         } else if forms.has(Forms::STATE_SUMS) {
@@ -139,7 +135,7 @@ impl PromptState {
         let kernel = |(name, threads)| own.pipeline(name, threads);
         let (scan, others, solve) = match form {
             StateForm::Rows => (("lwie_prompt_recurrent_scan", 512), Some([("lwie_prompt_recurrent_inputs", 32), ("lwie_prompt_recurrent_outputs", 32)]), None),
-            StateForm::Sums | StateForm::Pairs => (
+            StateForm::Sums => (
                 ("lwie_prompt_sums_scan", GROUP), Some([("lwie_prompt_sums_inputs", GROUP), ("lwie_prompt_sums_outputs", GROUP)]), None,
             ),
             StateForm::Blocks => (
@@ -232,12 +228,11 @@ impl PromptState {
                 inputs(&[&queries, &keys, values, factors], rows * KEY_HEADS)?;
                 command.dispatch(&self.scan, &[state, &queries, &keys, values, factors], chunk, HEADS);
             }
-            StateForm::Sums | StateForm::Pairs => {
+            StateForm::Sums => {
                 // Eight parts to a threadgroup. A part is one key head of 16 rows, eight
                 // rows of a state, and one value head of eight rows.
                 inputs(&[pairs, values, factors], rows.div_ceil(16) * KEY_HEADS / 8)?;
-                let heads = if self.form == StateForm::Sums { HEADS } else { KEY_HEADS };
-                command.dispatch(&self.scan, &[state, pairs, values, factors], chunk, heads * 16 / 8);
+                command.dispatch(&self.scan, &[state, pairs, values, factors], chunk, HEADS * 16 / 8);
                 last = rows.div_ceil(8) * HEADS / 8;
             }
             StateForm::Blocks | StateForm::Rounded | StateForm::Joined => {
@@ -288,12 +283,12 @@ impl PromptState {
     fn tuned_library(device: &Device, form: StateForm, tuning: Tuning) -> io::Result<Library> {
         let own = match form {
             StateForm::Rows => "",
-            StateForm::Sums | StateForm::Pairs => RECURRENT_SUMS_SOURCE,
+            StateForm::Sums => RECURRENT_SUMS_SOURCE,
             StateForm::Blocks | StateForm::Rounded | StateForm::Joined => RECURRENT_BLOCKS_SOURCE,
         };
         let source = [recurrent::SOURCE, RECURRENT_SOURCE, own].join("\n");
         let macros = [
-            ("ROWS", 8), ("SIMD_GROUPS", 16), ("PAIRED", (form == StateForm::Pairs).into()), ("SHORT", form.rounds().into()),
+            ("ROWS", 8), ("SIMD_GROUPS", 16), ("SHORT", form.rounds().into()),
             ("JOINED", (form == StateForm::Joined).into()),
             ("WALK", tuning.walk as i64), ("FIRST", tuning.first.into()), ("FRESH_ROWS", tuning.fresh as i64),
         ];
@@ -458,15 +453,13 @@ mod tests {
             // BF16 keeps eight bits: half a unit is 1/512 of a value, 32,768 on this scale.
             assert!(worst[2][at] <= 3.0 * 32_768.0);
         }
-        // The other layouts of the same operations leave the same bits.
+        // The other layout of the same operations leaves the same bits.
         let bits = |values: &[f32]| values.iter().map(|value| value.to_bits()).collect::<Vec<_>>();
         let expected = &forms[0].1;
-        for form in [StateForm::Sums, StateForm::Pairs] {
-            let found = run(form);
-            assert!(bits(&found.0) == bits(&expected.0), "{form:?} leaves another state");
-            assert!(bits(&found.1) == bits(&expected.1), "{form:?} reads other rows");
-            assert!(found.2 == expected.2, "{form:?} gives other output rows");
-        }
+        let found = run(StateForm::Sums);
+        assert!(bits(&found.0) == bits(&expected.0), "the sums leave another state");
+        assert!(bits(&found.1) == bits(&expected.1), "the sums read other rows");
+        assert!(found.2 == expected.2, "the sums give other output rows");
         // A chunk may end at any multiple of 64 rows, where a prompt goes on from a copy.
         for form in [StateForm::Blocks, StateForm::Rounded, StateForm::Joined] {
             let (whole, parts) = (run_in(form, &[216]), run_in(form, &[128, 64, 24]));

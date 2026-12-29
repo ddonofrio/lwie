@@ -9,6 +9,7 @@
 A form that loses or gains nothing leaves the code, after an independent review of its evidence. Its journal entry keeps the figures and links to the last commit that has the code, `95430c05`. Each removal is a commit of its own.
 
 - `ChunkedReader::Joint` of Qwen3.5, which read the K/V caches once for all rows of a pass. It loses at every length and width, up to 15% ([ATTN-03](../investigations/attn-03.md), [issue #63](https://github.com/ddonofrio/lwie/issues/63)).
+- `state_pairs` of Qwen4 prompts. It was at 2,549.8 ms for 4,000 tokens where `state_sums` took 2,509.0, and `state_joined` replaced both ([QWEN4-76](../investigations/qwen4-76.md), [issue #191](https://github.com/ddonofrio/lwie/issues/191)).
 
 ## Validation
 

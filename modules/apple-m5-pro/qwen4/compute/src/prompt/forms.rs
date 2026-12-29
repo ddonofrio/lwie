@@ -46,7 +46,7 @@ impl Forms {
         ("experts", Self::EXPERTS), ("grouped", Self::GROUPED), ("one_sum", Self::ONE_SUM),
         ("sort", Self::SORT), ("router", Self::ROUTER), ("router_two", Self::ROUTER_TWO),
         ("router_shared", Self::ROUTER_SHARED), ("router_rounded", Self::ROUTER_ROUNDED),
-        ("state_sums", Self::STATE_SUMS), ("state_pairs", Self::STATE_PAIRS), ("state_blocks", Self::STATE_BLOCKS),
+        ("state_sums", Self::STATE_SUMS), ("state_blocks", Self::STATE_BLOCKS),
         ("state_rounded", Self::STATE_ROUNDED), ("state_joined", Self::STATE_JOINED),
         ("near_blocks", Self::NEAR_BLOCKS), ("sifted_blocks", Self::SIFTED_BLOCKS), ("pair_lists", Self::PAIR_LISTS), ("four_lists", Self::FOUR_LISTS),
         ("attention_tiles", Self::ATTENTION_TILES),
@@ -67,11 +67,8 @@ impl Forms {
     /// Walks the recurrent state with a thread for each of the 16 sums of a row, so that
     /// it reads fewer keys. The bits are the same.
     pub const STATE_SUMS: Self = Self(1 << 15);
-    /// The same with the two value heads that share their keys in one SIMD group. It goes
-    /// before `STATE_SUMS` and `STATE_JOINED`.
-    pub const STATE_PAIRS: Self = Self(1 << 16);
     /// Updates the recurrent state for 16 rows at a time in the matrix units. The state
-    /// differs by rounding. It goes before `STATE_PAIRS`.
+    /// differs by rounding. It goes before `STATE_JOINED`.
     pub const STATE_BLOCKS: Self = Self(1 << 17);
     /// The same blocks with keys, queries, values and products in BF16, half the bytes. It
     /// goes before all the others.
