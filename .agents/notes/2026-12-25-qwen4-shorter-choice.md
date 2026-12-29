@@ -9,4 +9,4 @@ Past 2,051 tokens each row chooses 512 blocks of tokens. A prompt already scored
 - **The plan counted the prompt's scores twice.** A prompt takes that room from the expert store. The part for the choice of blocks now holds what a pass needs, and the store has three slots more.
 - **Values stored in fours stay out.** With a second copy of the first values they win 1.4% at 99,000 tokens and lose at 4,000 and 32,000.
 
-Later that day: values in fours only after the first 4,096 tokens need no second copy, but showed no gain in whole prompts. [QWEN4-96](../investigations/qwen4-96.md) timed the scores of passes again and chose the sifted ones.
+Open: values in fours only after the first 4,096 tokens, which needs no second copy, and real passes of 4 rows past 96,000 tokens.
