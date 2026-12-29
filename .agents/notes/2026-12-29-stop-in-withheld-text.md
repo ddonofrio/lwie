@@ -1,0 +1,7 @@
+# Find a stop string in the text of an incomplete call
+
+[Issue 285](https://github.com/ddonofrio/lwie/issues/285), point 1. A module withholds what can be a tool call and returns it as `unparsed_text` when the call never ends. The daemon looked for stop strings in the tokens and added that text at the end without looking. A reply with stop strings, tools and an incomplete call could then show the stop string and what follows it, and finish with another reason. The Qwen4 and the Qwen3.5 module both return such text. The case is rare, and it came from reading the code.
+
+[`deliver`](../../daemon/src/worker.rs) now looks once more at the end, in the held start of a stop string joined with the withheld text. A match cuts the reply there and it finishes with `stop`. The count of generated tokens stays. Complete calls stay as they are: they are data and not text. A match during generation still cancels the module at once, and now nothing follows it, not even the mark of a character cut in two.
+
+A [daemon test](../../daemon/src/tests.rs) covers a stop string inside the withheld text, one that starts in the last token, the first of two, none, and one that a token completed. The [service test](../../scripts/service_test.py) compares a chat reply with its stream. Both fail with the previous code. The new work happens once, after the last token, and reads only text that was not sent, so nothing was timed.
