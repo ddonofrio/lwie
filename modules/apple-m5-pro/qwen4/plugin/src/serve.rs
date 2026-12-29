@@ -1,0 +1,196 @@
+//! Runs a request on an engine: sampling, prompt, budget, delivery and result.
+
+use crate::calls::Schema;
+use crate::delivery::Delivery;
+use crate::prompt::{repeated, Effort, Prompt};
+use compute::output::penalties::Penalties;
+use compute::prefix::take_tokens;
+use compute::tokenizer::Tokenizer;
+use lwie_module_api::{output_budget, Result};
+use serde_json::{json, Value};
+use std::{fs::File, io::Read, time::Instant};
+
+/// How the tokens of a reply are chosen. The head applies the temperature, min_p, top_k
+/// and top_p in that order (`../../head.md`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sampling {
+    /// 0 takes the best token.
+    pub temperature: f64,
+    pub top_k: usize,
+    pub top_p: f64,
+    pub min_p: f64,
+    /// Over the prompt and the whole reply. They change the scores before the rest.
+    pub penalties: Penalties,
+    /// Seeds the draws of the reply. A request without a seed gets a random one.
+    pub seed: u64,
+    /// Someone chose the seed, so the same request has to give the same reply. Without
+    /// that the engine may follow its own timings.
+    pub repeatable: bool,
+}
+
+impl Sampling {
+    /// Reads the generation settings. The host has checked their ranges.
+    pub fn read(settings: &Value, repeatable: bool) -> Result<Self> {
+        let number = |name: &str| {
+            settings[name]
+                .as_f64()
+                .ok_or_else(|| format!("Set {name} to a number"))
+        };
+        let count = |name: &str| {
+            settings[name]
+                .as_u64()
+                .ok_or_else(|| format!("Set {name} to a whole number"))
+        };
+        let penalties = Penalties {
+            presence: number("presence_penalty")?,
+            frequency: number("frequency_penalty")?,
+            repetition: number("repeat_penalty")?,
+        };
+        penalties.validate().map_err(|e| e.to_string())?;
+        Ok(Self {
+            temperature: number("temperature")?,
+            top_k: count("top_k")? as usize,
+            top_p: number("top_p")?,
+            min_p: number("min_p")?,
+            penalties,
+            seed: match &settings["seed"] {
+                Value::Null => fresh_seed()?,
+                _ => count("seed")?,
+            },
+            repeatable,
+        })
+    }
+}
+
+/// The bits of a drawn seed. A client that keeps numbers as doubles, as JavaScript does,
+/// returns such a seed unchanged.
+const SEED_BITS: u32 = 53;
+
+/// A seed from the random source of the system.
+fn fresh_seed() -> Result<u64> {
+    let mut bytes = [0; 8];
+    File::open("/dev/urandom")
+        .and_then(|mut source| source.read_exact(&mut bytes))
+        .map_err(|e| format!("Random seed: {e}"))?;
+    Ok(u64::from_le_bytes(bytes) >> (u64::BITS - SEED_BITS))
+}
+
+/// What generates tokens after a prompt.
+pub trait Engine {
+    /// Tokens that the context can reach.
+    fn capacity(&self) -> usize;
+
+    /// The tokens that a prompt without a seed can go on from: the last prompt and what the
+    /// engine read of its reply. None if it reuses nothing.
+    fn text(&self) -> &[u32];
+
+    /// Reads `prompt` and gives the tokens of the reply to `deliver` in order, the first
+    /// one as soon as it is known, until `deliver` returns false. That happens at `budget`
+    /// tokens at the latest. Returns the fields that the engine adds to the result, such as
+    /// `speculation` or `cached_tokens`. `stable` has the positions up to which later prompts
+    /// probably repeat this one, the most probable first. `lasts` gives how many tokens of the
+    /// prompt and its reply the next prompt can repeat, so `text` ends there if it can.
+    fn generate(
+        &mut self,
+        prompt: &[u32],
+        stable: &[usize],
+        sampling: &Sampling,
+        budget: usize,
+        deliver: &mut dyn FnMut(u32) -> bool,
+        lasts: &dyn Fn(&[u32]) -> usize,
+    ) -> Result<Value>;
+}
+
+/// Runs `request`, or `ids` as its prompt when there are any.
+pub fn run(
+    engine: &mut dyn Engine,
+    tokenizer: &Tokenizer,
+    request: &Value,
+    ids: &[u32],
+    sink: &mut dyn FnMut(u32, &[u8]) -> bool,
+) -> Result<Value> {
+    let sampling = Sampling::read(&request["generation"], request["seeded"] == true)?;
+    let requested = request["generation"]["max_tokens"]
+        .as_u64()
+        .filter(|&most| most > 0);
+    let requested = requested.ok_or("Set max_tokens to a positive integer")?;
+
+    let start = Instant::now();
+    let (mut encoded, mut stable) = (Vec::new(), Vec::new());
+    let mut schema = None;
+    let mut thinking = false;
+    if ids.is_empty() {
+        if let Some(text) = request["prompt"].as_str() {
+            tokenizer.encode(text, &mut encoded);
+        } else {
+            (encoded, stable) = Prompt::render(request)?.encode(tokenizer);
+            schema = Schema::new(&request["tools"]);
+            thinking = Effort::read(request)? != Effort::Off;
+        }
+    } else if let Some(id) = ids.iter().find(|&&id| id as usize >= tokenizer.count()) {
+        return Err(format!(
+            "Token {id} is outside the vocabulary of {} tokens",
+            tokenizer.count()
+        ));
+    }
+    // A client sends the last reply back as text. With the tokens that the model wrote, the
+    // prompt goes on from it. A request with a seed keeps its own, and so does one that
+    // would outgrow the context.
+    if !sampling.repeatable {
+        let (own, places) = (encoded.clone(), stable.clone());
+        let text = |id| tokenizer.text(id);
+        if take_tokens(engine.text(), &mut encoded, &mut stable, text)
+            && encoded.len() > engine.capacity()
+        {
+            (encoded, stable) = (own, places);
+        }
+    }
+    let prompt = if ids.is_empty() { &encoded } else { ids };
+    let prepared = start.elapsed();
+
+    let budget = output_budget(engine.capacity(), prompt.len(), requested as usize)?;
+    // The host tells the reasoning from the answer by this mark.
+    let mut mark = thinking && request["mark_reasoning"] == true;
+    let mut marked = |id: u32, bytes: &[u8]| {
+        if std::mem::take(&mut mark) {
+            sink(id, &[b"<think>", bytes].concat())
+        } else {
+            sink(id, bytes)
+        }
+    };
+    let mut delivery = Delivery::new(tokenizer, budget, schema, thinking, &mut marked);
+    let mut deliver = |id| delivery.token(id);
+    // Only the chat template trims.
+    let chat = ids.is_empty() && !request["prompt"].is_string();
+    let lasts = |text: &[u32]| {
+        if chat {
+            repeated(tokenizer, text, prompt.len())
+        } else {
+            text.len()
+        }
+    };
+    let report = engine.generate(prompt, &stable, &sampling, budget, &mut deliver, &lasts)?;
+    let mut result = delivery.finish()?;
+    result["prompt_tokens"] = json!(prompt.len());
+    result["cached_tokens"] = json!(0);
+    result["seed"] = json!(sampling.seed);
+    result["prepare_ms"] = json!(prepared.as_secs_f64() * 1e3);
+    if let Value::Object(fields) = report {
+        for (name, value) in fields {
+            result[name] = value;
+        }
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_drawn_seed_survives_a_client_that_keeps_doubles() {
+        let largest = u64::MAX >> (u64::BITS - SEED_BITS);
+        assert_eq!(largest as f64 as u64, largest);
+        assert!((0..1000).all(|_| fresh_seed().unwrap() <= largest));
+    }
+}

@@ -2,7 +2,7 @@
 using namespace metal;
 
 // Selects the best tokens of each row of scores, the higher score first and the
-// lower ID first among equals. Both kernels are exact for any scores.
+// lower ID first among equals. The two kernels of the selection are exact for any scores.
 //
 // The vocabulary is cut into blocks of 32 tokens, and those into groups of 32
 // blocks. The first kernel writes the best score of each block. The second takes
@@ -211,5 +211,53 @@ kernel void lwie_best_tokens(device const uint *scores [[buffer(0)]],
             parents[rank] = index;
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+}
+
+// ---- the weight of the whole vocabulary ----
+
+// Adds exp((score - best) / temperature) over the tokens of a row, where `best` is
+// its highest score. A sampler that keeps more tokens than the selection holds
+// needs this sum to know which part of the odds the selected ones have.
+//
+// A thread adds up to about 1,000 numbers, so rounding stays under 1e-4 of the sum.
+struct Whole {
+    Shape shape;
+    float temperature;
+};
+
+kernel void lwie_whole_weight(device const uint *scores [[buffer(0)]],
+                              device const uint *mask [[buffer(1)]],
+                              device const uint *blocks [[buffer(2)]],
+                              device float *weights [[buffer(3)]],
+                              constant Whole &whole [[buffer(4)]],
+                              uint row [[threadgroup_position_in_grid]],
+                              uint simd [[simdgroup_index_in_threadgroup]],
+                              uint lane [[thread_index_in_simdgroup]]) {
+    constant Shape &shape = whole.shape;
+    threadgroup uint highest[SORTERS];
+    threadgroup float parts[SORTERS];
+    device const uint *own = blocks + row * shape.blocks;
+    uint key = NO_KEY;
+    for (uint block = simd * WIDTH + lane; block < shape.blocks; block += THREADS) key = max(key, own[block]);
+    key = simd_max(key);
+    if (lane == 0) highest[simd] = key;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint other = 0; other < SORTERS; ++other) key = max(key, highest[other]);
+    const float best = as_type<float>(score_of(key));
+
+    float sum = 0;
+    for (uint block = simd; block < shape.blocks; block += SORTERS) {
+        const uint there = token_key(scores, mask, shape, row, block, lane);
+        // Minus infinity has no weight, and neither has a row without a finite score.
+        if (there != NO_KEY && score_of(there) != MINUS_INFINITY)
+            sum += precise::exp((as_type<float>(score_of(there)) - best) / whole.temperature);
+    }
+    sum = simd_sum(sum);
+    if (lane == 0) parts[simd] = sum;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (simd == 0 && lane == 0) {
+        for (uint other = 1; other < SORTERS; ++other) sum += parts[other];
+        weights[row] = sum;
     }
 }

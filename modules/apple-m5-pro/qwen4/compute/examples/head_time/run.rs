@@ -3,8 +3,9 @@ use lwie_qwen4_metal::dense_product::{prepare, Choice, DenseProducts, Kernel, Ro
 use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::gguf;
 use lwie_qwen4_metal::metal::{footprint, Device, Pipeline, Running, View, HARDWARE};
+use lwie_qwen4_metal::output::penalties::{History, Penalize, Penalties, Stored};
 use lwie_qwen4_metal::output::sampler::{draw, Settings, Uniforms};
-use lwie_qwen4_metal::output::{best_of, Head, Selection, MOST_KEPT};
+use lwie_qwen4_metal::output::{best_of, Selection, MOST_KEPT};
 use lwie_qwen4_metal::qwen4;
 use std::collections::HashMap;
 use std::error::Error;
@@ -19,6 +20,8 @@ const REPEATS: usize = 3;
 /// Bytes read before each command, so that the head comes from memory.
 const SCRUB: usize = 64 << 20;
 const ROUNDS: usize = 24;
+/// Different tokens of the text that the penalties read.
+const LISTED: [u32; 2] = [4096, 50_000];
 const KEEP: usize = Settings::LAUNCH.top_k;
 
 /// Reads a span and computes nothing else. A group reads 32 KiB.
@@ -38,7 +41,7 @@ const READ_BYTES: usize = 2048 * 16;
 enum Arm {
     /// Only the read that comes before every arm.
     Nothing,
-    /// Scores and the best 20.
+    /// Scores with the whole matrix and the best 20. `skip_time` times the engine's head.
     Head,
     /// The same again, for the noise.
     Again,
@@ -51,15 +54,19 @@ enum Arm {
     /// The selection alone, over scores that are already there: the tokens it
     /// keeps and the SIMD groups of its first kernel.
     Select(usize, usize),
+    /// The selection of 128 and the weight of the vocabulary, for top_k 0.
+    Whole,
+    /// The change of the scores by penalties, over a text with this many of `LISTED`.
+    Penalize(usize),
     /// Each of its two kernels alone.
     Blocks,
     Tokens,
     Read,
 }
 
-const ARMS: [Arm; 15] = [
+const ARMS: [Arm; 18] = [
     Arm::Nothing, Arm::Head, Arm::Again, Arm::Scores, Arm::Registers, Arm::Matrix, Arm::Blocks, Arm::Tokens,
-    Arm::Select(KEEP, 4), Arm::Select(KEEP, 2), Arm::Select(KEEP, 8), Arm::Select(64, 4), Arm::Select(65, 4), Arm::Select(MOST_KEPT, 4), Arm::Read,
+    Arm::Select(KEEP, 4), Arm::Select(KEEP, 2), Arm::Select(KEEP, 8), Arm::Select(64, 4), Arm::Select(65, 4), Arm::Select(MOST_KEPT, 4), Arm::Whole, Arm::Penalize(0), Arm::Penalize(1), Arm::Read,
 ];
 
 impl Arm {
@@ -81,7 +88,6 @@ struct Bench {
     products: DenseProducts,
     /// In registers and in the matrix units, for 1, 2, 4, 8 and 16 rows.
     units: [Vec<Kernel>; 2],
-    head: Head,
     /// By the SIMD groups of the first kernel: 2, 4 and 8.
     selections: [Selection; 3],
     screened: HashMap<(Choice, usize), Kernel>,
@@ -89,9 +95,15 @@ struct Bench {
     shape: Shape,
     hidden: View,
     scores: View,
+    /// Where the arms of the whole head write.
+    whole: View,
     /// Where the arms of one unit write.
     made: View,
     best: View,
+    /// The weight of the vocabulary in each row.
+    sums: View,
+    penalize: Penalize,
+    penalized: [Stored; LISTED.len()],
     scrubbed: usize,
 }
 
@@ -114,10 +126,15 @@ impl Bench {
         };
         let hidden = Rows { view: &self.hidden, stride: self.shape.inputs };
         let scores = Rows { view: &self.scores, stride: self.shape.outputs };
+        let whole = Rows { view: &self.whole, ..scores };
         match arm {
             Arm::Nothing => {}
-            Arm::Head | Arm::Again => self.head.encode(&mut command, &self.products, &self.matrix, hidden, None, KEEP, &self.best, rows),
-            Arm::Scores => self.head.encode_scores(&mut command, &self.products, &self.matrix, hidden, rows),
+            Arm::Head | Arm::Again => {
+                self.products.encode(&mut command, self.shape, &self.matrix, hidden, whole, rows);
+                command.barrier();
+                self.selections[1].encode(&mut command, whole, None, KEEP, &self.best, rows);
+            }
+            Arm::Scores => self.products.encode(&mut command, self.shape, &self.matrix, hidden, whole, rows),
             Arm::Registers | Arm::Matrix => {
                 let kernel = &self.units[usize::from(matches!(arm, Arm::Matrix))][rows.ilog2() as usize];
                 kernel.encode(&mut command, self.shape, &self.matrix, hidden, Rows { view: &self.made, ..scores }, None, rows);
@@ -131,6 +148,11 @@ impl Bench {
             Arm::Select(keep, simds) => {
                 self.selections[simds.ilog2() as usize - 1].encode(&mut command, scores, None, keep, &self.best, rows);
             }
+            Arm::Whole => {
+                self.selections[1].encode(&mut command, scores, None, MOST_KEPT, &self.best, rows);
+                self.selections[1].encode_whole(&mut command, scores, None, 1.0, &self.sums, rows);
+            }
+            Arm::Penalize(list) => self.penalize.encode(&mut command, Rows { view: &self.made, ..scores }, &self.penalized[list], rows),
             Arm::Read => {
                 let count = self.shape.bytes() / 16;
                 command.dispatch(&self.read, &[&self.matrix, &self.best], &[count as u32], (count * 16).div_ceil(READ_BYTES));
@@ -252,11 +274,21 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         assert_eq!(choice.matrix, matrix, "The module takes another unit for {rows} rows");
         Kernel::new(&device, shape, choice, rows, false)
     }).collect::<io::Result<Vec<_>>>();
+    // So near 1 that thousands of commands leave the scores ordinary numbers.
+    let penalties = Penalties { repetition: 1.0001, ..Penalties::NONE };
+    let penalized = |listed: u32| -> io::Result<Stored> {
+        // Spread over the vocabulary.
+        let text: Vec<u32> = (0..listed).map(|id| id * (shape.outputs as u32 / listed)).collect();
+        let mut stored = Stored::new(&device, History::new(penalties, &text), shape.outputs)?;
+        // SAFETY: no command runs.
+        unsafe { stored.place(vec![Vec::new(); MOST_ROWS]) };
+        Ok(stored)
+    };
+    let penalized = [penalized(LISTED[0])?, penalized(LISTED[1])?];
     let mut bench = Bench {
         matrix: weights.view(tensor)?.clone(),
         products: DenseProducts::new(&device, &[(shape, false)])?,
         units: [compile(false)?, compile(true)?],
-        head: Head::new(&device, shape, MOST_ROWS)?,
         screened: HashMap::new(),
         selections: [
             Selection::compile(&device, shape.outputs, MOST_ROWS, 2)?,
@@ -266,8 +298,12 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         read: device.library(READ, &[])?.pipeline("read_span", 256)?,
         hidden: device.buffer_of(&hidden)?.whole(),
         scores: device.buffer(MOST_ROWS * shape.outputs * size_of::<f32>())?.whole(),
+        whole: device.buffer(MOST_ROWS * shape.outputs * size_of::<f32>())?.whole(),
         made: device.buffer(MOST_ROWS * shape.outputs * size_of::<f32>())?.whole(),
         best: device.buffer(Selection::bytes(MOST_KEPT, MOST_ROWS).max(4096))?.whole(),
+        sums: device.buffer(MOST_ROWS * 4)?.whole(),
+        penalize: Penalize::new(&device)?,
+        penalized,
         scrubbed: 0,
         shape,
         device,
@@ -277,7 +313,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     bench.command(Arm::Scores, MOST_ROWS, false)?;
     for row in 0..MOST_ROWS {
         // SAFETY: the command has ended, and nothing uses either buffer.
-        unsafe { bench.scores.write(row * shape.outputs, &bench.head.scores(row)) };
+        unsafe { bench.scores.write(row * shape.outputs, &bench.whole.read::<f32>(row * shape.outputs, shape.outputs)) };
     }
     bench.command(Arm::Blocks, MOST_ROWS, false)?;
     if screen {
@@ -291,7 +327,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     }
 
     // SAFETY: every command has ended.
-    let scores = unsafe { bench.head.scores(0) };
+    let scores = unsafe { bench.whole.read::<f32>(0, shape.outputs) };
     let best = best_of(&scores, None, KEEP);
     let mut position = 0;
     let sampler = on_the_host(|| for _ in 0..MOST_ROWS {
@@ -302,7 +338,12 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     let slow = on_the_host(|| {
         black_box(all.odds(&best_of(black_box(&scores), None, scores.len())).expect("the scores are finite"));
     });
-    println!("# sampler {sampler:.2} us for {MOST_ROWS} rows, whole vocabulary on the CPU {slow:.0} us for one");
+    let uncut = Settings { top_p: 1.0, ..all };
+    let most = best_of(&scores, None, MOST_KEPT);
+    let other = on_the_host(|| {
+        black_box(uncut.odds_with_one_other(&most, black_box(&scores), 0.5).expect("the scores are finite"));
+    });
+    println!("# sampler {sampler:.2} us for {MOST_ROWS} rows, whole vocabulary on the CPU {slow:.0} us for one, one other token {other:.0} us");
     println!("# footprint {}", footprint()?);
     Ok(())
 }

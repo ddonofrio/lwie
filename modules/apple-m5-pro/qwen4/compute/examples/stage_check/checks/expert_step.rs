@@ -32,7 +32,7 @@ struct Steps {
 pub fn check(setup: &Setup<'_>, mechanism: Mechanism, guesses: Guesses) -> io::Result<Box<dyn Check>> {
     let files = ExpertFiles::open(setup.directory, &setup.model.trunk, Reading::default())?;
     let mut store = Slots::new(setup.device, files, SLOTS, Box::new(Recent::new(SLOTS)))?;
-    store.fill()?;
+    store.fill(&[])?;
     let layers = &setup.model.trunk.layers;
     Ok(Box::new(Steps {
         step: ExpertStep::new(setup.device, &Options { mechanism: Some(mechanism), guesses, ..Options::default() })?,

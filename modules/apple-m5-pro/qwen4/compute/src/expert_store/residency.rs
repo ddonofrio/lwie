@@ -1,10 +1,11 @@
 //! Which expert is in which slot.
 
-use super::Replacement;
+use super::{Replacement, ReplyUses};
 use crate::memory::EXPERT_BYTES;
 use crate::qwen4::{EXPERTS, LAYERS};
 use crate::routing::store::{Load, Use};
 use crate::routing::KEYS;
+use std::ops::Range;
 use std::time::Duration;
 
 /// The slot number of an expert that is not in the store.
@@ -59,6 +60,8 @@ pub struct Counters {
 pub struct Residency {
     policy: Box<dyn Replacement>,
     slots: usize,
+    /// The first slots, which something else has.
+    lent: usize,
     /// For each key, the slot that the policy's expert has.
     slot_of: Vec<u32>,
     /// Whether the bytes are in that slot. They are not after a read that failed.
@@ -66,6 +69,7 @@ pub struct Residency {
     free: Vec<u32>,
     loads: usize,
     counters: Counters,
+    uses: ReplyUses,
 }
 
 /// The experts of the first `slots` slots before any use: as many of each
@@ -83,16 +87,23 @@ impl Residency {
     pub fn new(slots: usize, policy: Box<dyn Replacement>) -> Self {
         Self {
             policy, slots,
+            lent: 0,
             slot_of: vec![ABSENT; KEYS],
             ready: vec![false; KEYS],
             free: (0..slots as u32).rev().collect(),
             loads: 0,
             counters: Counters::default(),
+            uses: ReplyUses::default(),
         }
     }
 
     pub fn slots(&self) -> usize {
         self.slots
+    }
+
+    /// The first slots that something else has.
+    pub fn lent(&self) -> usize {
+        self.lent
     }
 
     pub fn counters(&self) -> Counters {
@@ -104,24 +115,40 @@ impl Residency {
         self.ready[key as usize].then(|| self.slot_of[key as usize])
     }
 
-    /// Gives every slot of an empty store its [first expert](first_fill). The
-    /// caller reads them and publishes them.
-    pub fn fill(&mut self) -> Vec<Placed> {
+    /// Gives every slot of an empty store an expert: the first ones of `best`,
+    /// which names each expert once, and then those that come first in the
+    /// [first fill](first_fill). The best ones leave last. The caller reads the
+    /// experts and publishes them.
+    pub fn fill(&mut self, best: &[u32]) -> Vec<Placed> {
         assert!(self.loads == 0 && self.free.len() == self.slots, "only an empty store is filled");
-        let placed = first_fill(self.slots);
-        self.policy.fill(&placed.iter().map(|one| one.key).collect::<Vec<_>>());
-        for one in &placed {
-            self.slot_of[one.key as usize] = one.slot;
-        }
+        let best = &best[..best.len().min(self.slots)];
+        let mut chosen = [false; KEYS];
+        best.iter().for_each(|&key| chosen[key as usize] = true);
+        let others = first_fill(KEYS).into_iter().map(|one| one.key).filter(|&key| !chosen[key as usize]);
+        let keys: Vec<_> = others.take(self.slots - best.len()).chain(best.iter().rev().copied()).collect();
+        assert_eq!(keys.len(), self.slots, "the best experts differ");
+        self.policy.fill(&keys);
         self.free.clear();
-        placed
+        keys.into_iter().zip(0..).map(|(key, slot)| {
+            self.slot_of[key as usize] = slot;
+            Placed { key, slot }
+        }).collect()
+    }
+
+    /// What the counted loads used since the last call.
+    pub fn take_uses(&mut self) -> ReplyUses {
+        std::mem::take(&mut self.uses)
     }
 
     /// Gives a slot to every expert that a block uses. Loads come in the order
     /// of the pass, those that miss nothing too. Nothing changes for them but
     /// the order of replacement.
     pub fn admit(&mut self, load: &Load, uses: &[Use]) -> Admission {
-        assert!(uses.len() <= self.slots, "{} slots cannot hold a load of {} experts", self.slots, uses.len());
+        let slots = self.slots - self.lent;
+        assert!(uses.len() <= slots, "{slots} slots cannot hold a load of {} experts", uses.len());
+        if load.counted {
+            self.uses.add(load, uses);
+        }
         let mut change = Admission::default();
         let mut missed = Vec::new();
         self.policy.load(self.loads, load, uses, &mut missed, &mut change.evicted);
@@ -179,14 +206,36 @@ impl Residency {
     /// take first leave, and the others that are there move to their slots.
     pub fn release(&mut self, count: usize) -> Release {
         self.slots = self.slots.checked_sub(count).expect("a store gives back slots that it has");
+        self.keep_only(self.lent as u32..self.slots as u32)
+    }
+
+    /// Gives the first `count` slots away until `take_back`, as `release` does with
+    /// the last ones. The others keep their numbers.
+    pub fn lend(&mut self, count: usize) -> Release {
+        assert!(self.lent == 0 && count <= self.slots, "a store lends slots that it has, once");
+        self.lent = count;
+        self.keep_only(count as u32..self.slots as u32)
+    }
+
+    /// The slots after the first `kept` of those that `lend` gave away are back, all free.
+    pub fn take_back(&mut self, kept: usize) {
+        let lent = std::mem::replace(&mut self.lent, kept);
+        assert!(kept <= lent, "only lent slots come back");
+        let mut evicted = Vec::new();
+        self.policy.resize(self.slots - kept, &mut evicted);
+        assert!(evicted.is_empty(), "no expert leaves a store that grows");
+        self.free.extend((kept as u32..lent as u32).rev());
+    }
+
+    /// Leaves the experts that replacement would take last, all of them in these slots.
+    fn keep_only(&mut self, slots: Range<u32>) -> Release {
         let mut change = Release::default();
-        self.policy.resize(self.slots, &mut change.evicted);
+        self.policy.resize(slots.len(), &mut change.evicted);
         self.leave(&change.evicted);
-        let end = self.slots as u32;
-        self.free.retain(|&slot| slot < end);
+        self.free.retain(|slot| slots.contains(slot));
         for key in 0..KEYS {
             let from = self.slot_of[key];
-            if from == ABSENT || from < end {
+            if from == ABSENT || slots.contains(&from) {
                 continue;
             }
             let to = self.free.pop().expect("the policy holds no more experts than slots");
@@ -205,7 +254,7 @@ impl Residency {
         self.slots += count;
         assert!(self.slots <= KEYS, "there are {KEYS} experts");
         let mut evicted = Vec::new();
-        self.policy.resize(self.slots, &mut evicted);
+        self.policy.resize(self.slots - self.lent, &mut evicted);
         assert!(evicted.is_empty(), "no expert leaves a store that grows");
         self.free.extend((first..self.slots as u32).rev());
     }

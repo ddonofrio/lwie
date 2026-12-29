@@ -33,14 +33,14 @@ impl Shape {
 
 const fn s(rows: u32, hold: u32, simds: u32, split: u32) -> Shape { Shape::new(rows, hold, simds, split) }
 
-/// The shape of each table instance, by layout then width (2, 4, 8, 16), the
+/// The shape of each table instance, by layout then width (2, 4, 5, 6, 8, 16), the
 /// fastest measured in place on the M5 Pro. This table is the one source of
 /// the template instantiations; see `instances`.
-pub(crate) const SHAPES: [[Shape; 4]; 4] = [
-    [s(2, 0, 4, 1), s(2, 0, 4, 1), s(2, 0, 8, 2), s(4, 1, 16, 4)],
-    [s(1, 0, 4, 1), s(1, 0, 4, 1), s(1, 0, 8, 2), s(2, 1, 16, 4)],
-    [s(2, 0, 4, 1), s(2, 0, 4, 1), s(4, 1, 8, 2), s(4, 1, 16, 4)],
-    [s(2, 0, 4, 1), s(2, 0, 4, 1), s(2, 1, 4, 1), s(4, 1, 16, 4)],
+pub(crate) const SHAPES: [[Shape; 6]; 4] = [
+    [s(2, 0, 4, 1), s(2, 0, 4, 1), s(2, 0, 4, 1), s(2, 1, 4, 1), s(2, 0, 8, 2), s(4, 1, 16, 4)],
+    [s(1, 0, 4, 1), s(1, 0, 4, 1), s(1, 0, 4, 1), s(1, 0, 4, 1), s(1, 0, 8, 2), s(2, 1, 16, 4)],
+    [s(2, 0, 4, 1), s(2, 0, 4, 1), s(2, 0, 4, 1), s(2, 1, 4, 1), s(4, 1, 8, 2), s(4, 1, 16, 4)],
+    [s(2, 0, 4, 1), s(2, 0, 4, 1), s(2, 0, 4, 1), s(2, 0, 4, 1), s(2, 1, 4, 1), s(4, 1, 16, 4)],
 ];
 
 pub(crate) fn shape(layout: SpecLayout, width: SpecWidth) -> Shape {
@@ -99,6 +99,9 @@ impl Projection {
     }
 
     pub(crate) fn threadgroups(&self) -> io::Result<u32> {
+        if !SpecWidth::ALL.contains(&self.width) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "The exact products end at sixteen positions"));
+        }
         self.threadgroups_for(shape(self.layout, self.width))
     }
 
@@ -115,14 +118,47 @@ impl Projection {
     pub(crate) fn encode(&self, encoder: &mut impl Encoder, weights: &[Slice], x: Slice, y: Slice)
         -> io::Result<()>
     {
-        let groups = self.threadgroups()?;
-        let threads = shape(self.layout, self.width).threads();
+        self.launch(encoder, Kernel::Spec(self.layout, self.width), self.threadgroups()?,
+            shape(self.layout, self.width).threads(), weights, x, y)
+    }
+
+    /// The same product in the matrix units, near the exact one and not equal
+    /// to it, for eight, sixteen or thirty-two positions.
+    #[cfg(feature = "sequences")]
+    pub(crate) fn encode_matrix(&self, encoder: &mut impl Encoder, weights: &[Slice], x: Slice, y: Slice)
+        -> io::Result<()>
+    {
+        // The bounds and strides of the exact products. Every matrix that sixteen positions take, more do too.
+        self.threadgroups_for(shape(self.layout, SpecWidth::Sixteen))?;
+        let (groups, shape) = crate::spec_matrix::kernels(self.width).map(|kernels| kernels[self.layout.index()].1)
+            .and_then(|shape| Some((shape.groups(self.rows)?, shape)))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid matrix projection shape"))?;
+        self.launch(encoder, Kernel::SpecMatrix(self.layout, self.width), groups, shape.threads(), weights, x, y)
+    }
+
+    /// `encode_matrix` over the FP16 positions that `Kernel::SpecRoundHalf` left at `x`.
+    #[cfg(feature = "sequences")]
+    pub(crate) fn encode_stored(&self, encoder: &mut impl Encoder, weights: &[Slice], x: Slice, y: Slice)
+        -> io::Result<()>
+    {
+        self.threadgroups_for(shape(self.layout, SpecWidth::Sixteen))?;
+        let (groups, shape) = crate::spec_matrix::table(self.width)
+            .map(|i| crate::spec_matrix::STORED[i][self.layout.index()].1)
+            .and_then(|shape| Some((shape.groups(self.rows)?, shape)))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid matrix projection shape"))?;
+        self.launch(encoder, Kernel::SpecStored(self.layout, self.width), groups, shape.threads(), weights, x, y)
+    }
+
+    #[allow(clippy::too_many_arguments)] // One dispatch and its operands.
+    fn launch(&self, encoder: &mut impl Encoder, kernel: Kernel, groups: u32, threads: u32,
+        weights: &[Slice], x: Slice, y: Slice) -> io::Result<()>
+    {
         let two = matches!(self.layout, SpecLayout::GateUp | SpecLayout::Vocab);
         let params = self.params_bytes();
         match (two, weights) {
-            (false, [w]) => encoder.dispatch(Kernel::Spec(self.layout, self.width), groups, threads,
+            (false, [w]) => encoder.dispatch(kernel, groups, threads,
                 &[*w, x, y], Some((3, &params))),
-            (true, [a, b]) => encoder.dispatch(Kernel::Spec(self.layout, self.width), groups, threads,
+            (true, [a, b]) => encoder.dispatch(kernel, groups, threads,
                 &[*a, *b, x, y], Some((4, &params))),
             _ => Err(io::Error::new(io::ErrorKind::InvalidInput, "Wrong weight planes for the layout")),
         }
@@ -145,12 +181,12 @@ mod tests {
                 assert_eq!(text.matches(&line).count(), 1, "{name}");
             }
         }
-        assert_eq!(text.lines().count(), 16);
+        assert_eq!(text.lines().count(), 24);
     }
 
     #[test]
     fn widths_name_their_position_counts() {
-        assert_eq!(SpecWidth::ALL.map(SpecWidth::positions), [2, 4, 8, 16]);
+        assert_eq!(SpecWidth::ALL.map(SpecWidth::positions), [2, 4, 5, 6, 8, 16]);
     }
 
     #[test]

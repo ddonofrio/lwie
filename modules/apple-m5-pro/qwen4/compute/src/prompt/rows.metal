@@ -1,59 +1,15 @@
-#include <metal_stdlib>
-using namespace metal;
-
+// The host compiles this after waiting.metal.
+//
 // The steps of a prompt chunk that work on rows alone: the streams, the mixes,
 // the router and the shared expert. ../../REFERENCE.md has the formulas.
 //
 // The output of a mixer or of the experts waits until the next mix, whose norm
 // reads the streams anyway and adds it on the way.
 
-constant constexpr uint WIDTH = 2048, STREAMS = 4, RANK = 256, INNER = 512, LANES = 32;
+constant constexpr uint STREAMS = HYPER, RANK = 256, INNER = 512;
 constant constexpr uint EXPERT_COUNT = 256, SCORES = EXPERT_COUNT + 1, USED = 8, PLACES = USED + 1;
-constant constexpr float EPSILON = 1e-6f;
-
 inline float4 sigmoid(float4 x) { return 1.0f / (1.0f + exp(-x)); }
 inline float sigmoid(float x) { return 1.0f / (1.0f + exp(-x)); }
-
-struct NormPass {
-    uint adds;    // how many outputs wait to be added, up to 2
-    uint stores;  // whether the streams keep them
-    uint norms;   // whether the normed rows are needed
-};
-
-// Adds what waits to `COUNT` vectors of a stream from `first` on, and gives the sum
-// of their squares. Every kernel adds the outputs in the same steps, so a later one
-// can store what an earlier one only read.
-struct Added {
-    device float4 *streams;
-    device const float4 *waiting, *second;
-    device const float *waiting_weights, *second_weights;
-};
-
-template <uint COUNT>
-inline float add_waiting(Added from, constant NormPass &pass, uint stream, uint first, thread float4 (&values)[COUNT]) {
-    device float4 *stored = from.streams + stream * (WIDTH / 4) + first;
-    const uint row = stream / STREAMS * (WIDTH / 4) + first;
-#pragma unroll
-    for (uint i = 0; i < COUNT; ++i) values[i] = stored[i];
-    if (pass.adds) {
-        const float weight = from.waiting_weights[stream];
-#pragma unroll
-        for (uint i = 0; i < COUNT; ++i) values[i] = fma(float4(weight), from.waiting[row + i], values[i]);
-    }
-    if (pass.adds > 1) {
-        const float weight = from.second_weights[stream];
-#pragma unroll
-        for (uint i = 0; i < COUNT; ++i) values[i] = fma(float4(weight), from.second[row + i], values[i]);
-    }
-    if (pass.stores) {
-#pragma unroll
-        for (uint i = 0; i < COUNT; ++i) stored[i] = values[i];
-    }
-    float sum = 0.0f;
-#pragma unroll
-    for (uint i = 0; i < COUNT; ++i) sum += dot(values[i], values[i]);
-    return sum;
-}
 
 // One group takes one stream of a row.
 kernel void lwie_prompt_norm(device float4 *streams [[buffer(0)]],
@@ -258,20 +214,24 @@ kernel void lwie_prompt_tail(device const ushort *chosen [[buffer(0)]],
 }
 
 // Moves the last nine value rows of the n-gram stage and their factors before the
-// first, where the next chunk looks for them. Each thread moves a channel of all,
-// and the threads past the channels move the factors.
-kernel void lwie_prompt_ngram_keep(device float4 *values [[buffer(0)]],
-                                   device float4 *factors [[buffer(1)]],
-                                   constant uint &rows [[buffer(2)]],
+// first, where the next chunk looks for them, or into a copy that is taken after
+// `rows` rows. Each thread moves a channel of all, and the threads past the
+// channels move the factors.
+kernel void lwie_prompt_ngram_keep(device const float4 *values [[buffer(0)]],
+                                   device const float4 *factors [[buffer(1)]],
+                                   device float4 *to_values [[buffer(2)]],
+                                   device float4 *to_factors [[buffer(3)]],
+                                   constant uint &rows [[buffer(4)]],
                                    uint index [[thread_position_in_grid]]) {
     constexpr uint REACH = 9, VECTORS = WIDTH / 4, FACTORS = 2 * STREAMS / 4;
     const bool own = index < VECTORS;
     if (index >= VECTORS + FACTORS) return;
     const uint stride = own ? VECTORS : FACTORS, at = own ? index : index - VECTORS;
-    device float4 *all = own ? values : factors;
+    device const float4 *all = own ? values : factors;
+    device float4 *to = own ? to_values : to_factors;
     float4 kept[REACH];
 #pragma unroll
     for (uint i = 0; i < REACH; ++i) kept[i] = all[(rows + i) * stride + at];
 #pragma unroll
-    for (uint i = 0; i < REACH; ++i) all[i * stride + at] = kept[i];
+    for (uint i = 0; i < REACH; ++i) to[i * stride + at] = kept[i];
 }

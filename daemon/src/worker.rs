@@ -5,17 +5,102 @@ use serde_json::{json, Value};
 use std::time::Instant;
 use tokio::sync::{mpsc, oneshot};
 
+/// Why a request failed, decided where the failure starts. Every route turns the kind
+/// into its status and code, and the message is only for people.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// The request asks for something that the model or its module refuses.
+    Invalid,
+    /// The prompt is longer than the context.
+    Context,
+    /// The request queue is full.
+    Busy,
+    /// The daemon is stopping, or the model of the request is no longer resident.
+    Unavailable,
+    /// The client left or fell behind.
+    Cancelled,
+    Internal,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+    pub kind: Kind,
+    pub message: String,
+}
+impl Failure {
+    pub fn new(kind: Kind, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+        }
+    }
+    /// The kind of an error that the SDK or a module reports as text. This is the one
+    /// place that reads the text. Before the first token a module refuses requests, so
+    /// an unknown error counts as a refusal until the reply has `begun`.
+    fn classify(message: String, begun: bool) -> Self {
+        let kind = if message.starts_with(lwie::CONTEXT_EXCEEDED) {
+            Kind::Context
+        } else if message == lwie::EMBEDDINGS_UNSUPPORTED || !begun {
+            Kind::Invalid
+        } else {
+            Kind::Internal
+        };
+        Self { kind, message }
+    }
+    fn stopped() -> Self {
+        Self::new(Kind::Unavailable, "Generation stopped")
+    }
+}
+pub type Answer<T> = std::result::Result<T, Failure>;
+
 pub enum Event {
+    /// The reply starts with reasoning. Comes before the first token, and only for a
+    /// request with `mark_reasoning` on a module that knows it.
+    Thinking,
     Token(u32, String),
     End(Value),
-    Error(String),
+    Error(Failure),
 }
 pub struct Request {
     pub model: String,
     pub body: Value,
     pub ids: Vec<u32>,
     pub arrival: Instant,
+    /// The reasoning mark and the tokens. A full queue cancels the generation.
     pub tx: mpsc::Sender<Event>,
+    /// How the generation ended, sent once and apart from the tokens, so that a full
+    /// queue cannot lose it and the worker never waits for a client.
+    pub done: oneshot::Sender<Answer<Value>>,
+}
+/// What the client of a generation reads. `next` gives the queued tokens and then
+/// exactly one `End` or `Error`. A dropped `next` loses nothing.
+pub struct Events {
+    tokens: mpsc::Receiver<Event>,
+    done: Option<oneshot::Receiver<Answer<Value>>>,
+}
+impl Events {
+    pub async fn next(&mut self) -> Option<Event> {
+        if let Some(event) = self.tokens.recv().await {
+            return Some(event);
+        }
+        let outcome = self.done.as_mut()?.await;
+        self.done = None;
+        Some(match outcome {
+            Ok(Ok(stats)) => Event::End(stats),
+            Ok(Err(e)) => Event::Error(e),
+            // The worker went away without an outcome.
+            Err(_) => Event::Error(Failure::stopped()),
+        })
+    }
+}
+/// The two ends of a generation with room for `depth` tokens.
+pub fn channel(depth: usize) -> (mpsc::Sender<Event>, oneshot::Sender<Answer<Value>>, Events) {
+    let (tx, tokens) = mpsc::channel(depth);
+    let (done, outcome) = oneshot::channel();
+    let events = Events {
+        tokens,
+        done: Some(outcome),
+    };
+    (tx, done, events)
 }
 /// Unit vectors in input order and the module's report.
 pub type Embedded = (Vec<Vec<f32>>, Value);
@@ -24,7 +109,7 @@ pub struct Embed {
     pub body: Value,
     pub ids: Vec<u32>,
     pub arrival: Instant,
-    pub tx: oneshot::Sender<Result<Embedded>>,
+    pub tx: oneshot::Sender<Answer<Embedded>>,
 }
 pub enum Job {
     Shutdown,
@@ -89,19 +174,38 @@ fn manage(engine: &mut Engine, cmd: &Value) -> Result<Value> {
     }
 }
 
-fn generate(shared: &Shared, engine: &mut Engine, req: &Request) -> Result<()> {
+fn resident(engine: &Engine, model: &str, work: &str) -> Answer<()> {
+    match engine.info() {
+        Ok(info) if info["profile"] == model => Ok(()),
+        _ => Err(Failure::new(
+            Kind::Unavailable,
+            format!("The resident model changed before {work}"),
+        )),
+    }
+}
+
+fn generate(shared: &Shared, engine: &mut Engine, req: &Request) -> Answer<Value> {
     if req.tx.is_closed() {
-        return Ok(());
+        return Err(Failure::new(Kind::Cancelled, "Client disconnected"));
     }
-    if engine.info()?["profile"] != req.model {
-        return Err("The resident model changed before generation".into());
-    }
+    resident(engine, &req.model, "generation")?;
+    deliver(shared, req, |emit| engine.run(&req.body, &req.ids, emit))
+}
+
+/// Pass the tokens of `run` to the client and return the end of the reply.
+pub fn deliver(
+    shared: &Shared,
+    req: &Request,
+    run: impl FnOnce(&mut dyn FnMut(u32, &[u8]) -> bool) -> Result<Value>,
+) -> Answer<Value> {
     let start = Instant::now();
     let queue = start.duration_since(req.arrival).as_secs_f64() * 1000.;
     let mut first = None;
     let mut pending = Vec::new();
     let mut held = String::new();
     let mut stopped = false;
+    let mut lost = false;
+    let mut marked = req.body["mark_reasoning"] == true;
     let stops: Vec<&str> = req.body["stop"]
         .as_array()
         .into_iter()
@@ -109,7 +213,7 @@ fn generate(shared: &Shared, engine: &mut Engine, req: &Request) -> Result<()> {
         .filter_map(Value::as_str)
         .collect();
     shared.log(format!("Starting {} · queue {queue:.2} ms", req.model));
-    let mut stats = engine.run(&req.body, &req.ids, &mut |id, bytes| {
+    let result = run(&mut |id, bytes| {
         if first.is_none() {
             first = Some(Instant::now());
             shared.log(format!(
@@ -117,10 +221,20 @@ fn generate(shared: &Shared, engine: &mut Engine, req: &Request) -> Result<()> {
                 req.arrival.elapsed().as_secs_f64() * 1000.
             ));
         }
-        if shared.stopping() || req.tx.is_closed() {
+        lost |= shared.stopping() || req.tx.is_closed();
+        if lost {
             return false;
         }
         let mut text = decode(&mut pending, bytes);
+        if std::mem::take(&mut marked) {
+            if let Some(rest) = text.strip_prefix(crate::reasoning::OPEN) {
+                text = rest.to_owned();
+                lost = req.tx.try_send(Event::Thinking).is_err();
+                if lost {
+                    return false;
+                }
+            }
+        }
         if !stops.is_empty() {
             held.push_str(&text);
             if let Some(n) = stops.iter().filter_map(|s| held.find(s)).min() {
@@ -136,8 +250,24 @@ fn generate(shared: &Shared, engine: &mut Engine, req: &Request) -> Result<()> {
                 text = held.drain(..keep).collect();
             }
         }
-        req.tx.try_send(Event::Token(id, text)).is_ok() && !stopped
-    })?;
+        lost = req.tx.try_send(Event::Token(id, text)).is_err();
+        !lost && !stopped
+    });
+    // A reply is whole only if its last piece reached the queue, whatever the module
+    // answers.
+    let unfinished = match &result {
+        Ok(stats) => stats["finish_reason"] == "cancelled" && !stopped,
+        Err(_) => shared.stopping(),
+    };
+    if lost || unfinished {
+        shared.log("Generation cancelled".to_owned());
+        return Err(if shared.stopping() {
+            Failure::stopped()
+        } else {
+            Failure::new(Kind::Cancelled, "Generation cancelled or consumer too slow")
+        });
+    }
+    let mut stats = result.map_err(|e| Failure::classify(e, first.is_some()))?;
     let end = Instant::now();
     let first = first.unwrap_or(end);
     let total = end.duration_since(req.arrival).as_secs_f64() * 1000.;
@@ -148,12 +278,9 @@ fn generate(shared: &Shared, engine: &mut Engine, req: &Request) -> Result<()> {
     } else {
         0.
     };
+    // A stop text cancels the engine too.
     if stopped {
         stats["finish_reason"] = json!("stop")
-    }
-    if stats["finish_reason"] == "cancelled" {
-        shared.log("Generation cancelled".to_owned());
-        return Err("Generation cancelled or consumer too slow".into());
     }
     held.push_str(&String::from_utf8_lossy(&pending));
     // Text a module withheld as a possible tool call and then returned.
@@ -166,15 +293,11 @@ fn generate(shared: &Shared, engine: &mut Engine, req: &Request) -> Result<()> {
     shared.log(format!(
         "Completed · {count} tokens · {total:.2} ms · {speed:.2} tokens/s after first"
     ));
-    req.tx
-        .try_send(Event::End(stats))
-        .map_err(|_| "Client disconnected".to_owned())
+    Ok(stats)
 }
 
-fn embed(shared: &Shared, engine: &mut Engine, req: &Embed) -> Result<Embedded> {
-    if engine.info()?["profile"] != req.model {
-        return Err("The resident model changed before embedding".into());
-    }
+fn embed(shared: &Shared, engine: &mut Engine, req: &Embed) -> Answer<Embedded> {
+    resident(engine, &req.model, "embedding")?;
     let queue = req.arrival.elapsed().as_secs_f64() * 1000.;
     let mut vectors: Vec<Vec<f32>> = Vec::new();
     let mut invalid = None;
@@ -189,9 +312,15 @@ fn embed(shared: &Shared, engine: &mut Engine, req: &Embed) -> Result<Embedded> 
         !(shared.stopping() || req.tx.is_closed())
     });
     if let Some(reason) = invalid {
-        return Err(reason.into());
+        return Err(Failure::new(Kind::Internal, reason));
     }
-    let stats = stats?;
+    let stats = stats.map_err(|e| {
+        if shared.stopping() {
+            Failure::new(Kind::Unavailable, "Embedding stopped")
+        } else {
+            Failure::classify(e, true)
+        }
+    })?;
     shared.log(format!(
         "Embedded · {} inputs · {} tokens · queue {queue:.2} ms · {:.2} ms",
         vectors.len(),
@@ -246,9 +375,8 @@ pub fn serve(shared: Shared, mut jobs: mpsc::Receiver<Job>, ready: oneshot::Send
                 }
             }
             Job::Generate(req) => {
-                if let Err(e) = generate(&shared, &mut engine, &req) {
-                    let _ = req.tx.try_send(Event::Error(e));
-                }
+                let outcome = generate(&shared, &mut engine, &req);
+                let _ = req.done.send(outcome);
             }
         }
     }

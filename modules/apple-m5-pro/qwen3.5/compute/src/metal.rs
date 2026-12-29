@@ -230,6 +230,17 @@ pub enum Kernel { Q8MatVec, PrepareHeads, Attention, Convolution, DeltaInputs, D
     AttentionMatrixMerge,
     #[cfg(feature = "speculative")]
     Spec(SpecLayout, SpecWidth),
+    /// A projection of eight positions in the matrix units, which round.
+    #[cfg(feature = "sequences")]
+    SpecMatrix(SpecLayout, SpecWidth),
+    /// The same over positions that `SpecRoundHalf` stored in FP16.
+    #[cfg(feature = "sequences")]
+    SpecStored(SpecLayout, SpecWidth),
+    #[cfg(feature = "sequences")]
+    SpecRoundHalf,
+    /// The largest input of a projection, for the checks.
+    #[cfg(all(test, feature = "sequences"))]
+    SpecPeak,
     #[cfg(feature = "speculative")]
     SpecCopy,
     #[cfg(feature = "speculative")]
@@ -269,6 +280,9 @@ pub enum Kernel { Q8MatVec, PrepareHeads, Attention, Convolution, DeltaInputs, D
     // MTP head: embed a token held on the GPU, copy one hidden row.
     #[cfg(feature = "mtp")]
     MtpEmbed,
+    /// `MtpEmbed` from the resident rows, through the list of each ID's row.
+    #[cfg(feature = "mtp")]
+    MtpEmbedHeld,
     #[cfg(feature = "mtp")]
     MtpCopy,
     /// The head's input stage for a block of prompt positions.
@@ -315,7 +329,7 @@ pub enum SpecLayout {
 /// Positions computed by one pass over the weights.
 #[cfg(feature = "speculative")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SpecWidth { Two, Four, Eight, Sixteen }
+pub enum SpecWidth { Two, Four, Five, Six, Eight, Sixteen, ThirtyTwo }
 
 #[cfg(feature = "speculative")]
 pub const SPEC_SOURCE: &str = include_str!("spec_q8.metal");
@@ -336,19 +350,27 @@ impl SpecLayout {
 
 #[cfg(feature = "speculative")]
 impl SpecWidth {
-    pub const ALL: [Self; 4] = [Self::Two, Self::Four, Self::Eight, Self::Sixteen];
+    /// The widths of the exact kernels.
+    pub const ALL: [Self; 6] = [Self::Two, Self::Four, Self::Five, Self::Six, Self::Eight, Self::Sixteen];
+    /// The widths of a joint pass. The last one exists in the matrix units only.
+    #[cfg(feature = "sequences")]
+    pub(crate) const JOINT: [Self; 7] =
+        [Self::Two, Self::Four, Self::Five, Self::Six, Self::Eight, Self::Sixteen, Self::ThirtyTwo];
     pub(crate) const fn index(self) -> usize { self as usize }
-    pub const fn positions(self) -> usize { 2 << self.index() }
+    pub const fn positions(self) -> usize {
+        match self { Self::Two => 2, Self::Four => 4, Self::Five => 5, Self::Six => 6,
+            Self::Eight => 8, Self::Sixteen => 16, Self::ThirtyTwo => 32 }
+    }
 }
 
 /// Entry points of the multi-position projections, by layout then width.
 /// `spec_q8::instances` instantiates each with its shape from `spec_q8::SHAPES`.
 #[cfg(feature = "speculative")]
-pub(crate) const SPEC_ENTRIES: [[&str; 4]; 4] = [
-    ["lwie_spec_rows_2", "lwie_spec_rows_4", "lwie_spec_rows_8", "lwie_spec_rows_16"],
-    ["lwie_spec_gate_up_2", "lwie_spec_gate_up_4", "lwie_spec_gate_up_8", "lwie_spec_gate_up_16"],
-    ["lwie_spec_down_2", "lwie_spec_down_4", "lwie_spec_down_8", "lwie_spec_down_16"],
-    ["lwie_spec_vocab_2", "lwie_spec_vocab_4", "lwie_spec_vocab_8", "lwie_spec_vocab_16"],
+pub(crate) const SPEC_ENTRIES: [[&str; 6]; 4] = [
+    ["lwie_spec_rows_2", "lwie_spec_rows_4", "lwie_spec_rows_5", "lwie_spec_rows_6", "lwie_spec_rows_8", "lwie_spec_rows_16"],
+    ["lwie_spec_gate_up_2", "lwie_spec_gate_up_4", "lwie_spec_gate_up_5", "lwie_spec_gate_up_6", "lwie_spec_gate_up_8", "lwie_spec_gate_up_16"],
+    ["lwie_spec_down_2", "lwie_spec_down_4", "lwie_spec_down_5", "lwie_spec_down_6", "lwie_spec_down_8", "lwie_spec_down_16"],
+    ["lwie_spec_vocab_2", "lwie_spec_vocab_4", "lwie_spec_vocab_5", "lwie_spec_vocab_6", "lwie_spec_vocab_8", "lwie_spec_vocab_16"],
 ];
 
 /// Adapter contract for a serial Metal compute encoder. Set only the supplied
@@ -362,7 +384,7 @@ pub trait Encoder {
     /// Return true when the next full up projection will also produce
     /// the activation, in the up plane ready for the down projection.
     #[cfg(feature = "prefill-blocked")]
-    fn fuse_prefill_up(&mut self, _gate: Slice) -> bool { false }
+    fn fuse_prefill_up(&mut self, _gate: Slice, _positions: usize) -> bool { false }
 
     /// Stage the full feed-forward norm directly into the half input.
     /// The bindings are hidden, residual, RMS weight and logical norm.

@@ -24,6 +24,7 @@ So four positions cost 13% more than one. This is the basis of [SPEC-02](spec-02
 ## History
 
 - 2026-12-23 · Backfilled from code. Closed as Unrecorded by maintainer decision: the missing record stays missing and the technique stands as shipped.
+- 2026-12-26 · [SPEC-03](spec-03.md) asks whether the matrix units make a pass of eight rows cheap.
 
 ## Next step
 

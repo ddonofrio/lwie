@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import base64
+import contextlib
 import socket
 import struct
 import subprocess
@@ -46,12 +47,17 @@ class LocalService(unittest.TestCase):
                                        stderr=subprocess.PIPE, text=True)
         self.addCleanup(self.close, self.daemon)
         for _ in range(300):
-            if self.socket.exists() or self.daemon.poll() is not None:
+            if self.accepts() or self.daemon.poll() is not None:
                 break
             time.sleep(.01)
         if self.daemon.poll() is not None:
             self.fail(self.daemon.stderr.read())
         self.base = self.call('status')['base_url'].split('/')[2]
+
+    def accepts(self):
+        """The file of the socket exists a moment before the daemon listens on it."""
+        with socket.socket(socket.AF_UNIX) as s:
+            return s.connect_ex(str(self.socket)) == 0
 
     def close(self, daemon):
         if daemon.poll() is None:
@@ -101,6 +107,61 @@ class LocalService(unittest.TestCase):
             return json.loads(raw)
         finally:
             conn.close()
+
+    def test_a_client_that_leaves_at_once_ends_no_service(self):
+        for _ in range(50):
+            self.assertTrue(self.accepts())
+        self.assertIsNone(self.daemon.poll())
+        self.assertIn('base_url', self.call('status'))
+
+    def test_reasoning_has_its_own_field(self):
+        self.load()
+
+        def ask(text, path='chat/completions', **more):
+            body = {'input': text} if path == 'responses' else {'messages': [{'role': 'user', 'content': text}]}
+            return self.http(path, {**body, **more})
+        reply = ask('think')
+        message = reply['choices'][0]['message']
+        self.assertEqual((message['reasoning_content'], message['content']), ('Why?', 'Yes.'))
+        self.assertEqual(reply['usage']['completion_tokens_details'], {'reasoning_tokens': 3})
+        cut = ask('think', max_tokens=2)['choices'][0]
+        self.assertEqual((cut['message']['reasoning_content'], cut['message']['content']), ('Why?</th', ''))
+        self.assertNotIn('reasoning_content', ask('hello')['choices'][0]['message'])
+        # A client that times out needs a sign of life while the engine reads the prompt.
+        for text in ('think', 'think late'):
+            start = time.monotonic()
+            chunks = ask(text, stream=True, stream_options={'include_usage': True})
+            deltas = [c['choices'][0]['delta'] for c in chunks if c['choices']]
+            self.assertEqual(deltas[0], {'role': 'assistant', 'content': ''})
+            self.assertEqual([d for d in deltas[1:] if d],
+                             [{'reasoning_content': 'Why'}, {'reasoning_content': '?'},
+                              {'content': 'Yes'}, {'content': '.'}])
+            self.assertEqual(chunks[-1]['usage']['completion_tokens_details']['reasoning_tokens'], 3)
+            self.assertEqual(time.monotonic() - start > 2, text == 'think late')
+        failed = ask('think fail', stream=True)
+        self.assertEqual(failed[-1]['error']['message'], 'The fixture failed')
+        items = ask('think', 'responses')['output']
+        self.assertEqual([i['type'] for i in items], ['reasoning', 'message'])
+        self.assertEqual(items[0]['content'], [{'type': 'reasoning_text', 'text': 'Why?'}])
+        events = ask('think', 'responses', stream=True)
+        self.assertEqual([e['sequence_number'] for e in events], list(range(len(events))))
+        self.assertEqual(events[-1]['response']['output'][0], items[0] | {'id': events[-1]['response']['output'][0]['id']})
+        places = [(e['type'].removeprefix('response.'), e['output_index']) for e in events if 'output_index' in e]
+        self.assertEqual(places, [
+            ('output_item.added', 0), ('content_part.added', 0), ('reasoning_text.delta', 0),
+            ('reasoning_text.delta', 0), ('reasoning_text.done', 0), ('content_part.done', 0),
+            ('output_item.done', 0), ('output_item.added', 1), ('content_part.added', 1),
+            ('output_text.delta', 1), ('output_text.delta', 1), ('output_text.done', 1),
+            ('content_part.done', 1), ('output_item.done', 1)])
+
+    def test_a_request_without_a_model_uses_the_resident_one(self):
+        body = {'messages': [{'role': 'user', 'content': 'hello'}]}
+        self.http('chat/completions', body, code=404)
+        self.load()
+        for name in ({}, {'model': None}, {'model': ''}, {'model': 'first'}):
+            self.assertEqual(self.http('chat/completions', body | name)['model'], 'first')
+        self.http('chat/completions', body | {'model': 'second'}, code=404)
+        self.http('chat/completions', body | {'model': 7}, code=400)
 
     def test_permissions_and_persistence(self):
         self.assertEqual(self.http('models', key=None)['data'], [])
@@ -174,6 +235,12 @@ class LocalService(unittest.TestCase):
                     {'model': 'first', 'input': 'abc', 'encoding_format': 'hex'}):
             self.http('embeddings', bad, base=port, code=400)
         self.http('embeddings', {'model': 'missing', 'input': 'abc'}, base=port, code=404)
+        for wrong in ('narrow', ['abc', 'narrow']):
+            for encoding in ('float', 'base64'):
+                error = self.http('embeddings', {'model': 'first', 'input': wrong, 'encoding_format': encoding},
+                                  base=port, code=500)['error']
+                self.assertEqual(error['code'], 'server_error')
+                self.assertIn('declares 4', error['message'])
         self.call('eject', model='first')
         self.call('load', path=str(self.models / 'first.gguf'), settings={'context': 4})
         long = self.http('embeddings', {'model': 'first', 'input': [[1, 2, 3, 4, 5]]}, base=port, code=400)
@@ -243,6 +310,36 @@ class LocalService(unittest.TestCase):
         self.assertTrue(self.call('eject', model='second')['ejected'])
         self.assertIsNone(self.call('status')['model'])
         self.assertEqual(self.http('models')['data'], [])
+
+    def test_a_client_that_falls_behind_reads_how_its_reply_ended(self):
+        self.call('load', path=str(self.models / 'first.gguf'), settings={'context': 200000})
+        for path, prompt in (('completions', 'prompt'), ('responses', 'input')):
+            body = json.dumps({'model': 'first', prompt: 'flood', 'stream': True,
+                               'max_output_tokens' if path == 'responses' else 'max_tokens': 100000})
+            conn = http.client.HTTPConnection(self.base, timeout=4)
+            conn.sock = socket.socket()
+            conn.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+            conn.sock.settimeout(4)
+            host, port = self.base.split(':')
+            conn.sock.connect((host, int(port)))
+            with contextlib.closing(conn):
+                conn.request('POST', '/v1/' + path, body, {
+                    'Content-Type': 'application/json', 'Authorization': 'Bearer unit-test-key'})
+                reply = conn.getresponse()
+                # The daemon runs this command after the generation, so the reply has
+                # ended before its client reads it.
+                self.call('set', settings={'top_k': 25})
+                lines = [line[5:].strip() for line in reply.read().decode().splitlines()
+                         if line.startswith('data:')]
+            if path == 'responses':
+                last = json.loads(lines[-1])
+                self.assertEqual(last['type'], 'response.failed')
+                error = last['response']['error']
+            else:
+                self.assertEqual(lines[-1], '[DONE]')
+                error = json.loads(lines[-2])['error']
+            self.assertEqual(error['code'], 'cancelled')
+            self.assertEqual(error['message'], 'Generation cancelled or consumer too slow')
 
     def test_models_publish_loaded_context(self):
         path = str(self.models / 'first.gguf')

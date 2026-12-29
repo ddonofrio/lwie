@@ -1,8 +1,8 @@
 # The output head
 
-> **Speeds on this page are provisional.** [Why](../../../benchmarks/results/README.md#speed-is-being-measured-again)
+> **Speeds on this page are provisional**, except those of [whole passes](#whole-passes-with-one-copy). [Why](../../../benchmarks/results/README.md#speed-is-being-measured-again)
 
-The head of Qwen4-35B-A3B is `output.weight`, a Q6_K matrix of 248,320 rows of 1,680 bytes, 417,177,600 bytes in all. The sampler of the [fixed launch](https://github.com/ddonofrio/lwie/issues/41) needs only the 20 best tokens. This note records how Splash selects them, what an exact selection has to keep, and the bounds that could avoid reading every row. [QWEN4-17](../../../.agents/investigations/qwen4-17.md) holds the question. **No bound has been measured on the real head yet.**
+The head of Qwen4-35B-A3B is `output.weight`, a Q6_K matrix of 248,320 rows of 1,680 bytes, 417,177,600 bytes in all. The sampler of the [fixed launch](https://github.com/ddonofrio/lwie/issues/41) needs only the 20 best tokens. This note records how Splash selects them, what an exact selection has to keep, and the bounds that could avoid reading every row. [QWEN4-17](../../../.agents/investigations/qwen4-17.md) holds the question. The engine skips tokens by such a bound in passes of up to 8 rows ([below](#skipping-tokens)).
 
 ## How Splash selects
 
@@ -63,7 +63,7 @@ A row that survives reads the bytes that the first pass left. A split into plane
 | 4 bits | 1,184 | 70.5% | 4 MB |
 | 5 bits | 1,440 | 85.7% | 4 MB |
 
-These are the least that each scheme can read. The rows that survive come on top, and only the real head can say how many they are.
+These are the least that each scheme can read. The rows that survive come on top.
 
 The schemes also work one after another. A row that survives two high bits can read a third or a fourth one next, get a tighter bound, and read its last bits only if it survives again. The planes hold each bit once, so a chain repeats no code byte. Each scheme of a chain adds its own stored norms.
 
@@ -87,15 +87,119 @@ Half of the sequences, the first ones, only give the directions. `--calibrate N`
 
 The columns are the passes, the bytes stored beside the head, the median, 90th percentile and maximum of the rows that a pass reads in full, the mean bytes of a pass and their share of the head.
 
+## Results on the real head
+
+Measured on the Mac mini on 2026-12-24 at `d9fe5ed`, on rows that the [scalar reference](compute/REFERENCE.md) recorded with int8 keys and values. No scheme lost one of the 20 tokens, and every selection with a line in `top20.tsv` equals it.
+
+| Record | Fits the directions | Measured | Selections compared |
+| --- | --- | ---: | ---: |
+| Short | Two texts | 2,133 tokens of two texts | 2,055 |
+| Long | One code and one prose text, about 8,300 tokens each | 12,511 tokens: 8,312 of code and 4,199 of prose | 12,286 |
+
+Mean share of the head's bytes that a pass reads in the long record, with seeds from the first pass. Stored norms and products count as bytes read. The lowest of each column is in bold.
+
+| Route | 1 row | 4 rows | 8 rows | 16 rows | Memory beside the head |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 3 bits, 32 directions, then 4 bits | **67.2%** | 72.7% | 75.5% | 78.3% | 17 MB |
+| 3 bits, then 4, then 5 | 67.7% | **71.4%** | **72.9%** | **74.3%** | 12 MB |
+| 3 bits, then 4 | 68.1% | 72.4% | 74.5% | 76.8% | 8 MB |
+| 2 bits, then 3, then 4 | 71.0% | 76.1% | 79.0% | 82.3% | 12 MB |
+| 4 bits | 71.1% | 72.3% | 73.5% | 75.1% | 4 MB |
+| 2 bits, then 4 | 73.0% | 75.8% | 78.3% | 81.5% | 8 MB |
+| 3 bits, 32 directions | 82.8% | 94.2% | 98.2% | 100.7% | 13 MB |
+| 5 bits | 85.7% | 85.7% | 85.8% | 85.8% | 4 MB |
+| 3 bits | 89.2% | 97.4% | 99.3% | 100.2% | 4 MB |
+
+- **Short texts agree.** There the lowest shares are 66.2%, 70.7%, 72.1% and 73.4%, from the same two routes.
+- **What saves nothing.** Scales, norms, one or two bits, and 256 directions without codes keep nearly every row, so they read as much as full scoring or more.
+- **Why four bits.** Three bits leave a median of 196,073 of the 248,320 rows for one hidden row. Four leave 2,529, and five leave 137. The bytes of the fourth bit are therefore nearly always read, and they set the floor near 70%.
+- **The token before is a poor seed.** Only 3.3 of the 20 best tokens were among the best of the token before (2.8 in the short texts). With those seeds the best route still reads more than 94% of the head.
+- **Better seeds would add little.** With the 20 best tokens themselves as seeds, the lowest shares are 66.3%, 70.7%, 72.2% and 73.4%. What remains is the looseness of the bounds.
+
+So the best routes save 32.8%, 28.6%, 27.1% and 25.7% of the bytes for passes of 1, 4, 8 and 16 rows. If the full scoring reads at the 307 GB/s that Apple states, that is worth at most 0.45, 0.39, 0.37 and 0.35 ms, or 1.4% to 1.8% of a 24.4 ms cycle, the mean that Splash logged on 2026-12-22 in the uncontrolled run of [issue #41](https://github.com/ddonofrio/lwie/issues/41). A slower full kernel would leave more to save. These times are computed from bytes. The arithmetic of the bounds, the wait between stages and the scattered reads of the survivors come out of it.
+
+Four bits in one stage read 0.6 to 0.8 points more than the best route at 8 and 16 rows, and have two stages fewer. It is the simplest one to try first in a kernel.
+
 ## The head of the engine
 
-[`Head`](compute/src/output.rs) turns the final rows of a pass into the best tokens of each. Journal entry [QWEN4-38](../../../.agents/investigations/qwen4-38.md), [issue #86](https://github.com/ddonofrio/lwie/issues/86).
+[`Head`](compute/src/output/head.rs) turns the final rows of a pass into the best tokens of each. Journal entry [QWEN4-38](../../../.agents/investigations/qwen4-38.md), [issue #86](https://github.com/ddonofrio/lwie/issues/86).
 
-1. **Scores.** One [dense product](dense-products.md) of all the rows with the whole prepared head.
+1. **Scores.** Up to 8 rows and 240 selected tokens in all, estimates of all tokens and exact scores of [those that can be among the best](#skipping-tokens). Beyond that, one [dense product](dense-products.md) with the whole head.
 2. **Selection on the GPU.** [Two kernels](compute/src/output/select.metal) give the best `keep` tokens of each row with their scores, up to 128, with an optional mask of admitted tokens. The order is the one [above](#what-an-exact-selection-has-to-keep). The selection adds no error: it equals a full sort of the same scores.
 3. **Sampler on the CPU.** [`Settings::odds`](compute/src/output/sampler.rs) applies temperature, min_p, top_k and top_p, and `draw` takes a token with a uniform number. `Uniforms` gives that number from the seed, the position and the number of the draw, so a request repeats, and the draw of a row does not depend on the pass that computed it. The odds are those of Splash. Its random numbers and the order of its draw differ, so the same seed gives another text there.
 
-The caller sees the selection only, so another way to find the same tokens can replace the scoring. `Head` holds the scores and keys of 16 rows, 16.4 MB.
+The caller sees the selection only, so another way to find the same tokens can replace the scoring. `Head` holds the scores and keys of 16 rows, and the norms, 20.5 MB.
+
+### Skipping tokens
+
+The four high bits of each code with its scales are 70% of the head. A product with them gives an estimate of every score, and a stored norm bounds what the two low bits can add. The 20 best estimates get their exact scores, whose lowest is the cutoff. Only the tokens whose estimate and bound reach it read their low bits. [The code](compute/src/output/head.rs) gives the steps and the margin for rounding. The score of a token is the same whether others are skipped or not, so the selection keeps every bit of that formula.
+
+**One copy in two parts.** [The head](compute/src/output/parts.rs) is stored with the high bits first, in the order of the dense products, and the low bits behind them, token by token. Together they take the bytes of the file. The norms add 4 MB, two or three slots. A second copy of the head would cost about 190 expert slots, which is worth more than the bound saves. So every reader takes the two parts:
+
+| Reader | What it reads |
+| --- | --- |
+| Passes of up to 8 rows | The high bits, and the low bits of the tokens that stay |
+| Passes with more rows or tokens, and `encode_scores` | Both parts in one product, with the bits that the arranged matrix gives |
+| [The draft](draft.md) | Both parts. `Tuning::low_bits` leaves out the low ones, which makes its scores estimates. Without them the run takes 1.44 ms and not 1.55, but guesses change, and what that costs in kept tokens is not counted. So it stays on |
+
+**Two formulas by the size of a pass.** While a pass can skip, a score is its estimate plus the sum over its low bits. A larger pass sums both parts at once. The two round differently in the last bits. So when two scores nearly tie, a position can get another 20th token in a pass of 9 rows than in one of 8. An engine with the head in registers uses the first formula at every size.
+
+`Engine::scores` needs `Form::scored` at `Scored::All`, which gives every token its exact score by the same formula and is slow.
+
+Milliseconds that the head and its selection add behind 90 other products of a pass, on the Mac mini at f451b2c4, medians of 64 passes over recorded texts. "Whole head" is the arranged one in a copy of its own:
+
+| Rows | Whole head | Two parts, skipping | Change | Reading the high bits alone |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 1.43 | 1.08 | -0.35 | 0.97 |
+| 2 | 1.45 | 1.11 | -0.34 | 0.97 |
+| 4 | 1.47 | 1.17 | -0.30 | 0.97 |
+| 8 | 1.51 | 1.28 | -0.24 | 0.97 |
+| 16 | 1.60 | 1.63, without skipping | +0.04 | |
+
+- **Same selection.** On 256 passes at each size it had every bit of the one without skipping.
+- **Text matters.** At 8 rows one of the two prose records gains only 0.11 ms, because more tokens stay.
+- **The kernels stay.** No other one was faster at 16 rows. The best product over both parts takes 1.55 ms there and the selection about 0.09, which is what the head takes now. At 1 to 8 rows the estimate takes 0.98 to 1.03 ms, against 0.97 for reading its bytes.
+- **Many tokens cost more.** With the best 128 in place of 20, skipping gains 0.10 ms at one row and loses 0.02 at 2, 0.28 at 4 and 0.81 at 8. So a pass skips only while its rows times its tokens stay within 240, for example 30 tokens at 8 rows. That limit is interpolated between the two sizes, not timed.
+
+#### Whole passes with one copy
+
+Milliseconds from the call to the result, for the rows of a tree. Mac mini with M5 Pro on 2026-12-26, [steady testbed](../../../benchmarks/steady.md), fan at its maximum, High Power. Main at 467d973e with the arranged head against ddfe27da with the two parts. Each figure is the mean of four processes, and a process gives the median of 64 passes on a sweep up and one down. The order was `ABBA BAAB`, and all eight runs were accepted:
+
+| Rows | Arranged head | Two parts | Change | Range of equal runs, arranged | Two parts |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 11.812 | 11.457 | -0.355 | 0.035 | 0.069 |
+| 2 | 13.440 | 13.130 | -0.311 | 0.044 | 0.044 |
+| 3 | 14.732 | 14.476 | -0.256 | 0.034 | 0.078 |
+| 4 | 15.607 | 15.329 | -0.277 | 0.042 | 0.033 |
+| 5 | 16.429 | 16.207 | -0.222 | 0.024 | 0.137 |
+| 6 | 17.214 | 17.002 | -0.212 | 0.041 | 0.026 |
+| 7 | 17.714 | 17.514 | -0.200 | 0.052 | 0.066 |
+| 8 | 18.180 | 18.026 | -0.153 | 0.023 | 0.077 |
+| 9 | 19.513 | 19.572 | +0.059 | 0.043 | 0.040 |
+| 10 | 19.975 | 20.040 | +0.065 | 0.040 | 0.039 |
+| 11 | 20.401 | 20.444 | +0.043 | 0.029 | 0.055 |
+| 12 | 20.852 | 20.860 | +0.008 | 0.152 | 0.048 |
+| 13 | 21.369 | 21.413 | +0.044 | 0.019 | 0.042 |
+| 14 | 21.834 | 21.903 | +0.069 | 0.032 | 0.138 |
+| 15 | 22.217 | 22.266 | +0.049 | 0.110 | 0.091 |
+| 16 | 22.684 | 22.732 | +0.048 | 0.041 | 0.040 |
+
+- **Up to 8 rows** every change is larger than the range of equal runs. Passes that hold copies of one token gain 0.37 to 0.23 ms.
+- **From 9 rows on** the loss is at most 0.07 ms. It is resolved at 9, 10, 13 and 16 rows of a tree, and nowhere with copies of one token.
+- The store was filled before and the text had been read, so few experts were missing.
+- Not repeated on the testbed: the draft's run, which took 0.02 to 0.04 ms longer with two parts in the earlier runs.
+
+**Passes of 9 to 16 rows keep the small loss.** They already skip nothing. Their older form is a product over tiles that hold the four high bits and the two low ones of 32 tokens side by side, and the parts hold them up to 290 MB apart. One copy has one of the two orders. Both would take 417 MB more, about 190 expert slots, and moving 127 MB between passes would take longer than a pass loses. Low bits in tiles would not serve the smaller passes, which read them for single tokens. In sampled replies on three texts such passes were 1.1% to 1.6% of the cycles at 4,000 to 97,000 tokens, and 6.0% at 1,000 tokens with 6,614 expert slots ([issue #220](https://github.com/ddonofrio/lwie/issues/220)). At 0.07 ms each that is less than 0.005 ms a cycle, against a gain of 0.15 to 0.36 ms in the others.
+
+Splitting the head takes 150 MB for a moment while the engine loads, in a Metal buffer that goes back at once. When it was memory of the process, the allocator kept it, and the engine ended with 18.88 GB against 18.73. With the buffer it ends with 18.68 GB, with 9,349 expert slots.
+
+**Fidelity.** On the Mac mini at f451b2c4, over 4,096 positions, with the scores of the two parts. Both sizes used the first formula, so the gate has not run in passes of 9 to 16 rows. The second gives the bits of the arranged head. Both sizes pass [the gate](../../../benchmarks/qwen4-fidelity.md):
+
+| Rows of a pass | Same first choice | Overlap of the odds |
+| ---: | ---: | ---: |
+| 1 | 95.95% | 96.30% |
+| 8 | 95.51% | 96.12% |
+| Mark | 94.51% | 95.07% |
 
 ### Times
 
@@ -128,7 +232,7 @@ The head now takes 8 SIMD groups with 8 spread parts at both sizes, about 0.48 m
 
 The selection is exact for the scores that it gets. Those of one and two rows come from registers, with a limit of 1e-5 for their largest error. From three rows the dense product takes the matrix units, which round the rows to BF16 and the weights to FP16, with a limit of 5e-3 for the root mean square. So a row that is checked in a wide pass has other scores than in its plain step, and tokens with nearly equal scores can change places, enter the 20 or change the draw. The error of no other product reaches the tokens so directly.
 
-The checks `output` and `output-registers` compare both units with the scalar head on 29 rows of a short chat prompt:
+At e5f3fa1, before the head skipped tokens, the checks `output` and `output-registers` compared both units with the scalar head on 29 rows of a short chat prompt:
 
 | Unit | Mean error | Largest error | Other token among the 20 places | Same first token | Overlap of the odds |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -155,4 +259,22 @@ The device selects up to 128 tokens, the most that the [SDK](../../../sdk/README
 
 The two runs differ by at most 0.001 ms. So a request with the largest top_k costs 0.11 ms a pass more than one with 20, and the best 20 keep the time they had before the change.
 
-`Settings::kept` returns `None` for top_k 0, which means the whole vocabulary, and above 128. No request reaches either. For them `encode_scores` and `best_of` on the CPU are exact and take 15 ms a row. Splash takes any top_k on the device, and 0, -1 or a number past the vocabulary as no limit (`docs/api.md:364-369` and `runtime/ops/Sampling.cpp:21-26` at `4250b866`). In LWIE that needs a wider limit in the SDK and a selection of its own.
+**top_k 0, or above 128** ([issue #147](https://github.com/ddonofrio/lwie/issues/147)). The device selects the best 128 tokens, and a third kernel, `lwie_whole_weight`, adds the weights of the whole vocabulary relative to the best token. `Settings::odds_within` then knows between which two values the sum lies that top_p measures. If top_p cuts at the same token for both, the 128 hold every token that can be drawn, and their odds are those of a full sort. Otherwise the host reads the scores of that row and sorts only as many as it needs (`Settings::odds_of`). A pass of a request with top_k 1 to 128 runs the same kernels as before.
+
+**Nothing cut**, which is top_k 0 with top_p 1. Every token can be drawn, and listing them all takes about 27 ms a row on the CPU of a Linux machine. `Settings::odds_with_one_other` gives the best 128 and one other token instead, drawn by its share among the others and with the odds of all of them. The draw, and the test of a guess, then give every token its true odds on average over that draw. It adds no error but rounding, and takes 0.8 ms on the same machine. Splash selects on the device here too (`runtime/ops/Sampling.cpp:21-26` at `4250b866`).
+
+**Not measured yet:** the time of the third kernel and of the host on the M5 Pro (`head_time`, arm `Whole`), and in how many rows of real text the 128 are not enough.
+
+### Penalties
+
+A request with a penalty changes the scores of the tokens that its text already has, before the selection and at temperature 0 too. The rule is that of Splash (`runtime/metal/kernels/decode/sampling.metal:603-668` and `runtime/ops/Sampling.cpp:113-134` at `4250b866`):
+
+- The repetition penalty divides a positive score and multiplies a negative one, for each token of the prompt or the reply.
+- Then the frequency penalty times the number of times that the reply has the token, and the presence penalty once, are taken away.
+- There is no window. The prompt counts only as a mark, and every token of the reply is counted (`Sampling::rebuildPenaltyWords`, `runtime/ops/Sampling.cpp:113-135`, and `countPenaltyTokens`, 138-143). So the profile has no `penalty_last_n`.
+
+[`History`](compute/src/output/penalties.rs) lists each token of the text once, with its count. A row that tests a guess has a text of its own, so the tokens of its path have entries of their own, and those of its siblings do not count. The kernel [`lwie_penalize`](compute/src/output/penalties.metal) changes the scores in place, one thread for each entry and row. The selection, the weight of the vocabulary and the host then all read the changed scores, so a token that a penalty lifts into the best ones is found.
+
+**These passes read the whole head.** A bound on the scores before a penalty says nothing about those after it, and a request that can draw any token needs all of them. So with a penalty, or with a wider top_k, `Head::encode_all` takes the product with both parts and skips no token.
+
+A request without penalties encodes the same commands as before. One with them holds 2 MB more and waits twice more in the head. The draft does not know the penalties, so a strong one makes more of its guesses fail. That costs speed and changes no reply. **Not measured yet:** the time on the M5 Pro (`Penalize` in the example `head_time`), and the tokens that a pass gives with common values (`--repeat 1.1` in the example `speculate`).

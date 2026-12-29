@@ -12,7 +12,7 @@ use compute::{
     mtp::DraftVocab,
     native_model::{
         mtp::{stream_mtp, CatchUp, LoopStats, MtpHead},
-        NativeModel,
+        NativeModel, Planned,
     },
     qwen35,
     sample::Params,
@@ -23,10 +23,8 @@ use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-/// The standalone head's file name beside the model.
-const HEAD_FILE: &str = "nextn-only.gguf";
 /// Output rows every draft scores, before the request's own tokens.
 const DRAFT_ROWS: u32 = 16_384;
 
@@ -47,6 +45,49 @@ pub fn probe(path: &str) -> io::Result<Value> {
     )
 }
 
+/// A load whose settings, files and memory are checked. It holds no weight.
+pub struct Prepared {
+    settings: Settings,
+    model: Planned<BufReader<File>>,
+    bpe: ByteBpe,
+    specials: Specials,
+    /// The head's file, or why requests run plain steps.
+    head: std::result::Result<PathBuf, String>,
+}
+
+impl Prepared {
+    pub fn new(
+        path: &str,
+        settings: Settings,
+        mut head: std::result::Result<PathBuf, String>,
+    ) -> io::Result<Self> {
+        let mut reader = BufReader::new(File::open(path)?);
+        let len = reader.get_ref().metadata()?.len();
+        let data = gguf::read_tokenizer(&mut reader, len)?;
+        let specials = Specials::from_gguf(&data);
+        let bpe = ByteBpe::from_gguf(data)?;
+        let model = Planned::new(reader, len, settings.context)?;
+        if let Ok(file) = &head {
+            if settings.mtp_head != "auto" {
+                // A named head that exceeds the working set is a load error.
+                MtpHead::check(&model, file)?;
+            } else if !MtpHead::fits(&model, file)? {
+                head = Err(
+                    "The prediction head exceeds the Metal working set. Load a smaller context"
+                        .into(),
+                );
+            }
+        }
+        Ok(Self {
+            settings,
+            model,
+            bpe,
+            specials,
+            head,
+        })
+    }
+}
+
 pub struct State {
     model: NativeModel,
     bpe: ByteBpe,
@@ -56,17 +97,30 @@ pub struct State {
     speculation: Value,
 }
 
-/// The head beside the model, as named or behind a symbolic link.
-fn neighbor(model: &Path) -> Option<PathBuf> {
-    [Some(model.to_owned()), model.canonicalize().ok()]
-        .into_iter()
-        .flatten()
-        .filter_map(|p| Some(p.parent()?.join(HEAD_FILE)))
-        .find(|p| p.is_file())
-}
-
 fn bad(msg: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, msg)
+}
+
+/// The reply's longest length and how its tokens are chosen.
+pub fn sampling(g: &Value) -> io::Result<(usize, Params)> {
+    let max = g["max_tokens"]
+        .as_u64()
+        .ok_or_else(|| bad("Set max_tokens"))? as usize;
+    let f = |k: &str| -> io::Result<f32> { g[k].as_f64().map(|n| n as f32).ok_or_else(|| bad(k)) };
+    let u = |k: &str| -> io::Result<u64> { g[k].as_u64().ok_or_else(|| bad(k)) };
+    let params = Params {
+        temperature: f("temperature")?,
+        top_k: u("top_k")? as usize,
+        top_p: f("top_p")?,
+        min_p: f("min_p")?,
+        presence_penalty: f("presence_penalty")?,
+        frequency_penalty: f("frequency_penalty")?,
+        repeat_penalty: f("repeat_penalty")?,
+        penalty_last_n: u("penalty_last_n")? as usize,
+        seed: u("seed")?,
+    };
+    params.validate()?;
+    Ok((max, params))
 }
 
 // Use the observer's timebase. Ordinary generation takes the clock-free branch.
@@ -97,30 +151,18 @@ fn report(stats: &LoopStats) -> Value {
 }
 
 impl State {
-    pub fn open(path: &str, s: &Settings) -> io::Result<Self> {
-        let mut reader = BufReader::new(File::open(path)?);
-        let len = reader.get_ref().metadata()?.len();
-        let data = gguf::read_tokenizer(&mut reader, len)?;
-        let specials = Specials::from_gguf(&data);
-        let bpe = ByteBpe::from_gguf(data)?;
-        let mut model = NativeModel::load(reader, len, s.context)?;
-        let named = !matches!(s.mtp_head.as_str(), "auto" | "off");
-        let (file, plain) = match s.mtp_head.as_str() {
-            "off" => (None, "Disabled by mtp_head=off".to_owned()),
-            "auto" => (
-                neighbor(Path::new(path)),
-                format!("Place {HEAD_FILE} beside the model"),
-            ),
-            file => (Some(file.into()), String::new()),
-        };
-        let (head, speculation) = match file {
-            None => (None, json!({"enabled":false,"reason":plain})),
-            // A named head that exceeds the working set is a load error.
-            Some(file) if !named && !MtpHead::fits(&model, &file)? => (
-                None,
-                json!({"enabled":false,"reason":"The prediction head exceeds the Metal working set. Load a smaller context"}),
-            ),
-            Some(file) => {
+    pub fn open(prepared: Prepared) -> io::Result<Self> {
+        let Prepared {
+            settings: s,
+            model,
+            bpe,
+            specials,
+            head,
+        } = prepared;
+        let mut model = NativeModel::load_planned(model)?;
+        let (head, speculation) = match head {
+            Err(reason) => (None, json!({"enabled":false,"reason":reason})),
+            Ok(file) => {
                 model.enable_speculation()?;
                 let mut head = MtpHead::load(&model, &file)?;
                 head.set_variants(&[DraftVocab::Context(DRAFT_ROWS)])?;
@@ -235,28 +277,7 @@ impl State {
         ids: &[u32],
         emit: &mut Emit<'_>,
     ) -> io::Result<Value> {
-        let g = &req["generation"];
-        let max = g["max_tokens"]
-            .as_u64()
-            .ok_or_else(|| bad("Set max_tokens"))? as usize;
-        let f =
-            |k: &str| -> io::Result<f32> { g[k].as_f64().map(|n| n as f32).ok_or_else(|| bad(k)) };
-        let u = |k: &str| -> io::Result<u64> { g[k].as_u64().ok_or_else(|| bad(k)) };
-        let params = Params {
-            temperature: f("temperature")?,
-            top_k: u("top_k")? as usize,
-            top_p: f("top_p")?,
-            min_p: f("min_p")?,
-            presence_penalty: f("presence_penalty")?,
-            frequency_penalty: f("frequency_penalty")?,
-            repeat_penalty: f("repeat_penalty")?,
-            penalty_last_n: u("penalty_last_n")? as usize,
-            seed: u("seed")?,
-        };
-        params.validate()?;
-        if req["validate"] == true {
-            return Ok(self.status());
-        }
+        let (max, params) = sampling(&req["generation"])?;
         let (owned, stable) = if ids.is_empty() {
             self.tokenize(req)?
         } else {
@@ -330,7 +351,7 @@ impl State {
             );
         }
         let calls = if req["messages"].is_array() && ids.is_empty() {
-            Calls::new(&req["tools"], g["enable_thinking"] != false)
+            Calls::new(&req["tools"], req["generation"]["enable_thinking"] != false)
         } else {
             None
         };
@@ -386,23 +407,6 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn the_head_is_found_beside_the_model_and_behind_a_link() {
-        let dir = std::env::temp_dir().join(format!("lwie-head-{}", std::process::id()));
-        let (store, links) = (dir.join("store"), dir.join("links"));
-        std::fs::create_dir_all(&store).unwrap();
-        std::fs::create_dir_all(&links).unwrap();
-        std::fs::write(store.join("model.gguf"), b"").unwrap();
-        let link = links.join("model.gguf");
-        std::os::unix::fs::symlink(store.join("model.gguf"), &link).unwrap();
-        assert_eq!(neighbor(&link), None);
-        std::fs::write(store.join(HEAD_FILE), b"").unwrap();
-        let real = store.canonicalize().unwrap().join(HEAD_FILE);
-        assert_eq!(neighbor(&link), Some(real));
-        std::fs::write(links.join(HEAD_FILE), b"").unwrap();
-        assert_eq!(neighbor(&link), Some(links.join(HEAD_FILE)));
-        std::fs::remove_dir_all(dir).unwrap();
-    }
     #[test]
     fn short_outputs_and_other_attention_readers_take_plain_steps() {
         assert!(!drafts(1, "chunked") && !drafts(2, "chunked"));

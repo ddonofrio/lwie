@@ -1,11 +1,11 @@
 use lwie_qwen4_metal::dense::{Layout, Weights};
 use lwie_qwen4_metal::dense_product::{prepare, Rows};
 use lwie_qwen4_metal::expert_step::{Chaining, Conversion, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Output, Pass, Sharing};
-use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots};
+use lwie_qwen4_metal::expert_store::{ExpertFiles, KeepAwake, Reading, Recent, Slots};
 use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::gguf::{self, Directory, Tensor};
 use lwie_qwen4_metal::memory::EXPERT_BYTES;
-use lwie_qwen4_metal::metal::{footprint, Device, View};
+use lwie_qwen4_metal::metal::{energy, footprint, Device, View};
 use lwie_qwen4_metal::qwen4::{self, ModelLayout, STREAMS, WIDTH};
 use lwie_qwen4_metal::routing::store::Replay;
 use lwie_qwen4_metal::routing::{read, Session, BLOCKS, EXPERTS, USED};
@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::io;
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const ROW: usize = WIDTH as usize;
 const NOT_SHARED: &str = "spin, no rows shared";
@@ -30,8 +30,8 @@ struct Arguments {
 
 impl Arguments {
     fn parse() -> Result<Self, Box<dyn Error>> {
-        const KNOWN: [&str; 9] =
-            ["--prompts", "--rows", "--rounds", "--resident-slots", "--arms", "--slots", "--miss-rows", "--miss-arms", "--tokens"];
+        const KNOWN: [&str; 10] =
+            ["--keep", "--prompts", "--rows", "--rounds", "--resident-slots", "--arms", "--slots", "--miss-rows", "--miss-arms", "--tokens"];
         let (mut paths, mut options, mut arguments) = (Vec::new(), HashMap::new(), std::env::args().skip(1));
         while let Some(argument) = arguments.next() {
             if !argument.starts_with("--") {
@@ -215,7 +215,7 @@ impl Setup<'_> {
     fn store(&self, slots: usize) -> io::Result<Slots> {
         let files = ExpertFiles::open(self.directory, &self.model.trunk, Reading::default())?;
         let mut store = Slots::new(self.device, files, slots, Box::new(Recent::new(slots)))?;
-        store.fill()?;
+        store.fill(&[])?;
         Ok(store)
     }
 }
@@ -299,12 +299,15 @@ fn resident(setup: &Setup<'_>, bench: &Bench<'_>, session: &Session, all_rows: &
             used.extend((0..BLOCKS).map(|block| {
                 (pass.token..pass.token + rows).flat_map(|token| session.chosen(token, block)).collect::<HashSet<_>>().len() as f64
             }));
-            // This brings the experts, and leaves the routes for `PassesAlone`.
+            // The first pass brings the experts. The second one leaves the routes for
+            // `PassesAlone`, where no expert is missing any more.
             for (index, step) in steps.iter_mut().enumerate().filter_map(|(index, step)| Some((index, step.as_mut()?))) {
                 if index == ONE_BUFFER {
                     copy_used(&store, session, pass, &one_buffer)?;
                 }
-                bench.pass(step, &mut store, &inputs, pass, Way::Whole)?;
+                for _ in 0..2 {
+                    bench.pass(step, &mut store, &inputs, pass, Way::Whole)?;
+                }
             }
             let mut order = chosen.clone();
             if round % 2 == 1 {
@@ -344,6 +347,8 @@ struct Misses {
     arms: Vec<usize>,
     rows: Vec<usize>,
     tokens: usize,
+    /// Every arm runs with one page read each so many microseconds, or none with 0.
+    keeps: Vec<usize>,
 }
 
 /// Each arm starts from the same store and runs the same passes of the last sequence.
@@ -358,11 +363,15 @@ fn missing(setup: &Setup<'_>, bench: &Bench<'_>, sessions: &[Session], slots: us
         ("spin, always chained, converts later", Mechanism::Spin, Conversion::Later, Chaining::Always),
         (NOT_SHARED, Mechanism::Spin, Conversion::First, Chaining::Resident),
     ];
-    let chosen = if misses.arms.is_empty() { (0..arms.len()).collect() } else { misses.arms.clone() };
+    let places = if misses.arms.is_empty() { (0..arms.len()).collect() } else { misses.arms.clone() };
+    let chosen: Vec<_> = places.iter().flat_map(|&place| misses.keeps.iter().map(move |&keep| (place, keep))).collect();
     for &rows in &misses.rows {
         let replay = Replay::new(sessions, last, rows, 2048);
-        for turn in chosen.iter().chain(chosen.iter().rev()) {
-            let (name, mechanism, conversion, chaining) = *arms.get(*turn).ok_or("There is no such arm")?;
+        // The time of every pass, for each arm the sum of its two visits, and its reads.
+        let (mut wholes, mut missed) = (vec![Vec::new(); chosen.len()], Vec::new());
+        for at in (0..chosen.len()).chain((0..chosen.len()).rev()) {
+            let (turn, keep) = chosen[at];
+            let (name, mechanism, conversion, chaining) = *arms.get(turn).ok_or("There is no such arm")?;
             let sharing = if name == NOT_SHARED { Sharing::NONE } else { Sharing::default() };
             let options = Options { mechanism: Some(mechanism), conversion, chaining, sharing, ..Options::default() };
             let mut step = ExpertStep::new(setup.device, &options)?;
@@ -372,6 +381,10 @@ fn missing(setup: &Setup<'_>, bench: &Bench<'_>, sessions: &[Session], slots: us
                 unsafe { store.serve(load, &replay.uses[load.uses.clone()])? };
             }
             let before = store.counters().read_time;
+            let awake = (keep > 0).then(|| store.keep_awake(Duration::from_micros(keep as u64))).transpose()?;
+            let held = awake.as_ref().map(KeepAwake::hold);
+            let joules = energy()?;
+            missed.clear();
             let (mut spans, mut reads, mut waits) = (Vec::new(), 0, 0);
             let end = session.tokens.len().min(session.prompt + misses.tokens);
             for token in (session.prompt..=end - rows).step_by(rows) {
@@ -380,12 +393,29 @@ fn missing(setup: &Setup<'_>, bench: &Bench<'_>, sessions: &[Session], slots: us
                 spans.push(Span::of(&finished));
                 reads += finished.reads;
                 waits += finished.waits;
+                missed.push(finished.reads);
             }
+            let joules = energy()? - joules;
+            drop(held);
             let count = spans.len();
-            println!("| {slots} | {rows} | {name} | {count} | {:.3} | {:.3} | {:.3} | {:.2} | {:.2} | {:.3} |",
+            wholes[at].resize(count, 0.0);
+            wholes[at].iter_mut().zip(&spans).for_each(|(sum, span)| *sum += span.whole);
+            println!("| {slots} | {rows} | {name}, keep {keep}, {:.3} mJ a pass | {count} | {:.3} | {:.3} | {:.3} | {:.2} | {:.2} | {:.3} |",
+                joules * 1e3 / count as f64,
                 median(spans.iter().map(|span| span.whole).collect()), mean(spans.iter().map(|span| span.whole)),
                 mean(spans.iter().map(|span| span.idle)), reads as f64 / count as f64, waits as f64 / count as f64,
                 (store.counters().read_time - before).as_secs_f64() * 1000.0 / reads.max(1) as f64);
+        }
+        // Every arm misses the same experts in a pass.
+        for (at, (turn, keep)) in chosen.iter().enumerate().skip(1) {
+            for (what, some) in [("that read nothing", false), ("that read", true)] {
+                let differences: Vec<_> = wholes[at].iter().zip(&wholes[0]).zip(&missed)
+                    .filter(|(_, reads)| (**reads > 0) == some).map(|((own, first), _)| (own - first) / 2.0).collect();
+                let difference = mean(differences.iter().copied());
+                let variance = mean(differences.iter().map(|value| (value - difference).powi(2)));
+                println!("\n{}, keep {keep}, {} passes {what}, less those of the first arm: {difference:+.4} ± {:.4} ms",
+                    arms[*turn].0, differences.len(), 1.96 * (variance / differences.len() as f64).sqrt());
+            }
         }
     }
     Ok(())
@@ -420,7 +450,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     println!("\n## Experts that the routes miss\n\nMilliseconds of 40 blocks. Every arm twice, in mirrored order.\n");
     println!("| Slots | Rows | Arm | Passes | Median | Mean | Without a command | Read in a pass | Waits in a pass | Time of a read |");
     println!("| ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
-    let misses = Misses { arms: arguments.get("--miss-arms", &[]), rows: all_rows[1].clone(), tokens: arguments.get("--tokens", &[240])[0] };
+    let misses = Misses { keeps: arguments.get("--keep", &[0]), arms: arguments.get("--miss-arms", &[]), rows: all_rows[1].clone(), tokens: arguments.get("--tokens", &[240])[0] };
     for &slots in &slots {
         missing(&setup, &bench, &sessions, slots, &misses)?;
     }

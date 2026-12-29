@@ -28,7 +28,7 @@ extern "C" {
         device: *const c_void, library: *const c_void, name: *const u8, length: usize,
         threads: u32, error: *mut u8, capacity: usize,
     ) -> *const c_void;
-    #[cfg(feature = "prefill-fp16")]
+    #[cfg(any(feature = "prefill-fp16", feature = "sequences"))]
     fn lwie_metal_probe_lanes(queue: *const c_void, pipeline: *const c_void, threads: u32) -> i32;
     fn lwie_metal_release(object: *const c_void);
 }
@@ -148,33 +148,49 @@ const PIPELINE_SPECS: &[(&str, &str, u32)] = &[
     #[cfg(feature = "speculative")]
     ("lwie_spec_rows_4", "", crate::spec_q8::SHAPES[0][1].threads()),
     #[cfg(feature = "speculative")]
-    ("lwie_spec_rows_8", "", crate::spec_q8::SHAPES[0][2].threads()),
+    ("lwie_spec_rows_5", "", crate::spec_q8::SHAPES[0][2].threads()),
     #[cfg(feature = "speculative")]
-    ("lwie_spec_rows_16", "", crate::spec_q8::SHAPES[0][3].threads()),
+    ("lwie_spec_rows_6", "", crate::spec_q8::SHAPES[0][3].threads()),
+    #[cfg(feature = "speculative")]
+    ("lwie_spec_rows_8", "", crate::spec_q8::SHAPES[0][4].threads()),
+    #[cfg(feature = "speculative")]
+    ("lwie_spec_rows_16", "", crate::spec_q8::SHAPES[0][5].threads()),
     #[cfg(feature = "speculative")]
     ("lwie_spec_gate_up_2", "", crate::spec_q8::SHAPES[1][0].threads()),
     #[cfg(feature = "speculative")]
     ("lwie_spec_gate_up_4", "", crate::spec_q8::SHAPES[1][1].threads()),
     #[cfg(feature = "speculative")]
-    ("lwie_spec_gate_up_8", "", crate::spec_q8::SHAPES[1][2].threads()),
+    ("lwie_spec_gate_up_5", "", crate::spec_q8::SHAPES[1][2].threads()),
     #[cfg(feature = "speculative")]
-    ("lwie_spec_gate_up_16", "", crate::spec_q8::SHAPES[1][3].threads()),
+    ("lwie_spec_gate_up_6", "", crate::spec_q8::SHAPES[1][3].threads()),
+    #[cfg(feature = "speculative")]
+    ("lwie_spec_gate_up_8", "", crate::spec_q8::SHAPES[1][4].threads()),
+    #[cfg(feature = "speculative")]
+    ("lwie_spec_gate_up_16", "", crate::spec_q8::SHAPES[1][5].threads()),
     #[cfg(feature = "speculative")]
     ("lwie_spec_down_2", "", crate::spec_q8::SHAPES[2][0].threads()),
     #[cfg(feature = "speculative")]
     ("lwie_spec_down_4", "", crate::spec_q8::SHAPES[2][1].threads()),
     #[cfg(feature = "speculative")]
-    ("lwie_spec_down_8", "", crate::spec_q8::SHAPES[2][2].threads()),
+    ("lwie_spec_down_5", "", crate::spec_q8::SHAPES[2][2].threads()),
     #[cfg(feature = "speculative")]
-    ("lwie_spec_down_16", "", crate::spec_q8::SHAPES[2][3].threads()),
+    ("lwie_spec_down_6", "", crate::spec_q8::SHAPES[2][3].threads()),
+    #[cfg(feature = "speculative")]
+    ("lwie_spec_down_8", "", crate::spec_q8::SHAPES[2][4].threads()),
+    #[cfg(feature = "speculative")]
+    ("lwie_spec_down_16", "", crate::spec_q8::SHAPES[2][5].threads()),
     #[cfg(feature = "speculative")]
     ("lwie_spec_vocab_2", "", crate::spec_q8::SHAPES[3][0].threads()),
     #[cfg(feature = "speculative")]
     ("lwie_spec_vocab_4", "", crate::spec_q8::SHAPES[3][1].threads()),
     #[cfg(feature = "speculative")]
-    ("lwie_spec_vocab_8", "", crate::spec_q8::SHAPES[3][2].threads()),
+    ("lwie_spec_vocab_5", "", crate::spec_q8::SHAPES[3][2].threads()),
     #[cfg(feature = "speculative")]
-    ("lwie_spec_vocab_16", "", crate::spec_q8::SHAPES[3][3].threads()),
+    ("lwie_spec_vocab_6", "", crate::spec_q8::SHAPES[3][3].threads()),
+    #[cfg(feature = "speculative")]
+    ("lwie_spec_vocab_8", "", crate::spec_q8::SHAPES[3][4].threads()),
+    #[cfg(feature = "speculative")]
+    ("lwie_spec_vocab_16", "", crate::spec_q8::SHAPES[3][5].threads()),
     #[cfg(feature = "speculative")]
     ("lwie_spec_copy", "", 256),
     #[cfg(feature = "speculative")]
@@ -218,6 +234,8 @@ const PIPELINE_SPECS: &[(&str, &str, u32)] = &[
     ("lwie_mtp_prefill_input", "", 256),
     #[cfg(feature = "mtp")]
     ("lwie_mtp_map", "", 32),
+    #[cfg(feature = "mtp")]
+    ("lwie_mtp_embed_held", "", 128),
 
     // The sampler's exact top candidates; the source follows vocab_prune.metal.
     #[cfg(feature = "sampling")]
@@ -235,9 +253,9 @@ const PIPELINE_SPECS: &[(&str, &str, u32)] = &[
 /// Pipelines of the appended groups, in table order.
 const CHUNKED_PIPELINES: usize = if cfg!(feature = "attention-chunked") { 6 } else { 0 }
     + if cfg!(all(feature = "sequences", feature = "attention-chunked", feature = "kv-fp16")) { 2 } else { 0 };
-const SPEC_PIPELINES: usize = if cfg!(feature = "speculative") { 23 } else { 0 }
+const SPEC_PIPELINES: usize = if cfg!(feature = "speculative") { 31 } else { 0 }
     + if cfg!(feature = "sequences") { 9 } else { 0 };
-const MTP_PIPELINES: usize = if cfg!(feature = "mtp") { 4 } else { 0 };
+const MTP_PIPELINES: usize = if cfg!(feature = "mtp") { 5 } else { 0 };
 const SAMPLE_PIPELINES: usize = if cfg!(feature = "sampling") { 5 } else { 0 };
 /// The table up to the appended groups, which the older offsets count from.
 const BASE_LEN: usize = PIPELINE_SPECS.len() - CHUNKED_PIPELINES - SPEC_PIPELINES - MTP_PIPELINES - SAMPLE_PIPELINES;
@@ -372,43 +390,47 @@ fn pipeline_index(kernel: Kernel) -> usize {
         #[cfg(all(feature = "sequences", feature = "attention-chunked", feature = "kv-fp16"))]
         Kernel::AttentionMergeSplitPair => CHUNKED_PIPELINE_BASE + 7,
         #[cfg(feature = "speculative")]
-        Kernel::Spec(layout, width) => SPEC_PIPELINE_BASE + layout.index() * 4 + width.index(),
+        Kernel::Spec(layout, width) => SPEC_PIPELINE_BASE + layout.index() * crate::metal::SpecWidth::ALL.len() + width.index(),
+        #[cfg(feature = "sequences")]
+        Kernel::SpecMatrix(..) | Kernel::SpecStored(..) | Kernel::SpecRoundHalf => unreachable!("the matrix products live in their own library"),
+        #[cfg(all(test, feature = "sequences"))]
+        Kernel::SpecPeak => unreachable!("a check compiles it"),
         #[cfg(feature = "speculative")]
-        Kernel::SpecCopy => SPEC_PIPELINE_BASE + 16,
+        Kernel::SpecCopy => SPEC_PIPELINE_BASE + 24,
         #[cfg(feature = "speculative")]
-        Kernel::SpecRankPair => SPEC_PIPELINE_BASE + 19,
+        Kernel::SpecRankPair => SPEC_PIPELINE_BASE + 27,
         #[cfg(feature = "speculative")]
-        Kernel::PairHigh => SPEC_PIPELINE_BASE + 20,
+        Kernel::PairHigh => SPEC_PIPELINE_BASE + 28,
         #[cfg(all(feature = "sequences", feature = "mtp"))]
         Kernel::MtpHighPair => PIPELINE_SPECS.len(),
         #[cfg(all(feature = "sequences", feature = "mtp"))]
         Kernel::MtpHighSolo => PIPELINE_SPECS.len() + 1,
         #[cfg(feature = "speculative")]
-        Kernel::PairSeed => SPEC_PIPELINE_BASE + 21,
+        Kernel::PairSeed => SPEC_PIPELINE_BASE + 29,
         #[cfg(feature = "speculative")]
-        Kernel::PairExact => SPEC_PIPELINE_BASE + 22,
+        Kernel::PairExact => SPEC_PIPELINE_BASE + 30,
         #[cfg(feature = "sequences")]
-        Kernel::SpecConvVerify => SPEC_PIPELINE_BASE + 23,
+        Kernel::SpecConvVerify => SPEC_PIPELINE_BASE + 31,
         #[cfg(feature = "sequences")]
-        Kernel::SpecRingCommit => SPEC_PIPELINE_BASE + 24,
+        Kernel::SpecRingCommit => SPEC_PIPELINE_BASE + 32,
         #[cfg(feature = "sequences")]
-        Kernel::SpecDeltaVerify => SPEC_PIPELINE_BASE + 25,
+        Kernel::SpecDeltaVerify => SPEC_PIPELINE_BASE + 33,
         #[cfg(feature = "sequences")]
-        Kernel::SpecDeltaCommit => SPEC_PIPELINE_BASE + 26,
+        Kernel::SpecDeltaCommit => SPEC_PIPELINE_BASE + 34,
         #[cfg(feature = "sequences")]
-        Kernel::FourHigh => SPEC_PIPELINE_BASE + 27,
+        Kernel::FourHigh => SPEC_PIPELINE_BASE + 35,
         #[cfg(feature = "sequences")]
-        Kernel::VerdictSeed => SPEC_PIPELINE_BASE + 28,
+        Kernel::VerdictSeed => SPEC_PIPELINE_BASE + 36,
         #[cfg(feature = "sequences")]
-        Kernel::FourExact => SPEC_PIPELINE_BASE + 29,
+        Kernel::FourExact => SPEC_PIPELINE_BASE + 37,
         #[cfg(feature = "sequences")]
-        Kernel::EightHigh => SPEC_PIPELINE_BASE + 30,
+        Kernel::EightHigh => SPEC_PIPELINE_BASE + 38,
         #[cfg(feature = "sequences")]
-        Kernel::EightExact => SPEC_PIPELINE_BASE + 31,
+        Kernel::EightExact => SPEC_PIPELINE_BASE + 39,
         #[cfg(feature = "speculative")]
-        Kernel::FirstProjectionLoad => SPEC_PIPELINE_BASE + 17,
+        Kernel::FirstProjectionLoad => SPEC_PIPELINE_BASE + 25,
         #[cfg(feature = "speculative")]
-        Kernel::FirstProjectionStore => SPEC_PIPELINE_BASE + 18,
+        Kernel::FirstProjectionStore => SPEC_PIPELINE_BASE + 26,
         #[cfg(feature = "mtp")]
         Kernel::MtpEmbed => MTP_PIPELINE_BASE,
         #[cfg(feature = "mtp")]
@@ -430,6 +452,8 @@ fn pipeline_index(kernel: Kernel) -> usize {
             unreachable!("Paired sampling uses a separate library"),
         #[cfg(feature = "mtp")]
         Kernel::MtpMap => MTP_PIPELINE_BASE + 3,
+        #[cfg(feature = "mtp")]
+        Kernel::MtpEmbedHeld => MTP_PIPELINE_BASE + 4,
     }
 }
 
@@ -581,6 +605,15 @@ pub(crate) fn entry(kernel: Kernel) -> &'static str {
         Kernel::AttentionMatrixMerge => MATRIX_ENTRIES[3],
         #[cfg(feature = "speculative")]
         Kernel::Spec(layout, width) => metal::SPEC_ENTRIES[layout.index()][width.index()],
+        #[cfg(feature = "sequences")]
+        Kernel::SpecMatrix(layout, width) => crate::spec_matrix::kernels(width).expect("a wide pass")[layout.index()].0,
+        #[cfg(feature = "sequences")]
+        Kernel::SpecStored(layout, width) =>
+            crate::spec_matrix::STORED[crate::spec_matrix::table(width).expect("a wide pass")][layout.index()].0,
+        #[cfg(feature = "sequences")]
+        Kernel::SpecRoundHalf => crate::spec_matrix::ROUND_HALF_ENTRY,
+        #[cfg(all(test, feature = "sequences"))]
+        Kernel::SpecPeak => crate::spec_matrix::PEAK_ENTRY,
         #[cfg(feature = "speculative")]
         Kernel::SpecCopy => "lwie_spec_copy",
         #[cfg(feature = "speculative")]
@@ -625,6 +658,8 @@ pub(crate) fn entry(kernel: Kernel) -> &'static str {
         Kernel::MtpPrefillInput => "lwie_mtp_prefill_input",
         #[cfg(feature = "mtp")]
         Kernel::MtpMap => "lwie_mtp_map",
+        #[cfg(feature = "mtp")]
+        Kernel::MtpEmbedHeld => "lwie_mtp_embed_held",
         #[cfg(feature = "sampling")]
         Kernel::TopRank => "lwie_top_rank",
         #[cfg(feature = "sampling")]
@@ -720,6 +755,12 @@ pub(crate) struct Pipelines {
     /// library of its own so that the baseline library does not depend on them.
     #[cfg(feature = "attention-matrix")]
     matrix: [OwnedMetal; 4],
+    /// The matrix products of joint passes, by layout, once a caller asks for them:
+    /// the kernels of `spec_matrix::TABLES`, then those of `STORED`, and the rounding.
+    #[cfg(feature = "sequences")]
+    spec_matrix: Option<([[OwnedMetal; 4]; 6], OwnedMetal)>,
+    #[cfg(all(test, feature = "sequences"))]
+    spec_peak: Option<OwnedMetal>,
     #[cfg(feature="prefill-fp16")]
     half: Option<HalfPipelines>,
     #[cfg(feature="prefill-fp16")]
@@ -798,6 +839,10 @@ impl Pipelines {
             paired_sampling: None,
             #[cfg(feature = "attention-matrix")]
             matrix: unsafe { Self::compile_matrix(device)? },
+            #[cfg(feature = "sequences")]
+            spec_matrix: None,
+            #[cfg(all(test, feature = "sequences"))]
+            spec_peak: None,
             #[cfg(feature="prefill-fp16")]
             half: None,
             #[cfg(feature="prefill-fp16")]
@@ -1185,6 +1230,77 @@ impl Pipelines {
         Ok(states)
     }
 
+    /// Compile the matrix products of joint passes, unless they are ready. An
+    /// error leaves every other pipeline as it was: the source does not compile
+    /// here, or the units place their operands elsewhere.
+    ///
+    /// # Safety
+    /// The caller passes the live device of these pipelines and a queue of it.
+    #[cfg(feature = "sequences")]
+    pub(crate) unsafe fn enable_spec_matrix(&mut self, device: *const c_void, queue: *const c_void) -> io::Result<()> {
+        if self.spec_matrix.is_some() { return Ok(()); }
+        unsafe { self.compile_spec_matrix(device, queue, &crate::spec_matrix::library()) }
+    }
+
+    /// Compile the kernel behind `Kernel::SpecPeak`.
+    ///
+    /// # Safety
+    /// The caller passes the live device of these pipelines.
+    #[cfg(all(test, feature = "sequences"))]
+    pub(crate) unsafe fn enable_spec_peak(&mut self, device: *const c_void) -> io::Result<()> {
+        use crate::spec_matrix::{PEAK_ENTRY, PEAK_SOURCE};
+        let mut error = [0; 1024];
+        let library = OwnedMetal(unsafe {
+            lwie_metal_library(device, PEAK_SOURCE.as_ptr(), PEAK_SOURCE.len(), error.as_mut_ptr(), error.len())
+        });
+        if library.0.is_null() { return Err(setup_error("Peak library", &error)); }
+        let state = OwnedMetal(unsafe {
+            lwie_metal_pipeline(device, library.0, PEAK_ENTRY.as_ptr(), PEAK_ENTRY.len(), 128, error.as_mut_ptr(), error.len())
+        });
+        if state.0.is_null() { return Err(setup_error(PEAK_ENTRY, &error)); }
+        self.spec_peak = Some(state);
+        Ok(())
+    }
+
+    /// The same shapes with the positions in the form `hold`.
+    ///
+    /// # Safety
+    /// As `enable_spec_matrix`. No command that uses the kernels before may be live.
+    #[cfg(all(test, feature = "sequences"))]
+    pub(crate) unsafe fn replace_spec_matrix(&mut self, device: *const c_void, queue: *const c_void,
+        hold: crate::spec_matrix::Hold) -> io::Result<()>
+    {
+        self.spec_matrix = None;
+        unsafe { self.compile_spec_matrix(device, queue, &crate::spec_matrix::library_with(Some(hold))) }
+    }
+
+    #[cfg(feature = "sequences")]
+    unsafe fn compile_spec_matrix(&mut self, device: *const c_void, queue: *const c_void, source: &str) -> io::Result<()> {
+        let mut error = [0; 1024];
+        let library = OwnedMetal(unsafe {
+            lwie_metal_library(device, source.as_ptr(), source.len(), error.as_mut_ptr(), error.len())
+        });
+        if library.0.is_null() { return Err(setup_error("Matrix products library", &error)); }
+        let mut pipeline = |name: &str, threads| {
+            error.fill(0);
+            let state = OwnedMetal(unsafe {
+                lwie_metal_pipeline(device, library.0, name.as_ptr(), name.len(), threads, error.as_mut_ptr(), error.len())
+            });
+            if state.0.is_null() { Err(setup_error(name, &error)) } else { Ok(state) }
+        };
+        use crate::spec_matrix::{PROBE_ENTRY, PROBE_STORED_ENTRY, PROBE_STORED_THREADS, ROUND_HALF_ENTRY};
+        let probes = [(pipeline(PROBE_ENTRY, 32)?, 32), (pipeline(PROBE_STORED_ENTRY, PROBE_STORED_THREADS)?, PROBE_STORED_THREADS)];
+        if probes.iter().any(|(probe, threads)| unsafe { lwie_metal_probe_lanes(queue, probe.0, *threads) } != 1) {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "The matrix units place their operands in another way"));
+        }
+        let mut states = std::array::from_fn(|_| std::array::from_fn(|_| OwnedMetal(ptr::null())));
+        for (states, kernels) in states.iter_mut().zip(crate::spec_matrix::TABLES.into_iter().chain(&crate::spec_matrix::STORED)) {
+            for (state, (name, shape)) in states.iter_mut().zip(kernels) { *state = pipeline(name, shape.threads())?; }
+        }
+        self.spec_matrix = Some((states, pipeline(ROUND_HALF_ENTRY, 128)?));
+        Ok(())
+    }
+
     /// Compile only at a caller's explicit pre-request setup. A failure is
     /// cached without changing any required or previously loaded pipelines.
     /// The caller passes the live device for these pipelines.
@@ -1244,6 +1360,22 @@ impl Pipelines {
         }
         #[cfg(feature = "attention-matrix")]
         if let Some(i) = matrix_index(kernel) { return self.matrix[i].0; }
+        #[cfg(feature = "sequences")]
+        if let Kernel::SpecMatrix(layout, width) = kernel {
+            return self.spec_matrix.as_ref().zip(crate::spec_matrix::table(width))
+                .map_or(ptr::null(), |((p, _), wide)| p[wide][layout.index()].0);
+        }
+        #[cfg(feature = "sequences")]
+        if let Kernel::SpecStored(layout, width) = kernel {
+            return self.spec_matrix.as_ref().zip(crate::spec_matrix::table(width))
+                .map_or(ptr::null(), |((p, _), wide)| p[crate::spec_matrix::TABLES.len() + wide][layout.index()].0);
+        }
+        #[cfg(feature = "sequences")]
+        if kernel == Kernel::SpecRoundHalf {
+            return self.spec_matrix.as_ref().map_or(ptr::null(), |(_, round)| round.0);
+        }
+        #[cfg(all(test, feature = "sequences"))]
+        if kernel == Kernel::SpecPeak { return self.spec_peak.as_ref().map_or(ptr::null(), |p| p.0); }
         #[cfg(feature = "prefill-fp16")]
         if kernel == Kernel::PrefillHalfDeltaFour {
             return self.half.as_ref().and_then(|half| half.delta_four.as_ref()).map_or(ptr::null(), |p| p.0);
@@ -1270,6 +1402,8 @@ pub(crate) struct MetalEncoder<'a> {
     encoder: *const c_void,
     pipelines: &'a Pipelines,
     buffers: &'a [*const c_void],
+    #[cfg(feature = "prefill-blocked")]
+    places: Option<&'a crate::prompt_space::Places>,
 }
 
 impl<'a> MetalEncoder<'a> {
@@ -1285,7 +1419,21 @@ impl<'a> MetalEncoder<'a> {
         if encoder.is_null() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "Missing Metal encoder"));
         }
-        Ok(Self { encoder, pipelines, buffers })
+        Ok(Self { encoder, pipelines, buffers, #[cfg(feature = "prefill-blocked")] places: None })
+    }
+
+    /// Find the pieces of a prompt's work space in `places`.
+    #[cfg(feature = "prefill-blocked")]
+    pub(crate) fn with_places(self, places: Option<&'a crate::prompt_space::Places>) -> Self { Self { places, ..self } }
+
+    /// The buffer and offset of `slice`.
+    fn bind(&self, slice: Slice) -> io::Result<Binding> {
+        #[cfg(feature = "prefill-blocked")]
+        let slice = self.places.map_or(slice, |places| places.resolve(slice));
+        match self.buffers.get(slice.buffer) {
+            Some(&buffer) if !buffer.is_null() => Ok(Binding { buffer, offset: slice.byte_offset }),
+            _ => Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid Metal binding")),
+        }
     }
 }
 
@@ -1303,12 +1451,7 @@ impl Encoder for MetalEncoder<'_> {
         if buffers.len() > bindings.len() {
             return Err(invalid());
         }
-        for (binding, slice) in bindings.iter_mut().zip(buffers) {
-            *binding = Binding {
-                buffer: *self.buffers.get(slice.buffer).ok_or_else(invalid)?,
-                offset: slice.byte_offset,
-            };
-        }
+        for (binding, slice) in bindings.iter_mut().zip(buffers) { *binding = self.bind(*slice)?; }
         #[cfg(feature = "prefill-blocked")]
         if matches!(kernel, Kernel::PrefillEmbed | Kernel::PrefillEmbedNorm) {
             let Some((index, data)) = inline else { return Err(invalid()) };
@@ -1381,12 +1524,7 @@ impl MetalEncoder<'_> {
             .ok_or_else(|| io::Error::other("Missing device-query pipelines"))?;
         let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "Invalid Metal device-query binding");
         let mut bindings = [Binding { buffer: ptr::null(), offset: 0 }; 5];
-        for (binding, slice) in bindings.iter_mut().zip(inputs.into_iter().chain([packed])) {
-            *binding = Binding {
-                buffer: *self.buffers.get(slice.buffer).ok_or_else(invalid)?,
-                offset: slice.byte_offset,
-            };
-        }
+        for (binding, slice) in bindings.iter_mut().zip(inputs.into_iter().chain([packed])) { *binding = self.bind(slice)?; }
         let pack = [bindings[0], bindings[4]];
         let encoder = self.encoder;
         let [producer, reader] = [producer.0, reader.0];
@@ -1418,12 +1556,7 @@ impl MetalEncoder<'_> {
         params[4..].copy_from_slice(&ring_start.to_le_bytes());
         let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "Invalid Metal recurrent binding");
         let mut bindings = [Binding { buffer: ptr::null(), offset: 0 }; 7];
-        for (binding, slice) in bindings.iter_mut().zip(slices) {
-            *binding = Binding {
-                buffer: *self.buffers.get(slice.buffer).ok_or_else(invalid)?,
-                offset: slice.byte_offset,
-            };
-        }
+        for (binding, slice) in bindings.iter_mut().zip(slices) { *binding = self.bind(slice)?; }
         let status = unsafe {
             lwie_metal_dispatch(self.encoder, pipeline.0, 512, 128, bindings.as_ptr(),
                 bindings.len(), params.as_ptr(), params.len())
@@ -1653,7 +1786,7 @@ mod pipeline_table {
             }
         }
         #[cfg(feature = "mtp")]
-        all.extend([Kernel::MtpEmbed, Kernel::MtpCopy, Kernel::MtpPrefillInput, Kernel::MtpMap]);
+        all.extend([Kernel::MtpEmbed, Kernel::MtpEmbedHeld, Kernel::MtpCopy, Kernel::MtpPrefillInput, Kernel::MtpMap]);
         #[cfg(feature = "sampling")]
         all.extend([Kernel::TopRank, Kernel::TopExactSeed, Kernel::TopCutoff, Kernel::TopExactKept, Kernel::TopCompact]);
         all

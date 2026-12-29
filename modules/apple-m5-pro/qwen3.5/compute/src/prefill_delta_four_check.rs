@@ -33,20 +33,20 @@ fn dedicated_four_row_prefill_preserves_pair_readiness_carry_and_tails() {
     let len = file.metadata().unwrap().len();
     let mut model = NativeModel::load_sequences(BufReader::new(file), len, LARGEST + OFFSET + 3, 2).unwrap();
     model.enable_speculation().unwrap();
-    env::set_var("LWIE_PREFILL_WIDTH", "2048");
+    model.set_prefill_width(2048).unwrap();
     model.set_fp16_prefill(true).unwrap();
     assert!(model.pipelines.supports_half_delta_four());
     assert!(model.prepare_plain_pair().unwrap());
     assert_eq!([model.position_of(0), model.position_of(1)], [Some(0), Some(0)]);
     let ready_metal = model.metal_allocated_bytes();
     for (width, offset, n, half, counts) in [
-        ("2048", OFFSET, 2305, true, [(48, 0), (24, 24)]),
-        ("2048", 0, 1025, true, [(24, 0), (24, 0)]),
-        ("2048", 0, 129, true, [(0, 0), (0, 0)]),
-        ("4096", OFFSET, LARGEST, true, [(48, 0), (48, 0)]),
-        ("2048", 0, 385, false, [(0, 0), (0, 0)]),
+        (2048, OFFSET, 2305, true, [(48, 0), (24, 24)]),
+        (2048, 0, 1025, true, [(24, 0), (24, 0)]),
+        (2048, 0, 129, true, [(0, 0), (0, 0)]),
+        (4096, OFFSET, LARGEST, true, [(48, 0), (48, 0)]),
+        (2048, 0, 385, false, [(0, 0), (0, 0)]),
     ] {
-        env::set_var("LWIE_PREFILL_WIDTH", width);
+        model.set_prefill_width(width).unwrap();
         model.set_fp16_prefill(half).unwrap();
         let delta = model.pipelines.exchange_half_delta_four(None).unwrap();
         let run = |model: &mut NativeModel, ready: bool, want| {
@@ -68,8 +68,7 @@ fn dedicated_four_row_prefill_preserves_pair_readiness_carry_and_tails() {
         assert!(model.pipelines.exchange_half_delta_four(Some(delta)).is_none());
         let r4 = run(&mut model, true, counts[1]);
         assert_eq!((r2.0, r2.1, r2.2), (r4.0, r4.1, r4.2));
-        if width == "2048" && offset == OFFSET && n == 2305 { assert_eq!(r4.2, ready_metal); }
+        if width == 2048 && offset == OFFSET && n == 2305 { assert_eq!(r4.2, ready_metal); }
         assert!(r2.3 == r4.3, "prefill state/logits differ at {width} {offset}+{n}");
     }
-    env::remove_var("LWIE_PREFILL_WIDTH");
 }

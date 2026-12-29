@@ -10,10 +10,28 @@ use tokio::sync::{broadcast, oneshot};
 use tokio::time::timeout;
 
 pub async fn accept(listener: UnixListener, app: App) -> Result<()> {
+    let mut failing = false;
     loop {
-        let (socket, _) = listener.accept().await.map_err(|e| e.to_string())?;
+        let socket = match listener.accept().await {
+            Ok((socket, _)) => socket,
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionAborted => continue,
+            // With no file left to open, the model stays and the next client waits.
+            Err(e) => {
+                if !failing {
+                    app.shared.log(format!("Control · {e}"));
+                }
+                failing = true;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        failing = false;
+        // macOS has no user for a client that has left already. Whoever it was gets no answer.
         // SAFETY: geteuid reads the effective user ID without accessing caller memory.
-        if socket.peer_cred().map_err(|e| e.to_string())?.uid() != unsafe { libc::geteuid() } {
+        if !socket
+            .peer_cred()
+            .is_ok_and(|user| user.uid() == unsafe { libc::geteuid() })
+        {
             continue;
         }
         let app = app.clone();
@@ -122,15 +140,17 @@ async fn execute(cmd: Value, socket: &mut UnixStream, app: &App) -> Result<Value
             Ok(Value::Null)
         }
         "chat" => {
-            let mut rx=app.generate(cmd["model"].as_str().ok_or("Select a model")?.into(),json!({"messages":cmd["messages"],"overrides":cmd.get("overrides").cloned().unwrap_or(json!({}))}),Vec::new(),Instant::now())?;
+            let mut rx=app.generate(cmd["model"].as_str().ok_or("Select a model")?.into(),json!({"messages":cmd["messages"],"overrides":cmd.get("overrides").cloned().unwrap_or(json!({}))}),Vec::new(),Instant::now()).map_err(|e|e.message)?;
             let mut buf = [0; 1];
             loop {
                 tokio::select! {
                     _=socket.read(&mut buf)=>return Err("Client closed".into()),
-                    item=rx.recv()=>match item{
+                    item=rx.next()=>match item{
                         Some(Event::Token(id,text))=>send(socket,&json!({"id":id,"text":text})).await?,
+                        // Only the HTTP routes ask for the mark.
+                        Some(Event::Thinking)=>(),
                         Some(Event::End(stats))=>return Ok(stats),
-                        Some(Event::Error(e))=>return Err(e),
+                        Some(Event::Error(e))=>return Err(e.message),
                         None=>return Err("Generation stopped".into()),
                     }
                 }
@@ -138,9 +158,7 @@ async fn execute(cmd: Value, socket: &mut UnixStream, app: &App) -> Result<Value
         }
         "load" | "refresh" | "inspect" | "eject" | "reset" | "set" => {
             let (tx, rx) = oneshot::channel();
-            app.worker
-                .try_send(Job::Manage(cmd, tx))
-                .map_err(|_| "Request queue is full")?;
+            app.submit(Job::Manage(cmd, tx)).map_err(|e| e.message)?;
             rx.await.map_err(|_| "The daemon is stopping")?
         }
         _ => Err("Use a supported control command".into()),

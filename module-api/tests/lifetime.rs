@@ -4,6 +4,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 
+/// Counts what a module holds between `validate` and `load`.
+static PREPARED: AtomicUsize = AtomicUsize::new(0);
+
+struct Candidate(String);
+impl Drop for Candidate {
+    fn drop(&mut self) {
+        PREPARED.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 struct Fixture;
 impl Drop for Fixture {
     fn drop(&mut self) {
@@ -12,15 +22,32 @@ impl Drop for Fixture {
 }
 
 impl Module for Fixture {
+    type Prepared = Candidate;
     fn describe() -> Value {
         json!({"hardware":"test"})
     }
     fn probe(_: &str) -> Result<Value> {
         Ok(json!({"architecture":"test"}))
     }
-    fn load(_: &str, _: &Value) -> Result<Self> {
+    fn prepare(path: &str, settings: &Value, _: &str, generation: &Value) -> Result<Candidate> {
+        if settings["bad"] == true || generation["bad"] == true {
+            return Err("refused".into());
+        }
+        PREPARED.fetch_add(1, Ordering::SeqCst);
+        Ok(Candidate(path.into()))
+    }
+    fn load(prepared: Candidate) -> Result<Self> {
+        if prepared.0 == "broken" {
+            return Err("no memory".into());
+        }
         LIVE.fetch_add(1, Ordering::SeqCst);
         Ok(Self)
+    }
+    fn check(&self, request: &Value) -> Result<()> {
+        if request["generation"]["bad"] == true {
+            return Err("refused".into());
+        }
+        Ok(())
     }
     fn run(&mut self, _: &Value, ids: &[u32], emit: &mut Emit) -> Result<Value> {
         for &id in ids {
@@ -42,9 +69,34 @@ fn the_module_owns_and_releases_the_instance_and_the_caller_can_cancel() {
         "test"
     );
     assert!(m.control(&json!({"op":"run"})).is_err());
-    let load = json!({"op":"load","path":"synthetic","settings":{}});
-    m.control(&load).unwrap();
+    assert!(m.control(&json!({"op":"check"})).is_err());
+    let load = json!({"op":"load"});
+    let validate = |path| json!({"op":"validate","path":path,"template":"t"});
+    // A load takes what the last validation left, once.
     assert!(m.control(&load).is_err());
+    for settings in ["settings", "generation"] {
+        let mut wrong = validate("synthetic");
+        wrong[settings] = json!({"bad":true});
+        m.control(&validate("synthetic")).unwrap();
+        assert_eq!(m.control(&wrong), Err("refused".into()));
+        assert!(m.control(&load).is_err());
+    }
+    m.control(&validate("broken")).unwrap();
+    assert_eq!(m.control(&load), Err("no memory".into()));
+    assert!(m.control(&load).is_err());
+    m.control(&validate("synthetic")).unwrap();
+    m.control(&validate("synthetic")).unwrap();
+    assert_eq!(PREPARED.load(Ordering::SeqCst), 1);
+    assert!(m.control(&json!({"op":"run"})).is_err());
+    m.control(&load).unwrap();
+    assert_eq!(PREPARED.load(Ordering::SeqCst), 0);
+    // Neither replaces a loaded model.
+    assert!(m.control(&load).is_err());
+    assert!(m.control(&validate("synthetic")).is_err());
+    m.control(&json!({"op":"check"})).unwrap();
+    assert!(m
+        .control(&json!({"op":"check","generation":{"bad":true}}))
+        .is_err());
     assert_eq!(LIVE.load(Ordering::SeqCst), 1);
     let mut result = vec![];
     m.call(&json!({"op":"run"}), &[3, 4], &mut |id, bytes| {
@@ -62,7 +114,13 @@ fn the_module_owns_and_releases_the_instance_and_the_caller_can_cancel() {
     );
     m.control(&json!({"op":"close"})).unwrap();
     assert_eq!(LIVE.load(Ordering::SeqCst), 0);
+    m.control(&validate("synthetic")).unwrap();
     m.control(&load).unwrap();
     drop(m);
     assert_eq!(LIVE.load(Ordering::SeqCst), 0);
+    // SAFETY: as above.
+    let mut m = unsafe { Instance::new(lwie_module_v1) };
+    m.control(&validate("synthetic")).unwrap();
+    drop(m);
+    assert_eq!(PREPARED.load(Ordering::SeqCst), 0);
 }

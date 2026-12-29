@@ -157,7 +157,7 @@ fn compare_arm(model: &mut NativeModel, case: &Case, prompt: &[u32], enabled: bo
     let blocked = model.blocked_prefill.as_ref().unwrap();
     assert!(trace.iter().all(|(first, slice)| *first as usize == case.first
         && slice.byte_offset == PANEL_OFFSET && slice.buffer == blocked.slot
-        && model.handles[slice.buffer] == blocked._buffer.0));
+        && model.handles[slice.buffer] == blocked._buffer.as_ref().unwrap().0));
     assert_eq!(model.pipelines.device_q_setup_attempts, compiled);
     assert!(model.prepared_pair.is_some());
     assert_eq!(model.handles, handles);
@@ -309,7 +309,7 @@ fn device_query_prefill_real_50k_membership_and_final_bits() -> io::Result<()> {
     let blocked = model.blocked_prefill.as_ref().unwrap();
     for (&first, group) in (2048_u32..=47_104).step_by(WIDTH).collect::<Vec<_>>().iter().zip(trace.chunks(ATTENDED)) {
         assert!(group.iter().all(|(start, slice)| *start == first && slice.byte_offset == PANEL_OFFSET &&
-            slice.buffer == blocked.slot && model.handles[slice.buffer] == blocked._buffer.0));
+            slice.buffer == blocked.slot && model.handles[slice.buffer] == blocked._buffer.as_ref().unwrap().0));
     }
     assert_eq!(model.pipelines.device_q_setup_attempts, ready);
     assert_eq!(model.handles, handles);

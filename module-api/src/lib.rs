@@ -32,6 +32,78 @@ pub fn output_budget(capacity: usize, prompt: usize, requested: usize) -> Result
 /// report the missing capability as a client error.
 pub const EMBEDDINGS_UNSUPPORTED: &str = "This module does not provide embeddings";
 
+/// The numbers that a setting takes. What a client reads about the setting and
+/// what checks a value both come from here.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Domain {
+    pub range: Range,
+    /// The minimum itself is outside.
+    pub exclusive_minimum: bool,
+    /// A whole number that turns the setting off. It can be outside the range.
+    pub disabled: Option<u64>,
+    /// Null leaves the choice to the module.
+    pub nullable: bool,
+}
+
+/// From the minimum to the maximum.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Range {
+    Whole(u64, u64),
+    Real(f64, f64),
+}
+
+impl Domain {
+    pub const fn new(range: Range) -> Self {
+        Self {
+            range,
+            exclusive_minimum: false,
+            disabled: None,
+            nullable: false,
+        }
+    }
+
+    /// The fields of a setting's description.
+    pub fn describe(&self) -> serde_json::Map<String, Value> {
+        let (kind, minimum, maximum) = match self.range {
+            Range::Whole(low, high) => ("integer", json!(low), json!(high)),
+            Range::Real(low, high) => ("number", json!(low), json!(high)),
+        };
+        let bound = if self.exclusive_minimum {
+            "exclusive_minimum"
+        } else {
+            "minimum"
+        };
+        let mut fields = serde_json::Map::new();
+        fields.insert("type".into(), json!(kind));
+        fields.insert(bound.into(), minimum);
+        fields.insert("maximum".into(), maximum);
+        if let Some(value) = self.disabled {
+            fields.insert("disabled".into(), json!(value));
+        }
+        if self.nullable {
+            fields.insert("nullable".into(), json!(true));
+        }
+        fields
+    }
+
+    pub fn admits(&self, value: &Value) -> bool {
+        fn within<N: PartialOrd>(value: N, low: N, high: N, open: bool) -> bool {
+            value <= high && if open { value > low } else { value >= low }
+        }
+        let open = self.exclusive_minimum;
+        value.is_null() && self.nullable
+            || self.disabled.is_some() && value.as_u64() == self.disabled
+            || match self.range {
+                Range::Whole(low, high) => {
+                    value.as_u64().is_some_and(|n| within(n, low, high, open))
+                }
+                Range::Real(low, high) => {
+                    value.as_f64().is_some_and(|n| within(n, low, high, open))
+                }
+            }
+    }
+}
+
 pub type Output<'a> = dyn FnMut(u32, &[u8]) -> bool + 'a;
 
 /// Read one embedding delivered by `Emit::vector`: little-endian `f32` values.
@@ -48,16 +120,25 @@ pub fn vector(bytes: &[u8]) -> Result<Vec<f32>> {
 }
 
 pub trait Module: Sized {
+    /// What `prepare` leaves for `load`.
+    type Prepared;
     fn describe() -> Value;
     fn probe(path: &str) -> Result<Value>;
-    /// Check a proposed setup before the host retires its current model.
-    fn validate(_settings: &Value, _template: &str) -> Result<()> {
-        Ok(())
-    }
-    fn load(path: &str, settings: &Value) -> Result<Self>;
+    /// Check all that can be known about a load before it reads a weight: the
+    /// settings, the generation settings, the files they name and the memory.
+    /// The host still holds its current model, and retires it once this passes.
+    fn prepare(
+        path: &str,
+        settings: &Value,
+        template: &str,
+        generation: &Value,
+    ) -> Result<Self::Prepared>;
+    fn load(prepared: Self::Prepared) -> Result<Self>;
     fn status(&self) -> Value {
         json!({})
     }
+    /// Check the settings of a request without a prompt. Generates nothing.
+    fn check(&self, request: &Value) -> Result<()>;
     fn run(&mut self, request: &Value, ids: &[u32], emit: &mut Emit<'_>) -> Result<Value>;
     /// Pool one vector per input with the resident weights and deliver each
     /// through `Emit::vector`, in input order. Text inputs arrive in
@@ -99,49 +180,97 @@ impl Emit<'_> {
     }
 }
 
+/// What a handle points to.
+enum State<M: Module> {
+    Prepared(M::Prepared),
+    Loaded(M),
+}
+
+/// # Safety
+/// `handle` is null or the unique handle that `keep` made for this module.
+unsafe fn take<M: Module>(handle: &mut *mut c_void) -> Option<State<M>> {
+    let raw = std::mem::replace(handle, ptr::null_mut()).cast::<State<M>>();
+    // SAFETY: the caller passes the unique handle, and it is cleared here.
+    (!raw.is_null()).then(|| *unsafe { Box::from_raw(raw) })
+}
+
+fn keep<M: Module>(state: State<M>) -> *mut c_void {
+    Box::into_raw(Box::new(state)).cast()
+}
+
+/// # Safety
+/// As for `take`. The caller uses the model for the current call only.
+unsafe fn loaded<'a, M: Module>(handle: *mut c_void) -> Result<&'a mut M> {
+    // SAFETY: the owner serializes calls, so nothing else borrows the state.
+    match unsafe { handle.cast::<State<M>>().as_mut() } {
+        Some(State::Loaded(model)) => Ok(model),
+        _ => Err("Load a model first".into()),
+    }
+}
+
 fn dispatch<M: Module>(frame: &mut Frame) -> Result<Value> {
     // SAFETY: entry provides valid borrowed input for the entire call.
     let bytes = unsafe { slice::from_raw_parts(frame.command, frame.length) };
     let request: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     let path = || request["path"].as_str().ok_or("Supply a model path");
-    let handle = frame.handle.cast::<M>();
+    let handle = frame.handle;
     match request["op"].as_str() {
         Some("describe") => Ok(M::describe()),
         Some("probe") => M::probe(path()?),
+        // SAFETY: only this module sets the handle.
+        Some("validate" | "load") if unsafe { loaded::<M>(handle) }.is_ok() => {
+            Err("Release the resident instance first".into())
+        }
         Some("validate") => {
-            M::validate(
+            // SAFETY: only this module sets the handle.
+            drop(unsafe { take::<M>(&mut frame.handle) });
+            let prepared = M::prepare(
+                path()?,
                 &request["settings"],
                 request["template"].as_str().ok_or("Select a template")?,
+                &request["generation"],
             )?;
+            frame.handle = keep::<M>(State::Prepared(prepared));
             Ok(Value::Null)
         }
-        Some("load") if handle.is_null() => {
-            let model = M::load(path()?, &request["settings"])?;
+        Some("load") => {
+            // SAFETY: only this module sets the handle.
+            let Some(State::Prepared(prepared)) = (unsafe { take::<M>(&mut frame.handle) }) else {
+                return Err("Validate the model first".into());
+            };
+            let model = M::load(prepared)?;
             let info = model.status();
-            frame.handle = Box::into_raw(Box::new(model)).cast();
+            frame.handle = keep(State::Loaded(model));
             Ok(info)
         }
-        Some("load") => Err("Release the resident instance first".into()),
         Some("close") => {
-            if !handle.is_null() {
-                frame.handle = ptr::null_mut();
-                // SAFETY: this module allocated the unique handle in load.
-                unsafe { drop(Box::from_raw(handle)) };
-            }
+            // SAFETY: only this module sets the handle.
+            drop(unsafe { take::<M>(&mut frame.handle) });
             Ok(Value::Null)
         }
-        Some("run") if handle.is_null() => Err("Load a model first".into()),
+        Some("check") => {
+            // SAFETY: only this module sets the handle.
+            unsafe { loaded::<M>(handle) }?.check(&request)?;
+            Ok(Value::Null)
+        }
         Some("run") => {
             // SAFETY: the owner serializes calls and retains input IDs until return.
-            let (model, ids) =
-                unsafe { (&mut *handle, slice::from_raw_parts(frame.ids, frame.count)) };
+            let (model, ids) = unsafe {
+                (
+                    loaded::<M>(handle)?,
+                    slice::from_raw_parts(frame.ids, frame.count),
+                )
+            };
             model.run(&request, ids, &mut Emit(frame))
         }
-        Some("embed") if handle.is_null() => Err("Load a model first".into()),
         Some("embed") => {
             // SAFETY: the owner serializes calls and retains input IDs until return.
-            let (model, ids) =
-                unsafe { (&mut *handle, slice::from_raw_parts(frame.ids, frame.count)) };
+            let (model, ids) = unsafe {
+                (
+                    loaded::<M>(handle)?,
+                    slice::from_raw_parts(frame.ids, frame.count),
+                )
+            };
             model.embed(&request, ids, &mut Emit(frame))
         }
         _ => Err("Unknown module operation".into()),

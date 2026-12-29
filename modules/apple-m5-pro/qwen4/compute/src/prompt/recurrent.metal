@@ -124,11 +124,13 @@ kernel void lwie_prompt_recurrent_outputs(device const float *lines [[buffer(0)]
     output[(row * VALUES + at) / 4] = bfloat4(x * scale * load(norm + 4 * lane) * gate);
 }
 
-// Puts the raw rows of the last three tokens in the first three places of the
-// tape, the oldest first. Each thread moves its own channels.
-kernel void lwie_prompt_recurrent_keep(device float *tape [[buffer(0)]],
+// Puts the raw rows of the last three tokens in the first three places of `to`,
+// the oldest first: of the tape itself, or of a copy that is taken after `rows`
+// rows. Each thread moves its own channels.
+kernel void lwie_prompt_recurrent_keep(device const float *tape [[buffer(0)]],
                                        device const float *projected [[buffer(1)]],
-                                       constant Chunk &chunk [[buffer(2)]],
+                                       device float *to [[buffer(2)]],
+                                       constant Chunk &chunk [[buffer(3)]],
                                        uint index [[thread_position_in_grid]]) {
     const uint channel = 4 * index;
     float4 kept[3];
@@ -140,5 +142,12 @@ kernel void lwie_prompt_recurrent_keep(device float *tape [[buffer(0)]],
             kept[i] = chunk.last[from] == NOTHING ? float4(0.0f) : load(tape + chunk.last[from] * RAW + channel);
         }
     }
-    for (uint i = 0; i < 3; ++i) keep(tape + i * RAW + channel, kept[i]);
+    for (uint i = 0; i < 3; ++i) keep(to + i * RAW + channel, kept[i]);
+}
+
+// Copies the recurrent state of a block.
+kernel void lwie_prompt_copy(device const uint4 *from [[buffer(0)]],
+                             device uint4 *to [[buffer(1)]],
+                             uint index [[thread_position_in_grid]]) {
+    to[index] = from[index];
 }

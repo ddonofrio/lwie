@@ -45,6 +45,8 @@ pub(super) fn load(capacity: usize) -> NativeModel {
     let len = file.metadata().unwrap().len();
     let mut model = NativeModel::load_sequences(BufReader::new(file), len, capacity, 2).unwrap();
     model.enable_speculation().unwrap();
+    // The passes of this check have to keep the bits of plain steps.
+    model.set_matrix_products(false).unwrap();
     match env::var("LWIE_PREFILL").as_deref() {
         Ok("serial") => {}
         Ok("blocked") => model.set_blocked_prefill(true).unwrap(),
@@ -589,7 +591,7 @@ fn check_prepared_pair_ffn_input(direct_norm: bool) {
     let handles = |m: &NativeModel| {
         let plan = m.blocked_prefill.as_ref().unwrap();
         let staging = m.prepared_pair.as_ref().unwrap().staging.as_ref().unwrap();
-        (plan._buffer.0, plan.working_set_bytes, staging.handles.clone(), staging.bytes)
+        (plan._buffer.as_ref().unwrap().0, plan.working_set_bytes, staging.handles.clone(), staging.bytes)
     };
     let ready = handles(&model);
     let metal = model.metal_allocated_bytes();

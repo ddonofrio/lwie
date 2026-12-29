@@ -39,9 +39,10 @@ fn sequences_speculative_lanes_roll_back_each_sequence_to_its_plain_steps() {
     // rejected at its first proposal next to one accepted whole, the other
     // way round, both rejected in part, both accepted, a lone anchor next to
     // a full lane, and the lanes in both orders.
-    let schedule: [((usize, usize), (usize, usize), bool); 8] = [
+    let schedule: [((usize, usize), (usize, usize), bool); 9] = [
         ((4, 1), (4, 4), false), ((4, 4), (4, 1), false), ((3, 2), (5, 3), true), ((2, 2), (2, 2), false),
         ((1, 1), (7, 7), true), ((7, 3), (1, 1), false), ((4, 1), (4, 4), true), ((2, 1), (3, 1), false),
+        ((3, 1), (3, 3), true),
     ];
     let mut done = [0_usize; 2];
     for (pass, &(l0, l1, swapped)) in schedule.iter().enumerate() {
@@ -141,6 +142,84 @@ fn sequences_speculative_joint_returns_each_sequence_alone_ids_on_the_dumps() {
     }
     println!("SEQ_SPEC_PAIR failures={}", failures.len());
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Eight requests over the two fixtures that end one after another, so the
+/// wide passes go on with fewer and fewer. They round, so a reply may leave the one its request gets alone:
+/// the check prints where, and asks for most replies whole.
+#[cfg(feature = "mtp")]
+#[test]
+#[ignore = "loads OmniCoder and its head and generates on the GPU; requires exclusive machine access"]
+fn eight_requests_that_end_at_different_times_keep_their_replies() {
+    let texts = [PYTHON, QUIJOTE_TEXT].map(|text| crate::text::encode(&tokenizer(), text).unwrap());
+    let prompts: Vec<&[u32]> = (0..8).map(|s| &texts[s % 2][s / 2 * 200..][..400]).collect();
+    let max: Vec<usize> = (0..8).map(|s| 40 + 24 * s).collect();
+    let file = fs::File::open(env::var_os("LWIE_TEST_GGUF").expect("point at OmniCoder Q8_0")).unwrap();
+    let len = file.metadata().unwrap().len();
+    let mut model = NativeModel::load_sequences(io::BufReader::new(file), len, 400 + 208 + 2 * MAX_WIDTH, 8).unwrap();
+    model.enable_speculation().unwrap();
+    model.set_fp16_prefill(true).unwrap();
+    let own: Vec<Vec<u32>> = (0..8).map(|s| plain_alone(&mut model, s, prompts[s], max[s])).collect();
+    model.set_matrix_products(true).unwrap();
+    let mut head = load_head(&model).expect("point LWIE_MTP_GGUF at the head");
+    let run = generate_speculative(&mut model, &prompts, &max, u32::MAX, Some(&mut head)).unwrap();
+    let mut whole = 0;
+    for s in 0..8 {
+        let got = &run.joint.sequences[s].output;
+        let first = got.iter().zip(&own[s]).position(|(x, y)| x != y);
+        println!("SEQ_STAGGERED sequence={s} tokens={} first_difference={first:?} rows={:?} head={:?} lookup={:?}",
+            got.len(), run.rows[s], run.head[s], run.lookup[s]);
+        assert_eq!(got.len(), max[s]);
+        whole += usize::from(first.is_none());
+    }
+    println!("SEQ_STAGGERED whole={whole} steps_by_live={:?}", run.joint.steps_by_live);
+    assert!(run.joint.steps_by_live[8] > 0 && run.joint.steps_by_live[1..8].iter().any(|&steps| steps > 0));
+    assert!(whole >= 6, "{whole} of 8 replies are those of the request alone");
+}
+
+/// Two, four and eight requests of code and of prose with the head, by the most
+/// columns of a joint pass: 8 is the exact products, 16 and 32 the matrix units.
+/// Prints the rate, the shape of the work and how many replies are those of the request alone.
+#[cfg(feature = "mtp")]
+#[test]
+#[ignore = "loads OmniCoder and its head and generates on the GPU; requires exclusive machine access"]
+fn wide_passes_pay_for_two_and_four_requests_of_code_and_prose() {
+    let tokens = 160;
+    let texts = [PYTHON, QUIJOTE_TEXT].map(|text| crate::text::encode(&tokenizer(), text).unwrap());
+    let file = fs::File::open(env::var_os("LWIE_TEST_GGUF").expect("point at OmniCoder Q8_0")).unwrap();
+    let len = file.metadata().unwrap().len();
+    let mut model = NativeModel::load_sequences(io::BufReader::new(file), len, 400 + tokens + 2 * MAX_WIDTH, 8).unwrap();
+    model.enable_speculation().unwrap();
+    model.set_fp16_prefill(true).unwrap();
+    let mut head = load_head(&model).expect("point LWIE_MTP_GGUF at the head");
+    let mut widths = Vec::new();
+    for (name, text) in ["code", "prose"].into_iter().zip(&texts) {
+        let prompts: Vec<&[u32]> = (0..8).map(|s| &text[s * 200..][..400]).collect();
+        let own: Vec<Vec<u32>> = (0..8).map(|s| plain_alone(&mut model, s, prompts[s], tokens)).collect();
+        for requests in [2, 4, 8] {
+            let mut rates = [0.0; 3];
+            for arm in [0, 1, 2, 2, 1, 0] {
+                let columns = [8, 16, 32][arm];
+                model.set_matrix_products(columns > 8).unwrap();
+                model.set_joint_columns(columns);
+                let run = generate_speculative(&mut model, &prompts[..requests], &vec![tokens; requests], u32::MAX, Some(&mut head)).unwrap();
+                let whole = run.joint.sequences.iter().zip(&own).filter(|(got, own)| got.output == **own).count();
+                let rate = (requests * (tokens - 1)) as f64 / run.joint.joint.as_secs_f64();
+                rates[arm] += rate / 2.0;
+                widths.push((columns, whole, requests));
+                println!("SEQ_WIDTH text={name} requests={requests} columns={columns} tokens_s={rate:.1} whole={whole} rows={:?} head={:?}",
+                    run.rows, run.head);
+            }
+            println!("SEQ_WIDTH_MEAN text={name} requests={requests} tokens_s_8_16_32={rates:.1?}");
+        }
+    }
+    let share = |least: usize| {
+        let rounded = widths.iter().filter(|w| w.0 >= least);
+        let (whole, all) = rounded.fold((0, 0), |(a, b), w| (a + w.1, b + w.2));
+        whole as f64 / all as f64
+    };
+    println!("SEQ_WIDTH_WHOLE rounded={:.3}", share(16));
+    assert!(widths.iter().filter(|w| w.0 == 8).all(|w| w.1 == w.2), "the exact products keep every reply");
 }
 
 /// IDs of a prompt named in `LWIE_SEQ_PROMPTS`: `python` (the 3,000-ID
@@ -433,5 +512,46 @@ fn speculative_head_only_drafts_the_prefix_carried_by_each_lane() {
     assert_eq!(lookup.drafted, [0, 0]);
     for (s, n) in [15, 11].into_iter().enumerate() {
         assert_eq!(lookup.joint.sequences[s].output, &plain.sequences[s].output[..n]);
+    }
+}
+
+/// Two lanes that draft the same tokens, after other requests' trim dropped
+/// the rows of all of them: each lane repeats its own drafts, whichever lane
+/// holds a row first, and with either scoring of the pair.
+#[cfg(all(feature = "mtp", feature = "kv-fp16"))]
+#[test]
+#[ignore = "loads OmniCoder and the MTP head; requires exclusive machine access"]
+fn drafts_of_two_lanes_without_rows_are_repeated_in_both() {
+    let prompt = &check_prompts()[0];
+    for prepare in [false, true] {
+        let mut model = load(prompt.len() + 64);
+        let mut head = Head::load(&model, env::var_os("LWIE_MTP_GGUF").expect("point at the prediction head")).unwrap();
+        head.set_variants(&[crate::mtp::DraftVocab::Context(16_384)]).unwrap();
+        for s in 0..2 { model.select(s).unwrap(); model.reset().unwrap(); }
+        if prepare { assert!(head.prepare_vocab_scoring(&mut model)); }
+        let anchor = [0, 1].map(|s| {
+            model.select(s).unwrap();
+            head.select(s).unwrap();
+            super::super::mtp::prefill_with_head(&mut model, &mut head, prompt).unwrap()
+        });
+        assert_eq!(anchor[0], anchor[1]);
+        for depths in [[4, 4], [2, 4], [4, 3]] {
+            for s in 0..2 { head_vocab(&mut model, &mut head, s, prompt, None, true).unwrap(); }
+            let tails = [0, 1].map(|lane| HeadTail { lane, start: prompt.len(), column: 0, kept: &[], anchor: anchor[lane],
+                depth: depths[lane], reuse_anchor: false });
+            let mut run = |model: &mut NativeModel| {
+                let before = head.clock.repeats;
+                let drafts = head_tails(model, &mut head, &tails, &mut [None; MAX_WIDTH]).unwrap();
+                (drafts, head.clock.repeats - before)
+            };
+            let (listed, none) = run(&mut model);
+            assert_eq!(none, 0, "every listed token has its row");
+            let ids: Vec<u32> = listed.iter().flat_map(|(_, ids)| ids.iter().copied()).collect();
+            model.bindings.embedding.forget(&ids);
+            let (repeated, repeats) = run(&mut model);
+            println!("SEQ_REPEATS prepared={prepare} depths={depths:?} repeats={repeats} drafts={ids:?}");
+            assert_eq!(repeated, listed);
+            assert!(repeats >= 2, "both lanes repeat");
+        }
     }
 }

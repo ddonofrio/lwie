@@ -12,9 +12,10 @@
 //! memory that two commands should use at the same time belongs in two buffers.
 
 use crate::order::Order;
+use std::cell::RefCell;
 use std::ffi::{c_char, c_void, CStr};
 use std::marker::PhantomData;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::thread::{self, Thread};
 use std::time::Duration;
@@ -27,6 +28,8 @@ pub const HARDWARE: &str = "Apple M5 Pro";
 const MAX_CONSTANTS: usize = 4096;
 /// The most views that a dispatch binds. Metal has 31 places, and constants take one.
 const MAX_VIEWS: usize = 30;
+/// Where a view of a `Pool` can start.
+const POOL_PAGE: usize = 16_384;
 const MESSAGE: usize = 4096;
 /// Between two requests to keep the buffers resident. One holds for about two seconds.
 pub const BEAT: Duration = Duration::from_millis(500);
@@ -90,6 +93,7 @@ unsafe extern "C" {
     fn lwie_qwen4_scheduling(command: Raw, start: *mut f64, end: *mut f64);
     fn lwie_qwen4_now() -> f64;
     fn lwie_qwen4_footprint() -> u64;
+    fn lwie_qwen4_energy() -> u64;
     fn lwie_qwen4_memory_use(values: *mut u64) -> bool;
     fn lwie_qwen4_release(object: Raw);
 }
@@ -106,6 +110,15 @@ pub fn footprint() -> io::Result<u64> {
     match unsafe { lwie_qwen4_footprint() } {
         0 => Err(io::Error::other("The system does not report the footprint of the process")),
         bytes => Ok(bytes),
+    }
+}
+
+/// Joules that the system has counted for this process. The SSD's are not among them.
+pub fn energy() -> io::Result<f64> {
+    // SAFETY: the call reads the counters of this process.
+    match unsafe { lwie_qwen4_energy() } {
+        0 => Err(io::Error::other("The system does not report the energy of the process")),
+        nanojoules => Ok(nanojoules as f64 * 1e-9),
     }
 }
 
@@ -501,7 +514,7 @@ impl Buffer {
     }
 
     pub fn whole(&self) -> View {
-        View { buffer: self.clone(), offset: 0, length: self.0.length, arranged: None }
+        View { buffer: self.clone(), offset: 0, length: self.0.length, order: None }
     }
 
     pub fn view(&self, offset: usize, length: usize) -> io::Result<View> {
@@ -515,32 +528,79 @@ pub struct View {
     buffer: Buffer,
     offset: usize,
     length: usize,
-    /// Whether a stored matrix has left the order of the file. Clones and parts share it.
-    arranged: Option<Arc<AtomicBool>>,
+    /// The `ByteOrder` of a stored matrix. Clones and parts share it.
+    order: Option<Arc<AtomicU8>>,
+}
+
+/// Gives views of memory that exists already, one after another, and new buffers once it
+/// is used up.
+#[derive(Debug)]
+pub struct Pool<'a> {
+    device: &'a Device,
+    left: RefCell<Option<View>>,
+}
+
+impl<'a> Pool<'a> {
+    /// Every view is a new buffer.
+    pub fn of(device: &'a Device) -> Self {
+        Self { device, left: RefCell::new(None) }
+    }
+
+    /// Nothing else uses `memory`, which starts on a page, as long as one of the views lives.
+    /// The views start on pages too, and have the bytes that were there.
+    pub fn inside(device: &'a Device, memory: View) -> Self {
+        Self { device, left: RefCell::new(Some(memory)) }
+    }
+
+    pub fn view(&self, bytes: usize) -> io::Result<View> {
+        let mut left = self.left.borrow_mut();
+        if let Some(memory) = left.take_if(|memory| (1..=memory.length()).contains(&bytes)) {
+            let next = bytes.next_multiple_of(POOL_PAGE);
+            *left = memory.part(next, memory.length().saturating_sub(next)).ok();
+            return memory.part(0, bytes);
+        }
+        Ok(self.device.buffer(bytes)?.whole())
+    }
+}
+
+/// The order of the bytes of a stored dense matrix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ByteOrder {
+    File,
+    /// That of `dense_product::arrange`.
+    Tiles,
+    /// That of `output::parts`.
+    Parts,
 }
 
 impl View {
     /// Marks the bytes as a matrix in the order of the file, so that a kernel for
     /// another order can refuse it.
     pub fn in_file_order(self) -> Self {
-        Self { arranged: Some(Arc::new(AtomicBool::new(false))), ..self }
+        Self { order: Some(Arc::new(AtomicU8::new(ByteOrder::File as u8))), ..self }
     }
 
-    /// Whether the matrix has the arranged order of the dense products. A view
-    /// that never got a mark cannot tell.
-    pub fn arranged(&self) -> Option<bool> {
-        self.arranged.as_ref().map(|mark| mark.load(Ordering::Relaxed))
+    /// The order that the matrix has. A view that never got a mark cannot tell.
+    pub fn order(&self) -> Option<ByteOrder> {
+        let mark = self.order.as_ref()?.load(Ordering::Relaxed);
+        [ByteOrder::File, ByteOrder::Tiles, ByteOrder::Parts].into_iter().find(|&order| order as u8 == mark)
     }
 
-    /// Records that the bytes now have the arranged order.
-    pub fn mark_arranged(&self) {
-        if let Some(mark) = &self.arranged {
-            mark.store(true, Ordering::Relaxed);
+    /// Records the order that the bytes have now.
+    pub fn mark(&self, order: ByteOrder) {
+        if let Some(mark) = &self.order {
+            mark.store(order as u8, Ordering::Relaxed);
         }
     }
 
     pub fn length(&self) -> usize {
         self.length
+    }
+
+    /// Whether both are the same bytes of the same buffer.
+    pub fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.buffer.0, &other.buffer.0) && (self.offset, self.length) == (other.offset, other.length)
     }
 
     /// A span inside this one.
@@ -550,7 +610,7 @@ impl View {
                 "{length} bytes from byte {offset} are not in a view of {} bytes", self.length
             )));
         }
-        Ok(Self { buffer: self.buffer.clone(), offset: self.offset + offset, length, arranged: self.arranged.clone() })
+        Ok(Self { buffer: self.buffer.clone(), offset: self.offset + offset, length, order: self.order.clone() })
     }
 
     fn contents(&self) -> *mut u8 {

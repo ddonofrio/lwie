@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 
 struct Fixture;
 impl Module for Fixture {
+    type Prepared = ();
     fn describe() -> Value {
         #[cfg(target_os = "macos")]
         let hardware = String::from_utf8(
@@ -29,20 +30,62 @@ impl Module for Fixture {
             _ => Err("Select a test fixture".into()),
         }
     }
-    fn load(_: &str, _: &Value) -> Result<Self> {
+    fn prepare(_: &str, _: &Value, _: &str, _: &Value) -> Result<()> {
+        Ok(())
+    }
+    fn load(_: ()) -> Result<Self> {
         Ok(Self)
     }
+    fn check(&self, _: &Value) -> Result<()> {
+        Ok(())
+    }
     fn run(&mut self, req: &Value, ids: &[u32], emit: &mut Emit<'_>) -> Result<Value> {
-        if req["validate"] == true {
-            return Ok(json!({}));
-        }
         let context = req["module"]["context"].as_u64().unwrap() as usize;
         let requested = req["generation"]["max_tokens"].as_u64().unwrap() as usize;
         let max = output_budget(context, ids.len().max(1), requested)?;
+        // A question that starts with "think" gets reasoning, with its end mark cut
+        // into two tokens. "think late" waits first, and "think fail" breaks off.
+        let asked = req["messages"].as_array().and_then(|m| m.last());
+        let asked = asked.and_then(|m| m["content"].as_str()).unwrap_or("");
+        if asked.starts_with("think") {
+            if asked == "think late" {
+                std::thread::sleep(std::time::Duration::from_millis(2500));
+            }
+            let open: &[u8] = if req["mark_reasoning"] == true {
+                b"<think>Why"
+            } else {
+                b"Why"
+            };
+            let pieces: [&[u8]; 5] = [open, b"?</th", b"ink>", b"\n\nYes", b"."];
+            for (id, piece) in (0..max as u32).zip(pieces) {
+                if !emit.token(id, piece) {
+                    return Err("Stopped".into());
+                }
+                if asked == "think fail" {
+                    return Err("The fixture failed".into());
+                }
+            }
+            let count = max.min(pieces.len());
+            let reason = if count < pieces.len() {
+                "length"
+            } else {
+                "stop"
+            };
+            return Ok(json!({"finish_reason":reason,"prompt_tokens":1,"completion_tokens":count}));
+        }
         let mut count = 0;
         let mut reason = "stop";
         let pieces: [&[u8]; 4] = [b"Hi ", &[0xc3], &[0xa9], b"!"];
-        for i in 0..if req["prompt"] == "slow" { 1000 } else { 4 } {
+        // "slow" waits before each token. "flood" fills the socket of a client that
+        // does not read.
+        let steps = if req["prompt"] == "slow" {
+            1000
+        } else if req["prompt"] == "flood" || asked == "flood" {
+            100_000
+        } else {
+            4
+        };
+        for i in 0..steps {
             if req["prompt"] == "slow" {
                 std::thread::sleep(std::time::Duration::from_millis(5))
             }
@@ -82,7 +125,8 @@ impl Module for Fixture {
         Ok(result)
     }
     /// One vector per input along (3, 4, 0, 0), scaled by its token count. A
-    /// text input counts one token per byte. The input "slow" waits.
+    /// text input counts one token per byte. The input "slow" waits, and "narrow"
+    /// gets fewer values than the module declares.
     fn embed(&mut self, req: &Value, ids: &[u32], emit: &mut Emit<'_>) -> Result<Value> {
         let context = req["module"]["context"].as_u64().unwrap() as usize;
         let sizes: Vec<usize> = match req["input"].as_array() {
@@ -108,7 +152,9 @@ impl Module for Fixture {
         for (index, &n) in sizes.iter().enumerate() {
             output_budget(context, n, 1)?;
             let scale = n as f32;
-            if !emit.vector(index as u32, &[3. * scale, 4. * scale, 0., 0.]) {
+            let narrow = req["input"][index] == "narrow";
+            let values = [3. * scale, 4. * scale, 0., 0.];
+            if !emit.vector(index as u32, &values[..if narrow { 3 } else { 4 }]) {
                 return Err("Embedding cancelled".into());
             }
         }

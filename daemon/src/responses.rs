@@ -1,5 +1,9 @@
 //! Stateless text requests and typed Responses events.
-use crate::{worker::Event, Result};
+use crate::reasoning::{Piece, Split};
+use crate::{
+    worker::{Event, Events},
+    Result,
+};
 use axum::{
     response::{
         sse::{Event as SseEvent, KeepAlive},
@@ -8,7 +12,6 @@ use axum::{
     Json,
 };
 use serde_json::{json, Value};
-use tokio::sync::mpsc::Receiver;
 
 pub fn translate(body: &mut Value) -> Result<()> {
     for name in [
@@ -112,6 +115,9 @@ pub fn translate(body: &mut Value) -> Result<()> {
         }
         _ => return Err("Supply a text input or a list of messages".into()),
     }
+    if !body["reasoning"]["effort"].is_null() {
+        body["reasoning_effort"] = body["reasoning"]["effort"].take();
+    }
     if !body["max_output_tokens"].is_null() {
         body["max_completion_tokens"] = body["max_output_tokens"].take();
     }
@@ -119,10 +125,23 @@ pub fn translate(body: &mut Value) -> Result<()> {
     Ok(())
 }
 
+type Sent = std::result::Result<SseEvent, std::convert::Infallible>;
+
+fn thought(text: &str) -> Value {
+    json!({"type":"reasoning_text","text":text})
+}
+
 struct Text {
     response: Value,
     item: Value,
     part: Value,
+    /// The item of the reasoning, which stands before the message.
+    thought: Value,
+    /// The reasoning item was announced to a streaming client.
+    thinking: bool,
+    /// Its text until its last events, which come before the message.
+    reasoned: Option<String>,
+    split: Split,
     sequence: u64,
     /// The message item was announced to a streaming client.
     opened: bool,
@@ -146,13 +165,20 @@ impl Text {
                 "store":false,"usage":null}),
             item: json!({"id":format!("msg_{id}"),"type":"message","role":"assistant","content":[],"status":"in_progress"}),
             part: json!({"type":"output_text","text":"","annotations":[],"logprobs":[]}),
+            thought: json!({"id":format!("rs_{id}"),"type":"reasoning","summary":[],"content":[],"status":"in_progress"}),
+            thinking: false,
+            reasoned: None,
+            split: Split::default(),
             sequence: 0,
             opened: false,
             calls: Vec::new(),
         }
     }
-    fn finish(&mut self, mut text: String, stats: Value, id: &str) {
-        text.push_str(stats["tail"].as_str().unwrap_or(""));
+    fn finish(&mut self, reply: Piece, stats: Value, id: &str) {
+        let Piece {
+            reasoning,
+            answer: text,
+        } = reply;
         self.calls = crate::http::generated_calls(&stats, id, self.response["parallel_tool_calls"] != false)
             .into_iter()
             .enumerate()
@@ -172,6 +198,11 @@ impl Text {
         self.item["status"] = status.clone();
         self.response["status"] = status;
         let mut output = Vec::new();
+        if !reasoning.is_empty() {
+            self.thought["content"] = json!([thought(&reasoning)]);
+            self.thought["status"] = json!("completed");
+            output.push(self.thought.clone());
+        }
         if message {
             output.push(self.item.clone());
         }
@@ -180,19 +211,17 @@ impl Text {
         let total = stats["prompt_tokens"].as_u64().unwrap_or(0)
             + stats["completion_tokens"].as_u64().unwrap_or(0);
         self.response["usage"] = json!({"input_tokens":stats["prompt_tokens"],"input_tokens_details":{"cached_tokens":stats["cached_tokens"].as_u64().unwrap_or_default()},
-            "output_tokens":stats["completion_tokens"],"output_tokens_details":{"reasoning_tokens":0},"total_tokens":total});
+            "output_tokens":stats["completion_tokens"],"output_tokens_details":{"reasoning_tokens":self.split.tokens},"total_tokens":total});
     }
-    fn event(
-        &mut self,
-        kind: &str,
-        mut data: Value,
-    ) -> std::result::Result<SseEvent, std::convert::Infallible> {
+    fn event(&mut self, kind: &str, mut data: Value) -> Sent {
         let name = format!("response.{kind}");
         data["type"] = json!(name);
         data["sequence_number"] = json!(self.sequence);
         self.sequence += 1;
-        if kind.starts_with("output_") || kind.starts_with("content_part") {
-            data["output_index"] = json!(0);
+        // The events of the other items name their place.
+        let own = data.get("output_index").is_none();
+        if own && (kind.starts_with("output_") || kind.starts_with("content_part")) {
+            data["output_index"] = json!(self.thinking as usize);
             if !kind.starts_with("output_item") {
                 data["item_id"] = self.item["id"].clone();
                 data["content_index"] = json!(0);
@@ -200,23 +229,64 @@ impl Text {
         }
         Ok(SseEvent::default().event(name).data(data.to_string()))
     }
+    /// The events of a piece of the reply.
+    fn piece(&mut self, piece: &Piece) -> Vec<Sent> {
+        let mut events = Vec::new();
+        if !piece.reasoning.is_empty() {
+            self.reasoned
+                .get_or_insert_default()
+                .push_str(&piece.reasoning);
+            if !std::mem::replace(&mut self.thinking, true) {
+                let item = self.thought.clone();
+                events.push(self.event("output_item.added", json!({"output_index":0,"item":item})));
+                events.push(self.thought_event("content_part.added", json!({"part":thought("")})));
+            }
+            events
+                .push(self.thought_event("reasoning_text.delta", json!({"delta":piece.reasoning})));
+        }
+        if !piece.answer.is_empty() {
+            events.extend(self.open());
+            events.push(self.event(
+                "output_text.delta",
+                json!({"delta":piece.answer,"logprobs":[]}),
+            ));
+        }
+        events
+    }
+    fn thought_event(&mut self, kind: &str, mut data: Value) -> Sent {
+        data["item_id"] = self.thought["id"].clone();
+        data["output_index"] = json!(0);
+        data["content_index"] = json!(0);
+        self.event(kind, data)
+    }
+    /// The last events of an open reasoning item.
+    fn close_thought(&mut self) -> Vec<Sent> {
+        let Some(text) = self.reasoned.take() else {
+            return Vec::new();
+        };
+        let part = thought(&text);
+        let mut item = self.thought.clone();
+        item["content"] = json!([part]);
+        item["status"] = json!("completed");
+        vec![
+            self.thought_event("reasoning_text.done", json!({"text":part["text"]})),
+            self.thought_event("content_part.done", json!({"part":part})),
+            self.event("output_item.done", json!({"output_index":0,"item":item})),
+        ]
+    }
     /// Announce the message item before its first text.
-    fn open(&mut self) -> Vec<std::result::Result<SseEvent, std::convert::Infallible>> {
+    fn open(&mut self) -> Vec<Sent> {
         if self.opened {
             return Vec::new();
         }
         self.opened = true;
-        vec![
-            self.event("output_item.added", json!({"item":self.item})),
-            self.event("content_part.added", json!({"part":self.part})),
-        ]
+        let mut events = self.close_thought();
+        events.push(self.event("output_item.added", json!({"item":self.item})));
+        events.push(self.event("content_part.added", json!({"part":self.part})));
+        events
     }
     /// The events of one generated function call at `index` in the output.
-    fn call_events(
-        &mut self,
-        index: usize,
-        call: Value,
-    ) -> Vec<std::result::Result<SseEvent, std::convert::Infallible>> {
+    fn call_events(&mut self, index: usize, call: Value) -> Vec<Sent> {
         let mut added = call.clone();
         added["status"] = json!("in_progress");
         added["arguments"] = json!("");
@@ -252,32 +322,31 @@ pub async fn send(
     time: u64,
     stream: bool,
     declared: &Value,
-    first: Event,
-    mut rx: Receiver<Event>,
+    first: Option<Event>,
+    mut rx: Events,
 ) -> Response {
     let mut state = Text::new(model, id, time, declared);
     let id = id.to_owned();
-    let mut text = String::new();
-    let mut current = Some(first);
+    let mut whole = Piece::default();
     if stream {
         let events = async_stream::stream! {
             yield state.event("created",json!({"response":state.response}));
             yield state.event("in_progress",json!({"response":state.response}));
+            let mut current=match first{Some(first)=>Some(first),None=>rx.next().await};
             while let Some(event)=current{
                 match event{
-                    Event::Token(_,piece)=>{
-                        if !piece.is_empty(){
-                            for e in state.open(){yield e;}
-                            text.push_str(&piece);
-                            yield state.event("output_text.delta",json!({"delta":piece,"logprobs":[]}));
-                        }
+                    Event::Thinking=>state.split.open(),
+                    Event::Token(_,text)=>{
+                        let piece=state.split.token(&text);
+                        for e in state.piece(&piece){yield e;}
+                        whole.add(piece);
                     }
                     Event::End(stats)=>{
-                        if let Some(tail)=stats["tail"].as_str().filter(|s|!s.is_empty()){
-                            for e in state.open(){yield e;}
-                            yield state.event("output_text.delta",json!({"delta":tail,"logprobs":[]}));
-                        }
-                        state.finish(text,stats,&id);
+                        let last=state.split.end(stats["tail"].as_str().unwrap_or(""));
+                        for e in state.piece(&last){yield e;}
+                        whole.add(last);
+                        state.finish(whole,stats,&id);
+                        for e in state.close_thought(){yield e;}
                         if state.calls.is_empty(){
                             for e in state.open(){yield e;}
                         }
@@ -286,7 +355,7 @@ pub async fn send(
                             yield state.event("content_part.done",json!({"part":state.part}));
                             yield state.event("output_item.done",json!({"item":state.item}));
                         }
-                        let base=state.opened as usize;
+                        let base=state.thinking as usize+state.opened as usize;
                         for (i,call) in state.calls.clone().into_iter().enumerate(){
                             for e in state.call_events(base+i,call){yield e;}
                         }
@@ -296,28 +365,31 @@ pub async fn send(
                     }
                     Event::Error(e)=>{
                         state.response["status"]=json!("failed");
-                        state.response["error"]=json!({"code":"server_error","message":e});
+                        state.response["error"]=json!({"code":crate::http::code(&e),"message":e.message});
                         yield state.event("failed",json!({"response":state.response}));
                         return;
                     }
                 }
-                current=rx.recv().await;
+                current=rx.next().await;
             }
         };
         return Sse::new(events)
-            .keep_alive(KeepAlive::default())
+            .keep_alive(KeepAlive::new().interval(crate::http::SILENCE))
             .into_response();
     }
+    let mut current = first;
     while let Some(event) = current {
         match event {
-            Event::Token(_, piece) => text.push_str(&piece),
+            Event::Thinking => state.split.open(),
+            Event::Token(_, text) => whole.add(state.split.token(&text)),
             Event::End(stats) => {
-                state.finish(text, stats, &id);
+                whole.add(state.split.end(stats["tail"].as_str().unwrap_or("")));
+                state.finish(whole, stats, &id);
                 return Json(state.response).into_response();
             }
-            Event::Error(e) => return crate::http::error(500, &e),
+            Event::Error(e) => return crate::http::failed(&e),
         }
-        current = rx.recv().await;
+        current = rx.next().await;
     }
     crate::http::error(500, "Incomplete generation")
 }

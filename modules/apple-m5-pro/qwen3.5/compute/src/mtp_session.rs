@@ -25,6 +25,7 @@ use crate::{
     attention_dispatch::{self as attention, AttentionDispatch, AttentionPath, KvSharing},
     attention_inputs::{KvSlot, KV_FP16_ENABLED, ROTARY_PAIRS},
     embedding,
+    embedding_table::DeviceRows,
     ffn::{self, FfnDispatch},
     metal::{project_q8, Encoder, Kernel, Q8Dispatch, ATTENTION_INPUTS_THREADGROUPS, ATTENTION_INPUTS_THREADS_PER_GROUP},
     mtp::{self as head, rebase, DraftVocab, HeadPlan, BACKLOG_ROWS, MAX_DRAFT, MAX_VARIANTS},
@@ -62,6 +63,8 @@ pub enum Token {
     Host(u32),
     /// Four bytes on the GPU, as a slice of the encoder's buffer table.
     Device(Slice),
+    /// The same, chosen by the previous draft.
+    Drafted(Slice),
 }
 
 /// Arg-max of the first `rows` scores into `token`, ties to the smallest ID,
@@ -99,7 +102,7 @@ pub struct MtpHead {
     /// The pending row still has to be copied into the backlog ring.
     seed: bool,
     /// The second submissions of the speculative loop, timed.
-    clock: TailClock,
+    pub(crate) clock: TailClock,
     /// Catch-ups the backlog ring's bound forced into a pass's buffer.
     clock_flushes: usize,
     /// What each sequence that is not selected keeps of the fields above
@@ -108,6 +111,9 @@ pub struct MtpHead {
     parked: Vec<HeadSequence>,
     /// The selected sequence's draft vocabulary (`DraftVocab::Context`).
     subset: DraftSubset,
+    /// The drafts being encoded take resident embedding rows whatever they
+    /// choose, because [`Self::settle_drafts`] repeats those that lacked one.
+    pub(crate) settles: bool,
     #[cfg(feature = "sequences")]
     prepared_vocab: Option<std::rc::Rc<()>>,
 }
@@ -130,6 +136,8 @@ struct HeadSequence {
 struct DraftSubset {
     ids: Vec<u32>,
     member: Vec<u64>,
+    /// `EmbeddingTable::trims` when the list began: a later trim dropped rows.
+    trims: usize,
     /// Proof that the local first rows were gathered in canonical order from
     /// this prepared model's immutable output. Private rows stay local.
     #[cfg(feature = "sequences")]
@@ -162,6 +170,8 @@ const SUBSET_OUTSIDE: f64 = 0.10;
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TailClock {
     pub submissions: usize,
+    /// Submissions that repeated drafts after a token without a resident row.
+    pub repeats: usize,
     pub encode_ms: f64,
     pub wait_ms: f64,
     pub gpu_ms: f64,
@@ -188,6 +198,17 @@ pub enum Part {
     CatchUp { rows: usize },
 }
 
+/// Refuses a head whose buffers do not fit beside those of the trunk.
+fn check_memory(device: &OwnedMetal, trunk: &Bindings, plan: &HeadPlan) -> io::Result<()> {
+    let needed = trunk.buffer_lengths().iter().map(|&n| n as u64).sum::<u64>() + plan.resident_bytes();
+    let recommended = unsafe { lwie_metal_working_set(device.0) };
+    if recommended != 0 && needed > recommended {
+        return Err(io::Error::other(format!(
+            "LWIE with the MTP head needs {needed} resident bytes; Metal recommends at most {recommended}")));
+    }
+    Ok(())
+}
+
 impl MtpHead {
     /// Read the 15 head tensors from the GGUF at `path` into resident
     /// buffers sized for the model's context capacity, with the trunk's FFN
@@ -204,12 +225,7 @@ impl MtpHead {
         let capacity = model.bindings.workspace.capacity();
         let sequences = model.bindings.workspace.sequences();
         let plan = HeadPlan::with_sequences(&layout, capacity, limit, sequences)?;
-        let trunk = model.bindings.buffer_lengths().iter().map(|&n| n as u64).sum::<u64>();
-        let recommended = unsafe { lwie_metal_working_set(device.0) };
-        if recommended != 0 && trunk + plan.resident_bytes() > recommended {
-            return Err(io::Error::other(format!("LWIE with the MTP head needs {} resident bytes; Metal recommends at most {recommended}",
-                trunk + plan.resident_bytes())));
-        }
+        check_memory(&device, &model.bindings, &plan)?;
         let mut buffers = Vec::with_capacity(plan.buffer_lengths().len());
         for &len in plan.buffer_lengths() {
             buffers.push(object(unsafe { lwie_metal_shared_buffer(device.0, len) }, "Couldn't allocate MTP head memory")?);
@@ -242,7 +258,7 @@ impl MtpHead {
             capacity, origin: 0,
             variants: Vec::new(), rows: Vec::new(),
             caught: 0, backlog: Vec::new(), ring: BACKLOG_ROWS, seed: false, clock: TailClock::default(), clock_flushes: 0,
-            parked: vec![HeadSequence::default(); sequences], subset: DraftSubset::default(),
+            parked: vec![HeadSequence::default(); sequences], subset: DraftSubset::default(), settles: false,
             #[cfg(feature = "sequences")]
             prepared_vocab: None,
         };
@@ -258,15 +274,26 @@ impl MtpHead {
     /// arena fit Metal's recommended working set beside the model. Refuses a
     /// file without a valid head. Reads no tensor payload.
     #[cfg(all(feature = "speculative", feature = "prefill-fp16"))]
-    pub fn fits(model: &NativeModel, path: impl AsRef<Path>) -> io::Result<bool> {
+    pub fn fits<R: ModelSource>(model: &Planned<R>, path: impl AsRef<Path>) -> io::Result<bool> {
+        Ok(model.speculation_fits(Self::plan(model, path)?.resident_bytes()))
+    }
+
+    /// Refuses the head at `path` where `enable_speculation` or `load` would,
+    /// before the model reads its weights. Reads no tensor payload.
+    pub fn check<R>(model: &Planned<R>, path: impl AsRef<Path>) -> io::Result<()> {
+        let plan = Self::plan(model, path)?;
+        let scratch = crate::speculate::Scratch::new(0, model.bindings.workspace.sequences()).len;
+        check_scratch(&model.device, model.bytes, scratch)?;
+        check_memory(&model.device, &model.bindings, &plan)
+    }
+
+    fn plan<R>(model: &Planned<R>, path: impl AsRef<Path>) -> io::Result<HeadPlan> {
         let file = File::open(path)?;
         let len = file.metadata()?.len();
         let directory = head::read_head(io::BufReader::new(file), len)?;
         let layout = head::bind_head(&directory)?;
         let workspace = &model.bindings.workspace;
-        let limit = unsafe { lwie_metal_max_buffer(model.device.0) }.min(isize::MAX as usize);
-        let plan = HeadPlan::with_sequences(&layout, workspace.capacity(), limit, workspace.sequences())?;
-        Ok(model.speculation_fits(plan.resident_bytes()))
+        HeadPlan::with_sequences(&layout, workspace.capacity(), model.limit, workspace.sequences())
     }
 
     /// The sequence the head acts on: its cache, pending row, drafted IDs,
@@ -371,6 +398,29 @@ impl MtpHead {
         KvSlot::new(local, self.capacity).ok_or_else(|| bad("Position outside the MTP head's cache"))
     }
 
+    /// Whether the selected sequence drafts among `subset.ids`, whose
+    /// embedding rows `observe_vocab` holds, without a trim since the list began.
+    fn drafts_listed(&self, b: &Bindings) -> bool {
+        matches!(self.variants[..], [DraftVocab::Context(_)]) && !self.subset.full && !self.subset.ids.is_empty()
+            && self.subset.trims == b.embedding.trims()
+    }
+
+    /// Whether a draft may choose a token without a resident embedding row,
+    /// which [`Self::settle_drafts`] then has to look for.
+    fn drafts_open(&self, b: &Bindings) -> bool { self.settles && !self.drafts_listed(b) }
+
+    /// Keep the hidden state of draft `index` of a chain of `k` where a later
+    /// draft may have to be repeated from it. Its output row is written.
+    fn encode_draft_row(&self, e: &mut impl Encoder, b: &Bindings, base: usize, index: usize, k: usize) -> io::Result<()> {
+        if index + 1 >= k || !self.drafts_open(b) || !b.embedding.has_room() { return Ok(()); }
+        let k = self.plan.work();
+        e.dispatch(Kernel::MtpCopy, 32, 128, &[self.slice(k.hidden_out, base), self.draft_row(base, index)], None)
+    }
+
+    fn draft_row(&self, base: usize, index: usize) -> Slice {
+        Self::at(self.slice(self.plan.work().draft_rows, base), index * WIDTH_BYTES)
+    }
+
     /// Embed the token and normalize both inputs to the head projection.
     fn encode_concat(&self, e: &mut impl Encoder, b: &Bindings, base: usize, token: Token,
         hidden: Slice, concat: Slice) -> io::Result<()>
@@ -378,8 +428,15 @@ impl MtpHead {
         let (w, k) = (self.plan.weights(), self.plan.work());
         let embedded = self.slice(k.embedding, base);
         match token {
-            Token::Host(id) => embedding::encode(e, b.embedding, embedded, id)?,
-            Token::Device(id) => e.dispatch(Kernel::MtpEmbed, 32, 128, &[b.embedding, id, embedded], None)?,
+            Token::Host(id) => embedding::encode(e, &b.embedding, embedded, id)?,
+            Token::Device(id) | Token::Drafted(id) => {
+                let listed = matches!(token, Token::Drafted(_)) && (self.settles || self.drafts_listed(b));
+                match b.embedding.device_rows(listed) {
+                    DeviceRows::Whole(table) => e.dispatch(Kernel::MtpEmbed, 32, 128, &[table, id, embedded], None)?,
+                    DeviceRows::Held { rows, slots } =>
+                        e.dispatch(Kernel::MtpEmbedHeld, 32, 128, &[rows, id, embedded, slots], None)?,
+                }
+            }
         }
         e.buffer_barrier()?;
         residual_rms::encode(e, embedded, None, self.slice(w.enorm, base), concat, EPSILON)?;
@@ -551,7 +608,8 @@ impl MtpHead {
     /// own rows. Nothing to do for another variant.
     pub fn start_vocab(&mut self, model: &mut NativeModel, context: &[u32]) -> io::Result<()> {
         let Some(DraftVocab::Context(first)) = self.variants.first().copied() else { return Ok(()) };
-        self.subset = DraftSubset { member: vec![0; (VOCABULARY as usize).div_ceil(64)], ..Default::default() };
+        self.subset = DraftSubset { member: vec![0; (VOCABULARY as usize).div_ceil(64)],
+            trims: model.bindings.embedding.trims(), ..Default::default() };
         let low: Vec<u32> = (0..first).collect();
         self.observe_vocab(model, &low)?;
         self.observe_vocab(model, context)?;
@@ -569,6 +627,7 @@ impl MtpHead {
     pub fn observe_vocab(&mut self, model: &mut NativeModel, ids: &[u32]) -> io::Result<()> {
         if !matches!(self.variants.first(), Some(DraftVocab::Context(_))) || self.subset.member.is_empty() { return Ok(()); }
         let work = *self.plan.work();
+        let listed = self.subset.ids.len();
         for &id in ids {
             if self.subset.ids.len() == head::CONTEXT_ROWS || u64::from(id) >= VOCABULARY { break; }
             if self.subset.holds(id) { continue; }
@@ -581,6 +640,7 @@ impl MtpHead {
             self.subset.ids.push(id);
             self.subset.member[id as usize / 64] |= 1 << (id % 64);
         }
+        model.bindings.embedding.hold(&self.subset.ids[listed..]);
         Ok(())
     }
 
@@ -646,9 +706,10 @@ impl MtpHead {
         self.slot(position + k - 1)?;
         let hidden_out = self.slice(self.plan.work().hidden_out, base);
         for i in first..k {
-            let token = if i == first { anchor } else { Token::Device(self.token_slot(base, variant, i - 1)) };
+            let token = if i == first { anchor } else { Token::Drafted(self.token_slot(base, variant, i - 1)) };
             self.encode_input(e, b, base, token, if i == first { hidden } else { hidden_out })?;
             self.encode_layer(e, b, base, position + i)?;
+            self.encode_draft_row(e, b, base, i, k)?;
             self.encode_vocab(e, b, base, variant, self.token_slot(base, variant, i), prepared_solo)?;
         }
         Ok(())
@@ -690,6 +751,55 @@ impl MtpHead {
             let at = (v * MAX_DRAFT + i) * 4;
             u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
         }).collect()).collect())
+    }
+
+    /// Let the next command's drafts take the resident embedding rows even
+    /// where they choose among the full vocabulary. If they do, returns how
+    /// many rows are held: pass that to [`Self::settle_drafts`] for each
+    /// sequence that drafts, and clear `settles` once they are encoded.
+    /// `anchors` get their rows first, so none is refused during encoding.
+    #[cfg(feature = "speculative")]
+    pub(crate) fn begin_drafts(&mut self, model: &NativeModel, anchors: impl Iterator<Item = u32>) -> Option<usize> {
+        let rows = &model.bindings.embedding;
+        for id in anchors { rows.hold(&[id]); }
+        self.settles = matches!(self.variants[..], [DraftVocab::Context(_)]) && rows.has_room();
+        if self.settles { rows.held_rows() } else { None }
+    }
+
+    /// Read the `k` drafts of the selected sequence, the first one at
+    /// `position`, after their command. `settles` is what
+    /// [`Self::begin_drafts`] returned. A draft that followed a token without
+    /// a resident row read another token's: hold the row, then repeat the
+    /// chain from there. The mapped table stays out of the GPU's memory.
+    /// Another sequence may have held the row since, so the count tells which
+    /// tokens lacked one in that command. The repeat runs this sequence alone:
+    /// where joint products round, its drafts may differ from joint ones.
+    #[cfg(feature = "speculative")]
+    pub(crate) fn settle_drafts(&mut self, model: &mut NativeModel, position: usize, k: usize, settles: Option<usize>)
+        -> io::Result<Vec<u32>>
+    {
+        let mut ids = self.read_drafts(k)?.swap_remove(0);
+        let Some(mut held) = settles.filter(|_| !self.drafts_listed(&model.bindings)) else { return Ok(ids) };
+        let mut from = 0;
+        while let Some(at) = (from..k.saturating_sub(1)).find(|&i| model.bindings.embedding.lacked(ids[i], held)) {
+            let began = std::time::Instant::now();
+            // Without room, the rest of the chain reads the whole table.
+            let settles = self.begin_drafts(model, std::iter::once(ids[at]));
+            let handles = self.handles(model);
+            let base = model.handles.len();
+            let command = Pending::begin(&model.queue)?;
+            let encoded = unsafe { MetalEncoder::new(command.encoder.0, &model.pipelines, &handles) }.and_then(|mut e|
+                self.encode_draft_from(&mut e, &model.bindings, base, Token::Host(ids[at]), self.draft_row(base, at),
+                    position, at + 1, k, 0, false));
+            self.settles = false;
+            encoded?;
+            self.submit_tail(model, command, began)?;
+            self.clock.repeats += 1;
+            ids = self.read_drafts(k)?.swap_remove(0);
+            let Some(now) = settles else { break };
+            (held, from) = (now, at + 1);
+        }
+        Ok(ids)
     }
 
     fn handles(&self, model: &NativeModel) -> Vec<*const c_void> {
@@ -817,6 +927,18 @@ impl MtpHead {
         (LAYER_MS + vocab_ms) / PLAIN_STEP_MS
     }
 
+    /// The cost of a round of drafts, one for each of several sequences, and
+    /// what each draft adds to it, in plain steps. Predicted: one layer for
+    /// all, and each lane's attention and vocabulary.
+    #[cfg(feature = "sequences")]
+    pub(crate) fn group_draft_costs(&self) -> (f64, f64) {
+        const SHARED_MS: f64 = 1.2;
+        const ATTENTION_MS: f64 = 0.15;
+        const LAYER_MS: f64 = 1.0;
+        let own = self.draft_cost() - LAYER_MS / PLAIN_STEP_MS;
+        (SHARED_MS / PLAIN_STEP_MS, own + ATTENTION_MS / PLAIN_STEP_MS)
+    }
+
     /// Start drafting after the prompt the model just consumed by itself with
     /// [`NativeModel::greedy`], whose token was `first`. The head's cache
     /// starts empty at the model's position. The prompt runs as it does
@@ -846,10 +968,11 @@ impl MtpHead {
                   hidden: Hidden, anchor: u32, k: usize) -> io::Result<Vec<u32>> {
         if replay.is_none() && kept.is_empty() && k == 0 && hidden == Hidden::Pass { return Ok(Vec::new()); }
         let began = std::time::Instant::now();
+        let settles = self.begin_drafts(model, (k > 0).then_some(anchor).into_iter());
         let handles = self.handles(model);
         let base = model.handles.len();
         let command = Pending::begin(&model.queue)?;
-        {
+        let encoded = (|| -> io::Result<()> {
             let mut e = unsafe { MetalEncoder::new(command.encoder.0, &model.pipelines, &handles)? };
             let b = &model.bindings;
             let spec = &model.speculation.as_ref().ok_or_else(|| io::Error::other("Speculation is not enabled"))?.scratch;
@@ -874,9 +997,12 @@ impl MtpHead {
             if k > 0 {
                 self.encode_draft(&mut e, b, base, Token::Host(anchor), pending, start + kept.len(), k, 0)?;
             }
-        }
+            Ok(())
+        })();
+        self.settles = false;
+        encoded?;
         self.submit_tail(model, command, began)?;
-        Ok(self.read_drafts(k)?.swap_remove(0))
+        self.settle_drafts(model, start + kept.len(), k, settles)
     }
 
     /// After a plain step of the selected sequence that consumed `kept` at
@@ -1078,10 +1204,11 @@ impl MtpHead {
         if replay.is_none() && k == 0 && !self.seed { return Ok(Vec::new()); }
         let began = std::time::Instant::now();
         let position = model.position;
+        let settles = self.begin_drafts(model, (k > 0).then_some(anchor).into_iter());
         let handles = self.handles(model);
         let base = model.handles.len();
         let command = Pending::begin(&model.queue)?;
-        {
+        let encoded = (|| -> io::Result<()> {
             let mut e = unsafe { MetalEncoder::new(command.encoder.0, &model.pipelines, &handles)? };
             let b = &model.bindings;
             let spec = &model.speculation.as_ref().ok_or_else(|| io::Error::other("Speculation is not enabled"))?.scratch;
@@ -1091,12 +1218,15 @@ impl MtpHead {
                 self.encode_backlog(&mut e, b, base, position)?;
                 self.encode_draft(&mut e, b, base, Token::Host(anchor), self.backlog_row(base, position - 1), position, k, 0)?;
             }
-        }
+            Ok(())
+        })();
+        self.settles = false;
+        encoded?;
         self.submit_tail(model, command, began)?;
         self.seed = false;
         if k == 0 { return Ok(Vec::new()); }
         self.drop_backlog(position);
-        Ok(self.read_drafts(k)?.swap_remove(0))
+        self.settle_drafts(model, position, k, settles)
     }
 }
 
@@ -1291,7 +1421,6 @@ pub fn stream_mtp(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u32], f
     lookup.observe(&[first]);
     head.start_vocab(model, prompt)?;
     head.observe_vocab(model, &[first])?;
-    let per_draft = head.draft_cost();
     let (mut from_lookup, mut from_head) = (Acceptance::new(), Acceptance::new());
     let mut stats = LoopStats::default();
     let mut left = remaining;
@@ -1300,8 +1429,10 @@ pub fn stream_mtp(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u32], f
     // Which proposer the pass after the anchor at `at` uses, and how many
     // tokens the head drafts for it: the lookup's proposal (free) when its
     // expected rate is at least the head's net of the drafts' cost; otherwise
-    // the head's draft of the length the policy weighs worth its cost.
-    let plan = |model: &NativeModel, guesses: &[u32], lookup_p: f64, head_p: f64, at: usize, left: usize| {
+    // the head's draft of the length the policy weighs worth its cost, priced
+    // by the vocabulary that makes it now: a window over the full one costs
+    // three times the subset's.
+    let plan = |model: &NativeModel, per_draft: f64, guesses: &[u32], lookup_p: f64, head_p: f64, at: usize, left: usize| {
         // A pass that carries c proposals can emit c + 1 tokens.
         let room = model.capacity().saturating_sub(at + 1).min(left.saturating_sub(1));
         let k = carry_drafted(MAX_DRAFT.min(MAX_WIDTH - 1), head_p, per_draft).min(room);
@@ -1309,7 +1440,7 @@ pub fn stream_mtp(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u32], f
         if carried > 0 && pass_rate(carried, lookup_p, 0.0) >= pass_rate(k, head_p, per_draft) { (true, 0) } else { (false, k) }
     };
     lookup.propose(MAX_WIDTH - 1, &mut guesses);
-    let (mut use_lookup, k) = plan(model, &guesses, from_lookup.0, from_head.0, model.position, left);
+    let (mut use_lookup, k) = plan(model, head.draft_cost(), &guesses, from_lookup.0, from_head.0, model.position, left);
     let mut drafts = if lazy {
         head.start_lazy(model)?;
         head.lazy_tail(model, None, id, k)?
@@ -1344,7 +1475,7 @@ pub fn stream_mtp(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u32], f
         };
         stats.passes[if pass.len() == 1 { 1 } else { width_for(pass.len()).map_or(1, |w| w.positions()) }] += 1;
         if carried > 0 {
-            estimate.judge(carried, keep - 1);
+            if use_lookup { estimate.judge(carried, keep - 1); } else { estimate.judge_steady(carried, keep - 1); }
             let source = if use_lookup { &mut stats.lookup } else { &mut stats.head };
             source.0 += 1;
             source.1 += carried;
@@ -1373,7 +1504,7 @@ pub fn stream_mtp(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u32], f
         guesses.clear();
         if !done { lookup.propose(MAX_WIDTH - 1, &mut guesses); }
         let k = if done { 0 } else {
-            let (lookup_next, k) = plan(model, &guesses, from_lookup.0, from_head.0, model.position, left);
+            let (lookup_next, k) = plan(model, head.draft_cost(), &guesses, from_lookup.0, from_head.0, model.position, left);
             use_lookup = lookup_next;
             k
         };
@@ -1430,7 +1561,7 @@ pub fn speculative_console(model: &mut NativeModel, ids: &[u32], max: usize, eos
     let decode_ms = decode.elapsed().as_secs_f64() * 1000.0;
     println!("output_ids={generated:?}");
     eprintln!("first_token_ms={first_ms:.1} decode_ms={decode_ms:.1} decode_tokens={}", generated.len().saturating_sub(1));
-    let by_width: Vec<_> = [1, 2, 4, 8].iter().map(|&w| format!("{w}:{}", stats.passes[w])).collect();
+    let by_width: Vec<_> = [1, 2, 4, 5, 6, 8].iter().map(|&w| format!("{w}:{}", stats.passes[w])).collect();
     eprintln!("speculative_passes={} by_width={} lookup={:?} head={:?} drafted={} tail_ms_per_cycle={:.3} tokens_per_pass={:.3}",
         stats.total(), by_width.join(","), stats.lookup, stats.head, stats.drafted,
         stats.tail_ms / stats.tails.max(1) as f64, generated.len().saturating_sub(1) as f64 / stats.total().max(1) as f64);
@@ -1668,11 +1799,11 @@ mod loop_measurement {
                 println!("MTP_RATE {case} context={} tokens={tokens} plain={p:.2} [{p0:.2},{p1:.2}] lookup={l:.2} [{l0:.2},{l1:.2}] \
                     mtp={m:.2} [{m0:.2},{m1:.2}] lookup_gain={lg:.1}% [{lg0:.1},{lg1:.1}] mtp_gain={mg:.1}% [{mg0:.1},{mg1:.1}]",
                     prompt.len());
-                println!("MTP_STATS {case} tokens={tokens} lookup_only: passes={} by_width=1:{},2:{},4:{},8:{} proposed={} accepted={} tpp={:.3} \
-                    | mtp: passes={} by_width=1:{},2:{},4:{},8:{} lookup={:?} head={:?} drafted={} tail_ms={:.3} tpp={:.3}",
-                    ls.total(), ls.passes[1], ls.passes[2], ls.passes[4], ls.passes[8], ls.proposed, ls.accepted,
+                println!("MTP_STATS {case} tokens={tokens} lookup_only: passes={} by_width=1:{},2:{},4:{},5:{},6:{},8:{} proposed={} accepted={} tpp={:.3} \
+                    | mtp: passes={} by_width=1:{},2:{},4:{},5:{},6:{},8:{} lookup={:?} head={:?} drafted={} tail_ms={:.3} tpp={:.3}",
+                    ls.total(), ls.passes[1], ls.passes[2], ls.passes[4], ls.passes[5], ls.passes[6], ls.passes[8], ls.proposed, ls.accepted,
                     (tokens - 1) as f64 / ls.total() as f64,
-                    ms.total(), ms.passes[1], ms.passes[2], ms.passes[4], ms.passes[8], ms.lookup, ms.head, ms.drafted,
+                    ms.total(), ms.passes[1], ms.passes[2], ms.passes[4], ms.passes[5], ms.passes[6], ms.passes[8], ms.lookup, ms.head, ms.drafted,
                     ms.tail_ms / ms.tails.max(1) as f64, (tokens - 1) as f64 / ms.total() as f64);
             }
         }
@@ -1833,10 +1964,10 @@ mod switch_measurement {
                     let s = stats.as_ref().unwrap();
                     let c = s.clock;
                     let per = |ms: f64| ms / c.submissions.max(1) as f64;
-                    println!("MTP_SWITCH_STATS {case} tokens={tokens} {name}: passes={} by_width=1:{},2:{},4:{},8:{} lookup={:?} head={:?} \
+                    println!("MTP_SWITCH_STATS {case} tokens={tokens} {name}: passes={} by_width=1:{},2:{},4:{},5:{},6:{},8:{} lookup={:?} head={:?} \
                         drafted={} tails={} encode_ms={:.3} wait_ms={:.3} gpu_ms={:.3} flushes={} full_then_draft={} \
                         rejected_then_draft={} drafted_after_rejection={}",
-                        s.total(), s.passes[1], s.passes[2], s.passes[4], s.passes[8], s.lookup, s.head, s.drafted,
+                        s.total(), s.passes[1], s.passes[2], s.passes[4], s.passes[5], s.passes[6], s.passes[8], s.lookup, s.head, s.drafted,
                         c.submissions, per(c.encode_ms), per(c.wait_ms), per(c.gpu_ms), s.flushes, s.full_then_draft,
                         s.rejected_then_draft, s.drafted_after_rejection);
                 }
@@ -1902,6 +2033,31 @@ mod prefill_feed_check {
          read(work.pending, WIDTH_BYTES))
     }
 
+    /// Largest share of the biggest value by which the head may differ from its own plain steps on the same
+    /// hidden rows, and the trunk from the serial one just before a row that the head reads. The
+    /// M5 Pro gave 0.00043 and 0.1901 at most (PREFILL-07). The limits are about ten times and twice that.
+    const OWN_LIMIT: f64 = 0.005;
+    const TRUNK_LIMIT: f64 = 0.4;
+
+    /// The head's K and V slots of `tokens` as its plain steps write them, each from the row of the position before.
+    fn steps_from(model: &NativeModel, head: &mut MtpHead, tokens: &[u32], hidden: *const c_void) -> (Vec<u8>, Vec<u8>) {
+        let mut handles = head.handles(model);
+        let base = model.handles.len();
+        let rows = Slice { buffer: handles.len(), byte_offset: 0 };
+        handles.push(hidden);
+        for start in (1..tokens.len()).step_by(256) {
+            let part = &tokens[start..tokens.len().min(start + 256)];
+            let command = Pending::begin(&model.queue).unwrap();
+            {
+                let mut e = unsafe { MetalEncoder::new(command.encoder.0, &model.pipelines, &handles).unwrap() };
+                head.encode_catch_up(&mut e, &model.bindings, base, start, part, MtpHead::at(rows, (start - 1) * WIDTH_BYTES), WIDTH_BYTES).unwrap();
+            }
+            command.finish().unwrap();
+        }
+        let state = head_state(head, tokens.len());
+        (state.0, state.1)
+    }
+
     fn spoil(head: &mut MtpHead) {
         let work = *head.plan.work();
         for cache in [work.key_cache, work.value_cache] {
@@ -1936,12 +2092,12 @@ mod prefill_feed_check {
                 spoil(&mut head);
                 if compact { env::remove_var("LWIE_TEST_DISJOINT_PREFILL"); }
                 else { env::set_var("LWIE_TEST_DISJOINT_PREFILL", "1"); }
-                env::set_var("LWIE_PREFILL_WIDTH", width.to_string());
+                model.set_prefill_width(width).unwrap();
                 model.allocate_blocked_prefill(Some(width)).unwrap();
                 let scratch = model.blocked_prefill.as_ref().unwrap();
                 assert!(scratch.plan.has_wide_hybrid(width));
                 let bytes = scratch.plan.bytes();
-                let ptr = unsafe { super::super::lwie_metal_buffer_range(scratch._buffer.0, 0, bytes) };
+                let ptr = unsafe { super::super::lwie_metal_buffer_range(scratch._buffer.as_ref().unwrap().0, 0, bytes) };
                 assert!(!ptr.is_null());
                 unsafe { std::slice::from_raw_parts_mut(ptr, bytes).fill(0xff); }
                 crate::prefill::FED.with(|f| f.borrow_mut().clear());
@@ -1960,7 +2116,6 @@ mod prefill_feed_check {
             assert!(arm(false) == arm(true), "MTP or trunk state changed at width {width}");
         }
         env::remove_var("LWIE_TEST_DISJOINT_PREFILL");
-        env::remove_var("LWIE_PREFILL_WIDTH");
         assert!(model.half_skipped_host_workspace);
         model.set_fp16_prefill(false).unwrap();
         assert_eq!(model.hybrid_dense.len(), super::super::hybrid::WORKSPACE_WORDS);
@@ -1978,15 +2133,18 @@ mod prefill_feed_check {
         // Serial only (13); one padded tile (20); a tile, a four-wide block
         // and serial steps (40); a tile and a padded tile (50); a hybrid
         // block, four-wide blocks and serial steps (300); a 512 block, a tile
-        // and a padded tile (600); a 1,024 hybrid block (1,100).
+        // and a padded tile (600); a 1,024 hybrid block (1,100); a 2,048 FP16
+        // block, tiles and a padded tile (2,900).
         let lengths: Vec<usize> = env::var("LWIE_TEST_FEED_LENGTHS")
-            .map_or(vec![13, 20, 40, 50, 300, 600, 1100], |v| v.split(',').map(|s| s.parse().unwrap()).collect());
+            .map_or(vec![13, 20, 40, 50, 300, 600, 1100, 2900], |v| v.split(',').map(|s| s.parse().unwrap()).collect());
         let generate = 100;
         let longest = *lengths.iter().max().unwrap();
         let mut model = NativeModel::load(reader, size, longest + generate + 2 * crate::speculate::MAX_WIDTH).unwrap();
         model.enable_speculation().unwrap();
         let mut head = MtpHead::load(&model, env::var_os("LWIE_MTP_GGUF").expect("point at the MTP GGUF")).unwrap();
         head.set_variants(&["high:131072".parse().unwrap()]).unwrap();
+        let mut kept_buffer = [super::super::object(unsafe { super::super::lwie_metal_shared_buffer(model.device.0, longest * WIDTH_BYTES) },
+            "Could not allocate the hidden rows of a check").unwrap()];
         let mut failures = Vec::new();
         for &len in &lengths {
             let prompt = &python[..len];
@@ -2008,7 +2166,15 @@ mod prefill_feed_check {
             println!("FEED len={len} mode=Serial first={} head={:?} passes={}", serial.0, serial.5.head, serial.5.total());
             for mode in [Mode::Blocked, Mode::Hybrid, Mode::Fp16] {
                 let empty = run(&mut model, &mut head, mode, PrefillHead::Empty);
+                let kept_rows = (mode == Mode::Fp16).then_some(kept_buffer[0].0);
+                // A row that no block keeps must not pass with what an earlier run left there.
+                let all_rows = Slice { buffer: 0, byte_offset: 0 };
+                buffer_bytes(&mut kept_buffer, all_rows, longest * WIDTH_BYTES).unwrap().fill(0xff);
+                super::super::hybrid::KEPT_ROWS_BUFFER.set(kept_rows);
                 let fed = run(&mut model, &mut head, mode, PrefillHead::Feed);
+                super::super::hybrid::KEPT_ROWS_BUFFER.set(None);
+                // Short prompts take another route, which keeps none.
+                let kept = crate::prefill::KEPT_ROWS.take().is_some();
                 let tag = format!("len={len} mode={mode:?}");
                 if empty.0 != fed.0 { failures.push(format!("{tag}: first token {} fed against {}", fed.0, empty.0)); }
                 if empty.2 != fed.2 { failures.push(format!("{tag}: the trunk's state or K/V differs when feeding")); }
@@ -2039,9 +2205,56 @@ mod prefill_feed_check {
                     pending_max_diff={pd:.3e} (max {pm:.3e}) worst_key_position={} | head fed={:?} empty={:?} serial={:?} passes fed={} empty={} serial={}",
                     fed.1.len(), fed.0, worst.0, fed.5.head, empty.5.head, serial.5.head, fed.5.total(), empty.5.total(), serial.5.total());
                 // The head's state must be the serial one's up to the prefill's arithmetic.
-                if kd > 0.05 * km || vd > 0.05 * vm || pd > 0.05 * pm {
-                    failures.push(format!("{tag}: the head's cache is far from the serial one's"));
+                if pd > 0.05 * pm {
+                    failures.push(format!("{tag}: the head's pending row is far from the serial one's"));
                 }
+                let row = |x: &[f32], p: usize| x[p * slot..(p + 1) * slot].to_vec();
+                let share = |got: &[f32], want: &[f32], p: usize, max: f64| compare(&row(got, p), &row(want, p)).0 / max;
+                let from_serial = |p: usize| [share(&k, &serial_k, p, km), share(&v, &serial_v, p, vm)];
+                let far = |shares: [f64; 2], limit: f64| shares.iter().any(|&share| share > limit);
+                let rows: Vec<usize> = (0..len).filter(|&p| far(from_serial(p), 0.05)).collect();
+                // The blocks of the hybrid route kept the rows that they gave the head. Plain steps of the head
+                // read the same rows here, so what differs is the head's own arithmetic, whatever the trunk rounds.
+                let Some(kept_rows) = kept_rows.filter(|_| kept) else {
+                    if !rows.is_empty() { failures.push(format!("{tag}: the head's rows {rows:?} are far from the serial ones")); }
+                    continue;
+                };
+                let blocks = fed.1.iter().filter(|&&(_, n)| n > 1).fold(0, |end, &(start, n)| {
+                    assert_eq!(start, end, "{tag}: the fed blocks leave a gap");
+                    start + n
+                });
+                let kept = buffer_bytes(&mut kept_buffer, all_rows, blocks * WIDTH_BYTES).unwrap();
+                assert!(kept.as_chunks::<4>().0.iter().all(|c| f32::from_le_bytes(*c).is_finite()),
+                    "{tag}: a block did not keep its rows");
+                // This writes over the head's cache. The next run resets and spoils the head first.
+                let steps = steps_from(&model, &mut head, &prompt[..blocks], kept_rows);
+                let (steps_k, steps_v) = (values(&steps.0), values(&steps.1));
+                let own = |p: usize| [share(&k, &steps_k, p, km), share(&v, &steps_v, p, vm)];
+                let largest = (1..blocks).map(|p| (p, own(p))).max_by(|a, b| a.1[0].max(a.1[1]).total_cmp(&b.1[0].max(b.1[1]))).unwrap();
+                println!("FEED {tag} head_against_its_steps_on_the_same_rows: largest={:?} at {} of {blocks}, far_from_serial={}",
+                    largest.1, largest.0, rows.len());
+                // Beside each far row, how far the trunk was at the position that the head reads: its last K/V.
+                let [.., trunk_k, trunk_v] = &fed.2[..] else { unreachable!() };
+                let [.., plain_k, plain_v] = &serial.2[..] else { unreachable!() };
+                let [trunk_k, trunk_v, plain_k, plain_v] = [trunk_k, trunk_v, plain_k, plain_v].map(|bytes| values(bytes));
+                let [trunk_km, trunk_vm] = [&plain_k, &plain_v].map(|x| compare(x, x).1);
+                let trunk_before = |p: usize| [share(&trunk_k, &plain_k, p - 1, trunk_km), share(&trunk_v, &plain_v, p - 1, trunk_vm)];
+                let trunk_largest = (1..blocks).flat_map(trunk_before).fold(0.0, f64::max);
+                println!("FEED {tag} trunk_from_serial: largest={trunk_largest:.4}");
+                if trunk_largest > TRUNK_LIMIT { failures.push(format!("{tag}: the trunk's last K/V is {trunk_largest:.4} from the serial one")); }
+                for &p in rows.iter().flat_map(|p| [p.saturating_sub(1), *p, p + 1].into_iter().filter(|&p| p > 0 && p < blocks)
+                    .collect::<Vec<_>>()).collect::<std::collections::BTreeSet<_>>().iter().take(48)
+                {
+                    println!("FEED {tag} position={p} head_from_serial={:.4?} head_from_its_steps={:.4?} trunk_before_from_serial={:.4?}",
+                        from_serial(p), own(p), trunk_before(p));
+                }
+                let wrong: Vec<usize> = (1..blocks).filter(|&p| far(own(p), OWN_LIMIT)).collect();
+                if !wrong.is_empty() {
+                    failures.push(format!("{tag}: the head's rows {wrong:?} are far from its own steps on the same hidden states"));
+                }
+                // Row 0 reads no block, and plain steps wrote the rows after the blocks.
+                let alone: Vec<usize> = rows.into_iter().filter(|&p| p == 0).collect();
+                if !alone.is_empty() { failures.push(format!("{tag}: the head's first row is far from the serial one")); }
             }
         }
         assert!(failures.is_empty(), "{failures:?}");
@@ -2401,12 +2614,12 @@ impl MtpHead {
                 let (token, hidden) = if index == 0 {
                     (Token::Host(lane.anchor), self.pending(base))
                 } else {
-                    (Token::Device(self.token_slot(base, 0, index - 1)),
+                    (Token::Drafted(self.token_slot(base, 0, index - 1)),
                      self.slice(self.plan.work().hidden_out, base))
                 };
                 self.encode_concat(e, b, base, token, hidden, work.query.at(column))?;
             }
-            self.encode_paired_layer(e, b, base, &weights, work, lanes, index)?;
+            self.encode_joint_layer(e, b, base, &weights, work, DraftProducts::PAIR, &lanes, index)?;
             if prepared {
                 self.encode_prepared_pair_vocab(e, b, base, spec, work, lanes, index)?;
                 continue;
@@ -2417,38 +2630,41 @@ impl MtpHead {
                 residual_rms::encode(e, work.residual.at(column), Some(work.projected.at(column)),
                     self.slice(weights.shared_head_norm, base), hidden, EPSILON)?;
                 e.buffer_barrier()?;
+                self.encode_draft_row(e, b, base, index, lane.length)?;
                 self.encode_vocab(e, b, base, 0, self.token_slot(base, 0, index), false)?;
             }
         }
         for lane in lanes {
             if lane.length == shared { continue; }
             self.select(lane.sequence)?;
-            let previous = Token::Device(self.token_slot(base, 0, shared - 1));
+            let previous = Token::Drafted(self.token_slot(base, 0, shared - 1));
             let hidden = self.slice(self.plan.work().hidden_out, base);
             self.encode_draft_from(e, b, base, previous, hidden, lane.position, shared, lane.length, 0, prepared)?;
         }
         Ok(())
     }
 
-    fn encode_paired_layer(&mut self, e: &mut impl Encoder, b: &Bindings, base: usize,
-        w: &head::HeadWeights, work: crate::speculate::MtpDraftWork, lanes: [DraftLane; 2], index: usize)
-        -> io::Result<()>
+    /// The head's block for one draft of each lane, a column each, up to its last normalization.
+    #[allow(clippy::too_many_arguments)] // One layer and where it runs.
+    fn encode_joint_layer(&mut self, e: &mut impl Encoder, b: &Bindings, base: usize,
+        w: &head::HeadWeights, work: crate::speculate::MtpDraftWork, products: DraftProducts,
+        lanes: &[DraftLane], index: usize) -> io::Result<()>
     {
         use crate::{metal::SpecLayout::{DownTile, GateUp, RowBlocks}, qwen35::{FFN, KV_WIDTH}};
         let width = WIDTH as u32;
         let ffn = FFN as u32;
         let kv = KV_WIDTH as u32;
         let at = |s| rebase(s, base);
-        project_draft_pair(e, RowBlocks, [width, 2 * width], &[at(w.eh_proj)], work.query, work.residual)?;
+        products.project(e, RowBlocks, [width, 2 * width], &[at(w.eh_proj)], work.query, work.residual)?;
         e.buffer_barrier()?;
-        for column in 0..2 {
+        for column in 0..lanes.len() {
             residual_rms::encode(e, work.residual.at(column), None,
                 at(w.attn_norm), work.normalized.at(column), EPSILON)?;
         }
         e.buffer_barrier()?;
-        project_draft_pair(e, RowBlocks, [2 * width, width], &[at(w.q)], work.normalized, work.query)?;
-        project_draft_pair(e, RowBlocks, [kv, width], &[at(w.k)], work.normalized, work.projected)?;
-        project_draft_pair(e, RowBlocks, [kv, width], &[at(w.v)], work.normalized, work.mixed)?;
+        products.project(e, RowBlocks, [2 * width, width], &[at(w.q)], work.normalized, work.query)?;
+        products.project(e, RowBlocks, [kv, width], &[at(w.k)], work.normalized, work.projected)?;
+        products.project(e, RowBlocks, [kv, width], &[at(w.v)], work.normalized, work.mixed)?;
         e.buffer_barrier()?;
 
         let attention_weights = attention::Weights {
@@ -2468,17 +2684,17 @@ impl MtpHead {
             };
             self.attention.mix_projected(e, &attention_weights, &lane_work, lane.position + index - self.origin)?;
         }
-        project_draft_pair(e, RowBlocks, [width, width], &[at(w.output)], work.mixed, work.projected)?;
+        products.project(e, RowBlocks, [width, width], &[at(w.output)], work.mixed, work.projected)?;
         e.buffer_barrier()?;
-        for column in 0..2 {
+        for column in 0..lanes.len() {
             residual_rms::encode(e, work.residual.at(column), Some(work.projected.at(column)),
                 at(w.post_attention_norm), work.normalized.at(column), EPSILON)?;
         }
         e.buffer_barrier()?;
-        project_draft_pair(e, GateUp, [ffn, width], &[at(w.ffn_gate), at(w.ffn_up)],
+        products.project(e, GateUp, [ffn, width], &[at(w.ffn_gate), at(w.ffn_up)],
             work.normalized, work.activated)?;
         e.buffer_barrier()?;
-        project_draft_pair(e, DownTile, [width, ffn], &[at(w.ffn_down)], work.activated, work.projected)?;
+        products.project(e, DownTile, [width, ffn], &[at(w.ffn_down)], work.activated, work.projected)?;
         e.buffer_barrier()
     }
 }
@@ -2562,14 +2778,171 @@ impl MtpHead {
     }
 }
 
+/// The kernels behind the shared projections of several drafts.
 #[cfg(feature = "sequences")]
-fn project_draft_pair(e: &mut impl Encoder, layout: crate::metal::SpecLayout, [rows, columns]: [u32; 2],
-    weights: &[Slice], input: crate::speculate::Plane, output: crate::speculate::Plane) -> io::Result<()>
-{
-    crate::spec_q8::Projection {
-        layout, width: crate::metal::SpecWidth::Two, rows, columns,
-        x_stride: input.stride as u32, y_stride: output.stride as u32,
-    }.encode(e, weights, input.at(0), output.at(0))
+#[derive(Clone, Copy)]
+struct DraftProducts {
+    width: crate::metal::SpecWidth,
+    /// The matrix units round, which a draft may: the trunk's pass verifies it.
+    matrix: bool,
+}
+
+#[cfg(feature = "sequences")]
+impl DraftProducts {
+    const PAIR: Self = Self { width: crate::metal::SpecWidth::Two, matrix: false };
+
+    #[cfg(feature = "kv-fp16")]
+    fn for_columns(n: usize, matrix: bool) -> io::Result<Self> {
+        let width = crate::speculate::width_within(n, usize::MAX, matrix)
+            .ok_or_else(|| bad("More MTP columns than a pass holds"))?;
+        Ok(Self { width, matrix: matrix && crate::spec_matrix::kernels(width).is_some() })
+    }
+
+    fn project(self, e: &mut impl Encoder, layout: crate::metal::SpecLayout, [rows, columns]: [u32; 2],
+        weights: &[Slice], input: crate::speculate::Plane, output: crate::speculate::Plane) -> io::Result<()>
+    {
+        let projection = crate::spec_q8::Projection {
+            layout, width: self.width, rows, columns,
+            x_stride: input.stride as u32, y_stride: output.stride as u32,
+        };
+        if self.matrix { return projection.encode_matrix(e, weights, input.at(0), output.at(0)); }
+        projection.encode(e, weights, input.at(0), output.at(0))
+    }
+}
+
+/// One sequence's share of the head's work after a joint pass, as
+/// [`MtpHead::encode_lane_tail`] takes it.
+#[cfg(all(feature = "sequences", feature = "kv-fp16"))]
+#[derive(Clone, Copy)]
+pub(crate) struct GroupTail<'a> {
+    pub sequence: usize,
+    pub start: usize,
+    pub column: usize,
+    pub kept: &'a [u32],
+    pub anchor: u32,
+    pub depth: usize,
+    pub reuse_anchor: bool,
+}
+
+#[cfg(all(feature = "sequences", feature = "kv-fp16"))]
+impl MtpHead {
+    /// `encode_lane_tail` for several sequences at once: one read of the
+    /// head's weights catches all of them up, and one makes a draft for each.
+    /// `matrix` lets products of more than four columns round.
+    #[allow(clippy::too_many_arguments)] // One group and where it runs.
+    pub(crate) fn encode_group_tails(&mut self, e: &mut impl Encoder, b: &Bindings, base: usize,
+        spec: &crate::speculate::Scratch, tails: &[GroupTail<'_>], matrix: bool, prepared: bool) -> io::Result<()>
+    {
+        if tails.iter().enumerate().any(|(i, t)| tails[..i].iter().any(|o| o.sequence == t.sequence)) {
+            return Err(bad("A sequence appears twice in a group of drafts"));
+        }
+        self.encode_group_catch_up(e, b, base, spec, tails, matrix)?;
+        // Longer drafts first, so the lanes that still draft are always the first columns.
+        let mut lanes: Vec<DraftLane> = tails.iter().filter(|t| t.depth > 0).map(|t| DraftLane { sequence: t.sequence,
+            position: t.start + t.kept.len(), anchor: t.anchor, length: t.depth }).collect();
+        lanes.sort_by_key(|lane| std::cmp::Reverse(lane.length));
+        // Two lanes also share the read of the vocabulary.
+        if let [a, b_lane] = lanes[..] { return self.encode_paired_drafts(e, b, base, spec, [a, b_lane], prepared); }
+        self.encode_group_drafts(e, b, base, spec, &lanes, matrix, prepared)
+    }
+
+    fn encode_group_catch_up(&mut self, e: &mut impl Encoder, b: &Bindings, base: usize,
+        spec: &crate::speculate::Scratch, tails: &[GroupTail<'_>], matrix: bool) -> io::Result<()>
+    {
+        use crate::{metal::SpecLayout::RowBlocks, qwen35::KV_WIDTH};
+        // Sequence, position, token and the hidden state before it: a column each.
+        let mut rows = Vec::new();
+        for tail in tails {
+            self.select(tail.sequence)?;
+            for (r, &token) in tail.kept.iter().enumerate().skip(usize::from(tail.reuse_anchor)) {
+                let position = tail.start + r;
+                if position < self.origin { continue; }
+                self.slot(position)?;
+                let hidden = if r == 0 { self.pending(base) } else { spec.final_row(tail.column + r - 1) };
+                rows.push((tail.sequence, position, token, hidden));
+            }
+        }
+        if rows.len() > spec.columns() { return Err(bad("More MTP columns than a pass holds")); }
+        let work = spec.mtp_draft_work();
+        let w = *self.plan.weights();
+        let at = |s| rebase(s, base);
+        // Every predecessor is read before a normalization writes over the final rows.
+        for (column, &(sequence, _, token, hidden)) in rows.iter().enumerate() {
+            self.select(sequence)?;
+            self.encode_concat(e, b, base, Token::Host(token), hidden, work.query.at(column))?;
+        }
+        for tail in tails.iter().filter(|t| !t.kept.is_empty()) {
+            self.select(tail.sequence)?;
+            self.encode_keep(e, base, spec.final_row(tail.column + tail.kept.len() - 1))?;
+        }
+        if rows.is_empty() { return Ok(()); }
+        let products = DraftProducts::for_columns(rows.len(), matrix)?;
+        let (width, kv) = (WIDTH as u32, KV_WIDTH as u32);
+        products.project(e, RowBlocks, [width, 2 * width], &[at(w.eh_proj)], work.query, work.residual)?;
+        e.buffer_barrier()?;
+        for column in 0..rows.len() {
+            residual_rms::encode(e, work.residual.at(column), None, at(w.attn_norm), work.normalized.at(column), EPSILON)?;
+        }
+        e.buffer_barrier()?;
+        products.project(e, RowBlocks, [kv, width], &[at(w.k)], work.normalized, work.projected)?;
+        products.project(e, RowBlocks, [kv, width], &[at(w.v)], work.normalized, work.mixed)?;
+        e.buffer_barrier()?;
+        for (column, &(_, position, ..)) in rows.iter().enumerate() {
+            let rotation = Self::at(b.workspace.rotation().start, position * ROTATION_ROW_BYTES);
+            e.dispatch(Kernel::PrepareHeads, ATTENTION_INPUTS_THREADGROUPS, ATTENTION_INPUTS_THREADS_PER_GROUP,
+                &[work.query.at(column), work.projected.at(column), at(w.q_norm), at(w.k_norm), rotation],
+                Some((5, &self.epsilon)))?;
+        }
+        e.buffer_barrier()?;
+        for (column, &(sequence, position, ..)) in rows.iter().enumerate() {
+            self.select(sequence)?;
+            let (cache, slot) = (*self.plan.work(), self.slot(position)?);
+            e.dispatch(Kernel::PackKvF16, 2, 128, &[work.projected.at(column), work.mixed.at(column),
+                Self::at(at(cache.key_cache), slot.byte_offset), Self::at(at(cache.value_cache), slot.byte_offset)], None)?;
+        }
+        e.buffer_barrier()
+    }
+
+    /// `lanes` come with the longest draft first.
+    #[allow(clippy::too_many_arguments)] // One group and where it runs.
+    fn encode_group_drafts(&mut self, e: &mut impl Encoder, b: &Bindings, base: usize,
+        spec: &crate::speculate::Scratch, lanes: &[DraftLane], matrix: bool, prepared: bool) -> io::Result<()>
+    {
+        if lanes.len() > spec.columns() || lanes.iter().any(|lane| !(1..=MAX_DRAFT).contains(&lane.length)) {
+            return Err(bad("Invalid group of MTP drafts"));
+        }
+        for lane in lanes {
+            self.select(lane.sequence)?;
+            self.slot(lane.position + lane.length - 1)?;
+        }
+        let work = spec.mtp_draft_work();
+        let weights = *self.plan.weights();
+        for index in 0..lanes.first().map_or(0, |lane| lane.length) {
+            let live = &lanes[..lanes.iter().take_while(|lane| lane.length > index).count()];
+            for (column, lane) in live.iter().enumerate() {
+                self.select(lane.sequence)?;
+                let (token, hidden) = if index == 0 {
+                    (Token::Host(lane.anchor), self.pending(base))
+                } else {
+                    (Token::Drafted(self.token_slot(base, 0, index - 1)), self.slice(self.plan.work().hidden_out, base))
+                };
+                self.encode_concat(e, b, base, token, hidden, work.query.at(column))?;
+            }
+            self.encode_joint_layer(e, b, base, &weights, work, DraftProducts::for_columns(live.len(), matrix)?, live, index)?;
+            for (column, lane) in live.iter().enumerate() {
+                self.select(lane.sequence)?;
+                residual_rms::encode(e, work.residual.at(column), Some(work.projected.at(column)),
+                    self.slice(weights.shared_head_norm, base), self.slice(self.plan.work().hidden_out, base), EPSILON)?;
+            }
+            e.buffer_barrier()?;
+            for lane in live {
+                self.select(lane.sequence)?;
+                self.encode_draft_row(e, b, base, index, lane.length)?;
+                self.encode_vocab(e, b, base, 0, self.token_slot(base, 0, index), prepared)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(all(test, feature = "sequences", feature = "kv-fp16"))]
@@ -2630,6 +3003,10 @@ impl MtpHead {
             return Err(bad("Invalid prepared MTP pair"));
         };
         e.buffer_barrier()?;
+        for lane in lanes {
+            self.select(lane.sequence)?;
+            self.encode_draft_row(e, b, base, index, lane.length)?;
+        }
         for c in [a,b_column] {
             e.dispatch(Kernel::VocabNorm, 1, 128, &[c.normalized, c.length], None)?;
         }

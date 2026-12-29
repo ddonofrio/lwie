@@ -1,6 +1,7 @@
 mod control;
 mod embeddings;
 mod http;
+mod reasoning;
 mod responses;
 #[cfg(test)]
 mod tests;
@@ -20,6 +21,10 @@ use tokio::{
     net::{TcpListener, UnixListener},
     sync::{broadcast, mpsc, oneshot, watch},
 };
+use worker::{Answer, Failure, Kind};
+
+/// Requests that wait for the engine. One more gets HTTP 429.
+const QUEUE: usize = 32;
 
 struct Policy {
     config: Config,
@@ -85,22 +90,28 @@ impl App {
             "model":state.model,"loading":state.loading,"version":env!("CARGO_PKG_VERSION"),
             "embeddings":embeddings})
     }
+    /// Queue a job for the engine.
+    fn submit(&self, job: worker::Job) -> Answer<()> {
+        use mpsc::error::TrySendError::{Closed, Full};
+        self.worker.try_send(job).map_err(|e| match e {
+            Full(_) => Failure::new(Kind::Busy, "The request queue is full. Try again shortly"),
+            Closed(_) => Failure::new(Kind::Unavailable, "The daemon is stopping"),
+        })
+    }
     fn embed(
         &self,
         model: String,
         body: Value,
         ids: Vec<u32>,
-    ) -> Result<oneshot::Receiver<Result<worker::Embedded>>> {
+    ) -> Answer<oneshot::Receiver<Answer<worker::Embedded>>> {
         let (tx, rx) = oneshot::channel();
-        self.worker
-            .try_send(worker::Job::Embed(worker::Embed {
-                model,
-                body,
-                ids,
-                arrival: Instant::now(),
-                tx,
-            }))
-            .map_err(|_| "The request queue is full. Try again shortly".to_string())?;
+        self.submit(worker::Job::Embed(worker::Embed {
+            model,
+            body,
+            ids,
+            arrival: Instant::now(),
+            tx,
+        }))?;
         self.shared.log("Received embeddings request".into());
         Ok(rx)
     }
@@ -110,19 +121,18 @@ impl App {
         body: Value,
         ids: Vec<u32>,
         arrival: Instant,
-    ) -> Result<mpsc::Receiver<worker::Event>> {
-        let (tx, rx) = mpsc::channel(256);
-        self.worker
-            .try_send(worker::Job::Generate(worker::Request {
-                model,
-                body,
-                ids,
-                arrival,
-                tx,
-            }))
-            .map_err(|_| "The request queue is full. Try again shortly".to_string())?;
+    ) -> Answer<worker::Events> {
+        let (tx, done, events) = worker::channel(256);
+        self.submit(worker::Job::Generate(worker::Request {
+            model,
+            body,
+            ids,
+            arrival,
+            tx,
+            done,
+        }))?;
         self.shared.log("Received inference request".into());
-        Ok(rx)
+        Ok(events)
     }
 }
 
@@ -188,7 +198,7 @@ async fn run() -> Result<()> {
         events: broadcast::channel(512).0,
         stop,
     };
-    let (tx, rx) = mpsc::channel(16);
+    let (tx, rx) = mpsc::channel(QUEUE);
     let (ready, wait) = oneshot::channel();
     let worker_shared = shared.clone();
     let worker = std::thread::Builder::new()

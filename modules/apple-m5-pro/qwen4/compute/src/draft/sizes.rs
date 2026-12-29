@@ -1,10 +1,13 @@
 //! The device memory of a draft, known before any of it is allocated.
 
+use super::links;
+use super::list::LISTED;
 use super::pack::packed_bytes;
 use super::{
     Folder, Vocabulary, BLOCK, CANDIDATES, DYNAMIC, HEAD, HEADS, INNER, KV, KV_HEADS, LEVELS, MOST_ROWS, QKV, RANK,
     WIDTH, WINDOW,
 };
+use crate::decode::Format;
 use crate::qwen4::VOCABULARY;
 
 const F32: usize = size_of::<f32>();
@@ -46,6 +49,9 @@ pub enum Work {
     Marks,
     Hidden,
     Keys,
+    /// The token of each row of the table of listed tokens, and those to copy.
+    Listed,
+    Changed,
     Logits,
     TileBests,
     Ids,
@@ -55,10 +61,10 @@ pub enum Work {
 }
 
 impl Work {
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 25] = [
         Self::Step, Self::Rope, Self::Open, Self::Captures, Self::Context, Self::ContextKv, Self::Stream, Self::InputA,
         Self::InputB, Self::Dynamic, Self::Middle, Self::Qkv, Self::Queries, Self::Partial, Self::Marks, Self::Hidden, Self::Keys,
-        Self::Logits, Self::TileBests, Self::Ids, Self::Scores, Self::Table, Self::Odds,
+        Self::Listed, Self::Changed, Self::Logits, Self::TileBests, Self::Ids, Self::Scores, Self::Table, Self::Odds,
     ];
 
     pub fn bytes(self, layers: usize, targets: usize) -> usize {
@@ -79,6 +85,7 @@ impl Work {
             Self::Marks => HEADS * BLOCK * TILES * 2 * F32,
             Self::Hidden => split_bytes(INNER),
             Self::Keys => BLOCK * RANK * F32,
+            Self::Listed | Self::Changed => LISTED * size_of::<u32>(),
             Self::Logits => LEVELS * Vocabulary::Whole.rows() * F32,
             Self::TileBests => LEVELS * Vocabulary::Whole.rows() / 32 * F32,
             Self::Ids | Self::Scores => LEVELS * CANDIDATES * F32,
@@ -136,10 +143,13 @@ pub struct Sizes {
     pub matrices: usize,
     /// Norms and taps in FP32.
     pub vectors: usize,
-    /// The two tables that link a guess with the one before it, in BF16.
+    /// The two tables that link a guess with the one before it, in BF16, or what stays
+    /// in memory of them.
     pub books: usize,
     /// Keys and values of the window.
     pub cache: usize,
+    /// The head's rows of the listed tokens, in the order of the head.
+    pub listed: usize,
     pub work: usize,
 }
 
@@ -152,6 +162,7 @@ impl Sizes {
             vectors: (WIDTH + layers * LAYER_VECTORS) * F32,
             books: 2 * VOCABULARY as usize * RANK * 2,
             cache: layers * window.bytes(),
+            listed: LISTED * WIDTH / Format::Q6_K.block_values() * Format::Q6_K.block_bytes(),
             work: Work::ALL.iter().map(|part| part.bytes(layers, targets).next_multiple_of(ALIGNMENT)).sum(),
         }
     }
@@ -161,7 +172,18 @@ impl Sizes {
         Self::new(folder, Window::default())
     }
 
+    /// The bytes that a plan holds for a draft, with its two tables in their file or not.
+    pub fn of_plan(folder: &Folder, streams: bool) -> u64 {
+        let sizes = Self::planned(folder);
+        (if streams { sizes.streaming() } else { sizes }).total() as u64
+    }
+
+    /// With the two tables in their file.
+    pub fn streaming(self) -> Self {
+        Self { books: links::BYTES, ..self }
+    }
+
     pub fn total(&self) -> usize {
-        self.matrices + self.vectors + self.books + self.cache + self.work
+        self.matrices + self.vectors + self.books + self.cache + self.listed + self.work
     }
 }

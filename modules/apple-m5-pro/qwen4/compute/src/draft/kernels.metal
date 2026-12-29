@@ -19,6 +19,10 @@ using namespace mpp::tensor_ops;
 //   GATE_PIECES      the same for gate and up, 1, 2 or 4
 //   ROW_TILES        tiles of 32 outputs that a threadgroup of lwie_draft_rows takes, 1 or 2
 //   HEAD_PIECES      the same for the output head, 1, 2, 4 or 8
+//   HEAD_TOKENS      the rows of the target's head
+//   LISTED           those of the table of listed tokens
+//   LOW_BITS         0 leaves out the two low bits of the head's codes, which then
+//                    count as their middle
 //   REMAINDER        0 keeps one BF16 number of each value, so a product has 8 rows and not 16
 #ifndef LAYERS
 #define LAYERS 5
@@ -53,6 +57,15 @@ using namespace mpp::tensor_ops;
 #ifndef HEAD_PIECES
 #define HEAD_PIECES 4
 #endif
+#ifndef HEAD_TOKENS
+#define HEAD_TOKENS 248320
+#endif
+#ifndef LISTED
+#define LISTED 4096
+#endif
+#ifndef LOW_BITS
+#define LOW_BITS 1
+#endif
 #ifndef REMAINDER
 #define REMAINDER 1
 #endif
@@ -86,7 +99,8 @@ struct Step {
     float epsilon;
     float temperature;  // 0 gives the odds at temperature 1
     float cut;          // the share of the odds that stays
-    uint unused[2];
+    uint held;          // tokens before the block whose rows the window has, without a gap
+    uint unused;
     uint row[MOST_ROWS];  // which captured rows join, in the order of their positions
 };
 
@@ -480,8 +494,9 @@ kernel void lwie_draft_attention_units(
 #pragma unroll
         for (uint i = 0; i < OWN / 4; ++i) {
             const uint4 slot = first + 4 * i + uint4(0, 1, 2, 3), back = (step.known + BLOCK - 1 - slot) % WINDOW;
-            // Of the block itself, a row sees the rows up to its own.
-            seen[i] = (back < step.known + BLOCK) & (back >= BLOCK | back + row >= BLOCK - 1 | bool4(!CAUSAL));
+            // The window has no other tokens than `held`. Of the block itself, a row sees the
+            // rows up to its own.
+            seen[i] = (back < step.held + BLOCK) & (back >= BLOCK | back + row >= BLOCK - 1 | bool4(!CAUSAL));
             float4 value = scores[(query * TURN + own * OWN) / 4 + i] * 0.08838834764831845f;
 #if CACHE_BITS == 8
             value *= key_scales[first / 4 + i];
@@ -580,7 +595,7 @@ kernel void lwie_draft_attention(
         } else {
             key = float4(cache[cache_at(0, key_head, slot) + lane]);
             // A row reads the window that ends at its own position.
-            seen = age < step.known ? age + first + uint4(0, 1, 2, 3) < WINDOW - 1 : bool4(false);
+            seen = age < step.held ? age + first + uint4(0, 1, 2, 3) < WINDOW - 1 : bool4(false);
         }
         const float4 own = float4(dot(query[0], key), dot(query[1], key), dot(query[2], key), dot(query[3], key));
         const float4 score = select(float4(NOTHING), simd_sum(own) * 0.08838834764831845f, seen);
@@ -709,39 +724,82 @@ CLOSE_KERNEL(lwie_draft_close_feed_forward, INNER)
 
 // ---- guesses ----
 
-// The head's rows in tiles of 32: `leading` tiles from token 0 on, and then
-// those from token `special` on.
+// The rows of the head that a run reads, in tiles of 32: `leading` tiles from
+// token 0 on, then `listed` tiles of the table of listed tokens, and then those
+// from token `special` on.
 struct HeadShape {
     uint tiles;
     uint leading;
+    uint listed;
     uint special;
 };
-inline uint token_of(constant HeadShape &shape, uint index) {
-    return index < shape.leading * 32 ? index : shape.special + index - shape.leading * 32;
+constant constexpr uint NOBODY = 0xFFFFFFFF;  // the token of an empty row of the table
+inline uint token_of(constant HeadShape &shape, device const uint *listed, uint index) {
+    const uint leading = shape.leading * 32, table = shape.listed * 32;
+    if (index < leading) return index;
+    return index < leading + table ? listed[index - leading] : shape.special + index - leading - table;
+}
+
+// Bytes of 32 rows of the head in the first of its two parts, which
+// ../output/parts.rs explains: eight blocks of 256 inputs, each with the high bits of
+// the codes, the factors and the scales. The low bits stand behind all of them.
+constant constexpr uint HEAD_BLOCK = 32 * 146, HEAD_TILE = WIDTH / 256 * HEAD_BLOCK;
+constant constexpr uint FACTORS = 4096, HEAD_SCALES = 4608;
+constant constexpr uint HEAD_LOW = HEAD_TOKENS / 32 * HEAD_TILE, TABLE_LOW = LISTED / 32 * HEAD_TILE;
+constant constexpr uint RUNS = WIDTH / 64;  // of 64 inputs, with 16 bytes of low bits
+
+// Copies the head's rows of new listed tokens into the table. A lane takes a row,
+// and a threadgroup of one SIMD group a tile.
+kernel void lwie_draft_list(
+    device const uchar *head [[buffer(0)]],
+    device uchar *table [[buffer(1)]],
+    device const uint *changed [[buffer(2)]],
+    uint tile [[threadgroup_position_in_grid]],
+    uint lane [[thread_index_in_simdgroup]]) {
+    const uint token = changed[tile * 32 + lane];
+    if (token == NOBODY) return;
+    const uint from = token % 32;
+    for (uint part = 0; part < WIDTH / 256; ++part) {
+        device const uchar *source = head + ulong(token / 32) * HEAD_TILE + part * HEAD_BLOCK;
+        device uchar *target = table + tile * HEAD_TILE + part * HEAD_BLOCK;
+#pragma unroll
+        for (uint run = 0; run < 4; ++run) {
+            const uint a = run * 32 + from, b = run * 32 + lane;
+            ((device uint4 *)target)[2 * b] = ((device const uint4 *)source)[2 * a];
+            ((device uint4 *)target)[2 * b + 1] = ((device const uint4 *)source)[2 * a + 1];
+        }
+        ((device uint4 *)(target + FACTORS))[lane] = ((device const uint4 *)(source + FACTORS))[from];
+        ((device ushort *)(target + HEAD_SCALES))[lane] = ((device const ushort *)(source + HEAD_SCALES))[from];
+    }
+#if LOW_BITS
+    for (uint run = 0; run < RUNS; ++run)
+        ((device uint4 *)(table + TABLE_LOW))[(tile * 32 + lane) * RUNS + run] = ((device const uint4 *)(head + HEAD_LOW))[token * RUNS + run];
+#endif
 }
 
 // `decltype` keeps the operand's address space, which matmul2d refuses.
 template <typename T>
 using Operand = remove_addrspace_t<T>;
 
-// Seven rows against 32 rows of the head, in Q6_K and in the order of
-// ../dense_product/arrange.rs, which the target reads too. The matrix units take
-// the weights from registers, in FP16. The places of their operands are those
-// that the device check of ../expert_pass.metal confirmed: for lane (x, y), left
-// element 4 r + i is input x + i of row y + 8 r, right element 4 j + i is input
-// x + i of output y + 8 j, and sum e is row y + 8 (e / 4 % 2) and output
-// x + 16 (e / 8) + e % 4.
+// Seven rows against 32 rows of the head, in Q6_K and in the two parts that the
+// target reads too. The matrix units take the weights from registers, in FP16. The
+// places of their operands are those that the device check of ../expert_pass.metal
+// confirmed: for lane (x, y), left element 4 r + i is input x + i of row y + 8 r,
+// right element 4 j + i is input x + i of output y + 8 j, and sum e is row
+// y + 8 (e / 4 % 2) and output x + 16 (e / 8) + e % 4.
 kernel void lwie_draft_head(
     device const uchar *head [[buffer(0)]],
     device const uchar *split [[buffer(1)]],
     device float *logits [[buffer(2)]],
     device float *bests [[buffer(3)]],
     device const Step &step [[buffer(4)]],
-    constant HeadShape &shape [[buffer(5)]],
+    device const uchar *table [[buffer(5)]],
+    device const uint *listed [[buffer(6)]],
+    constant HeadShape &shape [[buffer(7)]],
     uint tile [[threadgroup_position_in_grid]],
     uint simd [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
-    constexpr uint TILE_BYTES = 32 * 210, HIGH = 4096, FACTORS = 6144, SCALES = 6656, HALVES = WIDTH / 128 / HEAD_PIECES;
+    constexpr uint HALVES = WIDTH / 128 / HEAD_PIECES;
     threadgroup float sums[HEAD_PIECES][2 * BLOCK][32];
     const uint x = ((lane >> 3) & 1) * 8 + (lane & 1) * 4, y = ((lane >> 4) & 1) * 4 + ((lane >> 1) & 3);
     constexpr auto descriptor =
@@ -752,31 +810,45 @@ kernel void lwie_draft_head(
     auto part = op.template get_destination_cooperative_tensor<Operand<decltype(left)>, Operand<decltype(right)>, float>();
 #pragma unroll
     for (uint e = 0; e < 16; ++e) part[ushort(e)] = 0.0f;
-    device const uchar *first = head + ulong(token_of(shape, tile * 32) / 32) * (WIDTH / 256 * TILE_BYTES);
+    const bool in_table = tile >= shape.leading && tile < shape.leading + shape.listed;
+    device const uchar *first = in_table ? table + (tile - shape.leading) * HEAD_TILE
+                                         : head + ulong(token_of(shape, listed, tile * 32) / 32) * HEAD_TILE;
+    device const uint4 *low_bits = in_table
+        ? (device const uint4 *)(table + TABLE_LOW) + (tile - shape.leading) * 32 * RUNS
+        : (device const uint4 *)(head + HEAD_LOW) + token_of(shape, listed, tile * 32) * RUNS;
+    // The leading tiles already have some of the listed tokens.
+    const uint token = token_of(shape, listed, tile * 32 + lane);
+    const bool counts = !in_table || (token != NOBODY && token >= shape.leading * 32);
     device const bfloat4 *rows = (device const bfloat4 *)split;
     for (uint part_half = simd * HALVES; part_half < (simd + 1) * HALVES; ++part_half) {
         // 128 inputs, eight steps of 16.
-        device const uchar *block = first + part_half / 2 * TILE_BYTES;
+        device const uchar *block = first + part_half / 2 * HEAD_BLOCK;
         const uint half_index = part_half % 2;
         half4 weights[8][4];
 #pragma unroll
         for (uint j = 0; j < 4; ++j) {
             const uint output = y + 8 * j;
-            const float scale = float(*(device const half *)(block + SCALES + output * 2));
+            const float scale = float(*(device const half *)(block + HEAD_SCALES + output * 2));
             device const char *factors = (device const char *)(block + FACTORS + output * 16 + half_index * 8);
 #pragma unroll
             for (uint run = 0; run < 2; ++run) {
                 const uint place = (half_index * 2 + run) * 32 + output;
-                const uint4 high = (*(device const uint4 *)(block + HIGH + place * 16) >> (x / 2)) & 0x03030303u;
+#if LOW_BITS
+                const uint4 low = (low_bits[output * RUNS + part_half * 2 + run] >> (x / 2)) & 0x03030303u;
+                constexpr float ZERO = 32.0f;
+#else
+                const uint4 low = 0u;
+                constexpr float ZERO = 30.5f;
+#endif
 #pragma unroll
                 for (uint k = 0; k < 2; ++k) {
-                    // A byte has the low bits of inputs 32 apart.
-                    const uint low = *(device const uint *)(block + place * 32 + k * 16 + x);
+                    // A byte has the high bits of inputs 32 apart.
+                    const uint high = *(device const uint *)(block + place * 32 + k * 16 + x);
 #pragma unroll
                     for (uint upper = 0; upper < 2; ++upper) {
                         const uint group = upper * 2 + k, s = run * 4 + group;
-                        const uint code = ((low >> (4 * upper)) & 0x0F0F0F0Fu) | high[group] << 4;
-                        const float4 value = float4(as_type<uchar4>(code)) - 32.0f;
+                        const uint code = ((high >> (4 * upper)) & 0x0F0F0F0Fu) << 2 | low[group];
+                        const float4 value = float4(as_type<uchar4>(code)) - ZERO;
                         weights[s][j] = half4(value * (scale * float(factors[s])));
                     }
                 }
@@ -806,7 +878,7 @@ kernel void lwie_draft_head(
 #pragma unroll
         for (uint piece = 0; piece < HEAD_PIECES; ++piece)
             total += sums[piece][level + 1][lane] + sums[piece][BLOCK + level + 1][lane];
-        total *= factor;
+        total = counts ? total * factor : NOTHING;
         logits[(level * shape.tiles + tile) * 32 + lane] = total;
         const float best = simd_max(total);
         if (lane == 0) bests[level * shape.tiles + tile] = best;
@@ -841,7 +913,8 @@ kernel void lwie_draft_select(
     device const float *tile_bests [[buffer(1)]],
     device uint *ids [[buffer(2)]],
     device float *scores [[buffer(3)]],
-    constant HeadShape &shape [[buffer(4)]],
+    device const uint *listed [[buffer(4)]],
+    constant HeadShape &shape [[buffer(5)]],
     uint level [[threadgroup_position_in_grid]],
     uint simd [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
@@ -871,7 +944,7 @@ kernel void lwie_draft_select(
         }
         last = best_of(own, simd, lane, bests);
         if (thread_index == 0) {
-            ids[level * CANDIDATES + n] = token_of(shape, min(last.index, shape.tiles * 32 - 1));
+            ids[level * CANDIDATES + n] = token_of(shape, listed, min(last.index, shape.tiles * 32 - 1));
             scores[level * CANDIDATES + n] = last.score;
         }
     }

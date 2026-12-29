@@ -1,0 +1,22 @@
+{
+  "tokens": 1024,
+  "turn_tokens": 256,
+  "defaults": true,
+  "free_disk_gib": 15,
+  "splash_slots": 6614,
+  "memory_ceiling_bytes": 20030000000,
+  "testbed": true,
+  "new_texts": {"code-4k": 4000, "code-32k": 32000},
+  "stages": {
+    "depth-turns": {
+      "behind": "splash",
+      "discarded": ["G:code"],
+      "warm_up": "D:code-32k",
+      "processes": ["splash", "lwie", "lwie", "splash", "splash", "lwie", "lwie", "splash"],
+      "cells": ["G:code", "D:code-4k", "T:code-4k", "D:code-32k", "T:code-32k", "D:code-4k", "T:code-4k"],
+      "new_texts": true,
+      "rounds": 1,
+      "rotate": false
+    }
+  }
+}

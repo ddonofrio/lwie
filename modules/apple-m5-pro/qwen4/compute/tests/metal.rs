@@ -5,7 +5,7 @@
 use lwie_qwen4_metal::check::Report;
 use lwie_qwen4_metal::decode::Format;
 use lwie_qwen4_metal::embedding::{Embedding, ROW_BYTES};
-use lwie_qwen4_metal::metal::{footprint, memory_use, Device, Library};
+use lwie_qwen4_metal::metal::{footprint, memory_use, now, Device, Library};
 
 const Q5_K: &[u8] = include_bytes!("fixtures/decode/q5_k.blocks.bin");
 
@@ -38,6 +38,19 @@ fn dispatches_and_commands_run_in_order() {
     earlier.wait().unwrap();
     // A command that is dropped leaves nothing behind.
     drop(device.command().unwrap());
+}
+
+#[test]
+fn the_host_reads_the_clock_of_the_commands() {
+    let device = Device::open().unwrap();
+    let add = device.library(ADD, &[("MACRO", 1)]).unwrap().pipeline("add", 32).unwrap();
+    let numbers = device.buffer_of(&[0_u32; 128]).unwrap().whole();
+    let before = now();
+    let mut command = device.command().unwrap();
+    command.dispatch(&add, &[&numbers, &numbers], &[1_u32], 4);
+    let times = command.commit().wait().unwrap();
+    let after = now();
+    assert!(before <= times.start && times.start <= times.end && times.end <= after, "{before} {times:?} {after}");
 }
 
 #[test]

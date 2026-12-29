@@ -2,33 +2,76 @@ use compute::{
     dense, draft,
     gguf::{self, Directory, ARCHITECTURE},
     memory::{self, Limits, Parts, Plan},
-    qwen4,
+    prefix, qwen4,
+    speculation::{LONGEST, SHORTEST},
+    tokenizer::Tokenizer,
 };
-use lwie_module_api::{Emit, Module, Result};
+use generate::Loaded;
+use lwie_module_api::{Domain, Emit, Module, Range, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use serve::Sampling;
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{self, Read};
-use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
-/// The answer of a request that needs an execution path.
-pub const UNAVAILABLE: &str = "Qwen4 execution is not available in this version";
+mod calls;
+pub mod delivery;
+pub mod generate;
+pub mod prompt;
+pub mod serve;
 
-const CONTEXT: RangeInclusive<u64> = 2..=1_048_576;
+/// The only conversation format of the module (`../../prompt.md`).
+const TEMPLATE: &str = "qwen4";
+
 /// The folder that `auto` loads from the directory of the model.
 const DRAFT_FOLDER: &str = "dflash2";
+/// Copied guesses gain on a reply that repeats its text, and leave others as they are
+/// (QWEN4-53).
+const LOOKUP: usize = 3;
 /// No Mac has more memory than this, and no sum of the plan's sizes overflows.
 const LARGEST: u64 = 1 << 40;
 
+/// The numeric settings. Their help names the same numbers.
+const NUMBERS: [(&str, Domain); 6] = [
+    ("context", Domain::new(Range::Whole(2, 1_048_576))),
+    ("memory_ceiling", Domain::new(Range::Whole(1, LARGEST))),
+    ("short_saving", Domain::new(Range::Whole(0, LARGEST))),
+    ("image_reserve", Domain::new(Range::Whole(0, LARGEST))),
+    (
+        "prefix_snapshots",
+        Domain::new(Range::Whole(0, prefix::MOST_COPIES as u64)),
+    ),
+    (
+        "lookup",
+        Domain {
+            disabled: Some(0),
+            ..Domain::new(Range::Whole(SHORTEST as u64, LONGEST as u64))
+        },
+    ),
+];
+
 fn options() -> Value {
-    json!({
-        "context":{"default":memory::CONTEXT,"minimum":CONTEXT.start(),"maximum":CONTEXT.end(),"scope":"load","help":"Context capacity in tokens (2 to 1048576)"},
-        "memory_ceiling":{"default":memory::CEILING,"minimum":1,"maximum":LARGEST,"scope":"load","help":"Bytes that the process stays under. Experts take what the other parts leave"},
-        "image_reserve":{"default":memory::IMAGE_RESERVE,"minimum":0,"maximum":LARGEST,"scope":"load","help":"Bytes left empty for an image model"},
-        "draft":{"default":"auto","choices":["auto","off","PATH"],"scope":"load","help":"Draft model: auto (the folder dflash2 beside the model), off, or a folder"}
-    })
+    let mut options = json!({
+        "context":{"default":memory::CONTEXT,"scope":"load","help":"Context capacity in tokens (2 to 1048576)"},
+        "memory_ceiling":{"default":memory::CEILING,"scope":"load","help":"Bytes that the process stays under (1 to 1099511627776). Experts take what the other parts leave"},
+        "short_saving":{"default":memory::SHORT_SAVING,"scope":"load","help":"Bytes under memory_ceiling that stay unused on contexts of up to 12288 tokens (0 to 1099511627776). Longer ones take them for keys and values"},
+        "stream_embedding":{"default":true,"scope":"load","help":"Read the rows of the token embedding from the file, and so hold 0.34 GB less"},
+        "stream_draft":{"default":true,"scope":"load","help":"Read the rows of the draft's two tables from their file, and so hold 0.24 GB less"},
+        "image_reserve":{"default":memory::IMAGE_RESERVE,"scope":"load","help":"Bytes left empty for an image model (0 to 1099511627776)"},
+        "draft":{"default":"auto","choices":["auto","off","PATH"],"scope":"load","help":"Draft model: auto (the folder dflash2 beside the model), off, or a folder"},
+        "prefix_snapshots":{"default":prefix::COPIES,"scope":"load","help":"Copies of the recurrent state (66 MB each) that let a prompt start after the part it shares with the last one: 0 to 8. 0 reads every prompt from its start"},
+        "expert_uses":{"default":"auto","choices":["auto","off","PATH"],"scope":"load","help":"File that remembers which experts earlier replies used, to load those first: auto (in the directory of the service), off, or a path"},
+        "lookup":{"default":LOOKUP,"scope":"load","help":"Tokens that have to repeat before their continuation in the text is a guess too (3 to 64). 0 copies none"}
+    });
+    for (name, domain) in NUMBERS {
+        options[name]
+            .as_object_mut()
+            .unwrap()
+            .extend(domain.describe());
+    }
+    options
 }
 
 #[derive(Debug, Deserialize)]
@@ -36,8 +79,14 @@ fn options() -> Value {
 struct Settings {
     context: u64,
     memory_ceiling: u64,
+    short_saving: u64,
+    stream_embedding: bool,
+    stream_draft: bool,
     image_reserve: u64,
     draft: String,
+    prefix_snapshots: usize,
+    expert_uses: String,
+    lookup: usize,
 }
 
 impl Default for Settings {
@@ -45,8 +94,14 @@ impl Default for Settings {
         Self {
             context: memory::CONTEXT,
             memory_ceiling: memory::CEILING,
+            short_saving: memory::SHORT_SAVING,
+            stream_embedding: true,
+            stream_draft: true,
             image_reserve: memory::IMAGE_RESERVE,
             draft: "auto".into(),
+            prefix_snapshots: prefix::COPIES,
+            expert_uses: "auto".into(),
+            lookup: LOOKUP,
         }
     }
 }
@@ -56,23 +111,23 @@ impl Settings {
         if !settings.is_object() {
             return Err("Expected module settings".into());
         }
-        let read: Self = serde_json::from_value(settings.clone())
-            .map_err(|e| format!("Module settings: {e}"))?;
-        for (name, value, range) in [
-            ("context", read.context, CONTEXT),
-            ("memory_ceiling", read.memory_ceiling, 1..=LARGEST),
-            ("image_reserve", read.image_reserve, 0..=LARGEST),
-        ] {
-            if !range.contains(&value) {
-                return Err(format!(
-                    "Use a {name} between {} and {}",
-                    range.start(),
-                    range.end()
-                ));
+        for (name, domain) in NUMBERS {
+            if settings
+                .get(name)
+                .is_some_and(|value| !domain.admits(value))
+            {
+                let options = options();
+                let help = options[name]["help"].as_str().unwrap_or_default();
+                return Err(format!("Invalid {name}. {help}"));
             }
         }
+        let read: Self = serde_json::from_value(settings.clone())
+            .map_err(|e| format!("Module settings: {e}"))?;
         if read.draft.is_empty() {
             return Err("Use auto, off or a folder for draft".into());
+        }
+        if read.expert_uses.is_empty() {
+            return Err("Use auto, off or a file for expert_uses".into());
         }
         Ok(read)
     }
@@ -80,6 +135,9 @@ impl Settings {
     fn limits(&self) -> Limits {
         Limits {
             ceiling: self.memory_ceiling,
+            short_saving: self.short_saving,
+            stream_embedding: self.stream_embedding,
+            stream_draft: self.stream_draft,
             image_reserve: self.image_reserve,
             context: self.context,
             ..Limits::default()
@@ -110,19 +168,60 @@ pub fn find_draft(model: &Path, setting: &str) -> io::Result<Found> {
     Ok(Ok((path, folder)))
 }
 
-/// Reads the model's directory and plans its memory, before any weight is read.
-fn prepare(path: &str, settings: &Settings) -> io::Result<(Directory, Plan, Found)> {
+/// The private directory of the service, if there is one.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn service_folder() -> Option<PathBuf> {
+    std::env::var_os("LWIE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".lwie")))
+}
+
+/// Follows the `expert_uses` setting. `auto` keeps one file for each model in the directory
+/// of the service, and none if that does not exist. `header` is the model's fingerprint.
+pub fn uses_file(setting: &str, service: Option<&Path>, header: &str) -> Option<PathBuf> {
+    match setting {
+        "off" => None,
+        "auto" => {
+            let folder = service.filter(|folder| folder.is_absolute() && folder.is_dir())?;
+            Some(folder.join(format!("qwen4-{}.uses", &header[..16])))
+        }
+        named => Some(PathBuf::from(named)),
+    }
+}
+
+/// A load whose settings, files and memory are checked. It holds no weight.
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "aarch64")),
+    allow(dead_code)
+)]
+struct Prepared {
+    settings: Settings,
+    directory: Directory,
+    plan: Plan,
+    found: Found,
+    tokenizer: Tokenizer,
+}
+
+/// Reads the model's directory and its tokenizer, and plans its memory.
+fn prepare(path: &str, settings: Settings) -> io::Result<Prepared> {
     let directory = gguf::open(Path::new(path))?;
     let model = qwen4::bind(&directory).map_err(io::Error::other)?;
     let found = find_draft(Path::new(path), &settings.draft)?;
     let parts = Parts {
         draft: found.as_ref().map_or(0, |(_, folder)| {
-            draft::Sizes::planned(folder).total() as u64
+            draft::Sizes::of_plan(folder, settings.stream_draft)
         }),
-        ..Parts::planned(dense::Layout::new(&model.trunk).total())
+        ..Parts::planned(dense::Layout::with(&model.trunk, settings.stream_embedding).total())
     };
     let plan = Plan::new(settings.limits(), parts)?;
-    Ok((directory, plan, found))
+    let tokenizer = Tokenizer::load(&directory)?;
+    Ok(Prepared {
+        settings,
+        directory,
+        plan,
+        found,
+        tokenizer,
+    })
 }
 
 /// The bytes of each part, and the expert slots at an empty and at a full context.
@@ -135,19 +234,20 @@ pub fn report(plan: &Plan) -> Value {
         .collect();
     let Limits {
         ceiling,
+        short_saving,
+        stream_embedding,
+        stream_draft,
         image_reserve,
         context,
         ..
     } = plan.limits;
-    json!({"memory_ceiling":ceiling,"image_reserve":image_reserve,"parts":parts,
+    json!({"memory_ceiling":ceiling,"short_saving":short_saving,"stream_embedding":stream_embedding,"stream_draft":stream_draft,"image_reserve":image_reserve,"parts":parts,
         "key_value_extent_tokens":memory::EXTENT_TOKENS,"key_value_extent_bytes":memory::extent_bytes(),
         "expert_bytes":memory::EXPERT_BYTES,"expert_slots":{"empty_context":plan.slots(0),"full_context":plan.slots(context)}})
 }
 
-/// Binds the model and fingerprints the header region of its first file.
-fn inspect(path: &str) -> io::Result<Value> {
-    let directory = gguf::open(Path::new(path))?;
-    qwen4::bind(&directory).map_err(io::Error::other)?;
+/// The SHA-256 of the header region of the first file.
+fn fingerprint(directory: &Directory) -> io::Result<String> {
     let first = &directory.parts[0];
     let mut hash = Sha256::new();
     let bytes = io::copy(
@@ -157,8 +257,15 @@ fn inspect(path: &str) -> io::Result<Value> {
     if bytes != first.data_offset {
         return Err(io::Error::other("Truncated tensor directory"));
     }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+/// Binds the model and fingerprints it.
+fn inspect(path: &str) -> io::Result<Value> {
+    let directory = gguf::open(Path::new(path))?;
+    qwen4::bind(&directory).map_err(io::Error::other)?;
     Ok(json!({
-        "header_sha256":format!("{:x}", hash.finalize()),
+        "header_sha256":fingerprint(&directory)?,
         "tensor_count":directory.tensors.len(),
         "bytes":directory.parts.iter().map(|part| part.bytes).sum::<u64>(),
         // The binder accepts this export and no other.
@@ -168,57 +275,77 @@ fn inspect(path: &str) -> io::Result<Value> {
 
 /// The resident model. Only Apple silicon can hold one.
 struct Qwen4 {
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    model: compute::model::Model,
-    /// What `status` says about the draft.
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    speculation: Value,
+    engine: Loaded,
+    tokenizer: Tokenizer,
 }
 
 impl Module for Qwen4 {
+    type Prepared = Prepared;
     fn describe() -> Value {
         json!({"id":"apple-m5-pro/qwen4","hardware":"Apple M5 Pro","architecture":ARCHITECTURE,
-            "version":env!("CARGO_PKG_VERSION"),"options":options()})
+            "version":env!("CARGO_PKG_VERSION"),"options":options(),"features":["any-top-k","text-penalties"]})
     }
     fn probe(path: &str) -> Result<Value> {
         inspect(path).map_err(|e| e.to_string())
     }
-    fn validate(settings: &Value, _template: &str) -> Result<()> {
-        Settings::read(settings).map(drop)
-    }
-    fn load(path: &str, settings: &Value) -> Result<Self> {
+    fn prepare(
+        path: &str,
+        settings: &Value,
+        template: &str,
+        generation: &Value,
+    ) -> Result<Prepared> {
+        if template != TEMPLATE {
+            return Err(format!("Select the chat template {TEMPLATE}"));
+        }
         let settings = Settings::read(settings)?;
-        let (directory, plan, found) = prepare(path, &settings).map_err(|e| e.to_string())?;
+        Sampling::read(generation, false)?;
+        prepare(path, settings).map_err(|e| e.to_string())
+    }
+    fn load(prepared: Prepared) -> Result<Self> {
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         {
-            let mut model =
-                compute::model::Model::load(directory, plan).map_err(|e| e.to_string())?;
-            let speculation = match found {
-                Ok((path, folder)) => {
-                    model.add_draft(&folder).map_err(|e| e.to_string())?;
-                    json!({"enabled":true,"head":path,"head_bytes":plan.parts.draft})
-                }
-                Err(reason) => json!({"enabled":false,"reason":reason}),
+            let Prepared {
+                settings,
+                directory,
+                plan,
+                found,
+                tokenizer,
+            } = prepared;
+            let load = || {
+                let uses = uses_file(
+                    &settings.expert_uses,
+                    service_folder().as_deref(),
+                    &fingerprint(&directory)?,
+                );
+                let (snapshots, lookup) = (settings.prefix_snapshots, settings.lookup);
+                let engine = Loaded::load(directory, plan, found, snapshots, uses, lookup)?;
+                io::Result::Ok(Self { engine, tokenizer })
             };
-            Ok(Self { model, speculation })
+            load().map_err(|e| e.to_string())
         }
         #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
         {
-            drop((directory, plan, found));
+            drop(prepared);
             Err("This module needs Apple M5 Pro".into())
         }
     }
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     fn status(&self) -> Value {
-        json!({"context":self.model.plan.limits.context,"metal_bytes":self.model.device.allocated(),
-            "plan":report(&self.model.plan),"speculation":self.speculation})
+        let mut status = self.engine.status();
+        status["tokenizer_bytes"] = json!(self.tokenizer.resident_bytes());
+        status
     }
-    /// The host validates its settings through this call after a load.
-    fn run(&mut self, request: &Value, _ids: &[u32], _emit: &mut Emit<'_>) -> Result<Value> {
-        if request["validate"] == true {
-            return Ok(Value::Null);
-        }
-        Err(UNAVAILABLE.into())
+    fn check(&self, request: &Value) -> Result<()> {
+        Sampling::read(&request["generation"], false).map(drop)
+    }
+    fn run(&mut self, request: &Value, ids: &[u32], emit: &mut Emit<'_>) -> Result<Value> {
+        serve::run(
+            &mut self.engine,
+            &self.tokenizer,
+            request,
+            ids,
+            &mut |id, bytes| emit.token(id, bytes),
+        )
     }
 }
 lwie_module_api::export_module!(Qwen4);

@@ -22,7 +22,7 @@ The prompt runs exactly as it does without a head. The head prepares after the f
 
 With a head and `attention_matrix=auto`, generation keeps the exact chunked reader for every pass width. The matrix reader rounds queries to FP16, which can change a sampled token. An explicit `attention_matrix` value remains in effect. Requests for one or two tokens and `attention=legacy` run plain steps.
 
-The `validate` operation checks the template and tuning settings before allocation. The module descriptor lists threshold forms, numeric bounds and enumerated choices for clients.
+The `validate` operation checks the template, the tuning and generation settings, the tokenizer, the prediction head and the memory of the load before any weight is read. A model that is already loaded stays when one of them is refused. The module descriptor lists threshold forms, numeric bounds and enumerated choices for clients.
 
 ## Shared prompt prefixes
 

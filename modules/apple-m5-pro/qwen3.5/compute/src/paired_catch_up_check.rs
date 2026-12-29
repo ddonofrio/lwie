@@ -148,6 +148,8 @@ fn check_catch_up(route: PairedCatchUp) {
     let size = file.metadata().unwrap().len();
     let mut model = NativeModel::load_sequences(BufReader::new(file), size, 1_024, 2).unwrap();
     model.enable_speculation().unwrap();
+    // The passes of this check have to keep the bits of plain steps.
+    model.set_matrix_products(false).unwrap();
     let mut head = Head::load(&model, env::var_os("LWIE_MTP_GGUF").unwrap()).unwrap();
     head.set_variants(&[crate::mtp::DraftVocab::Context(16384)]).unwrap();
     let prompts = [held_ids("code-a--license.ids.json", 512), held_ids("prose-b--summary.ids.json", 544)];

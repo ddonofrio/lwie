@@ -1,6 +1,12 @@
-use lwie_module_api::{Emit, Module, Result};
+use lwie_module_api::{Domain, Emit, Module, Range, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::fs::File;
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// The standalone head's file name beside the model.
+const HEAD_FILE: &str = "nextn-only.gguf";
 
 #[cfg_attr(
     not(all(target_os = "macos", target_arch = "aarch64")),
@@ -13,6 +19,10 @@ mod metal;
 pub mod template;
 pub mod tools;
 
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "aarch64")),
+    allow(dead_code)
+)]
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Settings {
@@ -29,21 +39,36 @@ struct Settings {
     prefix_snapshots: usize,
 }
 
+/// The numeric settings. Their help names the same numbers.
+const NUMBERS: [(&str, Domain); 3] = [
+    ("context", Domain::new(Range::Whole(2, 262_144))),
+    ("prefill_shared_blocks", Domain::new(Range::Whole(0, 16))),
+    ("prefix_snapshots", Domain::new(Range::Whole(0, 8))),
+];
+
 fn options() -> Value {
-    json!({
-        "context":{"default":102400,"minimum":2,"maximum":262144,"scope":"load","help":"Context capacity in tokens (2 to 262144)"},
+    let mut options = json!({
+        "context":{"default":102400,"scope":"load","help":"Context capacity in tokens (2 to 262144)"},
         "mtp_head":{"default":"auto","choices":["auto","off","PATH"],"scope":"load","help":"Prediction head: auto (nextn-only.gguf beside the model), off, or a GGUF path"},
         "prefill":{"default":"fp16","enum":["fp16","hybrid","blocked","scalar"],"scope":"load","help":"Prompt processing: fp16, hybrid, blocked or scalar"},
         "prefill_width":{"default":0,"enum":[0,1024,2048,4096],"scope":"load","help":"Wide prompt block in tokens: 0 selects automatically, or 1024, 2048, 4096"},
-        "prefill_shared_blocks":{"default":0,"minimum":0,"maximum":16,"scope":"load","help":"FP16 prompt blocks per weight expansion: 0 selects automatically, 1 turns sharing off, up to 16. More blocks save time and use more memory while a prompt runs"},
+        "prefill_shared_blocks":{"default":0,"scope":"load","help":"FP16 prompt blocks per weight expansion: 0 selects automatically, 1 turns sharing off, up to 16. More blocks save time and use more memory while a prompt runs"},
         "chunked_reader":{"default":"auto","enum":["auto","split","serial"],"scope":"session","help":"Chunked attention reader: auto, split or serial"},
         "prefill_attention":{"default":"auto","choices":["auto","auto:N","query","block"],"threshold_minimum":1,"scope":"session","help":"Prompt attention: auto, auto:N, query or block"},
         "attention":{"default":"chunked","enum":["chunked","legacy"],"scope":"session","help":"Decode attention: chunked or legacy"},
         "attention_matrix":{"default":"auto","choices":["auto","lanes:N","from:N","always","off"],"threshold_minimum":1,"scope":"session","help":"Matrix reader: auto, lanes:N, from:N, always or off"},
         "kv_sharing":{"default":"auto","choices":["auto","auto:N","always","off"],"threshold_minimum":1,"scope":"session","help":"Legacy K/V reader: auto, auto:N, always or off"},
-        "prefix_snapshots":{"default":3,"minimum":0,"maximum":8,"scope":"session","help":"Copies of the recurrent state (about 53 MB each) kept so that the next prompt resumes after a shared prefix: 0 to 8, 0 processes every prompt in full"}
-    })
+        "prefix_snapshots":{"default":3,"scope":"session","help":"Copies of the recurrent state (about 53 MB each) kept so that the next prompt resumes after a shared prefix: 0 to 8, 0 processes every prompt in full"}
+    });
+    for (name, domain) in NUMBERS {
+        options[name]
+            .as_object_mut()
+            .unwrap()
+            .extend(domain.describe());
+    }
+    options
 }
+
 fn settings(v: &Value) -> Result<Settings> {
     let mut defaults = options();
     for x in defaults.as_object_mut().unwrap().values_mut() {
@@ -52,13 +77,19 @@ fn settings(v: &Value) -> Result<Settings> {
     for (key, value) in v.as_object().ok_or("Expected module settings")? {
         defaults[key] = value.clone();
     }
+    let invalid = |name: &str| {
+        let help = &options()[name]["help"];
+        Err(format!(
+            "Invalid {name}. {}",
+            help.as_str().unwrap_or_default()
+        ))
+    };
+    for (name, domain) in NUMBERS {
+        if !domain.admits(&defaults[name]) {
+            return invalid(name);
+        }
+    }
     let s: Settings = serde_json::from_value(defaults).map_err(|e| e.to_string())?;
-    if !(2..=262144).contains(&s.context) {
-        return Err("Use a context between 2 and 262144 tokens".into());
-    }
-    if s.prefix_snapshots > 8 {
-        return Err("Use 0 to 8 prefix snapshots".into());
-    }
     if s.mtp_head.is_empty() {
         return Err("Use auto, off or a GGUF path for mtp_head".into());
     }
@@ -73,9 +104,6 @@ fn settings(v: &Value) -> Result<Settings> {
     }
     if !matches!(s.prefill_width, 0 | 1024 | 2048 | 4096) {
         return Err("Use 0, 1024, 2048 or 4096 for prefill_width".into());
-    }
-    if s.prefill_shared_blocks > 16 {
-        return Err("Use 0 to 16 for prefill_shared_blocks".into());
     }
     let threshold = |s: &str, prefix: &str| {
         s.strip_prefix(prefix)
@@ -103,10 +131,33 @@ fn settings(v: &Value) -> Result<Settings> {
         ),
     ] {
         if !(choices.contains(&v) || prefixes.iter().any(|p| threshold(v, p))) {
-            return Err(format!("Invalid {name}. {}", options()[name]["help"]));
+            return invalid(name);
         }
     }
     Ok(s)
+}
+
+/// The head beside the model, as named or behind a symbolic link.
+fn neighbor(model: &Path) -> Option<PathBuf> {
+    [Some(model.to_owned()), model.canonicalize().ok()]
+        .into_iter()
+        .flatten()
+        .filter_map(|p| Some(p.parent()?.join(HEAD_FILE)))
+        .find(|p| p.is_file())
+}
+
+/// Follows the `mtp_head` setting: the head's file, or why there is none.
+/// A named file has to open.
+fn find_head(model: &Path, setting: &str) -> io::Result<std::result::Result<PathBuf, String>> {
+    Ok(match setting {
+        "off" => Err("Disabled by mtp_head=off".into()),
+        "auto" => neighbor(model).ok_or_else(|| format!("Place {HEAD_FILE} beside the model")),
+        named => {
+            File::open(named)
+                .map_err(|e| io::Error::new(e.kind(), format!("Prediction head {named}: {e}")))?;
+            Ok(named.into())
+        }
+    })
 }
 
 struct Qwen {
@@ -115,6 +166,10 @@ struct Qwen {
 }
 
 impl Module for Qwen {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    type Prepared = metal::Prepared;
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    type Prepared = ();
     fn describe() -> Value {
         json!({"id":"apple-m5-pro/qwen3.5","hardware":"Apple M5 Pro","architecture":"qwen35",
             "version":env!("CARGO_PKG_VERSION"),"options":options(),
@@ -131,24 +186,39 @@ impl Module for Qwen {
             Err(format!("{path} requires Apple M5 Pro on macOS"))
         }
     }
-    fn validate(options: &Value, template: &str) -> Result<()> {
+    fn prepare(
+        path: &str,
+        options: &Value,
+        template: &str,
+        generation: &Value,
+    ) -> Result<Self::Prepared> {
         if !matches!(template, "qwen35" | "qwen35-merged-system") {
             return Err("Select a supported Qwen3.5 chat template".into());
         }
-        settings(options).map(|_| ())
-    }
-    fn load(path: &str, options: &Value) -> Result<Self> {
         let s = settings(options)?;
+        let head = find_head(Path::new(path), &s.mtp_head).map_err(|e| e.to_string())?;
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         {
-            Ok(Self {
-                state: metal::State::open(path, &s).map_err(|e| e.to_string())?,
-            })
+            metal::sampling(generation)
+                .and_then(|_| metal::Prepared::new(path, s, head))
+                .map_err(|e| e.to_string())
         }
         #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
         {
-            let _ = s;
+            let _ = (head, generation);
             Err(format!("{path} requires Apple M5 Pro on macOS"))
+        }
+    }
+    fn load(prepared: Self::Prepared) -> Result<Self> {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            let state = metal::State::open(prepared).map_err(|e| e.to_string())?;
+            Ok(Self { state })
+        }
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        {
+            let () = prepared;
+            Err("Run this module on Apple M5 Pro".into())
         }
     }
     fn status(&self) -> Value {
@@ -160,6 +230,13 @@ impl Module for Qwen {
         {
             Value::Null
         }
+    }
+    fn check(&self, req: &Value) -> Result<()> {
+        settings(&req["module"])?;
+        // The sampler is in the compute library, which only the device builds.
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        metal::sampling(&req["generation"]).map_err(|e| e.to_string())?;
+        Ok(())
     }
     fn run(&mut self, req: &Value, ids: &[u32], emit: &mut Emit<'_>) -> Result<Value> {
         let s = settings(&req["module"])?;
@@ -213,6 +290,79 @@ mod tests {
         }
         assert!(settings(&json!({"prefill_width":1100})).is_err());
         assert!(settings(&json!({"chunked_reader":"unknown"})).is_err());
+    }
+    #[test]
+    fn the_head_is_found_beside_the_model_and_behind_a_link() {
+        let dir = std::env::temp_dir().join(format!("lwie-head-{}", std::process::id()));
+        let (store, links) = (dir.join("store"), dir.join("links"));
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::create_dir_all(&links).unwrap();
+        std::fs::write(store.join("model.gguf"), b"").unwrap();
+        let link = links.join("model.gguf");
+        std::os::unix::fs::symlink(store.join("model.gguf"), &link).unwrap();
+        assert_eq!(neighbor(&link), None);
+        std::fs::write(store.join(HEAD_FILE), b"").unwrap();
+        let real = store.canonicalize().unwrap().join(HEAD_FILE);
+        assert_eq!(neighbor(&link), Some(real));
+        std::fs::write(links.join(HEAD_FILE), b"").unwrap();
+        assert_eq!(neighbor(&link), Some(links.join(HEAD_FILE)));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn the_setting_chooses_the_head() {
+        let folder = std::env::temp_dir().join(format!("lwie-qwen35-head-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (model, head) = (folder.join("model.gguf"), folder.join(HEAD_FILE));
+        let find = |setting: &str| find_head(&model, setting).unwrap();
+        assert_eq!(find("off"), Err("Disabled by mtp_head=off".into()));
+        assert_eq!(
+            find("auto"),
+            Err("Place nextn-only.gguf beside the model".into())
+        );
+        std::fs::write(&head, "").unwrap();
+        assert_eq!(find("auto"), Ok(head.clone()));
+        assert_eq!(find(head.to_str().unwrap()), Ok(head));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+    /// The host still holds its current model when it sends this operation.
+    #[test]
+    fn a_named_head_that_is_missing_is_refused_by_the_validation() {
+        // SAFETY: the entry is linked into this test and outlives the instance.
+        let mut module = unsafe { lwie_module_api::Instance::new(lwie_module_v1) };
+        let request = json!({"op":"validate","path":"model.gguf","template":"qwen35",
+            "settings":{"mtp_head":"missing-head.gguf"}});
+        let error = module.control(&request).unwrap_err();
+        assert!(error.contains("missing-head.gguf"), "{error}");
+        assert!(module.control(&json!({"op":"load"})).is_err());
+    }
+    #[test]
+    fn every_number_is_accepted_as_described() {
+        let mut count = 0;
+        for (name, option) in Qwen::describe()["options"].as_object().unwrap() {
+            let bound = |key: &str| option[key].as_u64();
+            let (Some(least), Some(most)) = (bound("minimum"), bound("maximum")) else {
+                continue;
+            };
+            count += 1;
+            // Both ends, one step outside, what turns the setting off and the gap after it.
+            let off = bound("disabled");
+            let mut tried = vec![json!(-1), json!(0.5), json!(0)];
+            tried.extend(
+                [least.saturating_sub(1), least, least + 1, most, most + 1].map(|n| json!(n)),
+            );
+            tried.extend(off.into_iter().flat_map(|n| [json!(n), json!(n + 1)]));
+            for value in tried {
+                let number = value.as_u64();
+                let inside = number.is_some_and(|n| (least..=most).contains(&n));
+                let stated = inside || off.is_some() && number == off;
+                assert_eq!(
+                    settings(&json!({name:value})).is_ok(),
+                    stated,
+                    "{name} {value}"
+                );
+            }
+        }
+        assert_eq!(count, 3);
     }
     #[test]
     fn only_execution_defaults_live_here() {

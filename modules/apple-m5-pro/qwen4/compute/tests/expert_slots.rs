@@ -5,7 +5,7 @@
 mod fixture;
 
 use lwie_qwen4_metal::expert::{arrange, Layout};
-use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots, ABSENT, SLOTS_SOURCE, STAGED};
+use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots, ABSENT, CHUNK, SLOTS_SOURCE, STAGED, STAGE_BYTES};
 use lwie_qwen4_metal::memory::EXPERT_BYTES;
 use lwie_qwen4_metal::metal::Device;
 use lwie_qwen4_metal::routing::store::{Load, Use};
@@ -40,8 +40,8 @@ fn the_device_finds_every_expert_in_tiles() {
     let files = fixture::Files::new(&fixture::model());
     let directory = gguf::open(&files.first()).unwrap();
     let bound = qwen4::bind(&directory).unwrap();
-    // The first two come with the fill, and one load of block 39 misses more than one turn reads.
-    let mut keys = vec![0, 39 * 256 + 1];
+    // The first two come with the fill, one because it is among the best, and one load of block 39 misses more than one turn reads.
+    let mut keys = vec![0, 39 * 256 + 250];
     keys.extend((0..=STAGED as u32 + 1).map(|index| 39 * 256 + 255 - index * 7));
     let mut stored = HashMap::new();
     // These come after the store grew.
@@ -64,6 +64,8 @@ fn the_device_finds_every_expert_in_tiles() {
     let experts = ExpertFiles::open(&directory, &bound.trunk, Reading::default()).unwrap();
     // Nine whole chunks and one of 12 slots.
     let mut store = Slots::new(&device, experts, 300, Box::new(Recent::new(300))).unwrap();
+    let again = ExpertFiles::open(&directory, &bound.trunk, Reading::default()).unwrap();
+    let mut lending = Slots::with_front(&device, again, 350, Box::new(Recent::new(350)), 3).unwrap();
     let check = |store: &Slots, keys: &[u32]| {
         let list = device.buffer_of(keys).unwrap();
         let output = device.buffer(keys.len() * SLOT).unwrap();
@@ -78,7 +80,7 @@ fn the_device_finds_every_expert_in_tiles() {
             assert!(unsafe { store.expert(*key).unwrap().read::<u8>(0, SLOT) } == stored[key], "slot of expert {key}");
         }
     };
-    assert_eq!(store.fill().unwrap().experts, 300);
+    assert_eq!(store.fill(&keys[1..2]).unwrap().experts, 300);
     check(&store, &keys[..2]);
 
     let mut used = keys[1..].to_vec();
@@ -125,9 +127,16 @@ fn the_device_finds_every_expert_in_tiles() {
         // one and another follows it.
         let change = store.begin(&second, &second_uses);
         store.read_staged(&change.reads).unwrap();
-        assert_eq!(store.grow(300).unwrap(), 39 * SLOT);
+        // Another thread can bring the memory. It fits only the store that it was planned for.
+        let late = store.growth(280).unwrap();
+        let growth = store.growth(300).unwrap();
+        let growth = std::thread::spawn(move || growth.allocate()).join().unwrap().unwrap();
+        assert_eq!((store.slots(), growth.slots()), (261, 300));
+        assert_eq!(store.attach(growth).unwrap(), 39 * SLOT);
+        assert!(store.attach(late.allocate().unwrap()).is_err());
         let mut command = device.command().unwrap();
-        store.encode_staged(&mut command, &change.reads).unwrap();
+        // As an expert that the caller read into its own room.
+        store.encode_from(&mut command, change.reads[0], &store.staging().part(0, STAGE_BYTES).unwrap()).unwrap();
         command.commit().wait().unwrap();
         assert!(store.grow(301).is_err() && store.release_chunk().is_err());
         store.publish(&change.reads);
@@ -137,4 +146,40 @@ fn the_device_finds_every_expert_in_tiles() {
     }
     check(&store, &more);
     check(&store, &used);
+
+    // The first two of three chunks in one buffer leave the store and come back.
+    lending.fill(&used).unwrap();
+    // SAFETY: no command uses the store.
+    unsafe {
+        assert!(lending.lend(3 * CHUNK * SLOT).is_err() && lending.lend(0).is_err());
+        for round in 0..2 {
+            let replaced = lending.counters().replaced;
+            let memory = lending.lend(CHUNK * SLOT + 1).unwrap();
+            assert_eq!((memory.length(), lending.lent(), lending.slots()), (2 * CHUNK * SLOT, 2 * CHUNK, 350));
+            memory.bytes_mut().fill(0xa5);
+            check(&lending, &used);
+            assert!((0..lending.slots() as u32).all(|slot| lending.slot(slot).length() == SLOT));
+            assert!(lending.lend(1).is_err());
+            // One chunk stays away, and then both are back and empty.
+            lending.take_back(1);
+            assert_eq!(lending.lent(), CHUNK);
+            check(&lending, &used);
+            lending.take_back(0);
+            assert_eq!(lending.lent(), 0);
+            // The new experts find an empty slot.
+            let ((load, uses), found) = (step(&more), lending.expert(more[0]).is_some());
+            assert_eq!(lending.serve(&load, &uses).unwrap().each.len(), if found { 0 } else { more.len() }, "round {round}");
+            assert_eq!(lending.counters().replaced, replaced);
+            check(&lending, &more);
+        }
+        // The last chunks go back to the system, but never one of the first three.
+        lending.release_chunk().unwrap();
+        lending.release_chunk().unwrap();
+        assert_eq!(lending.slots(), 288);
+        assert!(lending.lend(2 * CHUNK * SLOT).is_err());
+        lending.lend(CHUNK * SLOT).unwrap().bytes_mut().fill(0);
+        assert!(lending.release_chunk().is_err());
+        check(&lending, &used);
+        check(&lending, &more);
+    }
 }
