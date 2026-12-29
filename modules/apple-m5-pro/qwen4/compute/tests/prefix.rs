@@ -148,7 +148,7 @@ fn a_short_last_chunk_leaves_what_a_long_one_leaves() {
 /// copies are inside a chunk of 128 rows, at its end and in the last chunk.
 #[test]
 fn a_state_in_blocks_goes_back_to_copies_too() {
-    for form in [Forms::STATE_JOINED, Forms::STATE_BLOCKS, Forms::STATE_ROUNDED] {
+    for form in [Forms::STATE_JOINED, Forms::STATE_ROUNDED] {
         let options = Options { width: 128, forms: OPTIONS.forms | form, ..OPTIONS };
         assert_eq!(options.copy_step(), 64);
         resumes_with(&options, &[64, 128, 192], &[(0, 134), (1, 5), (2, 6)]);

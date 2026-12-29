@@ -7,7 +7,7 @@
 //!
 //! | Option | Meaning | Default |
 //! | --- | --- | --- |
-//! | `--forms sums,blocks` | `rows`, `sums`, `blocks`, `rounded`, `joined`, and `splash` with its library | `sums,blocks,rounded`, and `splash` with its library |
+//! | `--forms sums,joined` | `rows`, `sums`, `rounded`, `joined`, and `splash` with its library | `sums,joined,rounded`, and `splash` with its library |
 //! | `--rows 2048` | Rows of the chunk, a multiple of 16 | 2048 |
 //! | `--blocks 30` | Recurrent blocks, each with a state of its own | 30 |
 //! | `--rounds 8` | Rounds. The order of the forms turns around each time | 8 |

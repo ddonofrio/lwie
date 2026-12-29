@@ -213,7 +213,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         return Err(format!("Unknown option {unknown}. Options: {}", KNOWN.join(", ")).into());
     }
     let library = option(&arguments, "--splash")?;
-    let names = option(&arguments, "--forms")?.unwrap_or(if library.is_some() { "sums,blocks,rounded,splash" } else { "sums,blocks,rounded" });
+    let names = option(&arguments, "--forms")?.unwrap_or(if library.is_some() { "sums,joined,rounded,splash" } else { "sums,joined,rounded" });
     let (count, blocks, rounds) = (number(&arguments, "--rows", 2048)?, number(&arguments, "--blocks", 30)?, number(&arguments, "--rounds", 8)?);
     if count < 32 || !count.is_multiple_of(16) || blocks == 0 || rounds == 0 {
         return Err("Pass at least 32 rows, a multiple of 16, and at least one block and one round".into());
@@ -230,7 +230,6 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         let form = match name {
             "rows" => own(StateForm::Rows)?,
             "sums" => own(StateForm::Sums)?,
-            "blocks" => own(StateForm::Blocks)?,
             "rounded" => own(StateForm::Rounded)?,
             "joined" => own(StateForm::Joined)?,
             "splash" => Form::Splash(Box::new(Splash::new(&device, library.ok_or("Pass --splash with the path of splash.metallib")?, &rows)?)),
@@ -247,7 +246,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
                 }
                 tuned(StateForm::Rounded, tuning)?
             }
-            _ => return Err(format!("Unknown form {name}. There are rows, sums, blocks, rounded, joined and splash").into()),
+            _ => return Err(format!("Unknown form {name}. There are rows, sums, rounded, joined and splash").into()),
         };
         Ok((name, form))
     }).collect::<Result<Vec<_>, Box<dyn Error>>>()?;
