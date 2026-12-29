@@ -216,3 +216,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Guess in Qwen4 prompts of up to 959 tokens](2026-12-29-qwen4-guess-range.md)
 - [Keep the daemon when a client leaves at once](2026-12-29-early-leavers.md)
 - [Move LWIE to beta](2026-12-29-beta.md)
+- [Check where the vocabulary dispatches read and write](2026-12-29-vocabulary-arena-test.md)

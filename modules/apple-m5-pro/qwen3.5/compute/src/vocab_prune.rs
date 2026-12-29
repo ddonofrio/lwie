@@ -346,9 +346,160 @@ mod tests {
         assert_eq!(rejection.kind(), io::ErrorKind::InvalidData);
     }
 
+    /// A part of one buffer, and the alignment that its kernels need.
+    #[derive(Clone, Copy, Debug)]
+    struct Region { name: &'static str, buffer: usize, start: usize, bytes: usize, align: usize }
+
+    const WEIGHTS: usize = 0;
+    const ARENA: usize = 1;
+    const INPUT: usize = 2;
+    const LOGITS: usize = 3;
+    const SIZES: [usize; 4] = [ROWS * ROW_BYTES, BYTES, WIDTH as usize * 4, ROWS * 4];
+
+    /// Every region, stated here apart from the offsets of the encoders. No
+    /// region of the arena takes the place of another during a step: `bounds`
+    /// lives until the kept rows are scored, and `scores` and `indices` until
+    /// a later `encode_top_refine`. So all of them have to be disjoint.
+    fn regions() -> Vec<Region> {
+        let at = |name, buffer, start, bytes, align| Region { name, buffer, start, bytes, align };
+        let (r, t) = (ROWS, TILES);
+        vec![
+            at("high", WEIGHTS, 0, r * 128 * 18, 1),
+            at("low", WEIGHTS, r * 128 * 18, r * 128 * 16, 1),
+            at("input", INPUT, 0, 4096 * 4, 4),
+            at("logits", LOGITS, 0, r * 4, 4),
+            at("norms", ARENA, 0, r * 8, 8),
+            at("bounds", ARENA, r * 8, r * 4, 4),
+            at("partial", ARENA, r * 12, r * 4, 4),
+            at("scores", ARENA, r * 16, t * 16, 16),
+            at("indices", ARENA, r * 16 + t * 16, t * 16, 16),
+            at("seed", ARENA, r * 16 + t * 32, 16, 16),
+            at("exact", ARENA, r * 16 + t * 32 + 16, 16, 16),
+            at("norm", ARENA, r * 16 + t * 32 + 32, 4, 4),
+            #[cfg(feature = "sampling")]
+            at("top", ARENA, TOP_OFFSET, 1040 + 1024 * 8, 256),
+        ]
+    }
+
+    /// The arguments of a kernel in the order of its shader. `*` marks one that it writes.
+    type Step = (Kernel, &'static [&'static str]);
+    const FIRST: [Step; 3] = [
+        (Kernel::VocabNorm, &["input", "*norm"]),
+        (Kernel::VocabHigh, &["high", "input", "norms", "*partial", "*bounds", "norm"]),
+        (Kernel::VocabSeedTile, &["partial", "*scores", "*indices"]),
+    ];
+    const FOUR: [Step; 3] = [
+        (Kernel::VocabSeedAll, &["scores", "indices", "*seed"]),
+        (Kernel::VocabExactSeed, &["high", "low", "input", "seed", "*exact"]),
+        (Kernel::VocabExactKept, &["high", "low", "input", "bounds", "exact", "*logits"]),
+    ];
+    #[cfg(feature = "sampling")]
+    const REFINE: [Step; 4] = [
+        (Kernel::TopRank, &["scores", "indices", "*top"]),
+        (Kernel::TopExactSeed, &["high", "low", "input", "*top"]),
+        (Kernel::TopCutoff, &["*top"]),
+        (Kernel::TopExactKept, &["high", "low", "input", "bounds", "*top", "*logits"]),
+    ];
+
+    #[derive(Default)]
+    struct Record(Vec<(Kernel, Vec<Slice>)>);
+    impl Encoder for Record {
+        fn dispatch(&mut self, kernel: Kernel, _: u32, _: u32, bindings: &[Slice], _: Option<(usize, &[u8])>) -> io::Result<()> {
+            self.0.push((kernel, bindings.to_vec()));
+            Ok(())
+        }
+        fn buffer_barrier(&mut self) -> io::Result<()> { Ok(()) }
+    }
+
+    fn record(encode: impl Fn(&mut Record, Slice, &Workspace, Slice) -> io::Result<()>) -> Record {
+        let whole = |buffer| Slice { buffer, byte_offset: 0 };
+        let work = Workspace { normalized: whole(INPUT), logits: whole(LOGITS), tiles: whole(4), token: whole(5) };
+        let mut record = Record::default();
+        encode(&mut record, whole(WEIGHTS), &work, whole(ARENA)).unwrap();
+        record
+    }
+
+    fn check(regions: &[Region], steps: &[Step], record: &Record) -> Result<(), String> {
+        let overlap = |a: &Region, b: &Region| {
+            a.buffer == b.buffer && a.start < b.start + b.bytes && b.start < a.start + a.bytes
+        };
+        for (i, a) in regions.iter().enumerate() {
+            if a.start % a.align != 0 { return Err(format!("{} is misaligned", a.name)); }
+            if a.start + a.bytes > SIZES[a.buffer] { return Err(format!("{} leaves its buffer", a.name)); }
+            if let Some(b) = regions[..i].iter().find(|b| overlap(a, b)) {
+                return Err(format!("{} overlaps {}", b.name, a.name));
+            }
+        }
+        let kernels: Vec<_> = record.0.iter().map(|(kernel, _)| *kernel).collect();
+        let expected: Vec<_> = steps.iter().map(|(kernel, _)| *kernel).collect();
+        if kernels != expected { return Err(format!("{kernels:?} instead of {expected:?}")); }
+        for ((kernel, bindings), (_, names)) in record.0.iter().zip(steps) {
+            if bindings.len() != names.len() { return Err(format!("{kernel:?} binds {}", bindings.len())); }
+            let mut bound = Vec::new();
+            for (slice, name) in bindings.iter().zip(*names) {
+                let own = regions.iter().find(|r| r.name == name.trim_start_matches('*')).unwrap();
+                bound.push((Region { buffer: slice.buffer, start: slice.byte_offset, ..*own }, name.starts_with('*')));
+            }
+            // Only two reads may share bytes.
+            for (i, (a, writes)) in bound.iter().enumerate() {
+                if let Some((b, _)) = bound[..i].iter().find(|(b, other)| (*writes || *other) && overlap(a, b)) {
+                    return Err(format!("{kernel:?}: {} overlaps {}", b.name, a.name));
+                }
+            }
+            for (found, _) in &bound {
+                let own = regions.iter().find(|r| r.name == found.name).unwrap();
+                if (found.buffer, found.start) != (own.buffer, own.start) {
+                    return Err(format!("{kernel:?}: {} is not in its place", own.name));
+                }
+            }
+        }
+        Ok(())
+    }
+
     #[test]
-    fn arena_keeps_all_dispatch_inputs_disjoint() {
+    fn the_dispatches_of_the_four_seeds_share_no_written_bytes() {
+        let steps = [FIRST, FOUR].concat();
+        assert_eq!(check(&regions(), &steps, &record(encode)), Ok(()));
+    }
+
+    #[cfg(feature = "sampling")]
+    #[test]
+    fn the_dispatches_of_the_top_candidates_share_no_written_bytes() {
+        let steps = [&FIRST[..], &REFINE].concat();
+        let top = record(|e, weights, work, arena| encode_top(e, weights, work, arena, 40));
+        assert_eq!(check(&regions(), &steps, &top), Ok(()));
+        let refine = record(|e, weights, work, arena| encode_top_refine(e, weights, work, arena, 40));
+        assert_eq!(check(&regions(), &REFINE, &refine), Ok(()));
+    }
+
+    #[test]
+    fn a_collision_in_the_arena_is_found() {
+        let steps = [FIRST, FOUR].concat();
+        let moved = |name: &str, start: usize, table: bool, bindings: bool| {
+            let (mut regions, mut record) = (regions(), record(encode));
+            let own = regions.iter_mut().find(|r| r.name == name).unwrap();
+            let old = Slice { buffer: own.buffer, byte_offset: own.start };
+            if table { own.start = start; }
+            if bindings {
+                for slice in record.0.iter_mut().flat_map(|(_, slices)| slices).filter(|s| **s == old) {
+                    slice.byte_offset = start;
+                }
+            }
+            check(&regions, &steps, &record).unwrap_err()
+        };
+        // An encoder that puts `partial` on `bounds`, and a layout that states it.
+        assert_eq!(moved("partial", ROWS * 8, false, true), "VocabHigh: partial overlaps bounds");
+        assert_eq!(moved("partial", ROWS * 8, true, true), "bounds overlaps partial");
+        // The last bytes count too.
+        assert_eq!(moved("partial", ROWS * 12 - 4, false, true), "VocabHigh: partial overlaps bounds");
+        // A place that harms no single dispatch but is not the stated one.
+        assert_eq!(moved("exact", ROWS * 16, false, true), "VocabExactSeed: exact is not in its place");
+        assert_eq!(moved("exact", BYTES, true, true), "exact leaves its buffer");
+        assert_eq!(moved("seed", ROWS * 16 + TILES * 32 + 4, true, true), "seed is misaligned");
+    }
+
+    #[test]
+    fn the_two_planes_fill_the_packed_weights() {
         assert_eq!(HIGH_BYTES + ROWS * BLOCKS * 16, ROWS * ROW_BYTES);
-        assert_eq!(BYTES % 16, 0);
     }
 }

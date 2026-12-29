@@ -45,28 +45,34 @@ fn a_quantized_directory_is_read_without_weight_bytes() {
     assert_eq!(directory.tensors[0].bytes, 34);
 }
 
+/// Each limit refuses for its own reason.
+fn refused(header: Vec<u8>, length: u64, reason: &str) {
+    let error = inspect(Cursor::new(header), length).unwrap_err().to_string();
+    assert!(error.contains(reason), "{error}");
+}
+
 #[test]
 fn a_tensor_past_the_file_is_refused() {
     let (header, start) = fixture(8, 0, 32);
-    assert!(inspect(Cursor::new(header), start + 33).is_err());
+    refused(header, start + 33, "extends past the file");
 }
 
 #[test]
 fn an_unsupported_tensor_type_is_refused() {
     let (header, start) = fixture(2, 0, 32);
-    assert!(inspect(Cursor::new(header), start + 128).is_err());
+    refused(header, start + 128, "only F32 and Q8_0");
 }
 
 #[test]
 fn a_partial_quantization_block_is_refused() {
     let (header, start) = fixture(8, 0, 31);
-    assert!(inspect(Cursor::new(header), start + 128).is_err());
+    refused(header, start + 128, "tensor dimensions");
 }
 
 #[test]
 fn a_misaligned_tensor_is_refused() {
     let (header, start) = fixture(8, 1, 32);
-    assert!(inspect(Cursor::new(header), start + 128).is_err());
+    refused(header, start + 128, "Misaligned");
 }
 
 fn tokenizer_fixture(eos: u32) -> Vec<u8> {
