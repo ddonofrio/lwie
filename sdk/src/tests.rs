@@ -423,7 +423,14 @@ impl Module for Other {
         assert_eq!(req["module"]["threshold"], 4);
         for (index, text) in req["input"].as_array().into_iter().flatten().enumerate() {
             let n = text.as_str().unwrap().len() as f32;
-            if !emit.vector(index as u32, &[3. * n, 4. * n]) {
+            // The first letter chooses a width other than the declared one.
+            let values = [3. * n, 4. * n, 0.];
+            let width = match text.as_str().unwrap().as_bytes()[0] {
+                b'<' => 1,
+                b'>' => 3,
+                _ => 2,
+            };
+            if !emit.vector(index as u32, &values[..width]) {
                 return Err("interrupted".into());
             }
         }
@@ -470,6 +477,23 @@ fn embeddings_need_a_capable_resident_and_arrive_exact_and_in_order() {
     assert!(e.embed(&request, &[], &mut |_, _| false).is_err());
     // Generation still runs on the same resident afterwards.
     assert!(e.run(&json!({}), &[1], &mut |_, _| true).is_ok());
+}
+
+#[test]
+fn an_embedding_of_another_width_never_reaches_the_application() {
+    let mut e = engine();
+    e.sources.push(Source::Fixture(other));
+    e.load("bad.gguf", &json!({})).unwrap();
+    for wrong in ["<", ">"] {
+        let request = json!({"input":["a", wrong, "bb"],"pooling":"last"});
+        let mut seen = vec![];
+        let result = e.embed(&request, &[], &mut |index, values| {
+            seen.push((index, values.to_vec()));
+            true
+        });
+        assert!(result.unwrap_err().contains("declares 2"), "{wrong}");
+        assert_eq!(seen, [(0, vec![3., 4.])], "{wrong}");
+    }
 }
 
 #[test]

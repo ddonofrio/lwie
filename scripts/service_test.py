@@ -235,6 +235,12 @@ class LocalService(unittest.TestCase):
                     {'model': 'first', 'input': 'abc', 'encoding_format': 'hex'}):
             self.http('embeddings', bad, base=port, code=400)
         self.http('embeddings', {'model': 'missing', 'input': 'abc'}, base=port, code=404)
+        for wrong in ('narrow', ['abc', 'narrow']):
+            for encoding in ('float', 'base64'):
+                error = self.http('embeddings', {'model': 'first', 'input': wrong, 'encoding_format': encoding},
+                                  base=port, code=500)['error']
+                self.assertEqual(error['code'], 'server_error')
+                self.assertIn('declares 4', error['message'])
         self.call('eject', model='first')
         self.call('load', path=str(self.models / 'first.gguf'), settings={'context': 4})
         long = self.http('embeddings', {'model': 'first', 'input': [[1, 2, 3, 4, 5]]}, base=port, code=400)
