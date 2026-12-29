@@ -2,7 +2,7 @@
 
 [Back to the module](README.md) · Settings and request rules are in [the module's reference](plugin/README.md)
 
-This guide takes a Mac from the model files to a first reply. It is for people who try the module while it is in development. **Every step but the downloads has run on one Mac mini.** [What has run](#what-has-run) says which commands were tried and where, and [Speed and memory](#speed-and-memory) gives the figures measured so far.
+This guide takes a Mac from the model files to a first reply. It is for people who try the module while LWIE is in [beta](../../../DEVELOPMENT.md#version-stages). **Every step but the downloads has run on one Mac mini.** [What has run](#what-has-run) says which commands were tried and where, and [Speed and memory](#speed-and-memory) gives the figures measured so far.
 
 ## 1. Check the Mac
 
