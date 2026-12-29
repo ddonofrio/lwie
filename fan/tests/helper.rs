@@ -18,6 +18,8 @@ const HOLD: usize = 1;
 /// The speed, after it took the mode.
 const TARGET: usize = 2;
 const FREE: usize = 3;
+/// Both writes that a hold needs to end.
+const TARGET_AND_FREE: usize = 4;
 
 #[derive(Clone)]
 struct Fake(Arc<Mutex<Vec<Reading>>>, Arc<AtomicUsize>);
@@ -54,7 +56,7 @@ impl Fans for Fake {
     fn hold(&mut self, fan: usize, most: f64) -> Result<()> {
         match self.1.load(Ordering::Relaxed) {
             HOLD if fan > 0 => return Err("refused".into()),
-            TARGET => {
+            TARGET | TARGET_AND_FREE => {
                 self.set(fan, true, 1000.);
                 return Err("refused".into());
             }
@@ -63,7 +65,7 @@ impl Fans for Fake {
         Ok(())
     }
     fn free(&mut self, fan: usize) -> Result<()> {
-        if self.1.load(Ordering::Relaxed) == FREE {
+        if [FREE, TARGET_AND_FREE].contains(&self.1.load(Ordering::Relaxed)) {
             return Err("refused".into());
         }
         self.set(fan, false, 1000.);
@@ -222,6 +224,45 @@ fn a_release_that_fails_is_tried_again() {
 }
 
 #[test]
+fn a_rest_of_a_hold_goes_back_while_a_client_waits() {
+    // The hold stopped half way, at a low speed.
+    let (fans, folder) = (Fake::new(1), Folder::new());
+    let mut keeper = Keeper::new(fans.clone(), folder.marker());
+    fans.refuse(TARGET_AND_FREE);
+    keeper.check(wanted());
+    assert_eq!(fans.fan(0), (true, 1000.));
+    fans.refuse(NOTHING);
+    keeper.check(wanted());
+    assert!(!fans.fan(0).0 && keeper.is_settled());
+    // Another program took the first fan, and the second one stays at the maximum.
+    let (fans, folder) = (Fake::new(2), Folder::new());
+    let mut keeper = Keeper::new(fans.clone(), folder.marker());
+    keeper.check(wanted());
+    fans.set(0, true, 2000.);
+    fans.refuse(FREE);
+    keeper.check(wanted());
+    keeper.check(wanted());
+    assert!(
+        fans.fan(1).0
+            && keeper.state()["reason"]
+                .as_str()
+                .unwrap()
+                .contains("go back")
+    );
+    fans.refuse(NOTHING);
+    keeper.check(wanted());
+    assert_eq!((fans.fan(0), fans.fan(1).0), ((true, 2000.), false));
+}
+
+#[test]
+fn a_helper_that_sees_no_fan_keeps_the_mark() {
+    let folder = Folder::new();
+    std::fs::write(folder.marker(), "holding").unwrap();
+    assert!(!Keeper::new(Fake::new(0), folder.marker()).is_settled());
+    assert!(folder.marker().exists());
+}
+
+#[test]
 fn a_fan_that_macos_takes_back_is_held_again_a_few_times() {
     let (fans, folder) = (Fake::new(1), Folder::new());
     let mut keeper = Keeper::new(fans.clone(), folder.marker());
@@ -233,6 +274,9 @@ fn a_fan_that_macos_takes_back_is_held_again_a_few_times() {
         again += 1;
     }
     assert_eq!((again, keeper.is_settled()), (6, true));
+    assert_eq!(keeper.state()["reason"], "macOS takes the fan back");
+    let checks = (0..100).take_while(|_| !fans.fan(0).0);
+    assert_eq!(checks.map(|_| keeper.check(wanted())).count(), 30);
 }
 
 fn until(what: &str, mut done: impl FnMut() -> bool) {
@@ -259,20 +303,15 @@ fn a_connection_holds_the_fan_until_it_closes() {
     // SAFETY: getuid only reads.
     let listener = open(&path, unsafe { libc::getuid() }).unwrap();
     std::thread::scope(|scope| {
-        scope.spawn(|| {
+        let (fans, folder, admits, stop) = (&fans, &folder, &admits, &stop);
+        // The listener closes with the helper, so no client waits for one that ended.
+        scope.spawn(move || {
             let admit = |_: &_| match admits.load(Ordering::Relaxed) {
                 true => Ok(()),
                 false => Err("not this program".into()),
             };
             let mut keeper = Keeper::new(fans.clone(), folder.marker());
-            serve(
-                &listener,
-                &mut keeper,
-                admit,
-                Moment::default,
-                |_| (),
-                &stop,
-            );
+            serve(&listener, &mut keeper, admit, Moment::default, |_| (), stop);
         });
         let first = UnixStream::connect(&path).unwrap();
         assert_eq!(line(&first)["state"], "held");

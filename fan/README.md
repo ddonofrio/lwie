@@ -49,7 +49,7 @@ The request is a connection. The helper holds the fan while at least one is open
 | The helper crashes or is killed | launchd starts it again, and the mark tells it to give the fan back before anything else. `lwied` then asks again |
 | The controller refuses a release | The helper tries again every second, and says so. The mark stays until the fan reads as automatic |
 | The Mac restarts or loses power | The same, at the start of the system |
-| The Mac sleeps, or macOS takes the fan back | The helper sets it again if it is still wanted, up to five times. After an error it waits half a minute |
+| The Mac sleeps, or macOS takes the fan back | The helper sets it again if it is still wanted, five times at once and then after half a minute, as after an error |
 | Another program sets the fan before or during a hold | It keeps the fan. The helper steps back until the next hold |
 
 A program that also wants exactly the maximum cannot be told apart from the helper, and loses it at the release. The [benchmark tool](../benchmarks/steady.md) is one: it takes the fan again within a second, but wait two minutes after the last request, or turn the hold off, before you start it.

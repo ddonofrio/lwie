@@ -93,9 +93,12 @@ impl Smc {
             mode: "md",
             count: 0,
         };
-        own.count = own.get("FNum").map_or(0, |count| count as usize).min(8);
+        // An error ends the program, and launchd starts it again. A guess could hide a fan
+        // that an earlier helper left at its maximum.
+        own.count = (own.get("FNum")? as usize).min(8);
         if own.count > 0 && own.get("F0md").is_err() {
             own.mode = "Md";
+            own.mode(0)?;
         }
         Ok(own)
     }

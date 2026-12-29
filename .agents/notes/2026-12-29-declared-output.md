@@ -23,4 +23,6 @@ A request for JSON, or for a forced call, got HTTP 400. Clients that need output
 
 Tests write random admitted replies and read them back, and compare each draw with a full sort of the admitted tokens. The service tests and the OpenAI and Anthropic clients pass against the fixture. On an x86 Linux machine with the vocabulary of 248,320 tokens, making the vocabulary took about 0.5 s and 65 MB, compiling a schema 1.5 to 3 ms, and one question 0.01 ms on average in JSON and 0.66 ms in the raw string of a call.
 
-**Open:** real replies of both models on the Mac, and the time of a cycle with a rule and without one.
+`scripts/held_output.py` sent 36 requests to each model on the Mac mini with M5 Pro: schemas, objects, tools and Anthropic messages, with and without reasoning, at temperatures 0 and 1. Every reply that ended keeps its format. One of OmniCoder spent its 4,096 tokens on its reasoning. The same request without a format gives the same text, so the rule is not the cause.
+
+**Open:** the time of a cycle with a rule and without one.

@@ -267,11 +267,19 @@ class LocalService(unittest.TestCase):
             with helper.accept()[0] as client:
                 client.sendall(b'{"state":"refused","reason":"unknown"}\n')
             self.until(lambda: self.call('status')['fan'].get('reason') == 'unknown')
+            # It says so until another helper takes its place.
+            self.call('eject', model='first')
+            time.sleep(0.6)
+            self.assertEqual(self.call('status')['fan']['reason'], 'unknown')
+            path.touch()
+            self.until(lambda: self.call('status')['fan'] == {'state': 'free'})
+            self.load()
             config['fan']['hold'] = False
             self.call('configure', config=config)
             self.until(lambda: self.call('status')['fan'] == {'state': 'off'})
             config['fan']['hold'] = True
             self.call('configure', config=config)
+            self.http('chat/completions', body)
             client = helper.accept()[0]
             with client:
                 self.daemon.kill()

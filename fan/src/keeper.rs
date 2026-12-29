@@ -73,8 +73,9 @@ enum Debt {
 
 /// Checks between two tries of a hold that failed.
 const PATIENCE: u32 = 30;
-/// How often a hold starts again when macOS takes a fan back in the middle of it.
+/// How often a hold starts again at once when macOS takes a fan back in the middle of it.
 const MOST_AGAIN: u32 = 5;
+const STUCK: &str = "The fan does not go back to macOS yet";
 
 /// Holds the fans while there are holders, and gives back only what is still its own.
 pub struct Keeper<F> {
@@ -124,7 +125,7 @@ impl<F: Fans> Keeper<F> {
         if now.holders == 0 || now.on_battery {
             self.again = 0;
             self.state = match self.release() {
-                false => State::Failed("The fan does not go back to macOS yet".into()),
+                false => State::Failed(STUCK.into()),
                 true if now.holders == 0 => State::Free,
                 true => State::Battery,
             };
@@ -132,6 +133,11 @@ impl<F: Fans> Keeper<F> {
         }
         if now.slept {
             self.again = 0;
+        }
+        // Whatever ended a hold, its rest goes back first, at every check until it does.
+        if !matches!(self.state, State::Held { .. }) && !self.release() {
+            self.state = State::Failed(STUCK.into());
+            return self.state != before;
         }
         match &self.state {
             State::Free | State::Battery => self.take(),
@@ -142,7 +148,12 @@ impl<F: Fans> Keeper<F> {
                     self.again += 1;
                     self.take();
                 }
-                _ => {
+                Seen::Automatic => {
+                    self.release();
+                    self.waited = 0;
+                    self.state = State::Failed("macOS takes the fan back".into());
+                }
+                Seen::Other => {
                     self.release();
                     self.state = State::Other;
                 }
@@ -190,7 +201,7 @@ impl<F: Fans> Keeper<F> {
             return Err("This Mac has no fan that a program can set".into());
         }
         if !self.release() {
-            return Err("The fan does not go back to macOS yet".into());
+            return Err(STUCK.into());
         }
         let readings = (0..count).map(|fan| self.fans.read(fan));
         let readings = readings.collect::<Result<Vec<_>>>()?;
@@ -231,7 +242,8 @@ impl<F: Fans> Keeper<F> {
     /// debt then stays, and the next check tries again.
     fn release(&mut self) -> bool {
         let Some(debt) = self.debt else { return true };
-        let mut done = true;
+        // No fan to be seen is no proof that all of them went back.
+        let mut done = self.fans.count() > 0;
         for fan in 0..self.fans.count() {
             let ours = |own: &Reading| match debt {
                 Debt::Taking => own.manual,

@@ -5,6 +5,7 @@
 use crate::Shared;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, ErrorKind};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -105,8 +106,9 @@ impl Hold {
 fn watch(shared: &Shared, path: &PathBuf) {
     let mut hold: Option<Hold> = None;
     let mut pause = 0;
-    // Why the last try got no fan. It stays in the status between requests.
-    let mut problem = None;
+    // Why the last try got no fan. It stays in the status between requests, until another
+    // helper takes the place of this one.
+    let mut problem: Option<(Value, Option<Made>)> = None;
     while !shared.stopping() {
         let wanted = shared.policy.read().unwrap().config.fan.hold;
         // Without a model no request follows, so the fan goes back at once.
@@ -118,7 +120,9 @@ fn watch(shared: &Shared, path: &PathBuf) {
             } else if !path.exists() {
                 missing()
             } else {
-                problem.clone().unwrap_or(json!({"state":"free"}))
+                problem.take_if(|(_, made)| *made != self::made(path));
+                let state = problem.as_ref().map(|(state, _)| state.clone());
+                state.unwrap_or(json!({"state":"free"}))
             };
             tell(shared, state);
             std::thread::sleep(LOOK);
@@ -131,7 +135,7 @@ fn watch(shared: &Shared, path: &PathBuf) {
                     Ok(own) => hold = Some(own),
                     Err(state) => {
                         tell(shared, state.clone());
-                        problem = Some(state);
+                        problem = Some((state, made(path)));
                     }
                 }
                 pause = PATIENCE;
@@ -143,8 +147,8 @@ fn watch(shared: &Shared, path: &PathBuf) {
         };
         match own.next() {
             Ok(Some(state)) => {
-                // One that refuses says why and closes the connection.
-                problem = (state["state"] == "refused").then(|| state.clone());
+                let reason = state["reason"].is_string();
+                problem = reason.then(|| (state.clone(), made(path)));
                 tell(shared, state);
             }
             Ok(None) => (),
@@ -152,9 +156,10 @@ fn watch(shared: &Shared, path: &PathBuf) {
                 hold = None;
                 pause = PATIENCE;
                 match &problem {
-                    // It needs a new installation, so there is no hurry.
-                    Some(_) => pause = 15 * PATIENCE,
-                    None => tell(
+                    // It said so and closed the connection. It needs a new installation, so
+                    // there is no hurry.
+                    Some((state, _)) if state["state"] == "refused" => pause = 15 * PATIENCE,
+                    _ => tell(
                         shared,
                         json!({"state":"free","reason":"The fan helper ended"}),
                     ),
@@ -162,6 +167,14 @@ fn watch(shared: &Shared, path: &PathBuf) {
             }
         }
     }
+}
+
+/// The file of the socket and when it was made. Each helper makes its own.
+type Made = (u64, i64, i64);
+
+fn made(path: &PathBuf) -> Option<Made> {
+    let file = std::fs::metadata(path).ok()?;
+    Some((file.ino(), file.ctime(), file.ctime_nsec()))
 }
 
 fn missing() -> Value {
