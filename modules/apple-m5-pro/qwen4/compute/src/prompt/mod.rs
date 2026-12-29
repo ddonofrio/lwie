@@ -6,7 +6,7 @@
 //! once for the group. `../../../prompt-pass.md` explains the pass.
 //!
 //! The experts of a block that are absent run from the memory that the SSD filled,
-//! in the order of the file. They take no slot, but for those that `Options::prime` keeps.
+//! in the order of the file. They take no slot.
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub mod experts;
@@ -92,12 +92,6 @@ pub struct Options {
     pub grow_later: bool,
     /// Tokens at the end of the prompt whose captured rows `Prompt::window` has.
     pub window: usize,
-    /// Tokens at the end of the prompt whose experts enter the store. They replace
-    /// those used longest ago. 0 leaves the store alone.
-    pub prime: usize,
-    /// Takes them from the memory where the pass reads them, if experts of earlier
-    /// blocks can leave. The others, or all without this, are read after the prompt.
-    pub hand_over: bool,
     /// The pass also gives the best tokens after the last one, in place of a step for it.
     /// Its row then rounds as the others of the prompt do. `Engine::answers` tells when.
     pub answer: bool,
@@ -192,7 +186,7 @@ impl Guess {
 
 impl Default for Options {
     fn default() -> Self {
-        Self { width: 2048, group: 4, products: product::Selection::ByMatrix, experts: ExpertForm::COPIED, rooms: 3, room: ROOM, ahead_from: 608, probe: Probe::BEST, guess: Guess::BEST, lead: 6, rows_first: true, rows_early: true, row_readers: 96, borrow: true, inside: true, grow_later: true, window: 2048, prime: 0, hand_over: true, answer: true, apart: false, forms: Forms::BEST, checks: false, mixes: product::Staged::BEST, few: Few::BEST }
+        Self { width: 2048, group: 4, products: product::Selection::ByMatrix, experts: ExpertForm::COPIED, rooms: 3, room: ROOM, ahead_from: 608, probe: Probe::BEST, guess: Guess::BEST, lead: 6, rows_first: true, rows_early: true, row_readers: 96, borrow: true, inside: true, grow_later: true, window: 2048, answer: true, apart: false, forms: Forms::BEST, checks: false, mixes: product::Staged::BEST, few: Few::BEST }
     }
 }
 

@@ -1,7 +1,7 @@
 #!/bin/bash
 # New prompts and their experts, under benchmarks/steady.md.
 # In modules/apple-m5-pro/qwen4/compute of a clean worktree. Needs MODEL, LONG and OUT (new folder).
-# turn.sh tests | cold | lead | experts | warm | sizes | choice | deep | answer-tests | answer | prime | inside-tests | inside | guess-tests | guess | guess-long | guess-reply | guess-range
+# turn.sh tests | cold | lead | experts | warm | sizes | choice | deep | answer-tests | answer | inside-tests | inside | guess-tests | guess | guess-long | guess-reply | guess-range
 set -uo pipefail
 : "${MODEL:?}" "${LONG:?}" "${OUT:?}"
 mkdir -p "$OUT"
@@ -58,20 +58,6 @@ answer-tests)
 answer)
     times answer last-step,best --tokens 64,256,1000,4000
     times turn last-step,best --tokens 4024 --turn 24 ;;
-# The experts of the last tokens in the store, of QWEN4-99. Four texts from places of the long one, each a visit.
-prime)
-    awk '{ for (from = 1; from + 4200 <= NF; from += int(NF / 4)) { for (i = 0; i < 4200; i++) printf "%s ", $(from + i); print "" } }' "$LONG" > "$OUT/texts.txt"
-    primed() {
-        local label=$1 n order; shift
-        for n in $(seq "$1"); do
-            if ((n % 2)); then order=$ARMS; else order=$(turned "$ARMS"); fi
-            run "$label-$n" $S "$MODEL" prime "$OUT/texts.txt" --visits 1 --steps 64 --prime "$order" "${@:2}"
-        done
-    }
-    ARMS=${ARMS:-last-step,0,1,16,64}
-    primed prime-4000 4 --from 4000
-    primed prime-1000 2 --from 1000
-    primed prime-turn 2 --from 4024 --turn 24 ;;
 # A pass that works in slots of the store, of QWEN4-100, against one with fresh memory.
 inside-tests)
     { cargo test --release --locked --lib --test expert_slots --test prompt --test prefix --test speculation_device -- --nocapture; } 2>&1 \

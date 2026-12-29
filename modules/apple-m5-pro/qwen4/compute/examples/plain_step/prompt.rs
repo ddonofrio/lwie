@@ -21,9 +21,7 @@ const ROW_READ: usize = 4096;
 
 /// The arm that reads the prompt by plain steps.
 const STEPS: &str = "steps";
-/// Steps after a prompt whose mean `prime` prints apart.
-const EARLY: usize = 64;
-/// Last tokens of another text whose experts enter the store, with `--after`.
+/// Last tokens of another text that take steps, with `--after`, so that their experts enter the store.
 const OTHER: usize = 256;
 
 /// The forms of the pass. Each differs from `best` in one thing.
@@ -74,8 +72,6 @@ fn arms() -> Vec<(String, Options)> {
         ("few-0", Options { few: Few::NONE, ..best }),
         ("few-all", Options { few: Few { tokens: usize::MAX, ..Few::BEST }, ..best }),
         ("few-all-routes", Options { few: Few { tokens: usize::MAX, ..Few::BEST }, ahead_from: usize::MAX, probe: Probe::NONE, ..best }),
-        // The experts of the last tokens stay in the store.
-        ("prime-64", Options { prime: 64, ..best }),
         // A pass that waits for the routes of its first blocks, and then decides.
         // Likely experts read before the routes of their block are known. Without absent experts `guess-always` shows what the second router costs.
         ("guess-0", Options { guess: Guess::NONE, ..best }),
@@ -166,7 +162,8 @@ fn list(arguments: &[String], name: &str, default: &str) -> Result<Vec<String>, 
 
 /// Times prompts cut from the longest text, and the first token after each. The
 /// arms take turns, in an order that turns around each visit. With `--after 1024` each
-/// of them follows that many tokens of another text, whose last 256, or `--keep`, choose what the store holds.
+/// of them follows that many tokens of another text. The last 256 of those, or `--keep`, take steps
+/// and so choose what the store holds.
 /// With `--turn 24` the times are those of the last 24 tokens, as in the next turn of a
 /// conversation. `--reply 200` reads the 200 tokens before them by steps.
 pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
@@ -209,9 +206,14 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
             }
             for &(name, options) in &order {
                 if let Some(other) = other {
-                    let primed = Options { prime: kept, ..Options::default() };
                     let mut session = engine.session()?;
-                    engine.prompt(&mut session, other, &primed)?;
+                    let (passed, stepped) = other.split_at(other.len().saturating_sub(kept));
+                    if !passed.is_empty() {
+                        engine.prompt(&mut session, passed, &Options::default())?;
+                    }
+                    for &token in stepped {
+                        engine.step(&mut session, token)?;
+                    }
                 }
                 engine.prepare_prompt(&options)?;
                 if cold {
@@ -265,89 +267,6 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
                 for (stage, time, commands) in &read.stages {
                     println!("# {stage}\t{:.1} ms\t{commands} commands", ms(*time));
                 }
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Reads the start of each text by the pass and goes on by steps over the text
-/// itself, so that every arm runs the same tokens. Another text comes before each
-/// one, as in a new conversation. `--turn 24` times the last 24 tokens before the steps,
-/// after a prompt of the others.
-pub fn prime(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
-    let (from, steps, visits) = (number(arguments, "--from", 800)?, number(arguments, "--steps", 256)?, number(arguments, "--visits", 2)?);
-    // The store of a new process, for one arm alone. Every other visit finds the experts of the one before.
-    let cold = arguments.iter().any(|argument| argument == "--cold");
-    let texts = if cold { &texts[..1] } else { texts };
-    if !cold && texts.len() < 2 || from < 2 || steps < 2 || texts.iter().any(|text| text.len() < from + steps) {
-        return Err(format!("Pass two texts, or one with --cold, of at least {} tokens", from + steps).into());
-    }
-    let turn = number(arguments, "--turn", 0)?;
-    if turn == 1 || turn >= from {
-        return Err("A turn has at least 2 tokens, and the prompt more than its turn".into());
-    }
-    // `64-apart` reads the experts of 64 tokens after the prompt, and `64` takes them from the pass.
-    // `last-step` keeps none and reads the last token by a step.
-    let arms = list(arguments, "--prime", "0,16,64,64-apart,256")?.iter().map(|arm| {
-        if arm == "last-step" {
-            return Ok(Options { prime: 0, answer: false, ..Options::default() });
-        }
-        // Memory from the system, and none of the store's own.
-        if arm == "fresh" {
-            return Ok(Options { inside: false, ..Options::default() });
-        }
-        let count = arm.strip_suffix("-apart");
-        Ok(Options { prime: count.unwrap_or(arm).parse()?, hand_over: count.is_none(), ..Options::default() })
-    }).collect::<Result<Vec<_>, std::num::ParseIntError>>()?;
-    if cold && arms.len() != 1 {
-        return Err("Only the first arm of a process has a cold store".into());
-    }
-    println!("text\tvisit\tinside\tanswer\tprimed tokens\thanded over\tfirst token ms\tnext token ms\tits reads\tpriming ms\texperts primed\tread apart\tms a step\treads a step\tfirst 64: ms a step\treads a step");
-    for visit in 0..=if cold { 0 } else { visits } {
-        let mut order = arms.clone();
-        if visit % 2 == 1 {
-            order.reverse();
-        }
-        for options in order {
-            for (index, text) in texts.iter().enumerate() {
-                let mut session = engine.session()?;
-                let held = if turn > 0 { from - turn } else { 0 };
-                if held > 0 {
-                    engine.prompt(&mut session, &text[..held], &options)?;
-                }
-                let start = Instant::now();
-                let answers = engine.answers(&options);
-                let read = if answers {
-                    engine.prompt_with_answer(&mut session, &text[held..from], &options, &[])?
-                } else {
-                    let read = engine.prompt(&mut session, &text[held..from - 1], &options)?;
-                    engine.step(&mut session, text[from - 1])?;
-                    read
-                };
-                let first = start.elapsed().as_secs_f64() * 1e3;
-                if cold {
-                    println!("begin\tsteps");
-                }
-                let stepped = text[from..from + steps].iter().map(|&token| {
-                    let stepped = engine.step(&mut session, token)?;
-                    Ok((stepped.total.as_secs_f64() * 1e3, stepped.reads as f64))
-                }).collect::<std::io::Result<Vec<_>>>()?;
-                if cold {
-                    println!("end\tsteps");
-                }
-                if visit == 0 && !cold {
-                    continue;
-                }
-                let mean = |part: &[(f64, f64)]| {
-                    let sum = part.iter().fold((0.0, 0.0), |sum, one| (sum.0 + one.0, sum.1 + one.1));
-                    (sum.0 / part.len() as f64, sum.1 / part.len() as f64)
-                };
-                let (all, early) = (mean(&stepped), mean(&stepped[..steps.min(EARLY)]));
-                println!(
-                    "{index}\t{visit}\t{}\t{answers}\t{}\t{}\t{first:.1}\t{:.2}\t{}\t{:.1}\t{}\t{}\t{:.3}\t{:.2}\t{:.3}\t{:.2}",
-                    options.inside, options.prime, options.hand_over, stepped[0].0, stepped[0].1, read.priming.as_secs_f64() * 1e3, read.primed, read.primed_apart, all.0, all.1, early.0, early.1,
-                );
             }
         }
     }

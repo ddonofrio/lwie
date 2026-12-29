@@ -30,7 +30,7 @@ const MIXER_LIMIT: f64 = 6e-3;
 const MARGIN: f32 = 0.02;
 /// Chunks of 64 rows in groups of two, so a prompt has three and two groups.
 const OPTIONS: Options =
-    Options { width: 64, group: 2, products: product::Selection::ByMatrix, rooms: 2, room: 32, ahead_from: 100, probe: Probe::NONE, lead: 0, rows_first: false, rows_early: false, row_readers: 0, borrow: false, inside: false, grow_later: false, window: 100, prime: 0, hand_over: true, answer: true, experts: ExpertForm::COPIED, apart: false,
+    Options { width: 64, group: 2, products: product::Selection::ByMatrix, rooms: 2, room: 32, ahead_from: 100, probe: Probe::NONE, lead: 0, rows_first: false, rows_early: false, row_readers: 0, borrow: false, inside: false, grow_later: false, window: 100, answer: true, experts: ExpertForm::COPIED, apart: false,
         forms: Forms::BEST, checks: false, mixes: product::Staged::BEST, few: Few::NONE, guess: Guess::NONE };
 
 fn text() -> Vec<u32> {
@@ -168,7 +168,7 @@ fn a_prompt_leaves_what_plain_steps_leave() {
     let mut own = engine(&device, &small, Settings::default());
     for (name, first, options) in [
         ("after three steps", 3, OPTIONS),
-        ("after one step", 1, Options { products: product::Selection::One(product::Form::Sets(1)), group: 1, prime: 4, experts: ExpertForm::PAIR, ..OPTIONS }),
+        ("after one step", 1, Options { products: product::Selection::One(product::Form::Sets(1)), group: 1, experts: ExpertForm::PAIR, ..OPTIONS }),
         ("experts of a whole group", 2, Options { forms: Forms::GROUPED, experts: ROUNDED, ..OPTIONS }),
         ("experts added once", 2, Options { forms: Forms::GROUPED | Forms::ONE_SUM, experts: ROUNDED, ..OPTIONS }),
         ("experts of one chunk added once", 0, Options { width: 192, group: 1, forms: Forms::ONE_SUM, experts: ROUNDED, ..OPTIONS }),
@@ -196,8 +196,6 @@ fn a_prompt_leaves_what_plain_steps_leave() {
         }
         // Two prompts, one after another, and the second has two rows.
         let read = [first..PROMPT - 2, PROMPT - 2..PROMPT].map(|part| own.prompt(&mut session, &text[part], &options).unwrap());
-        // Four tokens use some experts that no step has brought, and the store then has them.
-        assert_eq!(read[0].primed > 0, options.prime > 0);
         // The first block lacks enough experts for the two others that the prompt routes.
         assert!(options.probe.blocks == 0 || read[0].ahead == 2, "{} blocks", read[0].ahead);
         let found = go_on(&mut own, &mut session, &text[PROMPT..]);
@@ -220,7 +218,7 @@ fn a_prompt_leaves_what_plain_steps_leave() {
     let mut own = engine(&device, &small, Settings::default());
     let gate = small.trunk().layers[2].experts.gate;
     OpenOptions::new().write(true).open(&small.directory.parts[gate.part].path).unwrap().set_len(gate.offset).unwrap();
-    for options in [Options { prime: 12, ..OPTIONS }, Options { prime: 12, ahead_from: 1000, ..OPTIONS }] {
+    for options in [OPTIONS, Options { ahead_from: 1000, ..OPTIONS }] {
         let mut session = own.session().unwrap();
         println!("{}", own.prompt(&mut session, &text[..PROMPT], &options).unwrap_err());
         assert!(own.step(&mut session, text[0]).is_err());
@@ -545,7 +543,6 @@ fn the_order_of_the_first_group_changes_no_bit() {
         ("two chunks and one", groups, 0, false), ("three chunks", Options { group: 3, ..groups }, 0, true),
         ("one chunk", one, 0, false), ("one chunk after 20 tokens", one, 20, true),
         ("without the other forms", Options { group: 3, forms: Forms::NONE, ..groups }, 0, false),
-        ("the last experts stay", Options { group: 3, prime: 16, ..groups }, 0, false),
     ] {
         let usual = route(options, first, scored);
         let Options { lead, rows_first, rows_early, row_readers, .. } = Options::default();
@@ -635,45 +632,6 @@ fn a_prompt_that_chooses_blocks_inside_the_store_keeps_its_bits() {
     let usual = read(false);
     // The second time the memory has what the first one left.
     assert!(usual == read(true) && usual == read(true), "the rows differ inside the store");
-}
-
-/// The experts of the last rows come from the rooms of the pass. The steps after the
-/// prompt find them in the store, and give the same bits as if they had read them.
-#[test]
-fn the_experts_of_the_last_rows_stay_without_another_read() {
-    let device = Device::open().unwrap();
-    if device.name() != HARDWARE {
-        println!("{} has no matrix units, so no prompt pass", device.name());
-        return;
-    }
-    let text = text();
-    let small = Small::new(&text);
-    // The second prompt finds the experts of the first one in the store. This model uses
-    // fewer experts than the store has slots, so none has to leave.
-    let other: Vec<u32> = text[..PROMPT - 20].iter().rev().map(|token| (token * 5 + 3) % VOCABULARY).collect();
-    let run = |options: Options| {
-        let mut own = engine(&device, &small, Settings::default());
-        [&text[..PROMPT], &other[..]].map(|prompt| {
-            let mut session = own.session().unwrap();
-            let read = own.prompt(&mut session, prompt, &options).unwrap();
-            let before = own.counters().read;
-            let left = go_on(&mut own, &mut session, &prompt[prompt.len() - 6..]);
-            (left, read, own.counters().read - before)
-        })
-    };
-    let without = run(OPTIONS);
-    // The last 60 rows reach into the chunk before the last one.
-    for (prime, ahead_from) in [(12, 100), (12, 1000), (60, 100)] {
-        let with = run(Options { prime, ahead_from, ..OPTIONS });
-        assert!(with[0].1.primed > 0);
-        for ((left, _, reads), (own, read, own_reads)) in without.iter().zip(&with) {
-            println!("{prime} rows, ahead from {ahead_from}: {} experts stay, {} of them read apart, then {own_reads} reads against {reads}",
-                read.primed, read.primed_apart);
-            assert!(own.hidden == left.hidden && own.captures == left.captures && own.state == left.state);
-            // The second prompt can find all of them in the store, and then none has to come.
-            assert!(prime > 12 || read.primed >= 2 * read.primed_apart && own_reads < reads);
-        }
-    }
 }
 
 /// How many of the marked rows differ from the expected ones by more than `LIMIT`.
@@ -845,7 +803,6 @@ fn an_answer_has_the_bits_of_the_last_row() {
     answers(&[
         (0, 2, OPTIONS), (0, 64, OPTIONS), (0, 65, OPTIONS), (0, 150, OPTIONS),
         (0, 150, Options { group: 1, forms: Forms::BEST - Forms::GROUPED, ..OPTIONS }),
-        (0, 150, Options { prime: 4, ..OPTIONS }), (70, 24, Options { prime: 4, ..OPTIONS }),
         // After a held text a single token takes the pass too.
         (70, 1, OPTIONS), (70, 24, OPTIONS),
     ]);

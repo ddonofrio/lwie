@@ -1,6 +1,6 @@
 # QWEN4-99 · Should a prompt leave the experts of its last tokens in the store?
 
-**Status.** Rejected · **Stage.** Stays off · **Scope.** First tokens of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro · **Opened.** 2026-12-28
+**Status.** Rejected · **Stage.** Out of the code · **Scope.** First tokens of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro · **Opened.** 2026-12-28
 
 ## Reason
 
@@ -51,6 +51,10 @@ What the step after the prompt does have beside it is the thread that gives the 
 
 `an_answer_has_the_bits_of_the_last_row` reads prompts and turns with the experts of four tokens kept, and the bits stay.
 
+## Afterwards
+
+`Options::prime`, `Options::hand_over` and `plain_step prime` left the code on 2026-12-29. They cost 2 to 9 ms in the first token and shortened no step where the store has every expert. [An independent review](https://github.com/ddonofrio/lwie/issues/91#issuecomment-8190711768) asks for one more case before: a new process, whose store misses experts in the reply. There a count gave 5% to 22% fewer misses at 8,704 slots ([figures](../../benchmarks/results/qwen4-memory/README.md)). [The last commit that has them](https://github.com/ddonofrio/lwie/blob/95430c05/modules/apple-m5-pro/qwen4/compute/src/prompt/mod.rs).
+
 ## Next step
 
-None here. [QWEN4-100](qwen4-100.md) takes the time of the memory. The runs are in `~/lwie-prime-results` on the Mac mini, from [turn.sh](../../benchmarks/results/qwen4-prompt-rows/turn.sh).
+None here. [QWEN4-100](qwen4-100.md) takes the time of the memory. The runs are in `~/lwie-prime-results` on the Mac mini, from [turn.sh](https://github.com/ddonofrio/lwie/blob/95430c05/benchmarks/results/qwen4-prompt-rows/turn.sh).
