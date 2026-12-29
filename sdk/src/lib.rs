@@ -56,14 +56,8 @@ struct Resident {
 }
 
 impl Resident {
-    fn request(
-        &mut self,
-        mut req: Value,
-        config: &Value,
-        ids: &[u32],
-        emit: &mut Output<'_>,
-    ) -> Result<Value> {
-        req["op"] = json!("run");
+    /// Add the settings of `config` to a request.
+    fn request(mut req: Value, config: &Value) -> Value {
         req["module"] = select(config, "module");
         req["generation"] = select(config, "profile");
         req["template"] = config["template"].clone();
@@ -71,10 +65,11 @@ impl Resident {
         // the application or its client chose the seed.
         req["seeded"] =
             json!(config["sources"]["seed"] != "profile" && !config["settings"]["seed"].is_null());
-        self.backend.instance.call(&req, ids, emit)
+        req
     }
     fn update(&mut self, candidate: Value) -> Result<Value> {
-        self.request(json!({"validate":true}), &candidate, &[], &mut |_, _| true)?;
+        let request = Self::request(json!({"op":"check"}), &candidate);
+        self.backend.instance.control(&request)?;
         self.config = candidate;
         Ok(self.config.clone())
     }
@@ -174,7 +169,8 @@ impl Engine {
         &self.device
     }
 
-    fn prepare(&self, path: &str, changes: &Value) -> Result<(Backend, Value)> {
+    /// Select the module and the profile of a file and resolve its settings.
+    fn propose(&self, path: &str, changes: &Value) -> Result<(Backend, Value)> {
         let mut reasons = Vec::new();
         for source in &self.sources {
             let mut backend = match source.connect(self.active.as_ref().map(|r| &r.backend)) {
@@ -214,7 +210,6 @@ impl Engine {
             }
             let mut config = configuration(&manifest, profile)?;
             apply(&mut config, changes, "load")?;
-            backend.instance.control(&json!({"op":"validate","settings":select(&config,"module"),"template":config["template"]}))?;
             config["library"] = json!(backend.path);
             config["engine_version"] = json!(env!("CARGO_PKG_VERSION"));
             config["path"] = json!(path);
@@ -235,11 +230,14 @@ impl Engine {
         ))
     }
 
+    /// Report the module, the profile and the settings of a file, also when a
+    /// load with those settings would fail.
     pub fn inspect(&self, path: &str) -> Result<Value> {
-        Ok(self.prepare(path, &json!({}))?.1)
+        Ok(self.propose(path, &json!({}))?.1)
     }
-    /// Validate the replacement before releasing the old weights. At most one
-    /// model is resident. A device allocation failure leaves an empty engine.
+    /// Validate the replacement before releasing the old weights: its settings,
+    /// the files they name and its memory. At most one model is resident. A
+    /// failure after that, such as a device allocation, leaves an empty engine.
     pub fn load(&mut self, path: &str, changes: &Value) -> Result<Value> {
         if let Some(r) = &mut self.active {
             if r.config["path"] == path {
@@ -253,19 +251,19 @@ impl Engine {
                 return Ok(state);
             }
         }
-        let (mut backend, mut config) = self.prepare(path, changes)?;
-        self.eject();
-        let device = backend
+        let (mut backend, mut config) = self.propose(path, changes)?;
+        backend
             .instance
-            .control(&json!({"op":"load","path":path,"settings":select(&config,"module")}))?;
-        config["device"] = device;
-        let mut r = Resident {
+            .control(&json!({"op":"validate","path":path,
+            "settings":select(&config,"module"),"template":config["template"],
+            "generation":select(&config,"profile")}))?;
+        self.eject();
+        config["device"] = backend.instance.control(&json!({"op":"load"}))?;
+        self.active = Some(Resident {
             backend,
             config: config.clone(),
             initial: config.clone(),
-        };
-        r.update(config.clone())?;
-        self.active = Some(r);
+        });
         log::info!("Loaded {} with {}", config["profile"], config["module"]);
         Ok(config)
     }
@@ -314,11 +312,10 @@ impl Engine {
         };
         log::debug!("Starting generation with {}", config["profile"]);
         let mut body = req.clone();
-        body["validate"] = json!(false);
-        self.active
-            .as_mut()
-            .unwrap()
-            .request(body, &config, ids, emit)
+        body["op"] = json!("run");
+        let request = Resident::request(body, &config);
+        let resident = self.active.as_mut().unwrap();
+        resident.backend.instance.call(&request, ids, emit)
     }
     /// Pool one vector per input with the resident weights. Pass texts in
     /// `req["input"]`, or token inputs concatenated in `ids` with their sizes

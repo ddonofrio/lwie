@@ -3,14 +3,21 @@ use serde_json::{json, Value};
 
 struct Fixture;
 impl Module for Fixture {
+    type Prepared = ();
     fn describe() -> Value {
         json!({"hardware":"test","embeddings":{"dimensions":2,"pooling":["last"]}})
     }
     fn probe(_: &str) -> Result<Value> {
         Ok(json!({}))
     }
-    fn load(_: &str, _: &Value) -> Result<Self> {
+    fn prepare(_: &str, _: &Value, _: &str, _: &Value) -> Result<()> {
+        Ok(())
+    }
+    fn load(_: ()) -> Result<Self> {
         Ok(Self)
+    }
+    fn check(&self, _: &Value) -> Result<()> {
+        Ok(())
     }
     fn run(&mut self, _: &Value, _: &[u32], _: &mut Emit) -> Result<Value> {
         Ok(Value::Null)
@@ -36,8 +43,9 @@ fn each_input_returns_exact_values_in_order_and_the_caller_can_cancel() {
     let mut m = unsafe { Instance::new(lwie_module_v1) };
     let request = json!({"op":"embed","lengths":[2,1]});
     assert!(m.control(&request).is_err());
-    m.control(&json!({"op":"load","path":"synthetic","settings":{}}))
+    m.control(&json!({"op":"validate","path":"synthetic","template":"t"}))
         .unwrap();
+    m.control(&json!({"op":"load"})).unwrap();
     let mut seen = vec![];
     let stats = m
         .call(&request, &[3, 4, 9], &mut |index, bytes| {

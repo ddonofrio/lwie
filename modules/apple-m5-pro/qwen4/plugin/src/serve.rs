@@ -30,9 +30,7 @@ pub struct Sampling {
 
 impl Sampling {
     /// Reads the generation settings. The host has checked their ranges.
-    ///
-    pub fn read(request: &Value) -> Result<Self> {
-        let settings = &request["generation"];
+    pub fn read(settings: &Value, repeatable: bool) -> Result<Self> {
         let number = |name: &str| {
             settings[name]
                 .as_f64()
@@ -59,7 +57,7 @@ impl Sampling {
                 Value::Null => fresh_seed()?,
                 _ => count("seed")?,
             },
-            repeatable: request["seeded"] == true,
+            repeatable,
         })
     }
 }
@@ -111,11 +109,7 @@ pub fn run(
     ids: &[u32],
     sink: &mut dyn FnMut(u32, &[u8]) -> bool,
 ) -> Result<Value> {
-    let sampling = Sampling::read(request)?;
-    // The host checks new settings with a request that only asks for this.
-    if request["validate"] == true {
-        return Ok(Value::Null);
-    }
+    let sampling = Sampling::read(&request["generation"], request["seeded"] == true)?;
     let requested = request["generation"]["max_tokens"]
         .as_u64()
         .filter(|&most| most > 0);

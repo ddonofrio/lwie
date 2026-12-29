@@ -1,7 +1,7 @@
 #!/bin/bash
 # New prompts and their experts, under benchmarks/steady.md.
 # In modules/apple-m5-pro/qwen4/compute of a clean worktree. Needs MODEL, LONG and OUT (new folder).
-# turn.sh tests | cold | lead | experts | warm | sizes | choice | deep | answer-tests | answer | prime | inside-tests | inside
+# turn.sh tests | cold | lead | experts | warm | sizes | choice | deep | answer-tests | answer | prime | inside-tests | inside | guess-tests | guess
 set -uo pipefail
 : "${MODEL:?}" "${LONG:?}" "${OUT:?}"
 mkdir -p "$OUT"
@@ -69,6 +69,30 @@ inside)
     times inside fresh,best --tokens 64,256,1000,4000
     times inside-turn fresh,best --tokens 4024 --turn 24
     times inside-long fresh,best --tokens 32000 ;;
+# Likely experts read before the routes of their block are known, of QWEN4-101. ROUTES has the
+# folder with the texts of issue 48. The store holds code or prose when a prompt of either comes.
+guess-tests)
+    { cargo test --release --locked --lib prompt -- --nocapture
+      cargo test --release --locked --test prompt --test prefix -- --nocapture; } 2>&1 | tee "$OUT/guess-tests.log" | grep -E '^test |^error'
+    cargo build --release --locked --example plain_step ;;
+guess)
+    : "${ROUTES:?}"
+    guessed() { run "$1" $S "$MODEL" prompt "$OUT/$2.txt" --visits 3 --after 4096 --keep 2048 --arms "$3" --tokens "$4"; }
+    part() { awk -v from="$2" -v count="$3" 'NR == 1 { for (i = from; i < from + count; i++) printf "%s ", $i; print "" }' "$1"; }
+    prose=$ROUTES/long/prose-1/sequences.txt
+    { part "$LONG" 1 6000; part "$prose" 101 4100; } > "$OUT/code-after-prose.txt"
+    { part "$LONG" 1 6000; part "$LONG" 20001 4100; } > "$OUT/code-after-code.txt"
+    { part "$prose" 101 6000; part "$LONG" 1 4100; } > "$OUT/prose-after-code.txt"
+    { part "$prose" 101 6000; part "$ROUTES/long/prose-2/sequences.txt" 90 4100; } > "$OUT/prose-after-prose.txt"
+    # The store has nearly all that the prompt needs.
+    { part "$LONG" 1 6000; { part "$LONG" 1 2048; part "$LONG" 1 2048; } | tr -d '\n'; echo; } > "$OUT/code-again.txt"
+    guessed code-again-1 code-again guess-0,best 2,24,64,256
+    guessed code-after-code-1 code-after-code guess-0,best 24,64,256
+    guessed code-after-prose-1 code-after-prose guess-0,best 24,64,128,256,448
+    guessed prose-after-code-1 prose-after-code best,guess-0 24,64,256
+    run turn-1 $S "$MODEL" prompt "$OUT/code-after-code.txt" --visits 5 --arms guess-0,best --tokens 4024 --turn 24
+    guessed code-again-2 code-again best,guess-0 2,24,64,256
+    guessed prose-after-prose-1 prose-after-prose guess-0,best 24,64,256 ;;
 # Two processes, 40 s a prompt.
 deep)
     run deep-1 $S "$MODEL" prompt "$LONG" --visits 1 --arms stages-sifted_blocks,stages --tokens 99000

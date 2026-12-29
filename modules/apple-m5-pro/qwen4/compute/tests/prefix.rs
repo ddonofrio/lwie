@@ -9,7 +9,7 @@ mod small;
 use lwie_qwen4_metal::engine::{Engine, Session, Settings};
 use lwie_qwen4_metal::metal::{Device, HARDWARE};
 use lwie_qwen4_metal::output::{penalties::Penalties, sampler};
-use lwie_qwen4_metal::prompt::{product::{Selection, Staged}, ExpertForm, Few, Forms, Options, Probe, ROOM};
+use lwie_qwen4_metal::prompt::{product::{Selection, Staged}, ExpertForm, Few, Forms, Guess, Options, Probe, ROOM};
 use lwie_qwen4_metal::speculation::conversation::{Conversation, Prompt};
 use lwie_qwen4_metal::speculation::{Costs, Generation, Joined, Nothing, Reply, Seeded, Shape};
 use small::{engine, Small, VOCABULARY};
@@ -20,7 +20,7 @@ const OPTIONS: Options = Options {
     width: 64, group: 2, products: Selection::ByMatrix, rooms: 2, ahead_from: 100, probe: Probe::NONE, lead: 2, rows_first: true,
     rows_early: true, row_readers: 8, borrow: false, inside: false, grow_later: false, window: 100, prime: 0, hand_over: true, answer: true,
     experts: ExpertForm::COPIED, apart: false, forms: Forms::BEST.without(Forms::STATE_JOINED), checks: false, mixes: Staged::BEST, room: ROOM,
-    few: Few::NONE,
+    few: Few::NONE, guess: Guess::NONE,
 };
 /// The state goes by 16 rows, and a copy stands at a multiple of 64.
 const BLOCKS: Options = Options { forms: Forms::BEST, ..OPTIONS };
