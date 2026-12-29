@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import base64
+import contextlib
 import socket
 import struct
 import subprocess
@@ -292,6 +293,36 @@ class LocalService(unittest.TestCase):
         self.assertTrue(self.call('eject', model='second')['ejected'])
         self.assertIsNone(self.call('status')['model'])
         self.assertEqual(self.http('models')['data'], [])
+
+    def test_a_client_that_falls_behind_reads_how_its_reply_ended(self):
+        self.call('load', path=str(self.models / 'first.gguf'), settings={'context': 200000})
+        for path, prompt in (('completions', 'prompt'), ('responses', 'input')):
+            body = json.dumps({'model': 'first', prompt: 'flood', 'stream': True,
+                               'max_output_tokens' if path == 'responses' else 'max_tokens': 100000})
+            conn = http.client.HTTPConnection(self.base, timeout=4)
+            conn.sock = socket.socket()
+            conn.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+            conn.sock.settimeout(4)
+            host, port = self.base.split(':')
+            conn.sock.connect((host, int(port)))
+            with contextlib.closing(conn):
+                conn.request('POST', '/v1/' + path, body, {
+                    'Content-Type': 'application/json', 'Authorization': 'Bearer unit-test-key'})
+                reply = conn.getresponse()
+                # The daemon runs this command after the generation, so the reply has
+                # ended before its client reads it.
+                self.call('set', settings={'top_k': 25})
+                lines = [line[5:].strip() for line in reply.read().decode().splitlines()
+                         if line.startswith('data:')]
+            if path == 'responses':
+                last = json.loads(lines[-1])
+                self.assertEqual(last['type'], 'response.failed')
+                error = last['response']['error']
+            else:
+                self.assertEqual(lines[-1], '[DONE]')
+                error = json.loads(lines[-2])['error']
+            self.assertEqual(error['code'], 'server_error')
+            self.assertEqual(error['message'], 'Generation cancelled or consumer too slow')
 
     def test_models_publish_loaded_context(self):
         path = str(self.models / 'first.gguf')

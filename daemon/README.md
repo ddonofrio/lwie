@@ -142,7 +142,7 @@ The private control socket checks the local user identity. The `management` flag
 
 ## Lifetime and capacity
 
-One worker owns one resident model. The daemon accepts up to 32 queued jobs in order. A full queue returns HTTP 429. Generation returns a stream of valid UTF-8 fragments. A disconnected consumer cancels at a token boundary.
+One worker owns one resident model. The daemon accepts up to 32 queued jobs in order. A full queue returns HTTP 429. Generation returns a stream of valid UTF-8 fragments. A disconnected consumer cancels at a token boundary, and so does a client that falls 256 tokens behind. Every connected client learns how its reply ended: the queued tokens arrive first, followed by the end of the reply or its error.
 
 Each request starts a fresh generation from the supplied input. The client sends the conversation history it wants the model to use. The [terminal console](../cli/README.md#load-chat-and-release) keeps its own history between messages.
 

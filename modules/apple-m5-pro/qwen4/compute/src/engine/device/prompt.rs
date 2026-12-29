@@ -1727,6 +1727,8 @@ impl Pass<'_> {
         &self, block: usize, section: &Section<'_>, routes: bool, ahead: bool, last: bool, first: usize, guessed: Option<Guessed>,
         links: &Links, commands: &mut Vec<Running>, read: &mut Prompt,
     ) -> io::Result<usize> {
+        // Only `experts_apart` runs the experts of a guess.
+        assert!(guessed.is_none() || routes && !ahead && self.keeps_outputs(section), "no pass would run the guessed experts of block {block}");
         let blocks = self.own.blocks.len();
         if !routes {
             // The last commands that read this set.
