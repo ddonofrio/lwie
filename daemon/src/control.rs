@@ -127,7 +127,7 @@ async fn execute(cmd: Value, socket: &mut UnixStream, app: &App) -> Result<Value
             loop {
                 tokio::select! {
                     _=socket.read(&mut buf)=>return Err("Client closed".into()),
-                    item=rx.recv()=>match item{
+                    item=rx.next()=>match item{
                         Some(Event::Token(id,text))=>send(socket,&json!({"id":id,"text":text})).await?,
                         // Only the HTTP routes ask for the mark.
                         Some(Event::Thinking)=>(),
