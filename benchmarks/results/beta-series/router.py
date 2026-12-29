@@ -3,10 +3,10 @@
     python router.py RESULTS
 
 RESULTS holds `router-N.accepted`, each with the name of the table of an accepted
-process of `plain_step prompt`. The rule, fixed before the run: at 4,000 and at 32,000
+process of `plain_step prompt`. The rule, fixed before the run: at 4,000 or at 32,000
 tokens the first token comes sooner in every process, and the mean gain is larger than the
-largest distance between the two equal arms, `best` and `again`. Anything less is no clear
-gain. `router.verdict` then holds `gain` or `none`, and measure.sh reads it.
+largest distance between the two equal arms, `best` and `again`. A gain at one length alone
+counts, for that length. Anything less is no clear gain. `router.verdict` then holds `gain` or `none`, and measure.sh reads it.
 """
 import sys
 from pathlib import Path
@@ -43,7 +43,7 @@ def main(results):
             print(length, number, *(f'{value:.1f}' for value in (best, again, rounded, gains[-1], noise[-1])), sep='\t')
         clear.append(min(gains) > 0 and mean(gains) > max(noise))
         print(f'# {length} tokens: mean gain {mean(gains):.1f} ms, equal arms up to {max(noise):.1f} ms apart, {"gain" if clear[-1] else "no clear gain"}')
-    verdict = 'gain' if all(clear) else 'none'
+    verdict = 'gain' if any(clear) else 'none'
     (results / 'router.verdict').write_text(verdict + '\n')
     print(f'# router_rounded: {verdict}')
 

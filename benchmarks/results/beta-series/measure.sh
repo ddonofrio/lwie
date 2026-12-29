@@ -5,7 +5,7 @@
 #   tests      the device tests of the prompt's forms, `router_rounded` among them
 #   sizes      #88: first choices of passes of 1 and 8 rows, arms none, f32 and all
 #   router     #240: whole prompts with `router_rounded`. Writes OUT/router.verdict: gain or none
-#   mid        #214: `state_joined` after 8,000 tokens. With a gain in `router`, also `router_rounded` there
+#   mid        #214: `state_joined` after 8,000 tokens, and #191: `four_lists` there. With a gain in `router`, also `router_rounded` there
 #   long       #240, only with a gain: after 32,000 tokens, and the usual texts
 #   verdicts   the rule of qwen4-long-context/README.md over the batches
 #   rests      #159: the process part of the memory plan, and a store after 660 s of rest
@@ -94,7 +94,7 @@ router)
     "$PYTHON" "$results/beta-series/router.py" "$OUT" | tee "$OUT/router.txt" ;;
 mid)
     [ -e "$OUT/texts/mid-3/sequences.txt" ] || { rm -rf "$OUT"/texts/mid-*; "$long" mid-texts; }
-    arms="unjoined neither"; ! gains || arms="$arms router"
+    arms="unjoined neither four"; ! gains || arms="$arms router"
     for name in mid-1 mid-2 mid-3; do
         # shellcheck disable=SC2086
         batch "$name" $arms
@@ -105,6 +105,7 @@ long)
     for name in more-1 more-2 more-3; do batch "$name" neither router; done ;;
 verdicts)
     "$long" pair state_joined unjoined neither mid-1 mid-2 mid-3
+    "$long" pair four_lists neither four mid-1 mid-2 mid-3
     if gains; then
         "$long" pair router_rounded neither router mid-1 mid-2 mid-3
         "$long" pair router_rounded neither router more-1 more-2 more-3

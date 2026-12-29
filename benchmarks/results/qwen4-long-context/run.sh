@@ -43,6 +43,7 @@ changes() { # ARM  What an arm of `forms` changes
     joined) echo +state_joined ;;
     unjoined) echo -state_joined ;;
     router) echo +router_rounded ;;
+    four) echo +four_lists ;;
     rounded) echo +rounded_blocks ;;
     both) echo +state_joined+rounded_blocks ;;
     *) echo "Unknown arm $1" >&2; return 1 ;;
