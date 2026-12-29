@@ -13,4 +13,4 @@ With the prediction head loaded, a pass of several rows read the whole K/V cache
 
 ## Checks
 
-The dispatch has a unit test. The Swift check of the chunked reader now compares the joint one bit for bit, and an ignored check compares and times whole passes. Neither has run on the device yet.
+The dispatch has a unit test. The Swift check of the chunked reader now compares the joint one bit for bit, and passed on the M5 Pro in all 49 cases. An ignored check compares and times whole passes. It has not run yet.

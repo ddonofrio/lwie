@@ -19,13 +19,15 @@ The split reader launches one threadgroup for each row, chunk and K/V head, so a
 - Code: [attention_rows.metal](../../modules/apple-m5-pro/qwen3.5/compute/src/attention_rows.metal), `ChunkedReader::Joint` in [attention_dispatch.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/attention_dispatch.rs)
 - Checks: the last part of [attention_chunked_metal.swift](../../modules/apple-m5-pro/qwen3.5/compute/tests/attention_chunked_metal.swift) compares each row with its launch alone. `attention_rows_bits_and_pass_times` in [attention_rows_check.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/attention_rows_check.rs) compares and times whole passes.
 - Logic, off the device: both kernels compiled as C++ with 128 emulated threads gave equal partials, bit for bit, in 63 cases of 2 to 8 rows from 64 to 632 positions. Slots after the last row held NaN and none reached a partial. This says nothing about the Metal compiler or about time.
-- **Missing.** Every run on the device: compilation, bits and times.
+- Bits, on the Mac mini with M5 Pro at `ed10b447`: the Swift check passed. In 49 cases of 2 to 8 rows, from 64 to 6,100 positions of an FP16 cache, every row equals its launch alone bit for bit, and slots after its own position leave it unchanged.
+- **Missing.** Whole passes in the engine, and every time.
 
 ## History
 
 - 2026-12-29 · Opened. Kernels, dispatch and checks written. `Auto` does not select the reader, so nothing served changes.
 - 2026-12-29 · The maintainer decided to merge the pending work first and measure afterwards. The code goes in with the reader off, and the choice to switch it on stays with the times.
+- 2026-12-29 · The kernels compile on the M5 Pro and keep every bit in the Swift check.
 
 ## Next step
 
-Run the Swift check, then the pass times at 10,000, 50,000 and 100,000 positions on the [steady testbed](../../benchmarks/steady.md). If the reader gains, select it from the length where it does, give it its own row in the cost tables of [speculate.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/speculate.rs), and compare whole replies of 1,024 tokens with plain steps.
+Run the pass times at 10,000, 50,000 and 100,000 positions on the [steady testbed](../../benchmarks/steady.md). If the reader gains, select it from the length where it does, give it its own row in the cost tables of [speculate.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/speculate.rs), and compare whole replies of 1,024 tokens with plain steps.
