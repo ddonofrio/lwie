@@ -101,3 +101,112 @@ fn attention_rows_pass_times() {
         }
     }
 }
+
+/// Whether a row gets the same bits from a pass as from a plain step when both
+/// use one reader, and what a plain step costs with each. A session with a head
+/// may use the matrix reader only if they do: its kernels have 8, 16 or 32 rows.
+#[test]
+#[ignore = "loads OmniCoder and times Metal passes; requires exclusive machine access"]
+fn one_reader_for_steps_and_passes() {
+    let context = setting("LWIE_ROWS_CONTEXT", 100_000);
+    let visits = setting("LWIE_ROWS_VISITS", 4);
+    let file = File::open(env::var_os("LWIE_TEST_GGUF").expect("point at OmniCoder Q8_0")).unwrap();
+    let len = file.metadata().unwrap().len();
+    let mut model = NativeModel::load(BufReader::new(file), len, context + MAX_WIDTH).unwrap();
+    model.enable_speculation().unwrap();
+    model.greedy(&[1642, 632, 32779]).unwrap();
+    fill(&mut model, context);
+    let start_state = written(&mut model, context, MAX_WIDTH);
+    let ids: Vec<u32> = (0..MAX_WIDTH as u32).map(|i| 1000 + 7919 * i).collect();
+    let readers = [("chunked", MatrixReader::Off), ("matrix", MatrixReader::From(std::num::NonZeroU32::MIN))];
+    for (name, reader) in readers {
+        model.set_matrix_reader(reader).unwrap();
+        for rows in 2..=MAX_WIDTH {
+            restore(&mut model, &start_state, context);
+            let stepped: Vec<u32> = ids[..rows].iter().map(|&id| model.greedy(&[id]).unwrap()).collect();
+            let expected = written(&mut model, context, rows);
+            restore(&mut model, &start_state, context);
+            let tokens = model.run_pass(&ids[..rows]).unwrap();
+            let found = written(&mut model, context, rows);
+            let differing = expected.iter().zip(&found).filter(|(a, b)| a.1 != b.1).count();
+            println!("ONE_READER context={context} reader={name} rows={rows} tokens_equal={} differing_states={differing} of={}",
+                tokens == stepped, expected.len());
+        }
+    }
+    let mut times = [const { Vec::new() }; 2];
+    for visit in 0..visits {
+        for reader in if visit % 2 == 0 { [0, 1] } else { [1, 0] } {
+            model.set_matrix_reader(readers[reader].1).unwrap();
+            for pass in 0..=PASSES {
+                restore(&mut model, &start_state, context);
+                let t = Instant::now();
+                model.greedy(&ids[..1]).unwrap();
+                // The first step after a change of reader is left out.
+                if pass > 0 { times[reader].push(t.elapsed().as_secs_f64() * 1e3); }
+            }
+        }
+    }
+    for (times, (name, _)) in times.iter_mut().zip(readers) {
+        times.sort_by(f64::total_cmp);
+        println!("ONE_READER_STEP context={context} reader={name} steps={} median_ms={:.3} min_ms={:.3} max_ms={:.3}",
+            times.len(), times[times.len() / 2], times[0], times[times.len() - 1]);
+    }
+}
+
+/// Issue 63: which kernels of the matrix reader give a row the same bits. A plain step
+/// runs through each of the three shapes, and a pass of every width against plain steps
+/// that take the shape of the pass and against those of the narrowest shape.
+#[test]
+#[ignore = "loads OmniCoder and times Metal passes; requires exclusive machine access"]
+fn matrix_shapes_bits_and_step_times() {
+    use crate::attention_dispatch::MATRIX_LEAST_ROWS;
+    let context = setting("LWIE_ROWS_CONTEXT", 4_000);
+    let visits = setting("LWIE_ROWS_VISITS", 4);
+    let file = File::open(env::var_os("LWIE_TEST_GGUF").expect("point at OmniCoder Q8_0")).unwrap();
+    let len = file.metadata().unwrap().len();
+    let mut model = NativeModel::load(BufReader::new(file), len, context + MAX_WIDTH).unwrap();
+    model.enable_speculation().unwrap();
+    model.greedy(&[1642, 632, 32779]).unwrap();
+    fill(&mut model, context);
+    let saved = written(&mut model, context, MAX_WIDTH);
+    let ids: Vec<u32> = (0..MAX_WIDTH as u32).map(|i| 1000 + 7919 * i).collect();
+    model.set_matrix_reader(MatrixReader::From(std::num::NonZeroU32::MIN)).unwrap();
+    let steps = |model: &mut NativeModel, least: usize, rows: usize| {
+        MATRIX_LEAST_ROWS.set(least);
+        restore(model, &saved, context);
+        let tokens: Vec<u32> = ids[..rows].iter().map(|&id| model.greedy(&[id]).unwrap()).collect();
+        let states = written(model, context, rows);
+        MATRIX_LEAST_ROWS.set(0);
+        (tokens, states)
+    };
+    let differing = |a: &[(Slice, Vec<u8>)], b: &[(Slice, Vec<u8>)]| a.iter().zip(b).filter(|(a, b)| a.1 != b.1).count();
+    for rows in 1..=MAX_WIDTH {
+        let own = steps(&mut model, rows, rows);
+        let narrow = steps(&mut model, 0, rows);
+        restore(&mut model, &saved, context);
+        let tokens = if rows == 1 { vec![model.greedy(&ids[..1]).unwrap()] } else { model.run_pass(&ids[..rows]).unwrap() };
+        let found = written(&mut model, context, rows);
+        println!("MATRIX_SHAPES context={context} rows={rows} differing_from_steps_of_the_same_shape={} differing_from_narrow_steps={} \
+            tokens_equal={}", differing(&own.1, &found), differing(&narrow.1, &found), tokens == own.0 && tokens == narrow.0);
+        assert!(tokens == narrow.0 && found == narrow.1, "the width of a pass changed a bit at {rows} rows");
+    }
+    let shapes = [1, 3, 5];
+    let mut times = [const { Vec::new() }; 3];
+    for visit in 0..visits {
+        for shape in if visit % 2 == 0 { [0, 1, 2] } else { [2, 1, 0] } {
+            MATRIX_LEAST_ROWS.set(shapes[shape]);
+            for pass in 0..=PASSES {
+                restore(&mut model, &saved, context);
+                let t = Instant::now();
+                model.greedy(&ids[..1]).unwrap();
+                if pass > 0 { times[shape].push(t.elapsed().as_secs_f64() * 1e3); }
+            }
+        }
+    }
+    MATRIX_LEAST_ROWS.set(0);
+    for (times, shape) in times.iter_mut().zip([8, 16, 32]) {
+        times.sort_by(f64::total_cmp);
+        println!("MATRIX_SHAPES_STEP context={context} query_rows={shape} steps={} median_ms={:.3} min_ms={:.3} max_ms={:.3}",
+            times.len(), times[times.len() / 2], times[0], times[times.len() - 1]);
+    }
+}

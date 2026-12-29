@@ -39,7 +39,7 @@ At that revision the compute library already held the whole mechanism. The plugi
 
 Under `bench-mtp` the plugin accepts a head only for greedy requests that set `native_timing` and reserve the whole output budget. It rejects every other request, and it bypasses the tool-call parser. The OmniCoder profile samples at temperature 0.6 by default, so an ordinary request can never take the fast path today.
 
-LWIE draws each sampled token from a function of the seed and the position. A verification pass therefore returns exactly the tokens that plain sampled steps return when it scores each row with the same arithmetic. The matrix attention reader rounds queries to FP16, and the device check found a sampled request at 9,313 prompt tokens whose output it changed. The module therefore verifies with the exact chunked reader. Splash needs recursive rejection sampling for the same guarantee, because its draft and target draw independently.
+LWIE draws each sampled token from a function of the seed and the position. A verification pass therefore returns exactly the tokens that plain sampled steps return when it scores each row with the same arithmetic. The matrix attention reader rounds queries to FP16, and the device check found a sampled request at 9,313 prompt tokens whose output it changed. At that time only passes used it and plain steps did not. The module gives both the same reader for each position now, the matrix one from 3,000 positions ([ATTN-04](../../.agents/investigations/attn-04.md)). Its passes give a row the bits of a plain step. Splash needs recursive rejection sampling for the same guarantee, because its draft and target draw independently.
 
 ## Hypothesis record, SPLASH-04
 
