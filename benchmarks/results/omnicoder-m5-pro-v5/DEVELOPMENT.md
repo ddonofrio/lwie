@@ -9,6 +9,7 @@ Follow the [benchmark development guide](../../DEVELOPMENT.md) and the [project 
 | [results.py](protocol/results.py) | Values, verdicts and tables from the records of the processes |
 | [charts.py](protocol/charts.py) | Charts and their CSV files |
 | [install.py](parallel/install.py) | The driver of several requests, put into a copy of the measured revision |
+| [publish.py](protocol/publish.py) | Public evidence, offline rebuild, report and README section |
 | [rehearse.py](protocol/rehearse.py) | A synthetic work folder for the tests |
 
 The study reads the prompts, the stock replies and the driver sources of the [first study](../omnicoder-m5-pro-v2/README.md). Keep those files unchanged.

@@ -27,3 +27,15 @@ alone "$BENCHPY" -B "$PROTO/battery.py" "$WORK" measure
 ```
 
 The build records the digest of every file. The pilot runs five short processes and checks their replies. `measure` takes about six hours. To pause, create the file `$WORK/stop`; the run ends before the next process. Remove the file and start `measure` again to continue.
+
+## Publish and rebuild offline
+
+```sh
+export SERIES="$PWD/benchmarks/results/omnicoder-m5-pro-v5"
+"$BENCHPY" -B "$PROTO/publish.py" package "$WORK" "$SERIES/data"
+"$BENCHPY" -B "$PROTO/publish.py" reproduce "$SERIES/data" /tmp/omnicoder-m5-pro-v5
+"$BENCHPY" -B "$PROTO/publish.py" report "$SERIES" "$SERIES/report.md"
+"$BENCHPY" -B "$PROTO/publish.py" readme "$SERIES" README.md
+```
+
+`package` leaves out the names of the other programs of the Mac. `reproduce` checks every published byte and rebuilds the values and charts from the records.

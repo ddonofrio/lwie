@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import publish
 import results
 from cases import CASES, DEFAULT, FOUND, LONG, LWIE, LWIE_MTP, ROUNDS, SERIES, STOCK, STOCK_MTP, schedule
 from rehearse import build
@@ -71,6 +72,22 @@ class Values(unittest.TestCase):
         self.assertEqual(len(read(self.work / lanes[f"individual-code-{LONG}-1"][0])), LONG)
         texts = [tuple(read(self.work / lanes[f"scale-prose-10000-{n}"][0])) for n in range(1, 9)]
         self.assertEqual((len(set(texts)), {len(t) for t in texts}), (8, {10_000}))
+
+
+    def test_the_release_is_rebuilt_and_written_as_text(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            root = Path(tmp)
+            publish.package(self.work, root / "data")
+            publish.reproduce(root / "data", root / "again")
+            publish.unpack(root / "data/evidence", root / "out")
+            seen = read(next((root / "out/conditions/runs").glob("*.before.json")))
+            text, section = publish.report(root), publish.front(root)
+            figures = {p.stem for p in (root / "data/results/figures").glob("*.png")}
+        self.assertFalse(set(seen) & set(publish.PRIVATE))
+        self.assertIn("No number here is a measurement", text)
+        self.assertEqual({name for name in figures if f"figures/{name}.png" in text}, figures)
+        around = f"a\n{publish.SECTION[0]}\nold\n{publish.SECTION[1]}\nb\n"
+        self.assertEqual(publish.replace_section(around, section), f"a\n{section}\n{publish.SECTION[1]}\nb\n")
 
 
 class Driver(unittest.TestCase):
