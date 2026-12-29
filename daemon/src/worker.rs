@@ -178,7 +178,8 @@ pub fn deliver(
         if std::mem::take(&mut marked) {
             if let Some(rest) = text.strip_prefix(crate::reasoning::OPEN) {
                 text = rest.to_owned();
-                if req.tx.try_send(Event::Thinking).is_err() {
+                lost = req.tx.try_send(Event::Thinking).is_err();
+                if lost {
                     return false;
                 }
             }
@@ -211,14 +212,15 @@ pub fn deliver(
     } else {
         0.
     };
-    // A stop text cancels the engine too. The reply is whole only if its last piece
-    // reached the queue.
-    if stopped && !lost {
-        stats["finish_reason"] = json!("stop")
-    }
-    if stats["finish_reason"] == "cancelled" {
+    // A reply is whole only if its last piece reached the queue, whatever reason the
+    // module gives.
+    if lost || (!stopped && stats["finish_reason"] == "cancelled") {
         shared.log("Generation cancelled".to_owned());
         return Err("Generation cancelled or consumer too slow".into());
+    }
+    // A stop text cancels the engine too.
+    if stopped {
+        stats["finish_reason"] = json!("stop")
     }
     held.push_str(&String::from_utf8_lossy(&pending));
     // Text a module withheld as a possible tool call and then returned.

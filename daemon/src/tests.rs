@@ -337,6 +337,15 @@ async fn every_generation_reports_one_end_after_its_tokens() {
         }
     }
 }
+#[test]
+fn a_lost_last_token_is_an_error_whatever_reason_the_module_gives() {
+    let (req, _events) = generation(json!({}));
+    let outcome = worker::deliver(&shared(), &req, |emit| {
+        assert!(emit(0, b"a") && emit(1, b"b") && !emit(2, b"c"));
+        Ok(json!({"finish_reason":"length","completion_tokens":3}))
+    });
+    assert!(outcome.is_err());
+}
 #[tokio::test]
 async fn a_stopped_daemon_or_a_gone_client_ends_the_generation() {
     let (req, events) = generation(json!({}));

@@ -10,7 +10,7 @@ The end or error of a generation went through the same queue of 256 events as it
 
 - The worker sends the outcome once through a one-shot channel of its own. It never waits for a client.
 - `worker::Events` joins both for the readers: the queued tokens first, then exactly one end or error. A worker that goes away gives "Generation stopped", with status 500 before the headers.
-- A stop text whose last piece did not fit in the queue now reports the error. It used to report a complete reply with that piece missing.
+- A reply whose last piece did not fit in the queue now reports the error. With a stop text, or with a module that had finished anyway, it used to report a complete reply with that piece missing.
 - Each token takes the same path as before: one check for a gone client and one send that never waits.
 - The Qwen4 status in the hardware index points to the module's own page, and so does the architecture index.
 
