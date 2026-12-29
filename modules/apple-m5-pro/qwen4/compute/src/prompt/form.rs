@@ -66,6 +66,10 @@ impl ExpertForm {
         if self.advances && self.holds != 32 {
             return Some("An expert form advances with the weights of 32 inputs held");
         }
+        // The gates of four sets and the scales take more threadgroup memory than the 32 KB there are.
+        if self.joined && self.sets > 2 {
+            return Some("An expert form joins its products with 1 or 2 sets");
+        }
         if self.joined && (self.cut != Cut::Pair || self.holds != 32 || !self.scales_once || !self.in_scales_once) {
             return Some("An expert form joins its products as pairs that hold the weights of 32 inputs and decode scales once");
         }
@@ -173,7 +177,7 @@ mod tests {
             form("both-4-out8-turns2-step32-wide-each"),
             Ok(ExpertForm { sets: 4, cut: Cut::Both, out_simds: 8, out_turns: 2, step: 32, narrow: false, scales_once: false, in_scales_once: false, holds: 0, advances: false, rounded: false, joined: false }),
         );
-        for wrong in ["", "pairs", "pair-3", "pair-out", "pair-turns3", "pair-step8", "copied-step32", "pair-joined", "both-hold32-once-joined"] {
+        for wrong in ["", "pairs", "pair-3", "pair-out", "pair-turns3", "pair-step8", "copied-step32", "pair-joined", "both-hold32-once-joined", "pair-4-hold32-once-joined"] {
             assert!(form(wrong).is_err(), "{wrong}");
         }
     }
