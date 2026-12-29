@@ -60,8 +60,6 @@ pub enum Chaining {
     Never,
     /// Those that miss no expert. The route decides.
     Resident,
-    /// All.
-    Always,
 }
 
 /// How the products of the experts compute. Only `rounded` changes a bit on an Apple
@@ -303,17 +301,11 @@ struct Passes {
     down: Pipeline,
 }
 
-/// Both products of the resident experts, and of the missing ones.
-struct Chained {
-    resident: Pipeline,
-    missing: Pipeline,
-}
-
 struct Kernels {
     route: Vec<Pipeline>,
     passes: [Passes; 3],
-    /// For one or two rows, and for more.
-    chained: Option<[Chained; 2]>,
+    /// Both products of a block that misses no expert, for one or two rows, and for more.
+    chained: Option<[Pipeline; 2]>,
     /// The kernels of their own when the step is not joined.
     apart: Option<(Vec<Pipeline>, Pipeline)>,
 }
@@ -396,7 +388,6 @@ pub struct ExpertStep {
     unproven: Option<Unproven>,
     /// A probe that runs beside the caller. It holds what `unproven` had.
     trial: Option<Trial>,
-    chaining: Chaining,
     sharing: Sharing,
     /// The threadgroups for a slice of the router, for each of `CLASSES`.
     route_groups: [usize; CLASSES.len()],
@@ -461,13 +452,7 @@ impl Kernels {
                 .into_iter().map(|one| one.join().expect("compilation does not panic")).collect::<io::Result<Vec<_>>>();
             io::Result::Ok((libraries?, chained.map(|both| both.map(|one| one.join().expect("compilation does not panic")))))
         })?;
-        let both = |library: io::Result<Library>| {
-            let library = library?;
-            io::Result::Ok(Chained {
-                resident: library.pipeline("lwie_expert_step_resident", CHAINED_THREADS)?,
-                missing: library.pipeline("lwie_expert_step_missing", CHAINED_THREADS)?,
-            })
-        };
+        let both = |library: io::Result<Library>| library?.pipeline("lwie_expert_step_resident", CHAINED_THREADS);
         let chained = chained.map(|[few, more]| io::Result::Ok([both(few)?, both(more)?])).transpose()?;
         let route = libraries.iter().map(|library| library.pipeline("lwie_expert_route", THREADS)).collect::<io::Result<_>>()?;
         let threads = if options.rounds_alike() { CHAINED_THREADS } else { THREADS };
@@ -593,7 +578,6 @@ impl ExpertStep {
         };
         Ok(Self {
             kernels, mechanism, reason, unproven, trial: None,
-            chaining: options.chaining,
             sharing: options.sharing,
             route_groups: CLASSES.map(|class| options.sharing.route_groups(options.compiled(class))),
             one_buffer: options.one_buffer.clone(),
@@ -741,26 +725,18 @@ impl ExpertStep {
         let experts = &self.one_buffer.clone().unwrap_or_else(|| store.chunks());
         let groups = |tiles, product| step.part(Step::groups(tiles, product), 12).expect("the step has every size");
         if let Some(chained) = &self.kernels.chained {
-            let chained = &chained[usize::from(at.rows > 2)];
-            // The two dispatches run beside each other, and beside the next one: the
-            // route gives a block either these or the two passes below.
-            for (own, pipeline) in [(Tiles::Resident, &chained.resident), (Tiles::Missing, &chained.missing)] {
-                let runs = tiles == Tiles::All || tiles == own;
-                if !runs || own == Tiles::Missing && self.chaining == Chaining::Resident {
-                    continue;
-                }
+            // It runs beside the next dispatch: the route gives a block either this one or
+            // the two passes below.
+            if tiles != Tiles::Missing {
                 command.dispatch_indirect(
-                    pipeline,
+                    &chained[usize::from(at.rows > 2)],
                     &[
                         experts, &at.matrices.shared_gate, &at.matrices.shared_up, &at.matrices.shared_down, &scratch.rounded.whole(),
                         &scratch.hidden.whole(), &scratch.outputs.whole(), &self.pairs.whole(), &step, at.operands.stream_weights,
-                        at.operands.streams, &store.table(), &self.arrivals.whole(), &store.staging(), &self.freed.whole(),
+                        at.operands.streams,
                     ],
-                    &at.constants(own), &groups(own, Product::Chained),
+                    &at.constants(Tiles::Resident), &groups(Tiles::Resident, Product::Chained),
                 );
-            }
-            if self.chaining == Chaining::Always {
-                return;
             }
         }
         command.dispatch_indirect(

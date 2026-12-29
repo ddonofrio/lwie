@@ -239,12 +239,9 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
     let (apart, first, forms) = (arms.clone(), arms.clone(), arms.clone());
     arms.extend(apart.into_iter().map(|options| Options { joined: false, ..options }));
     arms.extend(first.into_iter().map(|options| Options { conversion: Conversion::Later, ..options }));
-    for chaining in [Chaining::Never, Chaining::Always] {
-        arms.extend(forms.iter().map(|options| Options { chaining, ..options.clone() }));
-    }
+    arms.extend(forms.iter().map(|options| Options { chaining: Chaining::Never, ..options.clone() }));
     // Its bits have to be those of the default.
     arms.extend(forms.iter().map(|options| Options { sharing: Sharing::NONE, ..options.clone() }));
-    arms.push(Options { joined: false, chaining: Chaining::Always, ..Options::default() });
 
     for guesses in [Guesses::SameBlock, Guesses::Both] {
         for options in &arms {
@@ -326,9 +323,8 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
     let quiet = Form { narrow: true, ahead: true, ..Form::PLAIN };
     let usual = Form::default();
     let first = arms.iter().rfind(|options| options.joined && options.chaining == Chaining::Resident && options.conversion == Conversion::First);
-    let changed = [(Conversion::First, Chaining::Resident), (Conversion::Later, Chaining::Always), (Conversion::First, Chaining::Always)];
-    for (conversion, chaining) in changed {
-        let options = Options { conversion, chaining, ..first.unwrap().clone() };
+    for conversion in [Conversion::First, Conversion::Later] {
+        let options = Options { conversion, ..first.unwrap().clone() };
         let longer = Form { short_route: false, ..usual };
         let forms = [Form::PLAIN, quiet, longer, usual, Form { rounded: false, ..usual }];
         let mut expected: Vec<Vec<Vec<u32>>> = Vec::new();
@@ -378,12 +374,12 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
     }
     // The kernels of one block do not look for its missing experts, so the pass is lost.
     if default.mechanism() == Mechanism::Spin {
-        for (lost_at, chaining) in BLOCKS.into_iter().flat_map(|block| [(block, Chaining::Resident), (block, Chaining::Always)]) {
-            let options = Options { loses_at: Some(lost_at), chaining, scratches: 40, ..Options::default() };
+        for lost_at in BLOCKS {
+            let options = Options { loses_at: Some(lost_at), scratches: 40, ..Options::default() };
             let mut step = ExpertStep::new(&device, &options).unwrap();
             for case in &cases {
                 let mut store = store();
-                let label = format!("a pass lost at block {lost_at}, {chaining:?}, {} rows", case.rows);
+                let label = format!("a pass lost at block {lost_at}, {} rows", case.rows);
                 let resident = |store: &Slots| (0..40 * 256).filter(|&key| store.expert(key).is_some()).count();
                 let full = resident(&store);
                 let (lost, _) = bench.run(&mut step, &mut store, case, Mechanism::Spin).unwrap();

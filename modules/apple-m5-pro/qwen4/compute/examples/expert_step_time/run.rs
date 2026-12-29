@@ -251,7 +251,6 @@ fn resident(setup: &Setup<'_>, bench: &Bench<'_>, session: &Session, all_rows: &
         options(Mechanism::HostStep),
         Options { one_buffer: Some(one_buffer.clone()), ..options(Mechanism::Spin) },
         Options { chaining: Chaining::Never, ..options(Mechanism::Spin) },
-        Options { chaining: Chaining::Always, ..options(Mechanism::Spin) },
         Options { scratches: 1, ..options(Mechanism::Spin) },
         shared(false, false, false), shared(true, false, false), shared(false, true, false), shared(false, false, true), shared(true, true, false),
         Options { sharing: Sharing { spread: false, ..Sharing::default() }, ..options(Mechanism::Spin) },
@@ -260,18 +259,18 @@ fn resident(setup: &Setup<'_>, bench: &Bench<'_>, session: &Session, all_rows: &
         ("spin", 0, Way::Whole), ("the passes alone", 0, Way::PassesAlone), ("spin, choice and sum apart", 1, Way::Whole),
         ("host step", 2, Way::Whole), ("spin again", 0, Way::Whole),
         ("the passes alone over one buffer", ONE_BUFFER, Way::PassesAlone), ("the passes alone again", 0, Way::PassesAlone),
-        ("spin, two passes", 4, Way::Whole), ("the two passes alone", 4, Way::PassesAlone), ("spin, always chained", 5, Way::Whole),
-        ("spin, one scratch", 6, Way::Whole),
-        (NOT_SHARED, 7, Way::Whole), ("spin, only each row added alone", 8, Way::Whole), ("spin, only lanes added for four rows at once", 9, Way::Whole),
-        ("spin, only the router in slices of four rows", 10, Way::Whole), ("spin, no slices", 11, Way::Whole),
+        ("spin, two passes", 4, Way::Whole), ("the two passes alone", 4, Way::PassesAlone),
+        ("spin, one scratch", 5, Way::Whole),
+        (NOT_SHARED, 6, Way::Whole), ("spin, only each row added alone", 7, Way::Whole), ("spin, only lanes added for four rows at once", 8, Way::Whole),
+        ("spin, only the router in slices of four rows", 9, Way::Whole), ("spin, no slices", 10, Way::Whole),
         ("with the mix", 0, Way::Mixed(Norm::Once, Output::Streams)),
-        ("with the mix, no rows shared", 7, Way::Mixed(Norm::Once, Output::Streams)),
+        ("with the mix, no rows shared", 6, Way::Mixed(Norm::Once, Output::Streams)),
         ("with the mix, normed before", 0, Way::Mixed(Norm::Before, Output::Streams)),
         ("with the mix, normed before with a plain row", 0, Way::Mixed(Norm::Before, Output::Row)),
-        ("with the mix, normed before with a plain row, no rows shared", 7, Way::Mixed(Norm::Before, Output::Row)),
+        ("with the mix, normed before with a plain row, no rows shared", 6, Way::Mixed(Norm::Before, Output::Row)),
         ("with the mix, scales before with a plain row", 0, Way::Mixed(Norm::Given, Output::Row)),
         ("with the mix again", 0, Way::Mixed(Norm::Once, Output::Streams)),
-        ("spin, router in 16 threadgroups a slice", 12, Way::Whole),
+        ("spin, router in 16 threadgroups a slice", 11, Way::Whole),
     ];
     if chosen.iter().any(|&arm| arm >= arms.len()) {
         return Err("There is no such arm".into());
@@ -359,8 +358,6 @@ fn missing(setup: &Setup<'_>, bench: &Bench<'_>, sessions: &[Session], slots: us
         ("spin, converts later", Mechanism::Spin, Conversion::Later, Chaining::Resident),
         ("spin, two passes", Mechanism::Spin, Conversion::First, Chaining::Never),
         ("host step", Mechanism::HostStep, Conversion::First, Chaining::Resident),
-        ("spin, always chained", Mechanism::Spin, Conversion::First, Chaining::Always),
-        ("spin, always chained, converts later", Mechanism::Spin, Conversion::Later, Chaining::Always),
         (NOT_SHARED, Mechanism::Spin, Conversion::First, Chaining::Resident),
     ];
     let places = if misses.arms.is_empty() { (0..arms.len()).collect() } else { misses.arms.clone() };

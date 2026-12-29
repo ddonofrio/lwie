@@ -128,6 +128,7 @@ With 8,866 slots `HostStep` took 9.37 and 7.36 ms at 1 row and 14.03 and 14.71 a
 - 2026-12-24 · The host as converter is removed. The slots would need the slower memory scope in every kernel that reads them. A conversion on the device takes about 13 µs an expert in QWEN4-25's runs, against 0.6 ms for the read, so little could be won.
 
 - 2026-12-25 · The hang on GitHub's Mac has a cause and a fix (issue #143): BF16 in coherent memory. Other chips also compile the step in safe math, for equal bits. The rule that gave the waiting and chained kernels to the M5 Pro only is gone.
+- 2026-12-29 · `Chaining::Always` left the code after [an independent review](https://github.com/ddonofrio/lwie/issues/84#issuecomment-8190713987). It costs 5% at 4 rows with 6,614 slots, and its one lead, 0.35 ms at 8 rows with 8,866 slots, did not repeat. [The last commit that has it](https://github.com/ddonofrio/lwie/tree/95430c05/modules/apple-m5-pro/qwen4/compute/src/expert_step).
 
 ## Next step
 

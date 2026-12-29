@@ -200,8 +200,6 @@ constant constexpr uint WIDTH = 2048, INNER = 512;
 constant constexpr uint IQ4_XS = 0, Q4_K = 1, Q8_0 = 2;
 // Added to a format, a matrix in the order of the file whatever LAYOUT says.
 constant constexpr uint STORED = 4;
-// Added to a format, a matrix that other threadgroups of the same dispatch write.
-constant constexpr uint FRESH = 8;
 // Whether a matrix has its 4-bit codes in tiles.
 template <uint F>
 constant constexpr bool TILED = (F & 3) == Q4_K && !(F & STORED);
@@ -219,18 +217,11 @@ struct Tile {
 // Where a matrix lies. A running kernel sees what the host has written meanwhile
 // only through the memory scope of the system: other loads can find older bytes in
 // the caches of the device. So with SYSTEM a matrix in the order STORED uses it.
-// Other threadgroups of a dispatch need the scope of the device in the same way.
 template <uint WRITER>
 struct Memory {
     typedef device const uchar *Bytes;
     template <typename T>
     static T load(Bytes at) { return *(device const T *)at; }
-};
-template <>
-struct Memory<FRESH> {
-    typedef device coherent(device) const uchar *Bytes;
-    template <typename T>
-    static T load(Bytes at) { return *(device coherent(device) const T *)at; }
 };
 #if SYSTEM
 template <>
@@ -242,11 +233,11 @@ struct Memory<STORED> {
 #endif
 
 template <uint F>
-using Bytes = typename Memory<F & (STORED | FRESH)>::Bytes;
+using Bytes = typename Memory<F & STORED>::Bytes;
 
 template <uint F, typename T>
 inline T load(Bytes<F> at) {
-    return Memory<F & (STORED | FRESH)>::template load<T>(at);
+    return Memory<F & STORED>::template load<T>(at);
 }
 
 // The 32 bytes of codes of 64 consecutive inputs of a row, and their header.

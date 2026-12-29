@@ -104,7 +104,7 @@ The first column has every form of [QWEN4-56](../../../.agents/investigations/qw
 
 `Operands::output` says for each block whether the step adds a row into the four streams or writes it as it is for the next mix to add. Adding is as fast up to 8 rows.
 
-`Options::chaining` sets which blocks take the single dispatch. `Resident` is the default, because `Always` was slower with many misses. `Always` also runs the missing experts that way, in a dispatch beside that of the resident ones. `Never` keeps the two passes.
+`Options::chaining` sets which blocks take the single dispatch. `Resident`, the default, gives it to those that miss no expert, and `Never` keeps the two passes. A chained dispatch for the missing experts too was slower with many misses ([QWEN4-36](../../../.agents/investigations/qwen4-36.md)).
 
 A missing expert is handled in one of two ways:
 
