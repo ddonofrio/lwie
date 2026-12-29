@@ -365,7 +365,7 @@ pub async fn send(
                     }
                     Event::Error(e)=>{
                         state.response["status"]=json!("failed");
-                        state.response["error"]=json!({"code":"server_error","message":e});
+                        state.response["error"]=json!({"code":crate::http::code(&e),"message":e.message});
                         yield state.event("failed",json!({"response":state.response}));
                         return;
                     }
@@ -387,7 +387,7 @@ pub async fn send(
                 state.finish(whole, stats, &id);
                 return Json(state.response).into_response();
             }
-            Event::Error(e) => return crate::http::error(500, &e),
+            Event::Error(e) => return crate::http::failed(&e),
         }
         current = rx.next().await;
     }

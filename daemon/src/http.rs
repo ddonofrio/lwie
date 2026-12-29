@@ -1,6 +1,6 @@
 use crate::reasoning::{Piece, Split};
 use crate::{
-    worker::{Event, Events},
+    worker::{Event, Events, Failure, Kind},
     Access, App, Result,
 };
 use axum::{
@@ -82,23 +82,44 @@ async fn local_request(req: Request, next: axum::middleware::Next) -> Response {
     next.run(req).await
 }
 
-/// The body of an error.
-pub(crate) fn problem(code: u16, message: &str) -> Value {
+/// The status, type and code of a failed request, the same on every route.
+fn meaning(kind: Kind) -> (u16, &'static str, &'static str) {
+    match kind {
+        Kind::Invalid => (400, "invalid_request_error", "invalid_request"),
+        Kind::Context => (400, "invalid_request_error", "context_length_exceeded"),
+        Kind::Busy => (429, "rate_limit_error", "queue_full"),
+        Kind::Unavailable => (503, "server_error", "unavailable"),
+        Kind::Cancelled => (500, "server_error", "cancelled"),
+        Kind::Internal => (500, "server_error", "server_error"),
+    }
+}
+/// The code of a failure, for a stream that has already sent its status.
+pub(crate) fn code(failure: &Failure) -> &'static str {
+    meaning(failure.kind).2
+}
+/// The body of a failure.
+fn problem(failure: &Failure) -> Value {
+    let (_, kind, code) = meaning(failure.kind);
+    body(&failure.message, kind, code)
+}
+/// The answer to a request that failed before its reply began.
+pub(crate) fn failed(failure: &Failure) -> Response {
+    let status = StatusCode::from_u16(meaning(failure.kind).0).unwrap();
+    (status, Json(problem(failure))).into_response()
+}
+fn body(message: &str, kind: &str, code: &str) -> Value {
+    json!({"error":{"message":message,"type":kind,"param":null,"code":code}})
+}
+/// The answer of a route that refuses a request before it reaches the engine.
+pub(crate) fn error(code: u16, message: &str) -> Response {
+    let status = StatusCode::from_u16(code).unwrap();
     let (kind, reason) = match code {
-        400 if message.starts_with(lwie::CONTEXT_EXCEEDED) => {
-            ("invalid_request_error", "context_length_exceeded")
-        }
         401 => ("authentication_error", "invalid_api_key"),
         404 => ("invalid_request_error", "model_not_found"),
-        429 => ("rate_limit_error", "queue_full"),
         500 => ("server_error", "server_error"),
         _ => ("invalid_request_error", "invalid_request"),
     };
-    json!({"error":{"message":message,"type":kind,"param":null,"code":reason}})
-}
-pub(crate) fn error(code: u16, message: &str) -> Response {
-    let status = StatusCode::from_u16(code).unwrap();
-    let mut res = (status, Json(problem(code, message))).into_response();
+    let mut res = (status, Json(body(message, kind, reason))).into_response();
     if code == 401 {
         res.headers_mut()
             .insert("www-authenticate", "Bearer".parse().unwrap());
@@ -466,7 +487,7 @@ async fn first(rx: &mut Events, streams: bool) -> std::result::Result<Option<Eve
         rx.next().await
     };
     match event {
-        Some(Event::Error(e)) => Err(error(if rx.abandoned { 500 } else { 400 }, &e)),
+        Some(Event::Error(e)) => Err(failed(&e)),
         first => Ok(first),
     }
 }
@@ -505,7 +526,7 @@ pub(crate) async fn generate(app: App, req: Request, chat: bool) -> Response {
     };
     let mut rx = match app.generate(model.clone(), request, ids, arrival) {
         Ok(v) => v,
-        Err(e) => return error(429, &e),
+        Err(e) => return failed(&e),
     };
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let prefix = if chat { "chatcmpl" } else { "cmpl" };
@@ -552,13 +573,11 @@ pub(crate) async fn generate(app: App, req: Request, chat: bool) -> Response {
         }
         let stream = async_stream::stream! {
             if chat{yield event(reply.chunk(json!({"role":"assistant","content":""}),Value::Null));}
-            let mut begun=false;
             let mut item=match first{Some(first)=>Some(first),None=>rx.next().await};
             while let Some(next)=item{
                 match next{
                     Event::Thinking=>split.open(),
                     Event::Token(id,text)=>{
-                        begun=true;
                         let piece=split.token(&text);
                         if piece!=Piece::default()||reply.details{
                             let mut v=reply.chunk(delta(piece),Value::Null);
@@ -587,7 +606,7 @@ pub(crate) async fn generate(app: App, req: Request, chat: bool) -> Response {
                         yield Ok(SseEvent::default().data("[DONE]"));break;
                     }
                     Event::Error(e)=>{
-                        yield event(problem(if begun||rx.abandoned{500}else{400},&e));
+                        yield event(problem(&e));
                         yield Ok(SseEvent::default().data("[DONE]"));break;
                     }
                 }
@@ -636,7 +655,7 @@ pub(crate) async fn generate(app: App, req: Request, chat: bool) -> Response {
                 }
                 return Json(result).into_response();
             }
-            Event::Error(e) => return error(500, &e),
+            Event::Error(e) => return failed(&e),
         }
         item = rx.next().await;
     }
