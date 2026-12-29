@@ -39,12 +39,14 @@ The GPU slows at about 101 °C, and the automatic fan needs about two minutes to
 
 - [The helper and its guide](../../fan/README.md), [its tests](../../fan/tests/helper.rs), [the client in the daemon](../../daemon/src/fan.rs)
 - [TESTBED-01](testbed-01.md) for the gain
-- **Missing.** A run of the installed helper on the Mac, with a crash of each side, a restart and a sleep. The gain through `lwied` with the helper.
+- A run in the foreground on the Mac mini, with a crash of each side: [the note](../notes/2026-12-29-fan-helper.md)
+- **Missing.** The installation, the start by launchd, a restart and a sleep. The gain through `lwied` with the helper.
 
 ## History
 
 - 2026-12-29 · Opened with the design and the implementation, after the measurements of TESTBED-01.
+- 2026-12-29 · The helper held the fan and gave it back in every case of a run in the foreground. The controller shows a new speed only after 20 to 200 ms, so the helper waits for it.
 
 ## Next step
 
-Install the helper on the Mac mini and go through the table "How it goes back" of its guide. Then time sustained prompts through `lwied` with the hold on and off. Reopen the verdict on the power mode only if a test with the fan held shows a gain.
+Install the helper on the Mac mini and try a restart and a sleep. Then time sustained prompts through `lwied` with the hold on and off. Reopen the verdict on the power mode only if a test with the fan held shows a gain.
