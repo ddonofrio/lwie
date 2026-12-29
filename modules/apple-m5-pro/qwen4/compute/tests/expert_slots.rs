@@ -5,7 +5,7 @@
 mod fixture;
 
 use lwie_qwen4_metal::expert::{arrange, Layout};
-use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots, ABSENT, CHUNK, SLOTS_SOURCE, STAGED};
+use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots, ABSENT, CHUNK, SLOTS_SOURCE, STAGED, STAGE_BYTES};
 use lwie_qwen4_metal::memory::EXPERT_BYTES;
 use lwie_qwen4_metal::metal::Device;
 use lwie_qwen4_metal::routing::store::{Load, Use};
@@ -135,7 +135,8 @@ fn the_device_finds_every_expert_in_tiles() {
         assert_eq!(store.attach(growth).unwrap(), 39 * SLOT);
         assert!(store.attach(late.allocate().unwrap()).is_err());
         let mut command = device.command().unwrap();
-        store.encode_staged(&mut command, &change.reads).unwrap();
+        // As an expert that the caller read into its own room.
+        store.encode_from(&mut command, change.reads[0], &store.staging().part(0, STAGE_BYTES).unwrap()).unwrap();
         command.commit().wait().unwrap();
         assert!(store.grow(301).is_err() && store.release_chunk().is_err());
         store.publish(&change.reads);
