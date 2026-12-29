@@ -288,7 +288,7 @@ pub fn main() -> Outcome<()> {
     }
 
     if rests.is_some() {
-        rest::process("after the load", &engine, &plan)?;
+        rest::process("after the load", &mut engine, &plan)?;
     }
     for (index, prompt) in prompts.iter().enumerate() {
         let mut profiles = Vec::new();
@@ -336,9 +336,9 @@ pub fn main() -> Outcome<()> {
         }
     }
     if let Some(rests) = rests {
-        rest::process("after the replies", &engine, &plan)?;
+        rest::process("after the replies", &mut engine, &plan)?;
         rest::run(&mut engine, &device, &prompts[0], &rests)?;
-        rest::process("after the rests", &engine, &plan)?;
+        rest::process("after the rests", &mut engine, &plan)?;
         device.keep_through_pauses(Some(BEAT));
     }
     drop(std::hint::black_box(tokenizer));
