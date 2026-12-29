@@ -84,6 +84,9 @@ pub struct Keeper<F> {
     debt: Option<Debt>,
     /// The debt as a file, for a helper that starts after a crash.
     marker: PathBuf,
+    /// One bit for each fan with a release that did not end. It is from this program until
+    /// it reads as automatic, whatever its target says.
+    tried: u64,
     /// Checks since the hold failed.
     waited: u32,
     again: u32,
@@ -102,6 +105,7 @@ impl<F: Fans> Keeper<F> {
             state: State::Free,
             debt,
             marker,
+            tried: 0,
             waited: 0,
             again: 0,
         };
@@ -245,13 +249,17 @@ impl<F: Fans> Keeper<F> {
         // No fan to be seen is no proof that all of them went back.
         let mut done = self.fans.count() > 0;
         for fan in 0..self.fans.count() {
+            let bit = 1 << (fan % 64);
+            let tried = self.tried & bit != 0;
             let ours = |own: &Reading| match debt {
+                _ if tried => own.manual,
                 Debt::Taking => own.manual,
                 Debt::Holding => own.is_ours(),
             };
             done &= match self.fans.read(fan) {
                 // A write that macOS accepts can still have no effect.
                 Ok(own) if ours(&own) => {
+                    self.tried |= bit;
                     self.fans.free(fan).is_ok() && self.fans.read(fan).is_ok_and(|own| !own.manual)
                 }
                 Ok(_) => true,
@@ -259,6 +267,7 @@ impl<F: Fans> Keeper<F> {
             };
         }
         if done {
+            self.tried = 0;
             self.debt = None;
             let _ = std::fs::remove_file(&self.marker);
         }

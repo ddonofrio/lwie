@@ -103,6 +103,9 @@ pub fn install(lwied: &Path) -> Result<()> {
     if lwied.file_name().is_none_or(|name| name != "lwied") {
         return Err("Give the path of lwied".into());
     }
+    if lwie_fan::Fans::count(&super::smc::Smc::open()?) == 0 {
+        return Err("This Mac has no fan that a program can set".into());
+    }
     let program = caller::identity(&lwied)?;
     let own = std::env::current_exe().and_then(fs::read);
     let own = own.map_err(|e| format!("The program cannot read itself: {e}"))?;

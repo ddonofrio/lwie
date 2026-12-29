@@ -20,6 +20,8 @@ const TARGET: usize = 2;
 const FREE: usize = 3;
 /// Both writes that a hold needs to end.
 const TARGET_AND_FREE: usize = 4;
+/// The end of a release, after the speed fell.
+const MODE: usize = 5;
 
 #[derive(Clone)]
 struct Fake(Arc<Mutex<Vec<Reading>>>, Arc<AtomicUsize>);
@@ -68,7 +70,8 @@ impl Fans for Fake {
         if [FREE, TARGET_AND_FREE].contains(&self.1.load(Ordering::Relaxed)) {
             return Err("refused".into());
         }
-        self.set(fan, false, 1000.);
+        let manual = self.1.load(Ordering::Relaxed) == MODE;
+        self.set(fan, manual, 1000.);
         Ok(())
     }
 }
@@ -252,6 +255,20 @@ fn a_rest_of_a_hold_goes_back_while_a_client_waits() {
     fans.refuse(NOTHING);
     keeper.check(wanted());
     assert_eq!((fans.fan(0), fans.fan(1).0), ((true, 2000.), false));
+}
+
+#[test]
+fn a_release_that_only_lowers_the_speed_is_not_the_end() {
+    let (fans, folder) = (Fake::new(1), Folder::new());
+    let mut keeper = Keeper::new(fans.clone(), folder.marker());
+    keeper.check(wanted());
+    fans.refuse(MODE);
+    keeper.check(Moment::default());
+    keeper.check(Moment::default());
+    assert!(fans.fan(0) == (true, 1000.) && !keeper.is_settled());
+    fans.refuse(NOTHING);
+    keeper.check(Moment::default());
+    assert!(!fans.fan(0).0 && keeper.is_settled());
 }
 
 #[test]
