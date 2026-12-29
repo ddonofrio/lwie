@@ -14,4 +14,5 @@ Run `./scripts/check` from the repository root. See the [development guide](DEVE
 - [prediction_head.py](prediction_head.py) writes the [prediction head](../modules/apple-m5-pro/qwen3.5/plugin/README.md#multi-token-prediction) beside a model from its pinned donor and checks the digest. [test_prediction_head.py](test_prediction_head.py) covers it with a small synthetic donor.
 - [openai_client.py](openai_client.py) exercises the installed OpenAI Python client against an isolated daemon after the workspace build. Run `python3 -B scripts/openai_client.py` in an environment with the OpenAI package.
 - [anthropic_client.py](anthropic_client.py) does the same with the installed Anthropic Python client.
+- [held_output.py](held_output.py) asks a running service with a real model for JSON and forced calls, and checks each reply against [what it declares](../modules/grammar/README.md).
 - [replay.py](replay.py) compares a local deterministic stream to independent token IDs and output bytes. See the [service measurement procedure](../daemon/DEVELOPMENT.md#replay-a-loaded-request).

@@ -31,7 +31,7 @@ The model writes the arguments of a call as `<parameter=name>` blocks. A paramet
 - A strict function needs a type for each limited parameter, and `properties` for each required one. Beside `enum`, `const`, `anyOf` or `oneOf` in a string parameter it can have no other limit.
 - `\d` and `\w` in the pattern of a string parameter are ASCII, as in JavaScript.
 - A function without `properties` takes any parameters, unless `additionalProperties` is false.
-- Local references (`#/$defs/...`) work. Remote ones do not. The references in the parameters of all tools can add up to 4 MiB, and so can the grammar of a request. More is an error when a function is strict.
+- Local references (`#/$defs/...`) work. Remote ones do not. The references in the parameters of all tools can add up to 4 MiB, and so can the grammar of a request. More references are an error when a function is strict, and a larger grammar always is.
 
 ## How an engine uses it
 
@@ -46,3 +46,5 @@ The draw is exact. Each engine compares it in its tests with a full sort of the 
 ```sh
 cargo test -p lwie-grammar
 ```
+
+[A script](../../scripts/held_output.py) asks a running service with a real model for formats and calls, at temperature 0 and 1, with reasoning and without, and checks every reply.
