@@ -10,7 +10,7 @@ LWIE, pronounced *Louie*, is a native inference engine specialized for each comb
 
 During prompt processing, a block of tokens shares the cost of staging the weights. During generation, the module keeps state on the GPU and combines operations to reduce memory traffic. See [how Qwen3.5 runs on Apple M5 Pro](docs/architecture/qwen35-metal.md) for the execution paths, trade-offs and evidence.
 
-**Beta · 0.60.0-beta.** [Build, install and verify LWIE on a Mac](docs/install.md). Try the [Rust SDK](sdk/README.md) on Apple M5 Pro. Explore the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
+**Beta · 0.61.0-beta.** [Build, install and verify LWIE on a Mac](docs/install.md). Try the [Rust SDK](sdk/README.md) on Apple M5 Pro. Explore the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
 
 ## Performance
 
@@ -209,6 +209,7 @@ The first target pairs Qwen3.5 with Apple M5 Pro, starting with OmniCoder-9B Q8_
 | [profiles](profiles/README.md) | Choosing chat templates and generation defaults |
 | [control](control/README.md) | Managing a local service from an application |
 | [daemon](daemon/README.md) | Serving HTTP and configuring access |
+| [fan](fan/README.md) | Holding the fan at its maximum while the model works |
 | [benchmarks](benchmarks/README.md) | Recording and reproducing matched measurements |
 | [Checks](scripts/README.md) | Verifying a change locally |
 | [Review template](.github/PULL_REQUEST_TEMPLATE.md) | Preparing a pull request |

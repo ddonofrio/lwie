@@ -221,3 +221,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Draw a new seed for each request](2026-12-29-seed-for-each-request.md)
 - [Serve the Anthropic format](2026-12-29-anthropic-messages.md)
 - [Hold a reply to its declared format](2026-12-29-declared-output.md)
+- [Hold the fan while the model works](2026-12-29-fan-helper.md)

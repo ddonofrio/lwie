@@ -391,12 +391,15 @@ pub fn serve(shared: Shared, mut jobs: mpsc::Receiver<Job>, ready: oneshot::Send
             }
             Job::Embed(req) => {
                 if !req.tx.is_closed() {
+                    let _work = shared.work.start();
                     let result = embed(&shared, &mut engine, &req);
                     let _ = req.tx.send(result);
                 }
             }
             Job::Generate(req) => {
+                let work = shared.work.start();
                 let outcome = generate(&shared, &mut engine, &req);
+                drop(work);
                 let _ = req.done.send(outcome);
             }
         }

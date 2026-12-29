@@ -228,6 +228,54 @@ class LocalService(unittest.TestCase):
         body = {'model': 'first', 'max_tokens': 5, 'messages': [{'role': 'user', 'content': 'hello'}]}
         self.assertEqual(self.http('messages', body, key='wrong', code=401)['error']['type'], 'authentication_error')
 
+    def test_the_fan_follows_the_work(self):
+        """A socket of the test in place of the helper, whose connections it counts."""
+        path = self.home / 'fan.sock'
+        self.daemon.terminate()
+        self.daemon.wait(timeout=5)
+        self.env['LWIE_FAN_SOCKET'] = str(path)
+        self.start()
+        self.load()
+        body = {'model': 'first', 'messages': [{'role': 'user', 'content': 'hello'}]}
+        self.http('chat/completions', body)
+        self.until(lambda: self.call('status')['fan'].get('reason') == 'The fan helper is not installed')
+        with socket.socket(socket.AF_UNIX) as helper:
+            helper.bind(str(path))
+            helper.listen()
+            helper.settimeout(8)
+            client = helper.accept()[0]
+            with client:
+                client.sendall(b'{"state":"held","rpm":4900,"before":"automatic"}\n')
+                self.until(lambda: self.call('status')['fan']['state'] == 'held')
+                self.call('eject', model='first')
+                client.settimeout(4)
+                self.assertEqual(client.recv(1), b'')
+            self.load()
+            self.http('chat/completions', body)
+            client = helper.accept()[0]
+            with client:
+                config = self.call('config')['config']
+                config['fan']['hold'] = False
+                self.call('configure', config=config)
+                client.settimeout(4)
+                self.assertEqual(client.recv(1), b'')
+            self.until(lambda: self.call('status')['fan'] == {'state': 'off'})
+            config['fan']['hold'] = True
+            self.call('configure', config=config)
+            client = helper.accept()[0]
+            with client:
+                self.daemon.kill()
+                self.daemon.wait()
+                client.settimeout(4)
+                self.assertEqual(client.recv(1), b'')
+
+    def until(self, done):
+        for _ in range(200):
+            if done():
+                return
+            time.sleep(.02)
+        self.fail('It did not happen')
+
     def test_the_key_of_an_anthropic_client(self):
         self.load()
         body = json.dumps({'max_tokens': 5, 'messages': [{'role': 'user', 'content': 'hello'}]})

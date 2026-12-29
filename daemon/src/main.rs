@@ -1,5 +1,6 @@
 mod control;
 mod embeddings;
+mod fan;
 mod http;
 mod messages;
 mod reasoning;
@@ -34,6 +35,8 @@ struct Policy {
 struct State {
     model: Option<Value>,
     loading: Option<Value>,
+    /// What the fan helper does, or null where there can be none.
+    fan: Value,
 }
 #[derive(Clone)]
 struct Shared {
@@ -43,6 +46,7 @@ struct Shared {
     stop: watch::Sender<bool>,
     /// Of the resident model, from the first request that counts tokens.
     counter: Arc<Mutex<Option<lwie::Counter>>>,
+    work: Arc<fan::Work>,
 }
 #[derive(Clone)]
 struct App {
@@ -91,7 +95,7 @@ impl App {
         });
         json!({"base_url":format!("http://{}/v1",self.address),"pid":std::process::id(),
             "model":state.model,"loading":state.loading,"version":env!("CARGO_PKG_VERSION"),
-            "embeddings":embeddings})
+            "embeddings":embeddings,"fan":state.fan})
     }
     /// Queue a job for the engine.
     fn submit(&self, job: worker::Job) -> Answer<()> {
@@ -196,11 +200,13 @@ async fn run() -> Result<()> {
         state: Arc::new(RwLock::new(State {
             model: None,
             loading: None,
+            fan: Value::Null,
         })),
         policy: Arc::new(RwLock::new(Policy { config, key })),
         events: broadcast::channel(512).0,
         stop,
         counter: Arc::default(),
+        work: Arc::default(),
     };
     let (tx, rx) = mpsc::channel(QUEUE);
     let (ready, wait) = oneshot::channel();
@@ -211,6 +217,7 @@ async fn run() -> Result<()> {
         .spawn(move || worker::serve(worker_shared, rx, ready))
         .map_err(|e| e.to_string())?;
     wait.await.map_err(|_| "SDK initialization failed")??;
+    fan::start(shared.clone());
     let socket = home.socket();
     if let Ok(meta) = socket.symlink_metadata() {
         use std::os::unix::fs::FileTypeExt;

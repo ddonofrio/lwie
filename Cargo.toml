@@ -1,10 +1,10 @@
 [workspace]
 resolver = "2"
-members = ["cli", "scripts/fixture", "daemon", "control", "sdk", "module-api", "modules/grammar", "modules/apple-m5-pro/qwen3.5/plugin", "modules/apple-m5-pro/qwen4/plugin"]
+members = ["cli", "scripts/fixture", "daemon", "control", "fan", "sdk", "module-api", "modules/grammar", "modules/apple-m5-pro/qwen3.5/plugin", "modules/apple-m5-pro/qwen4/plugin"]
 exclude = ["modules/apple-m5-pro/qwen3.5/compute", "modules/apple-m5-pro/qwen4/compute"]
 
 [workspace.package]
-version = "0.60.0-beta"
+version = "0.61.0-beta"
 edition = "2021"
 license = "AGPL-3.0-only"
 publish = false
@@ -13,4 +13,5 @@ publish = false
 serde_json = { version = "1", features = ["preserve_order"] }
 serde = { version = "1", features = ["derive"] }
 lwie-module-api = { path = "module-api" }
+lwie-fan = { path = "fan" }
 lwie-grammar = { path = "modules/grammar" }

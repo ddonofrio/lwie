@@ -174,6 +174,9 @@ The daemon reads `~/.lwie/config.json` at startup. Set `LWIE_HOME` to select a d
     "enabled": true,
     "listen": "127.0.0.1:8081"
   },
+  "fan": {
+    "hold": true
+  },
   "log": "info",
   "auth": {
     "enabled": false,
@@ -185,6 +188,8 @@ The daemon reads `~/.lwie/config.json` at startup. Set `LWIE_HOME` to select a d
 ```
 
 Use loopback addresses, and a separate port for embeddings. A port of zero selects an available port. Use `error`, `warn`, `info`, `debug` or `trace` for logging. Normal logs show lifecycle and timings. Debug also shows control operation names. Keep credentials, prompts and generated text in their respective clients.
+
+`fan.hold` asks for the fan at its maximum while the model works. It needs [the fan helper](../fan/README.md), which is installed apart. Without the helper the fan stays automatic, and the status says so under `fan`.
 
 **Local requests are open by default.** To require a key, supply `LWIE_API_KEY` at startup or create `api.key` with mode `600` in the service directory. Set `auth.enabled` to true. For a public catalog with protected inference, set `auth.models` to false and `auth.inference` to true. Send `Authorization: Bearer <key>` or `x-api-key: <key>` for protected HTTP operations. A client library that requires a key argument can use `local` when authentication is disabled.
 

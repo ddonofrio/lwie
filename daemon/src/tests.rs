@@ -378,6 +378,7 @@ fn shared() -> Shared {
         state: Arc::new(RwLock::new(State {
             model: Some(json!({"profile":"m"})),
             loading: None,
+            fan: Value::Null,
         })),
         policy: Arc::new(RwLock::new(Policy {
             config: Config {
@@ -389,6 +390,7 @@ fn shared() -> Shared {
         events: broadcast::channel(1).0,
         stop: watch::channel(false).0,
         counter: Arc::default(),
+        work: Arc::default(),
     }
 }
 /// A generation with room for two tokens, and what its client reads.
