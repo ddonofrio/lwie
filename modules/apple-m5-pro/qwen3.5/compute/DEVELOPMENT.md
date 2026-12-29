@@ -24,7 +24,7 @@ The remaining ignored tests target specific models, external fixtures and device
 
 [One catalogue](src/pipelines.rs) lists the pipelines of the main Metal library. Each row gives a kernel, its features, its entry point, its source and the threads of a group. The table, the numbers of the pipelines and the lookup by kernel come from the rows, so a new kernel takes one row and its name in `metal::Kernel`. A kernel without a row does not compile. The order of the rows is the order of the source. Kernels of the libraries that compile apart, such as the FP16 prefill, stay in [the native encoder](src/native_encoder.rs).
 
-Add the same pipeline by hand to [the golden list](tests/fixtures/pipelines.txt), which the test compares with the catalogue. [The contributor checks](../../../../scripts/README.md) run it in eight feature sets, and it needs no Metal device.
+Add the same pipeline by hand to [the golden list](tests/fixtures/pipelines.txt), and the kernel to the `kernels` list of the test, which compares both with the catalogue. The test needs no Metal device. [The contributor checks](../../../../scripts/README.md) run it with the default features on macOS and in eight feature sets on Linux.
 
 ```sh
 cargo test --locked --lib pipelines

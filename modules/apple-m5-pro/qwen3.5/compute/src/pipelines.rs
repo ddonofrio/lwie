@@ -382,7 +382,7 @@ mod tests {
         all
     }
 
-    /// `scripts/check` runs this in several feature sets.
+    /// `scripts/check` runs this in several feature sets on Linux.
     #[test]
     fn the_catalogue_is_the_golden_one() {
         let rows: Vec<Vec<&str>> = GOLDEN.lines().filter(|line| !line.starts_with('#'))
@@ -396,7 +396,7 @@ mod tests {
             if on(row[2]) { served.insert(row[1].to_owned(), index); }
         }
         let kernels = kernels();
-        assert_eq!(served.len(), kernels.len());
+        assert_eq!(served.len(), kernels.len(), "the golden list and `kernels` name other kernels");
         for kernel in kernels {
             let name = format!("{kernel:?}").replace(' ', "");
             assert_eq!(served.get(&name), Some(&pipeline_index(kernel)), "{name}");
