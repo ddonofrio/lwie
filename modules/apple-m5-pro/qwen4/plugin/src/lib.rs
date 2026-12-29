@@ -7,14 +7,13 @@ use compute::{
     tokenizer::Tokenizer,
 };
 use generate::Loaded;
-use lwie_module_api::{Emit, Module, Result};
+use lwie_module_api::{Domain, Emit, Module, Range, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use serve::Sampling;
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{self, Read};
-use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
 mod calls;
@@ -26,7 +25,6 @@ pub mod serve;
 /// The only conversation format of the module (`../../prompt.md`).
 const TEMPLATE: &str = "qwen4";
 
-const CONTEXT: RangeInclusive<u64> = 2..=1_048_576;
 /// The folder that `auto` loads from the directory of the model.
 const DRAFT_FOLDER: &str = "dflash2";
 /// Copied guesses gain on a reply that repeats its text, and leave others as they are
@@ -35,19 +33,45 @@ const LOOKUP: usize = 3;
 /// No Mac has more memory than this, and no sum of the plan's sizes overflows.
 const LARGEST: u64 = 1 << 40;
 
+/// The numeric settings. Their help names the same numbers.
+const NUMBERS: [(&str, Domain); 6] = [
+    ("context", Domain::new(Range::Whole(2, 1_048_576))),
+    ("memory_ceiling", Domain::new(Range::Whole(1, LARGEST))),
+    ("short_saving", Domain::new(Range::Whole(0, LARGEST))),
+    ("image_reserve", Domain::new(Range::Whole(0, LARGEST))),
+    (
+        "prefix_snapshots",
+        Domain::new(Range::Whole(0, prefix::MOST_COPIES as u64)),
+    ),
+    (
+        "lookup",
+        Domain {
+            disabled: Some(0),
+            ..Domain::new(Range::Whole(SHORTEST as u64, LONGEST as u64))
+        },
+    ),
+];
+
 fn options() -> Value {
-    json!({
-        "context":{"default":memory::CONTEXT,"minimum":CONTEXT.start(),"maximum":CONTEXT.end(),"scope":"load","help":"Context capacity in tokens (2 to 1048576)"},
-        "memory_ceiling":{"default":memory::CEILING,"minimum":1,"maximum":LARGEST,"scope":"load","help":"Bytes that the process stays under. Experts take what the other parts leave"},
-        "short_saving":{"default":memory::SHORT_SAVING,"minimum":0,"maximum":LARGEST,"scope":"load","help":"Bytes under memory_ceiling that stay unused on contexts of up to 12288 tokens. Longer ones take them for keys and values"},
+    let mut options = json!({
+        "context":{"default":memory::CONTEXT,"scope":"load","help":"Context capacity in tokens (2 to 1048576)"},
+        "memory_ceiling":{"default":memory::CEILING,"scope":"load","help":"Bytes that the process stays under (1 to 1099511627776). Experts take what the other parts leave"},
+        "short_saving":{"default":memory::SHORT_SAVING,"scope":"load","help":"Bytes under memory_ceiling that stay unused on contexts of up to 12288 tokens (0 to 1099511627776). Longer ones take them for keys and values"},
         "stream_embedding":{"default":true,"scope":"load","help":"Read the rows of the token embedding from the file, and so hold 0.34 GB less"},
         "stream_draft":{"default":true,"scope":"load","help":"Read the rows of the draft's two tables from their file, and so hold 0.24 GB less"},
-        "image_reserve":{"default":memory::IMAGE_RESERVE,"minimum":0,"maximum":LARGEST,"scope":"load","help":"Bytes left empty for an image model"},
+        "image_reserve":{"default":memory::IMAGE_RESERVE,"scope":"load","help":"Bytes left empty for an image model (0 to 1099511627776)"},
         "draft":{"default":"auto","choices":["auto","off","PATH"],"scope":"load","help":"Draft model: auto (the folder dflash2 beside the model), off, or a folder"},
-        "prefix_snapshots":{"default":prefix::COPIES,"minimum":0,"maximum":prefix::MOST_COPIES,"scope":"load","help":"Copies of the recurrent state (66 MB each) that let a prompt start after the part it shares with the last one: 0 to 8. 0 reads every prompt from its start"},
+        "prefix_snapshots":{"default":prefix::COPIES,"scope":"load","help":"Copies of the recurrent state (66 MB each) that let a prompt start after the part it shares with the last one: 0 to 8. 0 reads every prompt from its start"},
         "expert_uses":{"default":"auto","choices":["auto","off","PATH"],"scope":"load","help":"File that remembers which experts earlier replies used, to load those first: auto (in the directory of the service), off, or a path"},
-        "lookup":{"default":LOOKUP,"minimum":0,"maximum":LONGEST,"scope":"load","help":"Tokens that have to repeat before their continuation in the text is a guess too (3 to 64). 0 copies none"}
-    })
+        "lookup":{"default":LOOKUP,"scope":"load","help":"Tokens that have to repeat before their continuation in the text is a guess too (3 to 64). 0 copies none"}
+    });
+    for (name, domain) in NUMBERS {
+        options[name]
+            .as_object_mut()
+            .unwrap()
+            .extend(domain.describe());
+    }
+    options
 }
 
 #[derive(Debug, Deserialize)]
@@ -87,31 +111,18 @@ impl Settings {
         if !settings.is_object() {
             return Err("Expected module settings".into());
         }
-        let read: Self = serde_json::from_value(settings.clone())
-            .map_err(|e| format!("Module settings: {e}"))?;
-        for (name, value, range) in [
-            ("context", read.context, CONTEXT),
-            ("memory_ceiling", read.memory_ceiling, 1..=LARGEST),
-            ("short_saving", read.short_saving, 0..=LARGEST),
-            ("image_reserve", read.image_reserve, 0..=LARGEST),
-        ] {
-            if !range.contains(&value) {
-                return Err(format!(
-                    "Use a {name} between {} and {}",
-                    range.start(),
-                    range.end()
-                ));
+        for (name, domain) in NUMBERS {
+            if settings
+                .get(name)
+                .is_some_and(|value| !domain.admits(value))
+            {
+                let options = options();
+                let help = options[name]["help"].as_str().unwrap_or_default();
+                return Err(format!("Invalid {name}. {help}"));
             }
         }
-        if read.prefix_snapshots > prefix::MOST_COPIES {
-            return Err(format!(
-                "Use 0 to {} for prefix_snapshots",
-                prefix::MOST_COPIES
-            ));
-        }
-        if read.lookup != 0 && !(SHORTEST..=LONGEST).contains(&read.lookup) {
-            return Err(format!("Use 0 or {SHORTEST} to {LONGEST} for lookup"));
-        }
+        let read: Self = serde_json::from_value(settings.clone())
+            .map_err(|e| format!("Module settings: {e}"))?;
         if read.draft.is_empty() {
             return Err("Use auto, off or a folder for draft".into());
         }

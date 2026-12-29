@@ -321,7 +321,7 @@ class LocalService(unittest.TestCase):
             else:
                 self.assertEqual(lines[-1], '[DONE]')
                 error = json.loads(lines[-2])['error']
-            self.assertEqual(error['code'], 'server_error')
+            self.assertEqual(error['code'], 'cancelled')
             self.assertEqual(error['message'], 'Generation cancelled or consumer too slow')
 
     def test_models_publish_loaded_context(self):

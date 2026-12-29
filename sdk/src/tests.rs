@@ -301,7 +301,7 @@ fn penalties_over_the_whole_text_have_no_window() {
     let own = profile.settings.as_object_mut().unwrap();
     own.remove("penalty_last_n");
     let config = configuration(&manifest, &profile).unwrap();
-    assert_eq!(config["options"]["presence_penalty"]["minimum"], -2);
+    assert_eq!(config["options"]["presence_penalty"]["minimum"], -2.0);
     let set = |changes: Value| apply(&mut config.clone(), &changes, "request");
     set(json!({"presence_penalty":-2,"frequency_penalty":1.5,"repeat_penalty":0.9,"top_k":128}))
         .unwrap();
@@ -313,6 +313,80 @@ fn penalties_over_the_whole_text_have_no_window() {
         json!({"top_k":0}),
     ] {
         assert!(set(wrong.clone()).is_err(), "{wrong}");
+    }
+}
+
+/// Whether the description of a setting lets a value through, read as a client reads it.
+fn described(option: &Value, value: &Value) -> bool {
+    let Some(n) = value.as_f64() else {
+        return option["nullable"] == true;
+    };
+    let above = match option["exclusive_minimum"].as_f64() {
+        Some(low) => n > low,
+        None => n >= option["minimum"].as_f64().unwrap(),
+    };
+    let whole = option["type"] == "number" || value.is_u64();
+    whole && above && n <= option["maximum"].as_f64().unwrap()
+}
+
+#[test]
+fn every_number_is_accepted_as_described() {
+    let mut profile = profiles().remove(0);
+    let neutral = json!({"presence_penalty":0,"frequency_penalty":0,"repeat_penalty":1,"top_k":1,"penalty_last_n":0});
+    for (features, open) in [
+        (json!([]), false),
+        (json!(["any-top-k"]), true),
+        (json!(["text-penalties"]), true),
+        (json!(["any-top-k", "text-penalties"]), false),
+    ] {
+        let mut manifest = TestModel::describe();
+        manifest["features"] = features.clone();
+        profile.settings["seed"] = if open { Value::Null } else { json!(0) };
+        let mut config = configuration(&manifest, &profile).unwrap();
+        apply(&mut config, &neutral, "request").unwrap();
+        let mut count = 0;
+        for (name, option) in config["options"].as_object().unwrap() {
+            let Some(most) = option["maximum"].as_f64() else {
+                continue;
+            };
+            count += 1;
+            let least = option["minimum"].as_f64();
+            let least = least.unwrap_or_else(|| option["exclusive_minimum"].as_f64().unwrap());
+            let mut tried = vec![json!(0), json!(0.5), Value::Null];
+            if option["type"] == "number" {
+                let edges = [least, most].map(|n| [n.next_down(), n, n.next_up()]);
+                tried.extend(edges.as_flattened().iter().map(|n| json!(n)));
+            } else {
+                let [low, high] = [least as u64, option["maximum"].as_u64().unwrap()];
+                tried.extend([low, low + 1, high - 1, high].map(|n| json!(n)));
+                tried.extend(high.checked_add(1).map(|n| json!(n)));
+                // For these two a negative number has a meaning.
+                if !matches!(name.as_str(), "top_k" | "seed") {
+                    tried.push(json!(-1));
+                }
+            }
+            for value in tried {
+                let taken = apply(&mut config.clone(), &json!({name:value}), "request");
+                let stated = described(option, &value);
+                assert_eq!(
+                    taken.is_ok(),
+                    stated,
+                    "{features} {name} {value}: {taken:?}"
+                );
+            }
+        }
+        assert_eq!(count, 10);
+        let repeat = &config["options"]["repeat_penalty"];
+        if features
+            .as_array()
+            .unwrap()
+            .contains(&json!("text-penalties"))
+        {
+            assert_eq!(repeat["exclusive_minimum"], 0.0);
+            assert!(repeat["help"].as_str().unwrap().contains("above 0"));
+        } else {
+            assert_eq!(repeat["minimum"], 1.0);
+        }
     }
 }
 
