@@ -9,4 +9,4 @@ Issue [#194](https://github.com/ddonofrio/lwie/issues/194), investigation [QWEN4
 
 ## Checks
 
-The names of the form have a unit test. The device test compares its bits with those of the served form and has not run yet.
+The names of the form have a unit test. The device test compares its bits with those of the served form, and passed on the M5 Pro. No time is measured.
