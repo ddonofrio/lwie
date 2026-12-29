@@ -224,3 +224,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Tell a missing system header from a missing file](2026-12-29-unavailable-kernels.md)
 - [Pin the settings, the CLI keys and the power traces](2026-12-29-setting-tests.md)
 - [Find a stop string however the text is divided](2026-12-29-divided-stop-texts.md)
+- [Check the plan's room for the choice of blocks](2026-12-29-qwen4-choice-room.md)
