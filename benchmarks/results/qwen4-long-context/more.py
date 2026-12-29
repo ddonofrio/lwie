@@ -1,7 +1,10 @@
 """Twelve further texts after 32,000 tokens, and the verdicts over them.
 
-    python more.py texts EVIDENCE LONG.txt OUT
+    python more.py texts EVIDENCE LONG.txt OUT [PROMPT NAME]
     python more.py report RESULTS
+
+`texts` cuts them after PROMPT tokens, 32,000 by default, into the batches NAME-1 to
+NAME-3, `more` by default.
 
 EVIDENCE is the folder of issue 43's evidence. The scored tokens are replies of Splash
 that the first run did not score: sampled ones, greedy ones, and earlier pieces of the
@@ -30,7 +33,8 @@ def load(folder):
     return texts
 
 
-def texts(evidence, long, out):
+def texts(evidence, long, out, prompt=PROMPT, called='more'):
+    prompt = int(prompt)
     evidence, out = Path(evidence), Path(out)
     sessions = {name: tokens for name, (_, _, tokens) in load(evidence / 'texts-issue-49').items()}
     # prose-2 repeats itself from its middle on.
@@ -39,33 +43,34 @@ def texts(evidence, long, out):
     batches = []
     for folder in ('TEXTS_L', 'texts'):
         batch = {}
-        for name, (kind, prompt, tokens) in load(evidence / folder).items():
-            assert len(tokens) >= prompt + SCORED, (folder, name, 'the reply is too short')
-            batch[name] = (kind, None, tokens[:prompt + SCORED])
+        for name, (kind, start, tokens) in load(evidence / folder).items():
+            assert len(tokens) >= start + SCORED, (folder, name, 'the reply is too short')
+            batch[name] = (kind, None, tokens[:start + SCORED])
         batches.append(batch)
     # The first run scored the tokens from 8,000 on, and those of prose-2 from 3,000 on.
     batches.append({f'{name}-early': (name.split('-')[0], name, sessions[name][:end])
                     for name, end in (('code-1', 5000), ('code-2', 5000), ('prose-1', 5000), ('prose-2', 3000))})
     used = set()
     for number, batch in enumerate(batches, 1):
-        folder, index, lines = out / f'more-{number}', [], []
+        folder, index, lines = out / f'{called}-{number}', [], []
         assert sorted(kind for kind, _, _ in batch.values()) == ['code', 'code', 'prose', 'prose'], batch.keys()
         folder.mkdir(parents=True)
         for turn, (name, (kind, own, end)) in enumerate(batch.items()):
             others = [session for session in sessions if session != own]
             others = others[turn % len(others):] + others[:turn % len(others)]
             context = np.concatenate([sessions[session] for session in others])
-            room = PROMPT + SCORED - len(end)
+            room = prompt + SCORED - len(end)
+            assert room >= 0, (name, 'is longer than its context')
             # Where the sessions do not fill the room, source code goes before them.
             context = np.concatenate([filler[:max(0, room - len(context))], context[:room]])
             tokens = np.concatenate([context, end]).astype('<u4')
-            assert len(tokens) == PROMPT + SCORED, name
-            scored = tokens[PROMPT:].tobytes()
+            assert len(tokens) == prompt + SCORED, name
+            scored = tokens[prompt:].tobytes()
             assert scored not in used, (name, 'scores the same tokens as another text')
             used.add(scored)
             data = tokens.tobytes()
             (folder / f'{name}.u32').write_bytes(data)
-            index.append({'name': name, 'kind': kind, 'prompt': PROMPT, 'reply': SCORED, 'emitted': SCORED,
+            index.append({'name': name, 'kind': kind, 'prompt': prompt, 'reply': SCORED, 'emitted': SCORED,
                           'sha256': hashlib.sha256(data).hexdigest()})
             lines.append(' '.join(map(str, tokens)) + '\n')
             print(folder.name, name, kind, 'filler', max(0, room - sum(len(sessions[session]) for session in others)))

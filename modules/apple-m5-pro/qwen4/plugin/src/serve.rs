@@ -1,14 +1,15 @@
 //! Runs a request on an engine: sampling, prompt, budget, delivery and result.
 
-use crate::calls::Schema;
 use crate::delivery::Delivery;
 use crate::prompt::{repeated, Effort, Prompt};
 use compute::output::penalties::Penalties;
+use compute::output::Rule;
 use compute::prefix::take_tokens;
-use compute::tokenizer::Tokenizer;
-use lwie_module_api::{output_budget, Result};
+use compute::tokenizer::{self, Tokenizer};
+use lwie_grammar::{calls::Schema, Marks, Outline, Vocabulary};
+use lwie_module_api::{output_budget, Fault, Result};
 use serde_json::{json, Value};
-use std::{fs::File, io::Read, time::Instant};
+use std::{fs::File, io, io::Read, sync::OnceLock, time::Instant};
 
 /// How the tokens of a reply are chosen. The head applies the temperature, min_p, top_k
 /// and top_p in that order (`../../head.md`).
@@ -48,19 +49,19 @@ impl Sampling {
         let number = |name: &str| {
             settings[name]
                 .as_f64()
-                .ok_or_else(|| format!("Set {name} to a number"))
+                .ok_or_else(|| Fault::invalid(format!("Set {name} to a number")))
         };
         let count = |name: &str| {
             settings[name]
                 .as_u64()
-                .ok_or_else(|| format!("Set {name} to a whole number"))
+                .ok_or_else(|| Fault::invalid(format!("Set {name} to a whole number")))
         };
         let penalties = Penalties {
             presence: number("presence_penalty")?,
             frequency: number("frequency_penalty")?,
             repetition: number("repeat_penalty")?,
         };
-        penalties.validate().map_err(|e| e.to_string())?;
+        penalties.validate().map_err(Fault::invalid)?;
         Ok(Self {
             temperature: number("temperature")?,
             top_k: count("top_k")? as usize,
@@ -85,8 +86,55 @@ fn fresh_seed() -> Result<u64> {
     let mut bytes = [0; 8];
     File::open("/dev/urandom")
         .and_then(|mut source| source.read_exact(&mut bytes))
-        .map_err(|e| format!("Random seed: {e}"))?;
+        .map_err(|e| Fault::internal(format!("Random seed: {e}")))?;
     Ok(u64::from_le_bytes(bytes) >> (u64::BITS - SEED_BITS))
+}
+
+/// Compiles what requests declare about their replies. The tokens in the form that this needs
+/// take memory, so the first such request prepares them.
+#[derive(Default)]
+pub struct Grammars(OnceLock<std::result::Result<Vocabulary, String>>);
+
+/// The rule of one reply, as the engine asks it.
+pub struct Held(lwie_grammar::Rule);
+
+impl Rule for Held {
+    fn admitted(&mut self, reply: &[u32]) -> io::Result<Option<Vec<u32>>> {
+        self.0.admitted(reply).map_err(io::Error::other)
+    }
+}
+
+impl Grammars {
+    /// The rule that `request` asks for, if it leaves its reply less than free.
+    pub fn rule(&self, tokenizer: &Tokenizer, request: &Value) -> Result<Option<Held>> {
+        if !request["messages"].is_array() {
+            return Ok(None);
+        }
+        let Some(outline) = Outline::read(request).map_err(Fault::invalid)? else {
+            return Ok(None);
+        };
+        let thinking = Effort::read(request).map_err(Fault::invalid)? != Effort::Off;
+        let vocabulary = self.0.get_or_init(|| {
+            let marks = Marks {
+                think_end: tokenizer::THINK_END,
+                tool_call: tokenizer::TOOL_CALL,
+                tool_call_end: tokenizer::TOOL_CALL_END,
+                ends: vec![tokenizer::IM_END, tokenizer::END_OF_TEXT],
+                calls_in_reasoning: true,
+            };
+            Vocabulary::new(tokenizer.count(), marks, |id| {
+                let bytes = tokenizer.bytes(id).unwrap_or_default().to_vec();
+                if id < tokenizer::END_OF_TEXT {
+                    Ok(bytes)
+                } else {
+                    Err(bytes)
+                }
+            })
+        });
+        let vocabulary = vocabulary.as_ref().map_err(Fault::internal)?;
+        let rule = vocabulary.rule(&outline, thinking);
+        Ok(Some(Held(rule.map_err(Fault::invalid)?)))
+    }
 }
 
 /// What generates tokens after a prompt.
@@ -104,21 +152,44 @@ pub trait Engine {
     /// `speculation` or `cached_tokens`. `stable` has the positions up to which later prompts
     /// probably repeat this one, the most probable first. `lasts` gives how many tokens of the
     /// prompt and its reply the next prompt can repeat, so `text` ends there if it can.
+    /// Each token of the reply is one that `rule` admits after those before it.
+    #[allow(clippy::too_many_arguments)]
     fn generate(
         &mut self,
         prompt: &[u32],
         stable: &[usize],
         sampling: &Sampling,
         budget: usize,
+        rule: Option<&mut dyn Rule>,
         deliver: &mut dyn FnMut(u32) -> bool,
         lasts: &dyn Fn(&[u32]) -> usize,
     ) -> Result<Value>;
+}
+
+/// The tokens of a request's prompt, and the positions that later prompts probably repeat.
+fn encode(tokenizer: &Tokenizer, request: &Value) -> Result<(Vec<u32>, Vec<usize>)> {
+    match request["prompt"].as_str() {
+        Some(text) => {
+            let mut encoded = Vec::new();
+            tokenizer.encode(text, &mut encoded);
+            Ok((encoded, Vec::new()))
+        }
+        None => Ok(Prompt::render(request)
+            .map_err(Fault::invalid)?
+            .encode(tokenizer)),
+    }
+}
+
+/// How many tokens the prompt of `request` has.
+pub fn count(tokenizer: &Tokenizer, request: &Value) -> Result<usize> {
+    encode(tokenizer, request).map(|(ids, _)| ids.len())
 }
 
 /// Runs `request`, or `ids` as its prompt when there are any.
 pub fn run(
     engine: &mut dyn Engine,
     tokenizer: &Tokenizer,
+    grammars: &Grammars,
     request: &Value,
     ids: &[u32],
     sink: &mut dyn FnMut(u32, &[u8]) -> bool,
@@ -127,25 +198,26 @@ pub fn run(
     let requested = request["generation"]["max_tokens"]
         .as_u64()
         .filter(|&most| most > 0);
-    let requested = requested.ok_or("Set max_tokens to a positive integer")?;
+    let requested =
+        requested.ok_or_else(|| Fault::invalid("Set max_tokens to a positive integer"))?;
 
     let start = Instant::now();
     let (mut encoded, mut stable) = (Vec::new(), Vec::new());
     let mut schema = None;
     let mut thinking = false;
+    let mut rule = None;
     if ids.is_empty() {
-        if let Some(text) = request["prompt"].as_str() {
-            tokenizer.encode(text, &mut encoded);
-        } else {
-            (encoded, stable) = Prompt::render(request)?.encode(tokenizer);
+        (encoded, stable) = encode(tokenizer, request)?;
+        if !request["prompt"].is_string() {
             schema = Schema::new(&request["tools"]);
-            thinking = Effort::read(request)? != Effort::Off;
+            thinking = Effort::read(request).map_err(Fault::invalid)? != Effort::Off;
+            rule = grammars.rule(tokenizer, request)?;
         }
     } else if let Some(id) = ids.iter().find(|&&id| id as usize >= tokenizer.count()) {
-        return Err(format!(
+        return Err(Fault::invalid(format!(
             "Token {id} is outside the vocabulary of {} tokens",
             tokenizer.count()
-        ));
+        )));
     }
     // A client sends the last reply back as text. With the tokens that the model wrote, the
     // prompt goes on from it. A request with a seed keeps its own, and so does one that
@@ -172,7 +244,14 @@ pub fn run(
             sink(id, bytes)
         }
     };
-    let mut delivery = Delivery::new(tokenizer, budget, schema, thinking, &mut marked);
+    let mut delivery = Delivery::new(
+        tokenizer,
+        budget,
+        schema,
+        rule.is_some(),
+        thinking,
+        &mut marked,
+    );
     let mut deliver = |id| delivery.token(id);
     // Only the chat template trims.
     let chat = ids.is_empty() && !request["prompt"].is_string();
@@ -183,7 +262,16 @@ pub fn run(
             text.len()
         }
     };
-    let report = engine.generate(prompt, &stable, &sampling, budget, &mut deliver, &lasts)?;
+    let rule = rule.as_mut().map(|rule| rule as &mut dyn Rule);
+    let report = engine.generate(
+        prompt,
+        &stable,
+        &sampling,
+        budget,
+        rule,
+        &mut deliver,
+        &lasts,
+    )?;
     let mut result = delivery.finish()?;
     result["prompt_tokens"] = json!(prompt.len());
     result["cached_tokens"] = json!(0);
@@ -212,7 +300,7 @@ mod tests {
     fn only_a_reply_without_a_seed_draws_one() {
         let mut settings = json!({"max_tokens":8,"temperature":1.0,"top_k":20,"top_p":0.95,"min_p":0.0,
             "presence_penalty":0.0,"frequency_penalty":0.0,"repeat_penalty":1.0,"seed":null});
-        let broken = || Err("no random source".to_owned());
+        let broken = || Err(Fault::internal("no random source"));
         assert!(Sampling::with(&settings, false, broken).is_err());
         Sampling::check(&settings).unwrap();
         settings["seed"] = json!(7);

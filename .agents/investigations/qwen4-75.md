@@ -101,6 +101,13 @@
   | 32,000 | 13,850, 13,622 | 13,972, 13,707 | +0.8% |
   | 99,000 | 42,632, 42,573 | 42,492, 41,520 | −1.4% |
 
+- Values in fours only past the first 4,096 tokens, against the same program with every value in pages. Both have the same slots and read the same experts. First token of `long.txt` in ms, mirrored visits, a process each, before the [steady testbed](../../benchmarks/steady.md):
+
+  | Tokens | Pages | Fours after the first extent |
+  | ---: | ---: | ---: |
+  | 32,000 | 12,334, 13,101 | 13,078, 13,261 |
+  | 99,000 | 40,558, 40,315 | 41,151, 39,794 |
+
 - **Missing.** Passes with near scores at 4 rows past 96,000 tokens on a real text, and `near_blocks` against the exact scores at 99,000 tokens and more
 
 ## Conclusion so far
@@ -110,8 +117,9 @@
 - Made inputs show too large a gain for values stored in fours: 28% of the attention of a chunk at 32,000 tokens. On the real text the stage of the values takes 15% less there, 0.22 of 16 s. A likely cause, not measured, is that real rows choose blocks that lie side by side, so pages waste less of each cache line.
 - Values in fours with a second copy of the first ones lose at 4,000 and 32,000 tokens and win at 99,000, so they stay out. At 32,000 the slots of the second copy cost more experts, and the kernel of issue #177 reads fewer blocks twice, so the order gains nothing there. At 99,000 one of the two visits carries most of the gain.
 - The plan now counts for the choice of blocks only what a pass needs, 5.1 MB less, since a prompt borrows its own room from the store. That gives three expert slots more.
-- A pass takes near scores from 6 rows on past 24,000 tokens, and from 4 rows on past 96,000. Passes of 8 rows of a real text past 32,000 tokens take 2.1% less time, 0.5 of 24.8 ms, as the made inputs said. The second limit rests on made inputs alone.
+- A pass took near scores from 6 rows on past 24,000 tokens, and from 4 rows on past 96,000. Passes of 8 rows of a real text past 32,000 tokens take 2.1% less time, 0.5 of 24.8 ms, as the made inputs said. The second limit rests on made inputs alone. [QWEN4-96](qwen4-96.md) replaced both limits on 2026-12-28: such passes take the sifted scores now.
 - `lwie_choice_settle` was 95 of the 140 ms of the near choice at 129,000 tokens with made inputs. It now passes over words of blocks that cannot be among the 512, which takes 9% off the stage at 32,000 tokens of the real text.
+- Values in fours only past the first 4,096 tokens cost no slot, but show no gain in whole prompts. At 32,000 tokens the lowest time, in pages, followed a rest, and the other three are level. At 99,000 the two visits in fours lie on both sides of those in pages. The clock was not controlled, so a gain of about 1% stays possible. The order stays in pages.
 
 ## History
 
@@ -120,9 +128,10 @@
 - 2026-12-25 · Each step alone. The values move to an order in fours.
 - 2026-12-25 · Whole prompts gain far less than the made inputs. They go back to pages. The plan is smaller, and passes choose their scores.
 - 2026-12-25 · Passes of 8 rows of a real text gain 2.1%. Values in fours lose up to 32,000 tokens under the kernel of issue #177.
+- 2026-12-25 · Values in fours after the first extent show no gain either, and stay out until both orders are timed in one process.
 
 ## Next step
 
 [QWEN4-95](qwen4-95.md) has a faster form of the near choice for prompts, now the default there.
 
-Store in fours only the extents after the first 4,096 tokens. The rows that read whole pages never pass those, so no second copy is needed, no slots are lost, and short texts do not change. Time it at 32,000 and 99,000 tokens.
+**Unresolved:** whether values in fours past the first 4,096 tokens gain about 1% in long prompts. Two visits a side without a controlled clock cannot tell that from nothing. After the measurements of the beta, both orders have to take turns in one process on the steady testbed. The scores of passes went on in [QWEN4-96](qwen4-96.md).

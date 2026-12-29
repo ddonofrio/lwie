@@ -1,9 +1,9 @@
 //! Hands the tokens of a reply to the host, one at a time in the order generated,
 //! whatever the number that a pass of the engine produced.
 
-use crate::calls::Schema;
 use compute::tokenizer::{self, Tokenizer, THINK_END, TOOL_CALL, TOOL_CALL_END};
-use lwie_module_api::Result;
+use lwie_grammar::calls::Schema;
+use lwie_module_api::{Fault, Result};
 use serde_json::{json, Value};
 
 /// The text that a client sees for a token. The reasoning and call markers keep their
@@ -28,6 +28,8 @@ fn shown(tokenizer: &Tokenizer, id: u32) -> &[u8] {
 /// The function calls of a reply whose request declares tools.
 struct Calls {
     schema: Schema,
+    /// A grammar wrote every call.
+    held: bool,
     /// Generation is inside the reasoning.
     thinking: bool,
     /// A call ended the reasoning, so a later `</think>` has nothing to close.
@@ -50,7 +52,11 @@ impl Calls {
             let inner = inner
                 .strip_prefix("<tool_call>")
                 .and_then(|inner| inner.strip_suffix("</tool_call>"));
-            return match inner.and_then(|inner| self.schema.call(inner)) {
+            let call = inner.and_then(|inner| match self.held {
+                true => self.schema.held(inner).map(|(call, _)| call),
+                false => self.schema.call(inner),
+            });
+            return match call {
                 Some(call) => {
                     self.complete.push(call);
                     Vec::new()
@@ -94,16 +100,18 @@ pub struct Delivery<'a> {
 impl<'a> Delivery<'a> {
     /// `budget` is the largest number of tokens. `sink` returns false to cancel.
     /// `schema` holds the tools of a request that has them, and `thinking` tells whether
-    /// the prompt left the reasoning open.
+    /// the prompt left the reasoning open. `held` says that a grammar holds the calls.
     pub fn new(
         tokenizer: &'a Tokenizer,
         budget: usize,
         schema: Option<Schema>,
+        held: bool,
         thinking: bool,
         sink: &'a mut dyn FnMut(u32, &[u8]) -> bool,
     ) -> Self {
         let calls = schema.map(|schema| Calls {
             schema,
+            held,
             thinking,
             closed: false,
             open: None,
@@ -145,7 +153,7 @@ impl<'a> Delivery<'a> {
     pub fn finish(self) -> Result<Value> {
         let reason = self
             .reason
-            .ok_or("The engine stopped before the reply ended")?;
+            .ok_or_else(|| Fault::internal("The engine stopped before the reply ended"))?;
         let mut result = json!({"completion_tokens":self.count,"finish_reason":reason});
         if let Some(calls) = self.calls {
             result["tool_calls"] = json!(calls.complete);

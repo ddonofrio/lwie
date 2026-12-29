@@ -1,6 +1,6 @@
 //! A single thread owns the GPU state from discovery through final release.
 use crate::{Result, Shared};
-use lwie::Engine;
+use lwie::{Engine, Fault, FaultKind};
 use serde_json::{json, Value};
 use std::time::Instant;
 use tokio::sync::{mpsc, oneshot};
@@ -33,21 +33,19 @@ impl Failure {
             message: message.into(),
         }
     }
-    /// The kind of an error that the SDK or a module reports as text. This is the one
-    /// place that reads the text. Before the first token a module refuses requests, so
-    /// an unknown error counts as a refusal until the reply has `begun`.
-    fn classify(message: String, begun: bool) -> Self {
-        let kind = if message.starts_with(lwie::CONTEXT_EXCEEDED) {
-            Kind::Context
-        } else if message == lwie::EMBEDDINGS_UNSUPPORTED || !begun {
-            Kind::Invalid
-        } else {
-            Kind::Internal
-        };
-        Self { kind, message }
-    }
     fn stopped() -> Self {
         Self::new(Kind::Unavailable, "Generation stopped")
+    }
+}
+/// The SDK and the modules say which of their errors a client can repair.
+impl From<Fault> for Failure {
+    fn from(fault: Fault) -> Self {
+        let kind = match fault.kind {
+            FaultKind::Invalid => Kind::Invalid,
+            FaultKind::Context => Kind::Context,
+            FaultKind::Internal => Kind::Internal,
+        };
+        Self::new(kind, fault.message)
     }
 }
 pub type Answer<T> = std::result::Result<T, Failure>;
@@ -144,12 +142,12 @@ pub fn decode(bytes: &mut Vec<u8>, piece: &[u8]) -> String {
     out
 }
 
-fn manage(engine: &mut Engine, cmd: &Value) -> Result<Value> {
+fn manage(engine: &mut Engine, cmd: &Value) -> lwie::Result<Value> {
     let path = || {
         cmd["path"]
             .as_str()
             .filter(|s| std::path::Path::new(s).is_absolute())
-            .ok_or("Pass an absolute model path")
+            .ok_or_else(|| Fault::invalid("Pass an absolute model path"))
     };
     match cmd["op"].as_str() {
         Some("inspect") => {
@@ -166,11 +164,14 @@ fn manage(engine: &mut Engine, cmd: &Value) -> Result<Value> {
         Some("eject") => {
             let active = engine.info()?;
             if cmd["model"] != active["profile"] {
-                return Err(format!("Select the resident model {}", active["profile"]));
+                return Err(Fault::invalid(format!(
+                    "Select the resident model {}",
+                    active["profile"]
+                )));
             }
             Ok(json!({"ejected":engine.eject()}))
         }
-        _ => Err("Unknown model command".into()),
+        _ => Err(Fault::invalid("Unknown model command")),
     }
 }
 
@@ -192,23 +193,26 @@ fn generate(shared: &Shared, engine: &mut Engine, req: &Request) -> Answer<Value
     deliver(shared, req, |emit| engine.run(&req.body, &req.ids, emit))
 }
 
-/// Where the first of the stop texts starts.
-fn stop_at(text: &str, stops: &[&str]) -> Option<usize> {
-    stops.iter().filter_map(|stop| text.find(stop)).min()
+/// Where the first of the stop texts starts, and which one it is.
+fn stop_at<'a>(text: &str, stops: &[&'a str]) -> Option<(usize, &'a str)> {
+    let places = stops
+        .iter()
+        .filter_map(|stop| Some((text.find(stop)?, *stop)));
+    places.min_by_key(|&(place, _)| place)
 }
 
 /// Pass the tokens of `run` to the client and return the end of the reply.
 pub fn deliver(
     shared: &Shared,
     req: &Request,
-    run: impl FnOnce(&mut dyn FnMut(u32, &[u8]) -> bool) -> Result<Value>,
+    run: impl FnOnce(&mut dyn FnMut(u32, &[u8]) -> bool) -> lwie::Result<Value>,
 ) -> Answer<Value> {
     let start = Instant::now();
     let queue = start.duration_since(req.arrival).as_secs_f64() * 1000.;
     let mut first = None;
     let mut pending = Vec::new();
     let mut held = String::new();
-    let mut stopped = false;
+    let mut stopped = None;
     let mut lost = false;
     let mut marked = req.body["mark_reasoning"] == true;
     let stops: Vec<&str> = req.body["stop"]
@@ -242,10 +246,10 @@ pub fn deliver(
         }
         if !stops.is_empty() {
             held.push_str(&text);
-            if let Some(n) = stop_at(&held, &stops) {
+            if let Some((n, stop)) = stop_at(&held, &stops) {
                 text = held[..n].to_string();
                 held.clear();
-                stopped = true;
+                stopped = Some(stop);
             } else {
                 let keep = held
                     .char_indices()
@@ -256,12 +260,12 @@ pub fn deliver(
             }
         }
         lost = req.tx.try_send(Event::Token(id, text)).is_err();
-        !lost && !stopped
+        !lost && stopped.is_none()
     });
     // A reply is whole only if its last piece reached the queue, whatever the module
     // answers.
     let unfinished = match &result {
-        Ok(stats) => stats["finish_reason"] == "cancelled" && !stopped,
+        Ok(stats) => stats["finish_reason"] == "cancelled" && stopped.is_none(),
         Err(_) => shared.stopping(),
     };
     if lost || unfinished {
@@ -272,7 +276,7 @@ pub fn deliver(
             Failure::new(Kind::Cancelled, "Generation cancelled or consumer too slow")
         });
     }
-    let mut stats = result.map_err(|e| Failure::classify(e, first.is_some()))?;
+    let mut stats = result?;
     let end = Instant::now();
     let first = first.unwrap_or(end);
     let total = end.duration_since(req.arrival).as_secs_f64() * 1000.;
@@ -286,17 +290,18 @@ pub fn deliver(
     // Nothing follows a stop text. Without one the reply ends with the text that no token
     // delivered: a possible start of a stop, an incomplete character, and what the module
     // withheld as a possible tool call. A stop text can be there too.
-    if !stopped {
+    if stopped.is_none() {
         held.push_str(&String::from_utf8_lossy(&pending));
         held.push_str(stats["unparsed_text"].as_str().unwrap_or(""));
-        if let Some(n) = stop_at(&held, &stops) {
+        if let Some((n, stop)) = stop_at(&held, &stops) {
             held.truncate(n);
-            stopped = true;
+            stopped = Some(stop);
         }
     }
     // A stop text cancels the engine too.
-    if stopped {
-        stats["finish_reason"] = json!("stop")
+    if let Some(stop) = stopped {
+        stats["finish_reason"] = json!("stop");
+        stats["stop_sequence"] = json!(stop);
     }
     stats["tail"] = json!(held);
     stats["timing"] = json!({"queue_ms":queue,"first_ms":first.duration_since(req.arrival).as_secs_f64()*1000.,
@@ -329,7 +334,7 @@ fn embed(shared: &Shared, engine: &mut Engine, req: &Embed) -> Answer<Embedded> 
         if shared.stopping() {
             Failure::new(Kind::Unavailable, "Embedding stopped")
         } else {
-            Failure::classify(e, true)
+            e.into()
         }
     })?;
     shared.log(format!(
@@ -345,7 +350,7 @@ pub fn serve(shared: Shared, mut jobs: mpsc::Receiver<Job>, ready: oneshot::Send
     let mut engine = match Engine::discover() {
         Ok(v) => v,
         Err(e) => {
-            let _ = ready.send(Err(e));
+            let _ = ready.send(Err(e.message));
             return;
         }
     };
@@ -367,6 +372,12 @@ pub fn serve(shared: Shared, mut jobs: mpsc::Receiver<Job>, ready: oneshot::Send
                     state.model = engine.info().ok();
                     state.loading = None;
                 }
+                let model = engine.info().unwrap_or_default();
+                shared
+                    .counter
+                    .lock()
+                    .unwrap()
+                    .take_if(|c| !c.serves(&model));
                 if op != "inspect" {
                     shared.log(format!(
                         "{op} · {}",
@@ -377,16 +388,19 @@ pub fn serve(shared: Shared, mut jobs: mpsc::Receiver<Job>, ready: oneshot::Send
                         }
                     ));
                 }
-                let _ = tx.send(result);
+                let _ = tx.send(result.map_err(|e| e.message));
             }
             Job::Embed(req) => {
                 if !req.tx.is_closed() {
+                    let _work = shared.work.start();
                     let result = embed(&shared, &mut engine, &req);
                     let _ = req.tx.send(result);
                 }
             }
             Job::Generate(req) => {
+                let work = shared.work.start();
                 let outcome = generate(&shared, &mut engine, &req);
+                drop(work);
                 let _ = req.done.send(outcome);
             }
         }

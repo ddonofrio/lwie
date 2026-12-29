@@ -28,7 +28,7 @@ impl Module for Fixture {
             let end = start + n.as_u64().unwrap() as usize;
             let sum: u32 = ids[start..end].iter().sum();
             if !emit.vector(index as u32, &[sum as f32, -0.5]) {
-                return Err("interrupted".into());
+                return Err(Fault::internal("interrupted"));
             }
             start = end;
         }

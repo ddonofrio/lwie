@@ -1,7 +1,7 @@
 //! The routed experts of a prompt chunk on the device: the sort of the routes, the
 //! tiles of a part, the two products and the sum. `experts.metal` explains them.
 
-use super::{places, ExpertForm, Part, EXPERTS_SOURCE, EXPERT_TILES_SOURCE};
+use super::{places, ExpertForm, Part, EXPERTS_SOURCE, EXPERT_JOINED_SOURCE, EXPERT_TILES_SOURCE};
 use crate::expert_step::pairs;
 use crate::expert_store::SLOTS_SOURCE;
 use crate::metal::{Buffer, Command, Device, Library, Pipeline, View};
@@ -47,7 +47,8 @@ pub struct Operands<'a> {
     pub output: &'a View,
 }
 
-/// The list of tiles, the product with gate and up, and the one with down.
+/// The list of tiles, the product with gate and up, and the one with down. A joined form
+/// runs both in `Inputs`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
     Tiles,
@@ -81,7 +82,8 @@ impl PromptExperts {
 
     /// The kernels over the order of the store, 4, or of the file, 0.
     pub(crate) fn library(device: &Device, form: ExpertForm, layout: i64) -> io::Result<Library> {
-        let source = format!("{SLOTS_SOURCE}{}\n{EXPERTS_SOURCE}\n{EXPERT_TILES_SOURCE}", include_str!("../expert_pass.metal"));
+        let joined = if form.joined { EXPERT_JOINED_SOURCE } else { "" };
+        let source = format!("{SLOTS_SOURCE}{}\n{EXPERTS_SOURCE}\n{EXPERT_TILES_SOURCE}{joined}", include_str!("../expert_pass.metal"));
         let mut macros = vec![("LAYOUT", layout)];
         macros.extend(form.macros());
         device.library(&source, &macros)
@@ -129,12 +131,16 @@ impl PromptExperts {
         // A part without a room binds the input there, which no kernel of the store reads.
         let staged = room.unwrap_or(input);
         for (kind, runs) in [part.stored(), room.is_some()].into_iter().enumerate() {
-            if !runs {
+            // A joined form has left the outputs with the first product.
+            if !runs || self.form.joined && stage == Stage::Outputs {
                 continue;
             }
             let groups = |product: usize| work.part((2 * kind + product) * 12, 12);
             let own = &self.products[kind];
-            if stage == Stage::Inputs {
+            if self.form.joined {
+                let views = [chunks, staged, input, routes, work, hidden, &self.pairs.whole(), outputs];
+                command.dispatch_indirect(&own.inputs, &views, &words, &groups(0)?);
+            } else if stage == Stage::Inputs {
                 let views = [chunks, staged, input, routes, work, hidden, &self.pairs.whole()];
                 command.dispatch_indirect(&own.inputs, &views, &words, &groups(0)?);
             } else {

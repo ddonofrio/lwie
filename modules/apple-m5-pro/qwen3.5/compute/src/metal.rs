@@ -76,6 +76,8 @@ pub const DELTA_OUTPUT_THREADS_PER_GROUP: u32 = 32;
 /// absolute positions ATTENTION_CHUNK * c whatever the context length; the
 /// Metal source receives this value as `LWIE_ATTENTION_CHUNK`.
 pub const ATTENTION_CHUNK: u32 = 64;
+/// Most rows that each entry of the joint reader takes (`attention_rows.metal`).
+pub const ATTENTION_ROW_WIDTHS: [usize; 5] = [2, 4, 5, 6, 8];
 /// Floats per chunk partial: 256 unnormalized outputs, maximum, sum, padding.
 pub const ATTENTION_RECORD_FLOATS: usize = 260;
 /// Positions per span of the matrix attention reader (`attention-matrix`):
@@ -214,6 +216,10 @@ pub enum Kernel { Q8MatVec, PrepareHeads, Attention, Convolution, DeltaInputs, D
     AttentionChunksSplitF16,
     #[cfg(feature = "attention-chunked")]
     AttentionMergeSplit,
+    /// The split reader for all the rows of a launch in one group, by index
+    /// in `ATTENTION_ROW_WIDTHS`.
+    #[cfg(all(feature = "attention-chunked", feature = "kv-fp16"))]
+    AttentionChunksRows(u8),
     #[cfg(all(feature = "sequences", feature = "attention-chunked", feature = "kv-fp16"))]
     AttentionChunksSplitF16Pair,
     #[cfg(all(feature = "sequences", feature = "attention-chunked", feature = "kv-fp16"))]

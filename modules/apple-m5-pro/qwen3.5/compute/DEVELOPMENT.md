@@ -8,6 +8,7 @@ cargo test --locked --test mtp
 swift tests/delta_output_metal.swift src/delta_output.metal
 swift tests/delta_chain_metal.swift src
 swift tests/attention_chain_metal.swift src
+swift tests/attention_chunked_metal.swift src
 ```
 
 For tokenizer and chat parity set `LWIE_TEST_GGUF` to the local OmniCoder-9B Q8_0 path and run these individually.
@@ -112,6 +113,14 @@ cargo test --locked --release --lib --no-default-features \
 The last one needs a build without `vocab-prune`, which the default features turn on. With them the filter finds no test and reports success. Look for `1 passed`.
 
 A check sets the width of a block with `set_prefill_width`. `blocked_prefill_feeds_the_head_without_changing_the_trunk` compares the prediction head's cache after a blocked prompt with the one of plain steps. With FP16 operands above 256 IDs it also lets plain steps of the head write its cache from the hidden rows that the blocks gave it, and requires that every row agrees within 0.5% of the largest value.
+
+`fp16_prompt_rounding_by_position_and_length` shows how far an FP16 prompt is from the serial one at each eighth of it, and how far the first logits are. It needs the build without `vocab-prune` and `LWIE_TEST_LONG_IDS`, a file with as many IDs as the longest of `LWIE_TEST_LENGTHS`, which is `2900,10000,50000` by default. The serial prompt goes token by token, so 50,000 IDs take long.
+
+```sh
+LWIE_TEST_LONG_IDS="$IDS_100K" cargo test --locked --release --lib --no-default-features \
+  --features prefill-fp16,attention-matrix,recurrent-gates-fused,kv-shared \
+  fp16_prompt_rounding_by_position_and_length -- --ignored --test-threads=1 --nocapture
+```
 
 ## Measure shared weight expansions
 

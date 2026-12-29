@@ -1,9 +1,9 @@
 //! Requests against an engine that replays a script, as the host sees them.
 
-use compute::output::penalties::Penalties;
+use compute::output::{penalties::Penalties, Rule};
 use compute::tokenizer::{Tokenizer, IM_END, THINK_END, TOOL_CALL, TOOL_CALL_END};
-use lwie_module_api::{Result, CONTEXT_EXCEEDED};
-use lwie_module_qwen4::serve::{run, Engine, Sampling};
+use lwie_module_api::{Fault, FaultKind, Result, CONTEXT_EXCEEDED};
+use lwie_module_qwen4::serve::{count, run, Engine, Grammars, Sampling};
 use serde_json::{json, Value};
 
 mod vocabulary;
@@ -36,6 +36,7 @@ impl Engine for Script {
         stable: &[usize],
         sampling: &Sampling,
         budget: usize,
+        mut rule: Option<&mut dyn Rule>,
         deliver: &mut dyn FnMut(u32) -> bool,
         lasts: &dyn Fn(&[u32]) -> usize,
     ) -> Result<Value> {
@@ -47,6 +48,20 @@ impl Engine for Script {
         'reply: for pass in self.script.chunks(self.width) {
             passes += 1;
             for &id in pass {
+                if let Some(rule) = &mut rule {
+                    let reply: Vec<_> = self.text[prompt.len()..]
+                        .iter()
+                        .copied()
+                        .chain(last)
+                        .collect();
+                    let admitted = rule.admitted(&reply).unwrap();
+                    if admitted.is_some_and(|words| words[id as usize / 32] >> (id % 32) & 1 == 0) {
+                        return Err(Fault::internal(format!(
+                            "The rule refuses token {}",
+                            reply.len()
+                        )));
+                    }
+                }
                 self.text.extend(last.replace(id));
                 if !deliver(id) {
                     break 'reply;
@@ -61,6 +76,7 @@ impl Engine for Script {
 
 struct Bench {
     tokenizer: Tokenizer,
+    grammars: Grammars,
     engine: Script,
 }
 
@@ -104,7 +120,11 @@ impl Bench {
             stable: Vec::new(),
             text: Vec::new(),
         };
-        Self { tokenizer, engine }
+        Self {
+            tokenizer,
+            grammars: Grammars::default(),
+            engine,
+        }
     }
 
     fn run_until(&mut self, request: &Value, ids: &[u32], cancel: usize) -> Reply {
@@ -112,6 +132,7 @@ impl Bench {
         let result = run(
             &mut self.engine,
             &self.tokenizer,
+            &self.grammars,
             request,
             ids,
             &mut |id, bytes| {
@@ -204,6 +225,18 @@ fn a_chat_reaches_the_engine_with_the_launch_settings() {
     let budget = &bench.engine.seen[0].2;
     // Without a limit of its own a reply may use all the context, as in the launch.
     assert_eq!(*budget, 4096 - 24 + 1);
+}
+
+#[test]
+fn a_count_is_what_the_engine_would_read() {
+    let mut bench = Bench::new("Why.</think>Yes.<|im_end|>");
+    let off = json!({"enable_thinking":false});
+    let text = json!({"generation":generation(json!({})),"prompt":"Hi."});
+    for request in [chat(json!({})), chat(off), with_tools(json!({})), text] {
+        let counted = count(&bench.tokenizer, &request).unwrap();
+        assert_eq!(bench.run(&request).1["prompt_tokens"], counted);
+    }
+    assert!(count(&bench.tokenizer, &json!({"messages":[]})).is_err());
 }
 
 #[test]
@@ -402,7 +435,7 @@ fn text_and_ids_are_prompts_too() {
     assert_eq!(from_ids.unwrap(), from_text);
     assert_eq!(bench.engine.seen[1].0, ids);
     let (_, error) = bench.run_until(&settings, &[5, 248_320], 0);
-    assert!(error.unwrap_err().contains("248320 is outside"));
+    assert!(error.unwrap_err().message.contains("248320 is outside"));
 }
 
 #[test]
@@ -453,7 +486,10 @@ fn a_reply_ends_for_one_reason() {
     }
     let mut short = Bench::new("abc");
     let (_, result) = short.run_until(&chat(json!({})), &[], 0);
-    assert!(result.unwrap_err().contains("before the reply ended"));
+    assert!(result
+        .unwrap_err()
+        .message
+        .contains("before the reply ended"));
 }
 
 #[test]
@@ -527,14 +563,61 @@ fn what_the_module_cannot_do_is_refused_before_the_engine() {
         ),
     ] {
         let error = bench.run_until(&request, &[], 0).1.unwrap_err();
-        assert!(error.contains(needle), "{error}");
+        assert!(error.message.contains(needle), "{error}");
+        assert_eq!(error.kind, FaultKind::Invalid, "{error}");
     }
     bench.engine.capacity = 23;
     let error = bench.run_until(&chat(json!({})), &[], 0).1.unwrap_err();
-    assert!(error.starts_with(CONTEXT_EXCEEDED), "{error}");
+    assert!(error.message.starts_with(CONTEXT_EXCEEDED), "{error}");
+    assert_eq!(error.kind, FaultKind::Context);
     assert!(bench.engine.seen.is_empty());
 
     // The host checks the same settings without a request.
     assert!(Sampling::check(&generation(json!({}))).is_ok());
     assert!(Sampling::check(&generation(json!({"repeat_penalty":-1}))).is_err());
+}
+
+#[test]
+fn a_reply_keeps_to_the_declared_format() {
+    let format = json!({"type":"json_schema","json_schema":{"strict":true,"schema":{
+        "type":"object","additionalProperties":false,"required":["a"],"properties":{"a":{"type":"integer"}}}}});
+    let mut request = chat(json!({}));
+    request["response_format"] = format;
+    let mut good = Bench::new("Why {x}.</think>\n\n{\"a\": 7}<|im_end|>");
+    assert!(good.run(&request).0.ends_with("{\"a\": 7}"));
+    for script in [
+        "Why.</think>\n\n{\"a\": \"",
+        "Why.<|im_end|>",
+        "Why.</think>\n\n{\"a\": 7}x",
+    ] {
+        let (_, result) = Bench::new(script).run_until(&request, &[], 0);
+        assert!(result.unwrap_err().message.contains("refuses"), "{script}");
+    }
+    request["generation"]["enable_thinking"] = json!(false);
+    assert_eq!(
+        Bench::new("{\"a\": 7}<|im_end|>").run(&request).0,
+        "{\"a\": 7}"
+    );
+}
+
+#[test]
+fn a_required_call_keeps_the_text_of_its_arguments() {
+    let mut request = with_tools(json!({"enable_thinking":false}));
+    request["tools"][0]["function"]["parameters"] =
+        json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"]});
+    let name = request["tools"][0]["function"]["name"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // Only a grammar makes the text inside a line certain not to end the value.
+    let call = format!("<tool_call>\n<function={name}>\n<parameter=path>\na</parameter>b\n</parameter>\n</function>\n</tool_call><|im_end|>");
+    let mut bench = Bench::new(&call);
+    assert_eq!(bench.run(&request).1["tool_calls"], json!([]));
+    request["tool_choice"] = json!("required");
+    let calls = bench.run(&request).1["tool_calls"].clone();
+    assert_eq!(
+        calls,
+        json!([{"name":name,"arguments":{"path":"a</parameter>b"}}])
+    );
+    assert!(Bench::new("Hello").run_until(&request, &[], 0).1.is_err());
 }

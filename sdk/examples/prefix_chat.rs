@@ -5,12 +5,14 @@
 //! after that shares it again. `prefix_chat MODEL.gguf PAIRS [control] [sampled]
 //! [plain] [legacy]` fails when an arm changes an output, when a follow-up
 //! reuses nothing, or when one reuses anything that it should not.
-use lwie::{Engine, Result};
+use lwie::Engine;
 use serde_json::{json, Value};
 use std::{collections::HashMap, env};
 use visit::{rate, visit};
 
 mod visit;
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// Several thousand tokens that differ by `topic` from the first line on.
 fn text(topic: &str, lines: usize) -> String {
@@ -42,7 +44,7 @@ fn main() -> Result<()> {
     let pairs: usize = pairs.parse().map_err(|_| "Invalid pair count")?;
     let known = ["control", "sampled", "plain", "legacy"];
     if let Some(mode) = modes.iter().find(|m| !known.contains(&m.as_str())) {
-        return Err(format!("Unknown mode {mode}"));
+        return Err(format!("Unknown mode {mode}").into());
     }
     let [control, sampled, plain, legacy] = known.map(|k| modes.iter().any(|m| m == k));
     let mut load = json!({"seed":7});
@@ -112,15 +114,13 @@ fn main() -> Result<()> {
                 "tool_result" | "new_query" | "same_system" | "after_embedding"
             );
             if (cached > 0) != (shares && arm == "reuse" && reuses) {
-                return Err(format!(
-                    "Pair {n}: the {arm} arm reused {cached} tokens of {prompt}"
-                ));
+                return Err(
+                    format!("Pair {n}: the {arm} arm reused {cached} tokens of {prompt}").into(),
+                );
             }
             let output = (v.ids, v.bytes);
             if *expected.entry(prompt).or_insert_with(|| output.clone()) != output {
-                return Err(format!(
-                    "Pair {n}: the {arm} arm changed the {prompt} output"
-                ));
+                return Err(format!("Pair {n}: the {arm} arm changed the {prompt} output").into());
             }
         }
     }

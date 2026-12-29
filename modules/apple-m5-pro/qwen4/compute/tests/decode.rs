@@ -2,6 +2,7 @@
 //! `fixtures/decode/generate.c` writes the files and states the pinned revision.
 
 use lwie_qwen4_metal::decode::Format;
+use std::collections::BTreeSet;
 use std::io::ErrorKind;
 
 // FNV-1a digests of all 65,536 decoded patterns, printed by the generator.
@@ -82,8 +83,11 @@ fn a_range_can_start_and_end_inside_a_block() {
     for fixture in &FIXTURES {
         let expected = fixture.expected();
         let width = fixture.format.block_values();
-        for first in [0, 1, width / 2, width - 1, width, width + 1, 2 * width + width / 3] {
-            for count in [0, 1, width - 1, width, width + 1, 3 * width + 5] {
+        // Some of these places are the same one where a block is a single value.
+        let firsts = BTreeSet::from([0, 1, width / 2, width - 1, width, width + 1, 2 * width + width / 3]);
+        let counts = BTreeSet::from([0, 1, width - 1, width, width + 1, 3 * width + 5]);
+        for &first in &firsts {
+            for &count in &counts {
                 let mut output = vec![0.0; count];
                 fixture.format.decode_from(fixture.blocks, first, &mut output).unwrap();
                 assert_eq!(bits(&output), expected[first..first + count],

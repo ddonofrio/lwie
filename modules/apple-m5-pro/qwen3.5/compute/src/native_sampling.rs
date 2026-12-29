@@ -20,8 +20,8 @@ use super::{buffer_bytes, MetalEncoder, NativeModel, Pending};
 use crate::{
     metal::Slice,
     qwen35::VOCABULARY,
-    sample::{self, Candidate, Params},
-    vocab_prune::{encode_top_refine, read_top, TOP_BYTES, TOP_OFFSET},
+    sample::{self, Candidate, Params, Rule, MAX_CANDIDATES},
+    vocab_prune::{encode_top_all, encode_top_refine, read_top, TOP_BYTES, TOP_OFFSET},
 };
 
 #[derive(Default)]
@@ -30,6 +30,8 @@ pub(super) struct State {
     /// By sequence, every ID consumed or being consumed, prompt included:
     /// the penalties' window. Kept whether sampling is set or not.
     histories: Vec<Vec<u32>>,
+    /// The rule of the reply, and the IDs before it.
+    rule: Option<(Box<dyn Rule>, usize)>,
     pub(super) counts: Counts,
 }
 
@@ -42,6 +44,8 @@ pub struct Counts {
     pub settled: usize,
     /// Second selections with every candidate.
     pub refined: usize,
+    /// Selections that read the score of every token, because a rule left too few candidates.
+    pub whole: usize,
     /// Selections whose list overflowed and were read from the full scores.
     pub overflows: usize,
 }
@@ -60,10 +64,38 @@ impl NativeModel {
         #[cfg(feature = "speculative")]
         if let Some(spec) = self.speculation.as_mut() { spec.scratch.top = params.map(|p| p.candidates()); }
         self.sampling.params = params;
+        self.sampling.rule = None;
         self.sampling.counts = Counts::default();
         #[cfg(feature = "sequences")]
         if self.sequences() == 2 { self.prepare_paired_sampling(); }
         Ok(())
+    }
+
+    /// Keep the reply that starts after `before` IDs to `rule`, until the next
+    /// [`Self::set_sampling`]. Sampling has to be set, with temperature 0 for
+    /// the highest admitted score. It serves the selected sequence.
+    pub fn set_rule(&mut self, rule: Box<dyn Rule>, before: usize) -> io::Result<()> {
+        if self.sampling.params.is_none() {
+            return Err(io::Error::other("A rule needs the sampler"));
+        }
+        self.sampling.rule = Some((rule, before));
+        Ok(())
+    }
+
+    /// What the rule admits at `position`, or `None` where any token can come.
+    fn admitted(&mut self, position: usize) -> io::Result<Option<Vec<u32>>> {
+        let s = self.bindings.workspace.selected();
+        let State {
+            rule, histories, ..
+        } = &mut self.sampling;
+        let Some((rule, before)) = rule else {
+            return Ok(None);
+        };
+        let reply = histories
+            .get(s)
+            .and_then(|h| h.get(*before..position))
+            .ok_or_else(|| io::Error::other("Sampling history out of step"))?;
+        rule.admitted(reply)
     }
 
     /// The sampling parameters in force.
@@ -123,10 +155,9 @@ impl NativeModel {
         };
         if let Some(top) = read_top(&read(self, area, TOP_BYTES)?, k) { return Ok(top); }
         self.sampling.counts.overflows += 1;
-        let bytes = read(self, scores, VOCABULARY as usize * 4)?;
-        let all = bytes.chunks_exact(4).enumerate()
-            .map(|(i, b)| (i as u32, f32::from_le_bytes(b.try_into().unwrap()))).collect();
-        Ok((sample::top(all, k), f32::NEG_INFINITY))
+        let mut all = self.listed(scores, speculative)?;
+        all.truncate(k);
+        Ok((all, f32::NEG_INFINITY))
     }
 
     fn decode_area(&self) -> io::Result<(Slice, Slice)> {
@@ -136,8 +167,12 @@ impl NativeModel {
 
     /// Select again after a completed decode step with every candidate.
     fn refine(&mut self) -> io::Result<()> {
-        let arena = self.bindings.vocab_prune.ok_or_else(|| io::Error::other("Sampling needs vocab-prune"))?;
         let k = self.params()?.candidates();
+        self.refine_to(k)
+    }
+
+    fn refine_to(&mut self, k: usize) -> io::Result<()> {
+        let arena = self.bindings.vocab_prune.ok_or_else(|| io::Error::other("Sampling needs vocab-prune"))?;
         let command = Pending::begin(&self.queue)?;
         {
             let mut e = unsafe { MetalEncoder::new(command.encoder.0, &self.pipelines, &self.handles)? };
@@ -146,12 +181,106 @@ impl NativeModel {
         command.finish()
     }
 
+    /// The exact score of every token after a completed decode step.
+    fn every_score(&mut self) -> io::Result<Vec<Candidate>> {
+        let (area, scores) = self.decode_area()?;
+        // A cutoff below every bound prunes nothing. The count starts again.
+        let header = buffer_bytes(&mut self.buffers, area, 8)?;
+        header[..4].copy_from_slice(&f32::NEG_INFINITY.to_le_bytes());
+        header[4..].fill(0);
+        let arena = Slice {
+            byte_offset: area.byte_offset - TOP_OFFSET,
+            ..area
+        };
+        let command = Pending::begin(&self.queue)?;
+        {
+            let mut e =
+                unsafe { MetalEncoder::new(command.encoder.0, &self.pipelines, &self.handles)? };
+            encode_top_all(
+                &mut e,
+                self.bindings.output,
+                &self.bindings.workspace.output(),
+                arena,
+            )?;
+        }
+        command.finish()?;
+        self.sampling.counts.whole += 1;
+        self.listed(scores, false)
+    }
+
+    /// The tokens of a full score vector, in the sampler's order.
+    fn listed(&mut self, scores: Slice, speculative: bool) -> io::Result<Vec<Candidate>> {
+        let len = VOCABULARY as usize * 4;
+        #[cfg(feature = "speculative")]
+        let bytes = if speculative {
+            self.speculation_bytes(scores, len)?
+        } else {
+            buffer_bytes(&mut self.buffers, scores, len)?
+        };
+        #[cfg(not(feature = "speculative"))]
+        let bytes = {
+            let _ = speculative;
+            buffer_bytes(&mut self.buffers, scores, len)?
+        };
+        let all = bytes
+            .chunks_exact(4)
+            .enumerate()
+            .map(|(i, b)| (i as u32, f32::from_le_bytes(b.try_into().unwrap())))
+            .collect();
+        Ok(sample::top(all, usize::MAX))
+    }
+
+    /// The token at `end` of a completed decode step where only `admitted` can come.
+    fn admitted_token(
+        &mut self,
+        params: &Params,
+        admitted: &[u32],
+        end: usize,
+    ) -> io::Result<Option<u32>> {
+        let (area, scores) = self.decode_area()?;
+        for last in [false, true] {
+            if last {
+                self.sampling.counts.refined += 1;
+                self.refine_to(MAX_CANDIDATES)?;
+            }
+            let (known, below) = self.candidates(area, scores, false, usize::MAX)?;
+            // The list overflowed, and the scores behind it leave out the pruned tokens.
+            if below == f32::NEG_INFINITY { break; }
+            if let Some(id) = sample::choose_admitted(
+                params,
+                &known,
+                Some(below),
+                admitted,
+                self.history(end)?,
+                end as u64,
+            ) {
+                self.sampling.counts.settled += usize::from(!last);
+                return Ok(Some(id));
+            }
+        }
+        let all = self.every_score()?;
+        Ok(sample::choose_admitted(
+            params,
+            &all,
+            None,
+            admitted,
+            self.history(end)?,
+            end as u64,
+        ))
+    }
+
     /// `read_selected_token` with sampling: the token at `end`.
     pub(super) fn read_sampled_token(&mut self, end: usize) -> io::Result<u32> {
         let params = self.params()?;
+        self.sampling.counts.steps += 1;
+        if let Some(admitted) = self.admitted(end)? {
+            let id = Self::valid(self.admitted_token(&params, &admitted, end)?)?;
+            self.position = end;
+            self.poisoned = false;
+            return Ok(id);
+        }
         let (area, scores) = self.decode_area()?;
         let (known, below) = self.candidates(area, scores, false, usize::MAX)?;
-        self.sampling.counts.steps += 1;
         let id = match sample::partial_survivors(&params, &known, below) {
             Some(cur) => {
                 self.sampling.counts.settled += 1;
@@ -180,12 +309,44 @@ impl NativeModel {
     pub(super) fn sampled_pass_tokens(&mut self, n: usize) -> io::Result<Vec<u32>> {
         let params = self.params()?;
         let start = self.position;
+        if self.sampling.rule.is_some() {
+            return self.admitted_pass_tokens(&params, start, n);
+        }
         (0..n).map(|i| {
             let spec = &self.speculation.as_ref().ok_or_else(|| io::Error::other("Speculation is not enabled"))?.scratch;
             let (area, scores) = (spec.top_area(i), spec.logits(i));
             let (candidates, _) = self.candidates(area, scores, true, params.candidates())?;
             Self::valid(sample::choose(&params, &candidates, self.history(start + i + 1)?, (start + i + 1) as u64))
         }).collect()
+    }
+
+    /// [`Self::sampled_pass_tokens`] under a rule.
+    #[cfg(feature = "speculative")]
+    fn admitted_pass_tokens(
+        &mut self,
+        params: &Params,
+        start: usize,
+        n: usize,
+    ) -> io::Result<Vec<u32>> {
+        let proposals = self.history(start + n)?[start..].to_vec();
+        sample::held_pass(&proposals, |i| {
+            let at = start + i + 1;
+            let admitted = self.admitted(at)?;
+            let spec = &self.speculation.as_ref().ok_or_else(|| io::Error::other("Speculation is not enabled"))?.scratch;
+            let (area, scores) = (spec.top_area(i), spec.logits(i));
+            let Some(admitted) = admitted else {
+                let (candidates, _) = self.candidates(area, scores, true, params.candidates())?;
+                return Self::valid(sample::choose(params, &candidates, self.history(at)?, at as u64)).map(Some);
+            };
+            // Nothing follows the end of a reply.
+            if admitted.iter().all(|&word| word == 0) { return Ok(None); }
+            let (known, below) = self.candidates(area, scores, true, usize::MAX)?;
+            let id = sample::choose_admitted(params, &known, Some(below), &admitted, self.history(at)?, at as u64);
+            if id.is_some() { return Ok(id); }
+            self.sampling.counts.whole += 1;
+            let all = self.listed(scores, true)?;
+            Self::valid(sample::choose_admitted(params, &all, None, &admitted, self.history(at)?, at as u64)).map(Some)
+        })
     }
 
     /// What the first selection of the decode step just completed knows.

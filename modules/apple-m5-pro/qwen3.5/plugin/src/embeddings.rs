@@ -1,5 +1,5 @@
 //! The inputs of an embedding request, read before any device work.
-use lwie_module_api::Result;
+use lwie_module_api::{Fault, Result};
 use serde_json::Value;
 
 /// The vector size: one value per hidden unit of the text trunk.
@@ -16,30 +16,34 @@ pub enum Input<'a> {
 /// Texts from `input`, or slices of `ids` with the sizes in `lengths`.
 pub fn inputs<'a>(req: &'a Value, ids: &'a [u32]) -> Result<Vec<Input<'a>>> {
     if !req["pooling"].is_null() && req["pooling"] != POOLING {
-        return Err(format!("This module pools with {POOLING}"));
+        return Err(Fault::invalid(format!("This module pools with {POOLING}")));
     }
     let inputs: Vec<_> = if let Some(texts) = req["input"].as_array() {
         texts
             .iter()
-            .map(|t| t.as_str().map(Input::Text).ok_or("Supply input as texts"))
-            .collect::<std::result::Result<_, _>>()?
+            .map(|t| t.as_str().map(Input::Text))
+            .collect::<Option<_>>()
+            .ok_or_else(|| Fault::invalid("Supply input as texts"))?
     } else {
-        let mismatch = "Token lengths do not match the IDs";
+        let mismatch = || Fault::invalid("Token lengths do not match the IDs");
+        let lengths = req["lengths"].as_array();
         let mut rest = ids;
         let mut inputs = Vec::new();
-        for n in req["lengths"].as_array().ok_or("Supply input or lengths")? {
+        for n in lengths.ok_or_else(|| Fault::invalid("Supply input or lengths"))? {
             let n = n.as_u64().and_then(|n| n.try_into().ok());
-            let (head, tail) = n.and_then(|n| rest.split_at_checked(n)).ok_or(mismatch)?;
+            let (head, tail) = n
+                .and_then(|n| rest.split_at_checked(n))
+                .ok_or_else(mismatch)?;
             inputs.push(Input::Ids(head));
             rest = tail;
         }
         if !rest.is_empty() {
-            return Err(mismatch.into());
+            return Err(mismatch());
         }
         inputs
     };
     if inputs.is_empty() {
-        return Err("Supply nonempty input".into());
+        return Err(Fault::invalid("Supply nonempty input"));
     }
     Ok(inputs)
 }

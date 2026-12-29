@@ -69,7 +69,8 @@ On the Mac mini at `0cdc4cdc`, 2026-12-26, with the fan at its maximum and every
 - 2026-12-25 · Opened with the count and the four forms, all off, before any run on the Mac.
 - 2026-12-26 · Timed. `router_near` and `router_direct` win and are now a part of `router_shared`. `router_joined` lost, and `router_staged` of [QWEN4-77](qwen4-77.md) wins at no length, so both left the code, and `router_rounded` did too, because it has not run the fidelity gates. Commit `0cdc4cdc` has them.
 - 2026-12-27 · The reduced kernel passes the device tests and keeps its stage of 239 ms. 257 and 449 tokens are level over 24 pairs in four processes, so it runs at every length.
+- 2026-12-29 · `router_rounded` is back as a form that is off, on top of the reduced kernel, for its fidelity runs. [The rule](../../benchmarks/results/qwen4-long-context/README.md#state_joined-after-8000-tokens-and-router_rounded) stands before them. No run yet.
 
 ## Next step
 
-`router_rounded` is in no pull request. It could save about 0.2% of a long prompt, and it needs the fidelity gates first.
+The fidelity runs of `router_rounded`, and then the time of whole prompts ([issue #240](https://github.com/ddonofrio/lwie/issues/240)). It could save about 0.2% of a long prompt.

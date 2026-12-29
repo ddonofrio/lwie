@@ -1,0 +1,12 @@
+[package]
+name = "lwie-grammar"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+regex-syntax = "0.8"
+# The core only: no reader of tokenizer files, no threads and no remote schemas.
+llguidance = { version = "1.11.0", default-features = false, features = ["lark"] }

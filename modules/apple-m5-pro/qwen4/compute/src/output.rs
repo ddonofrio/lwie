@@ -30,6 +30,13 @@ pub struct Candidate {
     pub score: f32,
 }
 
+/// Which tokens can follow, for a reply that has to keep to a format.
+pub trait Rule {
+    /// The tokens that can come after `reply`, as the `admitted` of `best_of`, or `None` for
+    /// all of them. `reply` is any beginning, and a pass asks for several.
+    fn admitted(&mut self, reply: &[u32]) -> std::io::Result<Option<Vec<u32>>>;
+}
+
 /// The best `keep` tokens of a row of scores, or all of them if there are fewer:
 /// the higher score first, and the lower ID first among equals. A NaN is no score.
 /// `admitted` has a bit for each token, the lowest of the first word for token 0.

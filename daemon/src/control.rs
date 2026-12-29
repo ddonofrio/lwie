@@ -1,4 +1,5 @@
 use crate::{
+    reasoning::Split,
     worker::{Event, Job},
     Access, App, Level, Policy, Result,
 };
@@ -140,16 +141,26 @@ async fn execute(cmd: Value, socket: &mut UnixStream, app: &App) -> Result<Value
             Ok(Value::Null)
         }
         "chat" => {
-            let mut rx=app.generate(cmd["model"].as_str().ok_or("Select a model")?.into(),json!({"messages":cmd["messages"],"overrides":cmd.get("overrides").cloned().unwrap_or(json!({}))}),Vec::new(),Instant::now()).map_err(|e|e.message)?;
+            let mut rx=app.generate(cmd["model"].as_str().ok_or("Select a model")?.into(),json!({"messages":cmd["messages"],"mark_reasoning":true,"overrides":cmd.get("overrides").cloned().unwrap_or(json!({}))}),Vec::new(),Instant::now()).map_err(|e|e.message)?;
             let mut buf = [0; 1];
+            let mut split = Split::default();
             loop {
                 tokio::select! {
                     _=socket.read(&mut buf)=>return Err("Client closed".into()),
                     item=rx.next()=>match item{
-                        Some(Event::Token(id,text))=>send(socket,&json!({"id":id,"text":text})).await?,
-                        // Only the HTTP routes ask for the mark.
-                        Some(Event::Thinking)=>(),
-                        Some(Event::End(stats))=>return Ok(stats),
+                        Some(Event::Token(id,text))=>{
+                            let piece=split.token(&text);
+                            send(socket,&json!({"id":id,"reasoning":piece.reasoning,"text":piece.answer})).await?;
+                        }
+                        Some(Event::Thinking)=>split.open(),
+                        Some(Event::End(mut stats))=>{
+                            let last=split.end(stats["tail"].as_str().unwrap_or(""));
+                            if !last.reasoning.is_empty() {
+                                send(socket,&json!({"reasoning":last.reasoning,"text":""})).await?;
+                            }
+                            stats["tail"]=json!(last.answer);
+                            return Ok(stats);
+                        }
                         Some(Event::Error(e))=>return Err(e.message),
                         None=>return Err("Generation stopped".into()),
                     }

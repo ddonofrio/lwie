@@ -1,11 +1,13 @@
 //! Measure two loaded visits through the public SDK. Supply a JSON array
 //! of input IDs and the expected output IDs as separate files.
-use lwie::{Engine, Result};
+use lwie::Engine;
 use serde_json::json;
 use std::{env, fs, time::Instant};
 
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
 fn ids(path: &str) -> Result<Vec<u32>> {
-    serde_json::from_slice(&fs::read(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+    Ok(serde_json::from_slice(&fs::read(path)?)?)
 }
 
 fn main() -> Result<()> {
@@ -47,7 +49,7 @@ fn main() -> Result<()> {
                 .zip(&expected)
                 .position(|(a, b)| a != b)
                 .unwrap_or(output.len().min(expected.len()));
-            return Err(format!("{visit} diverged at output index {first}"));
+            return Err(format!("{visit} diverged at output index {first}").into());
         }
     }
     assert!(engine.eject());

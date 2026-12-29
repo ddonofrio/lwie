@@ -9,9 +9,9 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
+from tools.artifacts import checksum, write
 from tools.matrix import CONTENT, SWEEP
 from tools.metrics import require
-from tools.validate import checksum, write
 
 plt.rcParams.update(
     {
