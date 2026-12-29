@@ -156,10 +156,14 @@ class LocalService(unittest.TestCase):
 
     def test_a_failure_before_the_first_token_says_whose_it_is(self):
         self.load()
-        for text, status, code in (('refuse', 400, 'invalid_request'), ('break', 500, 'server_error')):
+        for text, status, code, kind in (('refuse', 400, 'invalid_request', 'invalid_request_error'),
+                                         ('break', 500, 'server_error', 'api_error')):
             chat = {'messages': [{'role': 'user', 'content': text}]}
             for path, body in (('chat/completions', chat), ('responses', {'input': text})):
                 self.assertEqual(self.http(path, body, code=status)['error']['code'], code)
+            # The Anthropic format names the kind alone.
+            failed = self.http('messages', chat | {'model': 'first', 'max_tokens': 50}, code=status)
+            self.assertEqual(failed['error']['type'], kind)
 
     def test_messages(self):
         self.load()
