@@ -6,6 +6,7 @@
 #   sizes      #88: first choices of passes of 1 and 8 rows, arms none, f32 and all
 #   router     #240: whole prompts with `router_rounded`. Writes OUT/router.verdict: gain or none
 #   mid        #214: `state_joined` after 8,000 tokens, and #191: `four_lists` there. With a gain in `router`, also `router_rounded` there
+#   near       #191: `four_lists` after 4,000 tokens
 #   long       #240, only with a gain: after 32,000 tokens, and the usual texts
 #   verdicts   the rule of qwen4-long-context/README.md over the batches
 #   rests      #159: the process part of the memory plan, and a store after 660 s of rest
@@ -99,6 +100,9 @@ mid)
         # shellcheck disable=SC2086
         batch "$name" $arms
     done ;;
+near)
+    [ -e "$OUT/texts/near-3/sequences.txt" ] || { rm -rf "$OUT"/texts/near-*; "$long" near-texts; }
+    for name in near-1 near-2 near-3; do batch "$name" neither four; done ;;
 long)
     gains || { echo "router_rounded gains nothing, so its long texts do not run"; return 0; }
     FORMS="neither router" "$long" forms-usual | tee "$OUT/usual.txt"
@@ -106,6 +110,7 @@ long)
 verdicts)
     "$long" pair state_joined unjoined neither mid-1 mid-2 mid-3
     "$long" pair four_lists neither four mid-1 mid-2 mid-3
+    "$long" pair four_lists neither four near-1 near-2 near-3
     if gains; then
         "$long" pair router_rounded neither router mid-1 mid-2 mid-3
         "$long" pair router_rounded neither router more-1 more-2 more-3
@@ -133,7 +138,7 @@ rounding)
 esac
 }
 
-[ "$1" != all ] || { whole=yes; set -- build tests sizes router mid long verdicts rests rounding; }
+[ "$1" != all ] || { whole=yes; set -- build tests sizes router mid near long verdicts rests rounding; }
 for current; do
     [ ! -e "$OUT/stop" ] || { echo "Stopped before $current: $OUT/stop exists"; exit 0; }
     [ -z "${whole:-}" ] || [ ! -e "$OUT/$current.done" ] || { echo "== $current was done"; continue; }
