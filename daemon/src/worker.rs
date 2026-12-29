@@ -171,7 +171,8 @@ pub fn deliver(
                 req.arrival.elapsed().as_secs_f64() * 1000.
             ));
         }
-        if shared.stopping() || req.tx.is_closed() {
+        lost |= shared.stopping() || req.tx.is_closed();
+        if lost {
             return false;
         }
         let mut text = decode(&mut pending, bytes);

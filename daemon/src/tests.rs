@@ -345,6 +345,16 @@ fn a_lost_last_token_is_an_error_whatever_reason_the_module_gives() {
         Ok(json!({"finish_reason":"length","completion_tokens":3}))
     });
     assert!(outcome.is_err());
+
+    let (req, _events) = generation(json!({}));
+    let stopping = shared();
+    let outcome = worker::deliver(&stopping, &req, |emit| {
+        assert!(emit(0, b"a"));
+        stopping.stop.send_replace(true);
+        assert!(!emit(1, b"b"));
+        Ok(json!({"finish_reason":"length","completion_tokens":2}))
+    });
+    assert!(outcome.is_err());
 }
 #[tokio::test]
 async fn a_stopped_daemon_or_a_gone_client_ends_the_generation() {
