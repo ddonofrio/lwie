@@ -221,3 +221,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Draw a new seed for each request](2026-12-29-seed-for-each-request.md)
 - [Check where the vocabulary dispatches read and write](2026-12-29-vocabulary-arena-test.md)
 - [Tell a missing system header from a missing file](2026-12-29-unavailable-kernels.md)
+- [Pin the settings, the CLI keys and the power traces](2026-12-29-setting-tests.md)

@@ -107,6 +107,22 @@ class Measurements(unittest.TestCase):
             self.assertIsNone(derive(r)["tokens_per_joule"])
             r["energy"]["generation"] = previous
 
+    def test_energy_of_a_constant_power(self):
+        self.assertEqual(integrate([[0, 2000], [NS, 2000]], 0, NS), 2_000_000)
+
+    def test_an_invalid_power_trace_is_refused(self):
+        flat = [[0, 2000], [NS, 2000], [2 * NS, 2000]]
+        self.assertEqual(integrate(flat, 0, 2 * NS), 4_000_000)
+        repeated = [flat[0], flat[1], flat[1], flat[2]]
+        negative = [flat[0], [NS, -1], flat[2]]
+        for name, trace, end, reason in [
+            ("no width", flat, 0, "Trace coverage"),
+            ("a repeated time", repeated, 2 * NS, "Power sample order"),
+            ("a negative power", negative, 2 * NS, "Power sample order"),
+        ]:
+            with self.subTest(name), self.assertRaisesRegex(ValueError, reason):
+                integrate(trace, 0, end)
+
     def test_truncated_draft_does_not_count_bonus_or_fallback(self):
         steps = [
             dict(
