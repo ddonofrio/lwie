@@ -1,6 +1,6 @@
 # Serve a local model
 
-`lwied` owns the loaded model and serves HTTP on `http://127.0.0.1:8080/v1` by default. Local applications manage the service through the [control client](../control/README.md). To embed inference in your own process, use the [Rust SDK](../sdk/README.md). For service changes, see [development](DEVELOPMENT.md).
+`lwied` owns the loaded model and serves HTTP on `http://127.0.0.1:8080/v1` by default. Local applications manage the service through the [control client](../control/README.md). To embed inference in your own process, use the [Rust SDK](../sdk/README.md). For service changes, see [development](DEVELOPMENT.md). `lwied` takes no arguments except `--help` and `--version`.
 
 ## Connect an application
 
