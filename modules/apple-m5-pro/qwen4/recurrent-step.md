@@ -29,9 +29,9 @@ A kept row has to leave the same state whether it was checked alone, in a chain 
 
 The outputs equal those of plain steps within rounding, up to about 1.1e-5 of the root mean square of the rows. They are not equal in every bit. They also depend, in the last bits, on how many rows wait when the pass runs. So two runs of a sequence give the same outputs only with the same passes and the same waiting rows, and a copy of a sequence needs its waiting rows too.
 
-## Less code at 4 rows
+## Less code at 3 to 7 rows
 
-The kernel has a second version, `SHORT_CODE`, which writes in loops what the first one repeats. It gives the same bits. A pass of 4 rows takes 0.02 to 0.03 ms less with it and uses it. At 1 row and at 16 it takes longer, and no other size was timed ([QWEN4-96](../../../.agents/investigations/qwen4-96.md)).
+The kernel has a second version, `SHORT_CODE`, which writes in loops what the first one repeats. It gives the same bits. Passes of 3 to 7 rows use it. It takes 0.02 to 0.04 ms less at 3 and 4 rows and 0.01 to 0.02 less at 5 and 6. At 7 rows it is level, as at 2 and 8, which keep the first version. At 1 row and at 16 it takes longer ([QWEN4-96](../../../.agents/investigations/qwen4-96.md)).
 
 ## The decay
 

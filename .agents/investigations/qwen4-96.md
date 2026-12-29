@@ -33,7 +33,7 @@ Several forms were written beside the first version and never timed under [the s
 - Code: [the choice of blocks](../../modules/apple-m5-pro/qwen4/compute/src/attention/choice_sift.metal), [the recurrent step](../../modules/apple-m5-pro/qwen4/compute/src/recurrent.metal), [the prepared experts](../../modules/apple-m5-pro/qwen4/compute/src/engine/device/prompt.rs). Programs: `long_context --scorings`, `plain_step prime --cold`
 - **Left out.** Kernels for 3, 5, 6 and 12 rows (#139): with the present products a third row costs 1.1 ms, no more than its neighbors, and those kernels act on at most 0.05 ms. Reading experts ahead (#107): at most 8 ms in a whole reply with the saved uses, and 13 to 22 wrong reads for each right one in long contexts. A mix that norms first (#130): it lost in whole passes. A kernel inside the product that feeds it (#162): no form of it is written
 - **Beside this entry.** The image model's empty room lent to the experts needs only the settings `image_reserve` and `short_saving`. It was timed with the smaller store of #190, in two processes: 1.5% more tokens a second at 100,030 tokens of code and 1.2% at 110,167 of prose, level up to 32,033. The peak rose from 19.25 to 19.86 and 19.99 GB, and one process reached 20.042, over the ceiling of 20.03. So it stays off. The table is in the report of [the memory study](https://github.com/ddonofrio/lwie/blob/claude/project-thread-70h42t/benchmarks/results/qwen4-memory/README.md#below-splashs-at-every-length)
-- **Missing.** Replies: only passes were timed. The recurrent step at other sizes than 1, 4 and 16 rows
+- **Missing.** Replies: only passes were timed
 
 ## Results
 
@@ -68,13 +68,27 @@ Mac mini, 2026-12-28, at `bcbafbfa` under the testbed. Every interval was accept
 
 **The recurrent step in less code.** Three texts, 59 to 64 passes each, less device time than the usual code: 0.029, 0.021 and 0.021 ms at 4 rows with both quarters above zero, and -0.013 to -0.019 at 1 row and -0.091 to -0.109 at 16. Two equal arms differed by at most 0.006. **The rule fixed before the run would have left it out**, because it loses at two sizes. It is on for passes of exactly 4 rows, since the losses do not reach them and the bits are the same.
 
+**The recurrent step in less code at the other sizes** ([figures](https://github.com/ddonofrio/lwie/issues/267#issuecomment-8193596167), 29 December, the same program, three texts, 64 passes each). Less device time than the usual code, in ms:
+
+| Rows | Text 0 | Text 1 | Text 2 | Two equal arms, over the texts |
+| ---: | ---: | ---: | ---: | --- |
+| 2 | 0.004 | 0.012 | 0.000 | 0.000 to 0.002 |
+| 3 | 0.026 | 0.036 | 0.023 | -0.011 to 0.001 |
+| 5 | 0.018 | 0.022 | 0.014 | -0.004 to 0.004 |
+| 6 | 0.015 | 0.022 | 0.019 | 0.001 to 0.003 |
+| 7 | 0.007 | 0.011 | 0.005 | -0.004 to 0.003 |
+| 8 | 0.003 | 0.007 | 0.001 | -0.001 to 0.003 |
+
+It gains at 3, 5 and 6 rows. At 7 the difference is inside the noise of the run, 0.011 ms, and nothing is lost, so it is on for 3 to 7 rows. 2 and 8 rows are level and keep the usual code. [An independent review](https://github.com/ddonofrio/lwie/issues/267#issuecomment-8194343116) agrees.
+
 **The wider expert tiles** lost 0.141, 0.162 and 0.124 ms at 16 rows. They are out. Their code is in `bcbafbfa`, with `verify_pass undecided`, which timed both.
 
 ## History
 
 - 2026-12-28 · Opened. Timed the same day.
 - 2026-12-28 · Replies [beside Splash](../../benchmarks/results/qwen4-long-conversation/README.md) with these forms on: with new text LWIE is faster at 100,000 and at 129,000 tokens, where the ranges had overlapped. The run does not tell what these forms add to it.
+- 2026-12-29 · The recurrent step in less code timed at 2, 3 and 5 to 8 rows. It is on for 3 to 7.
 
 ## Next step
 
-The recurrent step in less code at 2, 3 and 5 to 8 rows ([issue 267](https://github.com/ddonofrio/lwie/issues/267)), in a turn that something else needs. A joined list for the rows of a pass needs a new reason.
+None planned. A joined list for the rows of a pass needs a new reason.
