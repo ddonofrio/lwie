@@ -1491,7 +1491,7 @@ mod tests {
                 Kernel::PrefillDeltaStep | Kernel::PackKvF16 | Kernel::PrefillCacheLive => &[2, 3],
                 Kernel::PrefillDeltaOutput => &[0],
                 Kernel::AttentionChunks | Kernel::AttentionChunksF16 | Kernel::AttentionChunksSplit
-                | Kernel::AttentionChunksSplitF16 | Kernel::AttentionMatrix8 | Kernel::AttentionMatrix16
+                | Kernel::AttentionChunksSplitF16 | Kernel::AttentionChunksSplitF16Packed | Kernel::AttentionMatrix8 | Kernel::AttentionMatrix16
                 | Kernel::AttentionMatrix32 => &[3, 4],
                 other => panic!("{other:?} runs in a concurrent pass: say here what it writes"),
             };

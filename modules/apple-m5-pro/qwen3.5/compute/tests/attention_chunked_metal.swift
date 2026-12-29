@@ -294,3 +294,55 @@ for n in [2, 4, 8] {
     }
 }
 print("Chunk \(chunk): all \(rowCases) multi-row cases bit-equal per row")
+
+// The split reader with packed weights, over the FP16 cache. Every row must
+// equal its single-row launch of the serial kernels, bit for bit, and a slot
+// after a row's own position must not change it.
+let packedPipeline = pipeline(chunkedLibrary, "lwie_attention_chunks_split_f16_packed")
+let splitMerge = pipeline(chunkedLibrary, "lwie_attention_merge_split")
+for name in ["lwie_attention_chunks_split_f16", "lwie_attention_chunks_split_f16_packed"] {
+    let p = pipeline(chunkedLibrary, name)
+    print("\(name): at most \(p.maxTotalThreadsPerThreadgroup) threads, \(p.staticThreadgroupMemoryLength) bytes of threadgroup memory")
+}
+var packedCases = 0
+for n in [1, 2, 5, 8] {
+    for (start, kind) in [(0, Case.random), (10, .random), (chunk - 1, .random), (chunk, .random), (2 * chunk - n / 2, .random),
+                          (3000 - n, .random), (3000 - n, .peakFirst), (3000 - n, .peakLast), (capacity - n, .random)] {
+        fill(start + n, kind)
+        for i in 0..<(maxRows * 8192) { qr[i] = random() * 4 }
+        // The first row takes the query of the case, whose head 0 has a peak.
+        for i in 0..<8192 { qr[i] = q[i] }
+        for r in 0..<n { launch(true, tokens: start + r + 1, rows: 1, queryRow: r, out: singleOut, outRow: r) }
+        let a = rowsOut.contents().assumingMemoryBound(to: Float.self)
+        let b = singleOut.contents().assumingMemoryBound(to: Float.self)
+        for clean in stride(from: n, through: 1, by: -1) {
+            if clean < n { poison(start + clean, start + clean + 1) }
+            var params: (UInt32, UInt32) = (UInt32(start + 1), UInt32(n))
+            let chunks = (start + n + chunk - 1) / chunk
+            let command = queue.makeCommandBuffer()!
+            let e = command.makeComputeCommandEncoder()!
+            e.setComputePipelineState(packedPipeline)
+            for (i, x) in [queryRows, keys16, values16, rowsOut, rowsPartials].enumerated() { e.setBuffer(x, offset: 0, index: i) }
+            e.setBytes(&params, length: 8, index: 5)
+            e.dispatchThreadgroups(MTLSize(width: n * chunks * 4, height: 1, depth: 1),
+                                   threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
+            if chunks > 1 {
+                e.setComputePipelineState(splitMerge)
+                for (i, x) in [queryRows, rowsPartials, rowsOut].enumerated() { e.setBuffer(x, offset: 0, index: i) }
+                e.setBytes(&params, length: 8, index: 3)
+                e.dispatchThreadgroups(MTLSize(width: n * 16 * 4, height: 1, depth: 1),
+                                       threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1))
+            }
+            e.endEncoding()
+            command.commit()
+            command.waitUntilCompleted()
+            check(command.status == .completed, "Metal failed: \(String(describing: command.error))")
+            for i in 0..<(clean * 4096) {
+                check(a[i].isFinite && a[i].bitPattern == b[i].bitPattern,
+                      "packed n=\(n) start=\(start) \(kind) clean=\(clean): row \(i / 4096) channel \(i % 4096) is \(a[i]), single row \(b[i])")
+            }
+        }
+        packedCases += 1
+    }
+}
+print("Chunk \(chunk): all \(packedCases) packed cases bit-equal per row; later slots change no earlier row")
