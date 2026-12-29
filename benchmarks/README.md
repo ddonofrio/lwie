@@ -54,7 +54,7 @@ Freeze the [experiment](schemas/experiment-v1.json) before launch. The [run sche
 
 ### Follow an attempt
 
-Each process owns two UUIDs. The [ledger](tools/ledger.py) writes each start under `evidence/<run_id>/start.json` before launch. The terminal line in `runs.jsonl` pins the manifest, visit, diagnostics and file digests. The [offline validator](tools/validate.py) replays the output and recomputes the record. The [ledger tests](tests/test_ledger.py) exercise these examples.
+Each process owns two UUIDs. The [ledger](tools/ledger.py) writes each start under `evidence/<run_id>/start.json` before launch. The terminal line in `runs.jsonl` pins the manifest, visit, diagnostics and file digests. [Artifacts](tools/artifacts.py) holds the canonical JSON, the digests and the durable writes that the ledger, the validator and the plots share. The [offline validator](tools/validate.py) replays the output and recomputes the record. The [ledger tests](tests/test_ledger.py) exercise these examples.
 
 | Event | Preserved result |
 | --- | --- |

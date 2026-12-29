@@ -4,8 +4,9 @@ import random
 from collections import Counter
 from statistics import median
 
+from tools.artifacts import checksum, digest, write
 from tools.metrics import compare, derive, require
-from tools.validate import HOME, checksum, digest, validate, write
+from tools.validate import HOME, validate
 
 
 def draws(n, size, seed):

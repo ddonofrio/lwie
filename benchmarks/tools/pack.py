@@ -5,8 +5,9 @@ import tarfile
 import tempfile
 from pathlib import Path
 
+from tools.artifacts import digest
 from tools.fixture import generate
-from tools.validate import HOME, Bundle, digest, validate
+from tools.validate import HOME, Bundle, validate
 
 
 def pack():
