@@ -1556,9 +1556,11 @@ impl Pass<'_> {
         let asks = ahead;
         read.ahead += if asks { routed_blocks } else { 0 };
         // A pass that reads ahead stops that once its first blocks show that waiting for the
-        // routes takes less. The blocks after them pass the gate.
+        // routes takes less. The blocks after them pass the gate, so the last run has to have
+        // asked by then.
         let probed = self.options.probe.blocks;
-        let mut open = (asks && index == 0 && last && lead == 0 && self.options.guess.most > 0 && (1..routed_blocks).contains(&probed))
+        let asked = !self.options.rows_first || probed > NGRAM_BLOCK;
+        let mut open = (asks && asked && index == 0 && last && lead == 0 && self.options.guess.most > 0 && (1..routed_blocks).contains(&probed))
             .then(Arc::<Gate>::default);
         // The absent experts that the blocks have used.
         let mut lacked = 0;

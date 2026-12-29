@@ -317,6 +317,10 @@ fn no_bit_depends_on_a_guess() {
             assert!(rows == whole, "other bits");
             // Blocks whose reads have begun by then stay ahead.
             assert!(if turn { (blocks..BLOCKS).contains(&read.ahead) } else { read.ahead == BLOCKS - 1 && read.guesses == 0 });
+            // The reads of the later blocks are asked for after the first one, too late to decide by it alone.
+            let (rows, read) = run(&mut own, Options { rows_first: true, ..ahead }, PROMPT);
+            assert!(rows == whole, "other bits with the n-gram rows first");
+            assert!(blocks > 1 || read.ahead == BLOCKS - 1 && read.guesses == 0);
         }
     }
 }
