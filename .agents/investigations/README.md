@@ -86,6 +86,7 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [ATTN-01](attn-01.md) | Which single-row attention reader is fastest: legacy, shared, serial or split chunks? | Unrecorded | Decode attention |
 | [ATTN-02](attn-02.md) | From which context length does the matrix reader beat the chunked reader? | Unrecorded | Lanes of 1 to 8 rows |
 | [ATTN-03](attn-03.md) | Does one read of the K/V caches for all the rows of a pass save time with the same bits? | Rejected | Qwen3.5 on Apple M5 Pro, passes of 2 to 8 rows |
+| [ATTN-04](attn-04.md) | Can a session with a head read attention by the matrix units in every step? | Open | Qwen3.5 on Apple M5 Pro, plain steps and passes up to 100,000 positions |
 | [ATTN-05](attn-05.md) | Can the matrix reader give the tokens of the chunked reader? | Open | Qwen3.5 on Apple M5 Pro, sessions with a head |
 | [SPEC-01](spec-01.md) | What does a multi-position pass cost relative to a plain step? | Unrecorded | Passes of 2, 4, 8 and 16 positions |
 | [SPEC-02](spec-02.md) | Does a suffix-lookup proposer make speculative generation faster? | Unrecorded | Greedy and sampled generation |

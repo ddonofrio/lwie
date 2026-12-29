@@ -64,6 +64,22 @@ inline uint matrix_record(constant MatrixParams &params, uint row, uint span, ui
     return ((row * stride + span) * 16 + head) * RECORD;
 }
 
+// Sums a thread's weights in an order that M does not change: four keys in
+// turn, then neighbours in pairs, which the SIMD group continues between threads.
+template <uint N>
+inline float ordered_sum(thread const float (&e)[N]) {
+#pragma METAL fp math_mode(safe)
+    float l[N / 4];
+    #pragma unroll
+    for (uint i = 0; i < N / 4; ++i) l[i] = ((e[4 * i] + e[4 * i + 1]) + e[4 * i + 2]) + e[4 * i + 3];
+    #pragma unroll
+    for (uint n = N / 4; n > 1; n /= 2) {
+        #pragma unroll
+        for (uint i = 0; i < n / 2; ++i) l[i] = l[2 * i] + l[2 * i + 1];
+    }
+    return l[0];
+}
+
 // Launch span_count(tokens + rows - 1) * 4 groups of 128 threads.
 template <uint M>
 inline void attention_matrix(
@@ -127,7 +143,7 @@ inline void attention_matrix(
         qk.run(Q, Kc, S);
         threadgroup_barrier(mem_flags::mem_threadgroup);
 
-        float s[COLS];
+        float s[COLS], e[COLS];
         float m = LOWEST;
         #pragma unroll
         for (uint j = 0; j < COLS; ++j) {
@@ -140,7 +156,7 @@ inline void attention_matrix(
         for (uint k = 1; k < SPLIT; k <<= 1) m = max(m, simd_shuffle_xor(m, k));
         const float old = maximum[row];
         const float next = m > old + LAZY ? m : old;
-        float l = 0.0f;
+        float l;
 #if LWIE_ATTENTION_MATRIX_SPLIT
         // The row's scores are all in registers before its weights overwrite them.
         simdgroup_barrier(mem_flags::mem_threadgroup);
@@ -148,14 +164,14 @@ inline void attention_matrix(
         #pragma unroll
         for (uint j = 0; j < COLS; ++j) {
             const uint col = part * COLS + j;
-            const float e = key0 + col < own ? exp2(s[j] - next) : 0.0f;
-            const half hi = half(e);
+            e[j] = key0 + col < own ? exp2(s[j] - next) : 0.0f;
+            const half hi = half(e[j]);
             weights[row * WEIGHT_STRIDE + col] = hi;
 #if LWIE_ATTENTION_MATRIX_SPLIT
-            weights[row * WEIGHT_STRIDE + KEYS + col] = half(e - float(hi));
+            weights[row * WEIGHT_STRIDE + KEYS + col] = half(e[j] - float(hi));
 #endif
-            l += e;
         }
+        l = ordered_sum(e);
         #pragma unroll
         for (uint k = 1; k < SPLIT; k <<= 1) l += simd_shuffle_xor(l, k);
         if (t == 0) rescaled[(chunk + 1) & 1] = 0;

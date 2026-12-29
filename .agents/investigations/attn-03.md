@@ -49,4 +49,4 @@ The cause of issue #63 is confirmed by the same runs. A pass of five rows at 100
 
 ## Next step
 
-None here. [ATTN-05](attn-05.md) goes on with exact readers and with a closer matrix reader.
+None here. [ATTN-04](attn-04.md) takes the matrix reader back for sessions with a head, and [ATTN-05](attn-05.md) goes on with exact readers.

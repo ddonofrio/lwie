@@ -4,7 +4,7 @@
 
 ## Reason
 
-[Issue #63](https://github.com/ddonofrio/lwie/issues/63). The FP16 matrix reader shortens drafted replies by 4% to 26%, but [one of three code requests](https://github.com/ddonofrio/lwie/issues/63#issuecomment-8197729205) leaves the reply of the chunked reader at output token 459. Its code and record, ATTN-04, are in commit [`f37d4aa3`](https://github.com/ddonofrio/lwie/tree/f37d4aa3). [ATTN-03](attn-03.md) had tried one exact reader and lost.
+[Issue #63](https://github.com/ddonofrio/lwie/issues/63). The FP16 matrix reader shortens drafted replies by 4% to 26%, but [one of three code requests](https://github.com/ddonofrio/lwie/issues/63#issuecomment-8197729205) leaves the reply of the chunked reader at output token 459. The maintainer accepted that, and the reader is on with a head from 3,000 positions ([ATTN-04](attn-04.md)). [ATTN-03](attn-03.md) had tried one exact reader and lost.
 
 ## Explanation
 
@@ -14,7 +14,7 @@
 
 | Query numbers | Weight numbers | 9,313 | 60,000 |
 | ---: | ---: | ---: | ---: |
-| 1 | 1 (the reader of `f37d4aa3`) | 4.3e-4 | 4.3e-4 |
+| 1 | 1 (the reader in use) | 4.3e-4 | 4.3e-4 |
 | 2 | 1 | 1.5e-4 | 1.8e-4 |
 | 1 | 2 (`ATTENTION_MATRIX_SPLIT` as it is) | 4.1e-4 | 3.9e-4 |
 | 2 | 2 | 1.2e-6 | 2.8e-6 |
@@ -53,4 +53,4 @@ Changes 1 and 2 also serve plain steps and sessions without a head. Their gain i
 
 ## Next step
 
-On the Mac, at `2564df8a`: `attention_chunked_metal.swift`, then `packed_weights_bits_and_pass_times` at 1,000, 10,000, 50,000 and 100,000 positions. If it gains, it goes in for plain steps and sessions without a head too. Then change 2 the same way. The reader with two pairs follows from `f37d4aa3` if the exact one leaves time behind.
+On the Mac, at `2564df8a`: `attention_chunked_metal.swift`, then `packed_weights_bits_and_pass_times` at 1,000, 10,000, 50,000 and 100,000 positions. If it gains, it goes in for plain steps and sessions without a head too. Then change 2 the same way. The reader with two pairs follows if the exact one leaves time behind.

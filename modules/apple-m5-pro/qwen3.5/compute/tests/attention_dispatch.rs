@@ -189,6 +189,12 @@ fn matrix_reader_parses_and_requires_its_feature_and_the_fp16_cache() {
     assert_eq!("lanes:100".parse::<MatrixReader>().unwrap().chunked_rows(99, 2), 0);
     assert_eq!(MatrixReader::auto().chunked_rows(1 << 20, 1), 1);
     assert_eq!(MatrixReader::auto().chunked_rows(1 << 20, 2), 0);
+    // With a head a row changes reader at one position, whatever the width of its launch.
+    for rows in 1..=8 {
+        assert_eq!(MatrixReader::drafted().chunked_rows(2998, rows), 1);
+        assert_eq!(MatrixReader::drafted().chunked_rows(2999, rows), 0);
+        assert_eq!(MatrixReader::drafted().chunked_rows(0, rows), rows);
+    }
     for bad in ["from:0", "from:", "lanes:0", "lanes:", "on", "chunked"] {
         assert!(bad.parse::<MatrixReader>().is_err(), "{bad}");
     }
