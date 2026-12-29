@@ -3,6 +3,8 @@
 What is measured and checked before the beta gets its tag, on one Mac mini with M5 Pro.
 
 - [measure.sh](measure.sh) runs the short fidelity and memory measurements of issues [#240](https://github.com/ddonofrio/lwie/issues/240), [#214](https://github.com/ddonofrio/lwie/issues/214), [#88](https://github.com/ddonofrio/lwie/issues/88), [#159](https://github.com/ddonofrio/lwie/issues/159) and [#239](https://github.com/ddonofrio/lwie/issues/239), one stage after another. [router.py](router.py) has the rule for the time of `router_rounded`.
+- [The checklist](checklist.md) asks of every improvement whether it is on in the final binary, or removed with its figure.
+- [The runbook](runbook.md) freezes the commit and runs both series, about 8 hours.
 
 `measure.sh`, the runbook and the checklist of the series were lost with a shared folder on 2026-12-29 and written again from the issues and the scripts that they call.
 
