@@ -215,6 +215,9 @@ pub enum Kernel { Q8MatVec, PrepareHeads, Attention, Convolution, DeltaInputs, D
     AttentionChunksSplit,
     #[cfg(feature = "attention-chunked")]
     AttentionChunksSplitF16,
+    /// The split reader with the weights of a position side by side.
+    #[cfg(all(feature = "attention-chunked", feature = "kv-fp16"))]
+    AttentionChunksSplitF16Packed,
     #[cfg(feature = "attention-chunked")]
     AttentionMergeSplit,
     #[cfg(all(feature = "sequences", feature = "attention-chunked", feature = "kv-fp16"))]

@@ -14,7 +14,7 @@ The loop of ordinary requests now prices a pass by the reader that the session u
 
 ## Risk
 
-A drafted reply equals the plain steps of its session bit for bit, checked at ten lengths from 1,000 to 100,000 tokens. The last bits of a default session differ from those of the exact reader from 3,000 positions on, so a near tie can go another way than before. All 1,024 tokens were equal in seven greedy replies, and one of three code requests of SPLASH-04 (9,313 prompt tokens, seed 7) leaves the reply of the exact reader at output token 459. `attention_matrix=off` restores the exact reader.
+A drafted reply equals the plain steps of its session bit for bit, checked at ten lengths from 1,000 to 100,000 tokens. The last bits of a default session differ from those of the exact reader from 3,000 positions on, so a near tie can go another way than before. Of 7 sampled replies 3 part (tokens 459, 504 and 598), and of 30 greedy replies to one request none does ([ATTN-04](../investigations/attn-04.md)). `attention_matrix=off` restores the exact reader.
 
 ## Validation
 
@@ -22,4 +22,4 @@ Unit tests of the choice and a type check for macOS, on Linux. On a Mac, `hidden
 
 ## Open
 
-The maintainer approved the change on 29 December 2026, knowing that case. The device tests on the M5 Pro at the final commit and the count of changed replies over the stored ones are open.
+The maintainer approved the change on 29 December 2026, when one of three replies was known to part. The device tests on the M5 Pro at the final commit, joint requests in one build and the fidelity of the parted replies are open.

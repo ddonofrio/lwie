@@ -1445,7 +1445,7 @@ mod tests {
                     plan.encode_chunked_rows(&mut reads, &work, at(8), at(9), start, rows).unwrap();
                     let table = match reads.0.last().unwrap() {
                         Kernel::AttentionMatrix8 | Kernel::AttentionMatrix16 | Kernel::AttentionMatrix32 => &MATRIX_LANE_MS,
-                        Kernel::AttentionChunksSplitF16 => &SPLIT_LANE_MS,
+                        Kernel::AttentionChunksSplitF16 | Kernel::AttentionChunksSplitF16Packed => &SPLIT_LANE_MS,
                         Kernel::AttentionChunksF16 => &SERIAL_LANE_MS,
                         other => panic!("{other:?} has no price"),
                     };
@@ -1534,7 +1534,7 @@ mod tests {
                 Kernel::PrefillDeltaStep | Kernel::PackKvF16 | Kernel::PrefillCacheLive => &[2, 3],
                 Kernel::PrefillDeltaOutput => &[0],
                 Kernel::AttentionChunks | Kernel::AttentionChunksF16 | Kernel::AttentionChunksSplit
-                | Kernel::AttentionChunksSplitF16 | Kernel::AttentionMatrix8 | Kernel::AttentionMatrix16
+                | Kernel::AttentionChunksSplitF16 | Kernel::AttentionChunksSplitF16Packed | Kernel::AttentionMatrix8 | Kernel::AttentionMatrix16
                 | Kernel::AttentionMatrix32 => &[3, 4],
                 other => panic!("{other:?} runs in a concurrent pass: say here what it writes"),
             };

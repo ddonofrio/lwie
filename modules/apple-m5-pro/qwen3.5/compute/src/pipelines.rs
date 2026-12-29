@@ -143,6 +143,8 @@ pipelines! {
     AttentionChunksSplit => ("lwie_attention_chunks_split", "", 128),
     #[cfg(feature = "attention-chunked")]
     AttentionChunksSplitF16 => ("lwie_attention_chunks_split_f16", "", 128),
+    #[cfg(all(feature = "attention-chunked", feature = "kv-fp16"))]
+    AttentionChunksSplitF16Packed => ("lwie_attention_chunks_split_f16_packed", "", 128),
     #[cfg(feature = "attention-chunked")]
     AttentionMergeSplit => ("lwie_attention_merge_split", "", 64),
     #[cfg(all(feature = "sequences", feature = "attention-chunked", feature = "kv-fp16"))]
@@ -349,6 +351,8 @@ mod tests {
         #[cfg(feature = "attention-chunked")]
         all.extend([Kernel::AttentionChunks, Kernel::AttentionChunksF16, Kernel::AttentionMerge,
             Kernel::AttentionChunksSplit, Kernel::AttentionChunksSplitF16, Kernel::AttentionMergeSplit]);
+        #[cfg(all(feature = "attention-chunked", feature = "kv-fp16"))]
+        all.push(Kernel::AttentionChunksSplitF16Packed);
         #[cfg(all(feature = "sequences", feature = "attention-chunked", feature = "kv-fp16"))]
         all.extend([Kernel::AttentionChunksSplitF16Pair, Kernel::AttentionMergeSplitPair]);
         #[cfg(feature = "speculative")]

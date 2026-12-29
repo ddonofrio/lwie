@@ -239,10 +239,13 @@ impl std::str::FromStr for PrefillAttention {
 /// SIMD group and merge the chunks with more threads.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ChunkedReader {
-    /// Select split kernels automatically for supported table sizes.
+    /// The split kernels, with packed weights where they take less time (`packed`).
     Auto,
     Serial,
     Split,
+    /// The split kernels, with one load for the weights of four heads where
+    /// the FP16 cache is read, at every length.
+    Packed,
 }
 
 /// Most chunks the split merge stages in threadgroup memory; longer
@@ -263,6 +266,19 @@ pub struct Readers {
 }
 
 impl ChunkedReader {
+    /// Positions of a launch's first row from which `Auto` packs the weights. From
+    /// here on no width loses, and from 50,000 wide passes gain up to 0.08% (ATTN-05).
+    pub const PACKED_FROM: u32 = 10_000;
+
+    /// Whether a launch whose first row sees `tokens` positions packs its weights.
+    pub const fn packed(self, tokens: u32) -> bool {
+        KV_FP16_ENABLED && match self {
+            Self::Auto => tokens >= Self::PACKED_FROM,
+            Self::Packed => true,
+            Self::Serial | Self::Split => false,
+        }
+    }
+
     /// Whether a launch whose last row sees `end` positions runs the split
     /// kernel A, and whether it merges with the split kernel B.
     pub const fn split(self, end: u32) -> (bool, bool) {
@@ -646,6 +662,8 @@ impl AttentionDispatch {
                 (true, false) => Kernel::AttentionChunksSplit,
                 (true, true) => Kernel::AttentionChunksSplitF16,
             };
+            #[cfg(feature = "kv-fp16")]
+            let kernel = if self.reader.packed(launch.tokens) { Kernel::AttentionChunksSplitF16Packed } else { kernel };
             (kernel, rows as u32 * attention_chunks(end) * 4)
         };
         encoder.dispatch(kernel, groups, 128, &[queries, work.key_cache, work.value_cache, outputs, partials],
@@ -743,6 +761,49 @@ mod tests {
         // Past what its merge stages, kernel A' still runs; the serial merge reads the same records.
         assert_eq!(ChunkedReader::Split.split(SPLIT_MERGE_MAX_CHUNKS * c + 1), (true, false));
         assert_eq!(ChunkedReader::Auto.split(3_000), (true, true));
+    }
+
+    #[cfg(all(feature = "attention-chunked", feature = "kv-fp16"))]
+    #[test]
+    fn packed_weights_change_only_the_kernel_of_the_reads_and_start_at_their_length() {
+        #[derive(Default)]
+        struct Log(Vec<(Kernel, u32, Vec<Slice>)>);
+        impl Encoder for Log {
+            fn dispatch(&mut self, kernel: Kernel, groups: u32, _: u32, bindings: &[Slice], _: Option<(usize, &[u8])>) -> io::Result<()> {
+                self.0.push((kernel, groups, bindings.to_vec()));
+                Ok(())
+            }
+            fn buffer_barrier(&mut self) -> io::Result<()> { Ok(()) }
+        }
+        let at = |buffer| Slice { buffer, byte_offset: 0 };
+        let work = Workspace { input: at(0), query_gate: at(1), key_cache: at(2), value_cache: at(3), rotation_table: at(4),
+            mixed: at(5), output: at(6), partials: at(7) };
+        let mut plan = AttentionDispatch::new(200_008, 1e-6).unwrap();
+        plan.set_matrix_reader(MatrixReader::Off).unwrap();
+        // One chunk, several, and more than the split merge takes.
+        for start in [0, 100_000, 200_000] {
+            for rows in [1, 5, 8] {
+                let [split, mut packed] = [ChunkedReader::Split, ChunkedReader::Packed].map(|reader| {
+                    plan.set_chunked_reader(reader);
+                    let mut log = Log::default();
+                    plan.encode_chunked_rows(&mut log, &work, at(8), at(9), start, rows).unwrap();
+                    log.0
+                });
+                assert_eq!((split[0].0, packed[0].0), (Kernel::AttentionChunksSplitF16, Kernel::AttentionChunksSplitF16Packed));
+                packed[0].0 = Kernel::AttentionChunksSplitF16;
+                assert_eq!(packed, split, "{start} {rows}");
+            }
+        }
+        plan.set_chunked_reader(ChunkedReader::Auto);
+        // The first row sees one position more than its start.
+        for (start, kernel) in [(0, Kernel::AttentionChunksSplitF16), (9_998, Kernel::AttentionChunksSplitF16),
+            (9_999, Kernel::AttentionChunksSplitF16Packed), (100_000, Kernel::AttentionChunksSplitF16Packed)] {
+            for rows in [1, 8] {
+                let mut log = Log::default();
+                plan.encode_chunked_rows(&mut log, &work, at(8), at(9), start, rows).unwrap();
+                assert_eq!(log.0[0].0, kernel, "{start} {rows}");
+            }
+        }
     }
 
     #[test]

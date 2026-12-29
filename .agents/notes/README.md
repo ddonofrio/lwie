@@ -243,3 +243,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Use the shorter recurrent step for 3 to 7 rows](2026-12-29-qwen4-short-recurrent-step.md)
 - [Read Qwen4 experts ahead by a rule, off](2026-12-29-qwen4-read-ahead.md)
 - [Read long contexts with the matrix units in sessions with a head](2026-12-29-qwen35-drafted-matrix-reader.md)
+- [Read the weights of four heads in one load from 10,000 positions](2026-12-29-qwen35-packed-weights.md)
