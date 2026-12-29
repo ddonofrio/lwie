@@ -59,6 +59,8 @@ The issue asks for every compiled size apart since 24 December 2026: all positio
 - 2026-12-25 · With the model weighed, a near-tie of two experts changes the rows of later tokens too, through the recurrent state and the attention. The emulator showed it with the matrix units on: two experts 0.002 apart swapped at token 4, and tokens 5 to 15 differed. The comparison used to leave out only the token with the swap. It now runs the reference with the experts that the engine took, so every row counts. These have to be exactly the best eight of the engine's own router scores, and the scores of all experts are held to the limit of the rows, so a swap needs no limit of its own ([issue #120](https://github.com/ddonofrio/lwie/issues/120) brought this form).
 - 2026-12-25 · Scored the other sizes and trees at `7a614541`. All pass: 95.58% to 95.92% of the first choices and 96.06% to 96.21% of the odds against Splash. Against the scalar reference all sizes agree in 96.3% to 97.0% of the first choices, so no size is clearly further from the model. Passes of 2 rows differ from those of one as much as passes of 16 do. The commit of the kept rows takes 0.2 ms.
 
+- 2026-12-29 · [The program](../../benchmarks/results/qwen4-verify-pass/stages.sh) for the last question is written: passes of 1 and of 8 rows with the same stage in registers, for each stage, for all and for none. It also lists every position whose first choice differs, with both scores. It has not run.
+
 ## Next step
 
-The stage that moves 3% of the choices between two sizes. Seven runs of 8 rows compute one stage at a time in registers.
+The stage that moves 3% of the choices between two sizes, with that program.

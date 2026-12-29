@@ -45,7 +45,7 @@ impl Forms {
     pub const NAMES: &'static [(&'static str, Self)] = &[
         ("experts", Self::EXPERTS), ("grouped", Self::GROUPED), ("one_sum", Self::ONE_SUM),
         ("sort", Self::SORT), ("router", Self::ROUTER), ("router_two", Self::ROUTER_TWO),
-        ("router_shared", Self::ROUTER_SHARED),
+        ("router_shared", Self::ROUTER_SHARED), ("router_rounded", Self::ROUTER_ROUNDED),
         ("state_sums", Self::STATE_SUMS), ("state_pairs", Self::STATE_PAIRS), ("state_blocks", Self::STATE_BLOCKS),
         ("state_rounded", Self::STATE_ROUNDED), ("state_joined", Self::STATE_JOINED),
         ("near_blocks", Self::NEAR_BLOCKS), ("sifted_blocks", Self::SIFTED_BLOCKS), ("pair_lists", Self::PAIR_LISTS), ("four_lists", Self::FOUR_LISTS),
@@ -89,6 +89,9 @@ impl Forms {
     /// They go through threadgroup memory, where four SIMD groups with 16 rows each share
     /// them, and each tile splits its rows. It goes before `ROUTER_TWO` and needs `ROUTER` too.
     pub const ROUTER_SHARED: Self = Self(1 << 22);
+    /// The rows of the router in one FP16 value, so two products remain of three. The scores
+    /// differ by rounding, and some rows take other experts. It needs `ROUTER_SHARED`.
+    pub const ROUTER_ROUNDED: Self = Self(1 << 21);
 
     /// Whether every form of `other` is in this set.
     pub const fn has(self, other: Self) -> bool {

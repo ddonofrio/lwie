@@ -360,3 +360,9 @@ cargo run --release --locked --example hold_memory -- MODEL-00001-of-00002.gguf 
 Its options choose how the store is filled and what the file cache holds before. `--engine 0` writes the slots from the processor, the way that makes swap grow. [The trial](examples/hold_memory/trial.sh) runs the arms of [QWEN4-30](../../../../.agents/investigations/qwen4-30.md).
 
 It takes almost all the memory of the machine. Stop Splash and `lwied` first.
+
+`speculate … --rests 1,60,300,660,300n` reads the process part of the plan on the engine with its draft and the tokenizer: the footprint less the other parts of the plan and the slots of the store, after the load, after the replies and after the rests. A session that read one token is alive during a reading, because the plan has its state. The figure after the replies counts, and the first prompt needs 30,000 tokens or more for it: the plan's whole cache of n-gram rows is taken off, and a short text leaves it partly empty. `buffers beside` is its part in Metal buffers. Each rest passes so many seconds without a command. The memory of the process and the swap are read every five seconds, and four steps before it and eight after it are timed. An `n` leaves out the requests that keep the memory resident, which end by themselves 10 minutes after the last command.
+
+```sh
+cargo run --release --locked --example speculate -- MODEL-00001-of-00002.gguf DRAFT prompts.txt 256 --stream-embedding --stream-draft --rests 1,60,300,660,300n > rests.tsv
+```
