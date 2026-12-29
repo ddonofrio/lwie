@@ -110,7 +110,7 @@ For name-based selection set `LWIE_MODEL_PATH` to a colon-separated list of root
 
 ## 6. Start the service and chat
 
-Use a private service directory for this session. The default [daemon policy](../daemon/README.md#local-policy) listens at `127.0.0.1:8080` and allows local requests. Choose a free port in `config.json` if another application uses 8080. For a shared machine, follow the linked policy to set an API key and enable authentication before starting. The policy controls listing, inference and management separately.
+Use a private service directory for this session. The default [daemon policy](../daemon/README.md#local-policy) listens at `127.0.0.1:8080` and allows local requests. It also opens `127.0.0.1:8081` for [embeddings](../daemon/README.md#embeddings). Choose a free port in `config.json` if another application uses one of them. For a shared machine, follow the linked policy to set an API key and enable authentication before starting. The policy controls listing, inference and management separately.
 
 Model-aware help starts the control service and inspects the file before allocating weights. Create the private service directory **before** using it. To request a free port, put `{"listen":"127.0.0.1:0"}` in `$LWIE_HOME/config.json` before the first client command.
 
@@ -165,10 +165,10 @@ cargo run --release --locked -p lwie --example chat -- "$MODEL" "What is 4 + 5?"
 
 ## 8. Contributor checks
 
-Contributor checks use Python 3.9 or later and Lefthook 2. Benchmark tools require Python 3.11 or later. This walkthrough uses Python 3.13 for both. With [Homebrew](https://brew.sh/) installed, run the following from the checkout. The first six commands prepare tools and display their versions. The final script combines the individual checks above it with the module boundary and service checks.
+Contributor checks use Python 3.9 or later and Lefthook 2. Benchmark tools require Python 3.11 or later. This walkthrough uses Python 3.13 for both. With [Homebrew](https://brew.sh/) installed, run the following from the checkout. `HOMEBREW_NO_ASK=1` skips the question that recent versions of Homebrew ask, which would otherwise take the next lines as its answer. The first six commands prepare tools and display their versions. The final script combines the individual checks above it with the module boundary and service checks.
 
 ```sh
-brew install python@3.13 lefthook
+HOMEBREW_NO_ASK=1 brew install python@3.13 lefthook
 export PATH="$(brew --prefix python@3.13)/libexec/bin:$PATH"
 python3 --version
 lefthook version
@@ -203,6 +203,15 @@ Successful deployment establishes a working SDK and service. Performance accepta
 | The service fails to start or connect | Check `LWIE_HOME`, `lwie status`, `lsof -nP -iTCP:8080 -sTCP:LISTEN` and the configured credentials. Use the same service directory and printed endpoint in every client. |
 
 ## Verification record
+
+On 29 December 2026 the whole guide ran on the Mac mini at the pinned commit, 0.58.36-beta, on macOS 27.2.1 with Command Line Tools 27.3 and Rust 1.100.1. Command Line Tools and rustup were already there, and the GGUF was a link to an existing file that passed the checksum.
+
+- The service reached `Ready`, the console and HTTP answered 42, and the SDK example answered 9.
+- `scripts/check` passed 707 Rust tests, with 109 ignored, and 43 and 19 Python tests. The tokenizer check passed.
+- Homebrew stopped at a question, so section 8 now skips it. The corrected line itself has not run on the Mac.
+- The download of the GGUF ran in full on Linux, and its sum matched. The one of the prediction head ran on both.
+
+The earlier record is of the 0.0.1 base.
 
 On 21 December 2026 a developer cloned [the 0.0.1 base](https://github.com/ddonofrio/lwie/commit/5f618bdbecd33383d7862dac5c0339b52b2c8852) into an empty directory on an existing Mac mini. The checkout stayed clean. The host was Mac17,16 with Apple M5 Pro, 16 GPU cores, Metal 4, 24 GiB unified memory and macOS 27.2.1 (26B131).
 
