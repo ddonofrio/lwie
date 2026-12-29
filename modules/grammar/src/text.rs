@@ -22,6 +22,11 @@ impl Text {
         name
     }
 
+    /// The bytes written so far.
+    pub fn len(&self) -> usize {
+        self.lines.len()
+    }
+
     /// A new rule, by its name.
     pub fn rule(&mut self, body: &str) -> String {
         self.add('r', "", body)

@@ -23,14 +23,15 @@ A rule costs nothing to a request that declares nothing: the engine then takes t
 
 ## Schemas
 
-A JSON answer takes the keywords that [llguidance supports](https://github.com/guidance-ai/llguidance/blob/main/docs/json_schema.md). With `strict: true` another keyword is an error of the request, which names it. Without it the rule leaves that keyword out, so the answer can break it.
+A JSON answer takes the keywords that [llguidance supports](https://github.com/guidance-ai/llguidance/blob/main/docs/json_schema.md). With `strict: true` another keyword is an error of the request, which names it. Without it the rule leaves that keyword out, so the answer can break it. If the library cannot read one of the patterns, it leaves out all of those that are not strict.
 
-The model writes the arguments of a call as `<parameter=name>` blocks. A parameter of the type string is raw text between two line breaks, and any other is JSON. [`calls`](src/calls.rs) turns both into the object that the client receives. For strings the rule holds `enum`, `const`, `pattern`, `minLength` and `maxLength`. `format`, `not` and `if` on a string are errors when the function is strict.
+The model writes the arguments of a call as `<parameter=name>` blocks. A parameter of the type string is raw text between two line breaks, and any other is JSON. [`calls`](src/calls.rs) turns both into the object that the client receives. For strings the rule holds `enum`, `const`, `pattern`, `minLength` and `maxLength`. A strict function with another keyword on a string, or on its parameters as a whole, is an error.
 
 - Parameters come in the order of the schema.
-- A required parameter that `properties` does not declare is an error.
+- A strict function needs a type for each limited parameter, and `properties` for each required one. Beside `enum`, `const`, `anyOf` or `oneOf` in a string parameter it can have no other limit.
+- `\d` and `\w` in the pattern of a string parameter are ASCII, as in JavaScript.
 - A function without `properties` takes any parameters, unless `additionalProperties` is false.
-- Local references (`#/$defs/...`) work. Remote ones do not.
+- Local references (`#/$defs/...`) work. Remote ones do not. References that multiply are written out up to a limit, and the grammar of a request has at most 4 MiB.
 
 ## How an engine uses it
 

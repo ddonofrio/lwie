@@ -9,7 +9,7 @@
 //! </function>
 //! ```
 
-use crate::schema::{kinds, plain};
+use crate::schema::{kinds, parameters};
 use serde_json::{json, Map, Value};
 
 /// What ends a value in a call that a grammar holds. No value contains it.
@@ -25,15 +25,7 @@ impl Schema {
         let tools = tools.as_array().filter(|tools| !tools.is_empty())?;
         let functions = tools.iter().filter_map(|tool| {
             let function = &tool["function"];
-            let parameters = &function["parameters"];
-            let mut properties = parameters["properties"].clone();
-            for schema in properties
-                .as_object_mut()
-                .into_iter()
-                .flat_map(Map::values_mut)
-            {
-                *schema = plain(schema, parameters);
-            }
+            let properties = parameters(&function["parameters"])["properties"].take();
             Some((function["name"].as_str()?.to_owned(), properties))
         });
         Some(Self(functions.collect()))

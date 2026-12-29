@@ -87,7 +87,7 @@ The time of a cycle leaves out the time in which the caller has the tokens, so a
 
 A request that declares its output has [a rule](../../grammar/README.md), which says which tokens can follow. `Joined::held` takes it. The draft guesses as before, and each row that the test of the guesses reaches asks the rule with its own path. The odds of the row are those of the admitted tokens alone, so a guess that the rule refuses has none and falls. The draw stays exact ([test](compute/tests/output.rs)).
 
-The best tokens of a row are enough while at least top_k of them are admitted. Otherwise the host reads all scores of that row, so such a request computes them all, as one with [penalties](head.md#penalties) does. The guesses that the rule refuses still take their rows. **Not measured yet:** the time of a cycle with a rule on the M5 Pro.
+The best tokens of a row are enough while at least top_k of them are admitted. Otherwise the host reads all scores of that row, so such a request computes them all, in its reasoning too, as one with [penalties](head.md#penalties) does. The guesses that the rule refuses still take their rows. **Not measured yet:** the time of a cycle with a rule on the M5 Pro.
 
 ## Repeat a reply
 

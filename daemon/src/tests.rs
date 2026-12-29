@@ -142,6 +142,9 @@ fn a_declared_output_reaches_the_module() {
     responses::translate(&mut body).unwrap();
     let (request, _) = http::translate(&mut body, true).unwrap();
     assert_eq!(request["response_format"], json!({"type":"json_object"}));
+    for text in [json!("plain"), json!(1), json!([])] {
+        assert!(responses::translate(&mut json!({"input":"x","text":text})).is_err());
+    }
     let mut text = json!({"prompt":"x","response_format":{"type":"json_object"}});
     assert!(http::translate(&mut text, false).is_err());
 }

@@ -284,6 +284,25 @@ pub fn choose_admitted(
     choose(params, &kept[..kept.len().min(needed)], history, position)
 }
 
+/// The tokens after each of `inputs`, the IDs that a pass read, under a rule. `choose` gives
+/// that of a position, or `None` where nothing can come, as after the end of a reply. The
+/// verdict goes no further than the first proposal that differs, and a caller no further
+/// than the end, so the positions after either repeat the last token.
+pub fn held_pass(inputs: &[u32], mut choose: impl FnMut(usize) -> io::Result<Option<u32>>) -> io::Result<Vec<u32>> {
+    let mut tokens: Vec<u32> = Vec::with_capacity(inputs.len());
+    for i in 0..inputs.len() {
+        if i > 0 && tokens[i - 1] != inputs[i] { break; }
+        match choose(i)? {
+            Some(id) => tokens.push(id),
+            None if i > 0 => break,
+            None => return Err(io::Error::other("The rule of the reply admits no token")),
+        }
+    }
+    let last = tokens.last().copied().unwrap_or_default();
+    tokens.resize(inputs.len(), last);
+    Ok(tokens)
+}
+
 /// The probability of each surviving ID, best first, as the draw sees them.
 pub fn distribution(params: &Params, candidates: &[Candidate], history: &[u32]) -> Vec<(u32, f64)> {
     let cur = survivors(params, candidates, history);
@@ -486,6 +505,22 @@ mod tests {
             );
         }
         assert!(early > 0 && late > 0, "{early} {late}");
+    }
+
+    /// A draft can guess the end of a reply, after which a rule admits nothing.
+    #[test]
+    fn a_held_pass_stops_at_a_difference_or_the_end() {
+        let chosen = [Some(5), Some(9), None, Some(7)];
+        let mut asked = 0;
+        let mut pass = |inputs: &[u32]| {
+            asked = 0;
+            let tokens = held_pass(inputs, |i| { asked = i + 1; Ok(chosen[i]) }).unwrap();
+            (tokens, asked)
+        };
+        assert_eq!(pass(&[1, 5, 9, 3]), (vec![5, 9, 9, 9], 3));
+        assert_eq!(pass(&[1, 5, 8, 3]), (vec![5, 9, 9, 9], 2));
+        assert_eq!(pass(&[1]), (vec![5], 1));
+        assert!(held_pass(&[1, 2], |_| Ok(None)).is_err());
     }
 
     #[test]

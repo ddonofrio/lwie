@@ -244,6 +244,8 @@ impl NativeModel {
                 self.refine_to(MAX_CANDIDATES)?;
             }
             let (known, below) = self.candidates(area, scores, false, usize::MAX)?;
+            // The list overflowed, and the scores behind it leave out the pruned tokens.
+            if below == f32::NEG_INFINITY { break; }
             if let Some(id) = sample::choose_admitted(
                 params,
                 &known,
@@ -318,8 +320,7 @@ impl NativeModel {
         }).collect()
     }
 
-    /// [`Self::sampled_pass_tokens`] under a rule. The verdict reads up to the first
-    /// proposal that differs, so the positions after it stay without a token.
+    /// [`Self::sampled_pass_tokens`] under a rule.
     #[cfg(feature = "speculative")]
     fn admitted_pass_tokens(
         &mut self,
@@ -327,56 +328,23 @@ impl NativeModel {
         start: usize,
         n: usize,
     ) -> io::Result<Vec<u32>> {
-        let mut tokens = Vec::with_capacity(n);
-        for i in 0..n {
+        let proposals = self.history(start + n)?[start..].to_vec();
+        sample::held_pass(&proposals, |i| {
             let at = start + i + 1;
             let admitted = self.admitted(at)?;
-            let spec = &self
-                .speculation
-                .as_ref()
-                .ok_or_else(|| io::Error::other("Speculation is not enabled"))?
-                .scratch;
+            let spec = &self.speculation.as_ref().ok_or_else(|| io::Error::other("Speculation is not enabled"))?.scratch;
             let (area, scores) = (spec.top_area(i), spec.logits(i));
-            let id = match admitted {
-                None => {
-                    let (candidates, _) =
-                        self.candidates(area, scores, true, params.candidates())?;
-                    sample::choose(params, &candidates, self.history(at)?, at as u64)
-                }
-                Some(admitted) => {
-                    let (known, below) = self.candidates(area, scores, true, usize::MAX)?;
-                    match sample::choose_admitted(
-                        params,
-                        &known,
-                        Some(below),
-                        &admitted,
-                        self.history(at)?,
-                        at as u64,
-                    ) {
-                        None => {
-                            self.sampling.counts.whole += 1;
-                            let all = self.listed(scores, true)?;
-                            sample::choose_admitted(
-                                params,
-                                &all,
-                                None,
-                                &admitted,
-                                self.history(at)?,
-                                at as u64,
-                            )
-                        }
-                        id => id,
-                    }
-                }
+            let Some(admitted) = admitted else {
+                let (candidates, _) = self.candidates(area, scores, true, params.candidates())?;
+                return Ok(sample::choose(params, &candidates, self.history(at)?, at as u64));
             };
-            let id = Self::valid(id)?;
-            tokens.push(id);
-            if i + 1 < n && self.history(at + 1)?[at] != id {
-                break;
-            }
-        }
-        tokens.resize(n, u32::MAX);
-        Ok(tokens)
+            let (known, below) = self.candidates(area, scores, true, usize::MAX)?;
+            let id = sample::choose_admitted(params, &known, Some(below), &admitted, self.history(at)?, at as u64);
+            if id.is_some() || admitted.iter().all(|&word| word == 0) { return Ok(id); }
+            self.sampling.counts.whole += 1;
+            let all = self.listed(scores, true)?;
+            Ok(sample::choose_admitted(params, &all, None, &admitted, self.history(at)?, at as u64))
+        })
     }
 
     /// What the first selection of the decode step just completed knows.

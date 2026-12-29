@@ -1,7 +1,7 @@
 //! Reads what a request declares about its reply, and writes the grammar for it.
 
 use crate::calls::{convert, VALUE_END};
-use crate::schema::{compiled, kinds, plain};
+use crate::schema::{compiled, is_note, kind, kinds, parameters, Hold};
 use crate::text::{literal, Text};
 use crate::{Marks, Result};
 use serde_json::{json, Value};
@@ -95,18 +95,20 @@ impl Outline {
     }
 
     /// The grammar of the answer after the reasoning, or of one call after its first token.
-    pub(crate) fn grammar(&self, marks: &Marks) -> Result<String> {
+    /// `softest` is for the schemas that are not strict.
+    pub(crate) fn grammar(&self, marks: &Marks, softest: Hold) -> Result<String> {
         let mut text = Text::default();
         if !self.holds_all() {
-            let call = self.call(&mut text)?;
+            let call = self.call(softest, &mut text)?;
             return Ok(text.finish(&format!("{call} <[{}]>", marks.tool_call_end)));
         }
         let mut choices = Vec::new();
         if let Some((schema, strict)) = &self.format {
-            choices.push(format!("%json {}", compiled(schema, schema, *strict)?));
+            let hold = if *strict { Hold::Strict } else { softest };
+            choices.push(format!("%json {}", compiled(schema, schema, hold)?));
         }
         if !self.tools.is_empty() {
-            let call = self.call(&mut text)?;
+            let call = self.call(softest, &mut text)?;
             let call = text.rule(&format!(
                 "<[{}]> {call} <[{}]>",
                 marks.tool_call, marks.tool_call_end
@@ -123,21 +125,31 @@ impl Outline {
     }
 
     /// A call of any of the functions, between its two control tokens.
-    fn call(&self, text: &mut Text) -> Result<String> {
+    fn call(&self, softest: Hold, text: &mut Text) -> Result<String> {
         let functions: Vec<_> = self
             .tools
             .iter()
-            .map(|tool| function(&tool["function"], text))
+            .map(|tool| function(&tool["function"], softest, text))
             .collect::<Result<_>>()?;
         Ok(text.choice(&functions))
     }
 }
 
-fn function(function: &Value, text: &mut Text) -> Result<String> {
+/// The most that the grammar of a request can take, in bytes.
+const MOST_WRITTEN: usize = 4 << 20;
+
+fn function(function: &Value, softest: Hold, text: &mut Text) -> Result<String> {
     let name = function["name"].as_str().filter(|name| is_name(name));
     let name = name.ok_or("Give each function a name without > or line breaks")?;
-    let strict = function["strict"] == true;
-    let root = &function["parameters"];
+    let hold = match function["strict"] == true {
+        true => Hold::Strict,
+        false => softest,
+    };
+    let strict = hold == Hold::Strict;
+    let root = &parameters(&function["parameters"]);
+    if strict {
+        held_only(root, OBJECT).map_err(|error| format!("Parameters of {name}: {error}"))?;
+    }
     let mut body = literal(&format!("\n<function={name}>\n"));
     let declared = root["properties"].as_object();
     let declared = declared.filter(|declared| !declared.is_empty());
@@ -147,23 +159,35 @@ fn function(function: &Value, text: &mut Text) -> Result<String> {
         if !is_name(key) {
             return Err(failed("Name it without > or line breaks".into()));
         }
-        let value = value(&plain(schema, root), root, strict, text).map_err(failed)?;
+        let needed = required.iter().any(|one| *one == key);
+        if *schema == false && !needed {
+            continue;
+        }
+        let value = value(schema, root, hold, text).map_err(failed)?;
+        if text.len() > MOST_WRITTEN {
+            return Err("The declared schemas are too large".into());
+        }
         let start = literal(&format!("<parameter={key}>\n"));
-        body += &if required.iter().any(|one| *one == key) {
+        body += &if needed {
             format!(" {start} {value}")
         } else {
             format!(" ({start} {value})?")
         };
     }
-    if let Some(key) = required.iter().find(|key| {
+    let missing = |key: &&&Value| {
         declared.is_none_or(|all| !key.as_str().is_some_and(|key| all.contains_key(key)))
-    }) {
+    };
+    if let (true, Some(key)) = (strict, required.iter().find(missing)) {
         return Err(format!(
             "{name} requires {key}, which its properties do not describe"
         ));
     }
     // An object without properties can still take any.
-    if declared.is_none() && !root.is_null() && root["additionalProperties"] != false {
+    let others = &root["additionalProperties"];
+    if declared.is_none() && !root.is_null() && *others != false {
+        if strict && others.as_object().is_some_and(|own| !own.is_empty()) {
+            return Err(format!("{name} is strict, so describe its properties"));
+        }
         let value = text.up_to(VALUE_END);
         body += &format!(" (\"<parameter=\" /[^>\\s]+/ \">\\n\" {value})*");
     }
@@ -171,45 +195,103 @@ fn function(function: &Value, text: &mut Text) -> Result<String> {
     Ok(text.rule(&body))
 }
 
+/// What the rule of a call holds of its parameters as a whole.
+const OBJECT: &[&str] = &["type", "properties", "required", "additionalProperties"];
+
+/// What it holds of a string, and what limits only values of other types.
+const STRING: &[&str] = &[
+    "type",
+    "minLength",
+    "maxLength",
+    "pattern",
+    "minimum",
+    "maximum",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
+    "multipleOf",
+    "items",
+    "prefixItems",
+    "minItems",
+    "maxItems",
+    "uniqueItems",
+    "properties",
+    "required",
+    "additionalProperties",
+    "patternProperties",
+    "minProperties",
+    "maxProperties",
+];
+
+/// An error with the first keyword of `schema` that is none of `known`.
+fn held_only(schema: &Value, known: &[&str]) -> Result<()> {
+    let keys = schema.as_object().into_iter().flat_map(|own| own.keys());
+    match keys
+        .map(String::as_str)
+        .find(|key| !is_note(key) && !known.contains(key))
+    {
+        Some(key) => Err(format!("strict does not support {key} here")),
+        None => Ok(()),
+    }
+}
+
 /// The value of a parameter, and the end after it. Strings stand as they are and other
 /// values as JSON.
-fn value(schema: &Value, root: &Value, strict: bool, text: &mut Text) -> Result<String> {
+fn value(schema: &Value, root: &Value, hold: Hold, text: &mut Text) -> Result<String> {
+    if !schema.is_object() && *schema != true {
+        return Err("Describe each value with a JSON schema object".into());
+    }
     let mut found = Vec::new();
     kinds(schema, &mut found);
     let end = literal(VALUE_END);
     if !found.is_empty() && !found.contains(&"string") {
-        let json = compiled(schema, root, strict)?;
+        let json = compiled(schema, root, hold)?;
         return Ok(text.rule(&format!("%json {json}\n")).to_string() + " " + &end);
     }
     let mut choices = Vec::new();
-    raw(schema, schema, strict, text, &mut choices)?;
+    raw(schema, schema, hold, text, &mut choices)?;
     if choices.is_empty() {
         return Err("No text is a value of its schema".into());
-    }
-    if found.contains(&"null") {
-        choices.push(literal(&format!("null{VALUE_END}")));
     }
     Ok(text.choice(&choices))
 }
 
-/// Adds the forms of a value that the reader of calls takes for a string, or for a value of
-/// any type. `whole` is the schema that the reader converts by.
+/// Whether `schema` admits a value of one of `names`, as far as its types say.
+fn admits(schema: &Value, names: &[&str]) -> bool {
+    let mut own = Vec::new();
+    kinds(schema, &mut own);
+    own.is_empty() || own.iter().any(|kind| names.contains(kind))
+}
+
+/// Adds the forms of a value that the reader of calls takes for a string, for null, or for a
+/// value of any type. `whole` is the schema that the reader converts by.
 fn raw(
     schema: &Value,
     whole: &Value,
-    strict: bool,
+    hold: Hold,
     text: &mut Text,
     choices: &mut Vec<String>,
 ) -> Result<()> {
+    let strict = hold == Hold::Strict;
     let named = schema.get("const").map(std::slice::from_ref);
     let listed = schema["enum"].as_array().map(Vec::as_slice);
     if let Some(values) = named.or(listed) {
+        if strict {
+            held_only(
+                schema,
+                &[if named.is_some() { "const" } else { "enum" }, "type"],
+            )?;
+        }
         choices.extend(values.iter().filter_map(|value| {
             let written = match value {
                 Value::String(own) => own.clone(),
                 other => other.to_string(),
             };
-            let exact = convert(&written, whole) == *value
+            let kinds: &[_] = match kind(value) {
+                "integer" => &["integer", "number"],
+                other => &[other],
+            };
+            let exact = admits(schema, kinds)
+                && convert(&written, whole) == *value
                 && !format!("{written}{VALUE_END}")[..written.len() + 1].contains(VALUE_END);
             exact.then(|| literal(&format!("{written}{VALUE_END}")))
         }));
@@ -217,29 +299,36 @@ fn raw(
     }
     for key in ["anyOf", "oneOf"] {
         if let Some(inner) = schema[key].as_array() {
-            for choice in inner {
-                let mut own = Vec::new();
-                kinds(choice, &mut own);
-                if own.is_empty() || own.contains(&"string") {
-                    raw(choice, whole, strict, text, choices)?;
+            if strict {
+                held_only(schema, &[key])?;
+                let strings = inner.iter().filter(|choice| admits(choice, &["string"]));
+                if key == "oneOf" && strings.count() > 1 {
+                    return Err("strict needs anyOf where several choices are strings".into());
                 }
+            }
+            for choice in inner.iter().filter(|one| admits(one, &["string", "null"])) {
+                raw(choice, whole, hold, text, choices)?;
             }
             return Ok(());
         }
     }
     if strict {
-        if let Some(key) = ["allOf", "$ref", "not", "if", "format"]
-            .into_iter()
-            .find(|key| schema.get(key).is_some())
-        {
-            return Err(format!(
-                "strict does not support {key} for a string argument"
-            ));
+        // Without a type the value can have any, so no keyword of one type is enough.
+        let typed = schema.get("type").is_some();
+        held_only(schema, if typed { STRING } else { &[] })?;
+    }
+    if schema.get("type").is_some() {
+        if admits(schema, &["null"]) {
+            choices.push(literal(&format!("null{VALUE_END}")));
+        }
+        if !admits(schema, &["string"]) {
+            return Ok(());
         }
     }
     let count = |key: &str| schema[key].as_u64();
     let (least, most) = (count("minLength"), count("maxLength"));
-    let pattern = match schema["pattern"].as_str().map(whole_text) {
+    let pattern = schema["pattern"].as_str().filter(|_| hold != Hold::Shape);
+    let pattern = match pattern.map(whole_text) {
         Some(Err(error)) if strict => return Err(error),
         found => found.and_then(Result::ok),
     };
@@ -263,15 +352,28 @@ fn raw(
 }
 
 /// A pattern of a JSON schema, which can match anywhere in a string, as an expression for
-/// the whole of it.
+/// the whole of it. Its `\d` and `\w` are those of JavaScript, for ASCII alone.
 fn whole_text(pattern: &str) -> Result<String> {
-    let unsupported = |_| format!("The pattern {pattern} is not supported");
-    let (mut depth, mut class, mut escaped, mut choices) = (0, false, false, false);
+    let (mut depth, mut class, mut choices) = (0, false, false);
+    let mut inner = String::new();
     let mut last = false;
-    for c in pattern.chars() {
-        last = c == '$' && !escaped && !class;
+    let mut letters = pattern.chars();
+    while let Some(c) = letters.next() {
+        last = c == '$' && !class;
         match c {
-            _ if escaped => {}
+            '\\' => {
+                match (letters.next(), class) {
+                    (Some('d'), false) => inner += "[0-9]",
+                    (Some('d'), true) => inner += "0-9",
+                    (Some('D'), false) => inner += "[^0-9]",
+                    (Some('w'), false) => inner += "[A-Za-z0-9_]",
+                    (Some('w'), true) => inner += "A-Za-z0-9_",
+                    (Some('W'), false) => inner += "[^A-Za-z0-9_]",
+                    (Some(other), _) => inner.extend(['\\', other]),
+                    (None, _) => inner.push('\\'),
+                }
+                continue;
+            }
             '[' => class = true,
             ']' => class = false,
             '(' if !class => depth += 1,
@@ -279,9 +381,13 @@ fn whole_text(pattern: &str) -> Result<String> {
             '|' if !class && depth == 0 => choices = true,
             _ => (),
         }
-        escaped = c == '\\' && !escaped;
+        match c {
+            '\n' => inner += "\\n",
+            '/' => inner += "\\/",
+            _ => inner.push(c),
+        }
     }
-    let mut inner = pattern;
+    let mut inner = inner.as_str();
     let (mut before, mut after) = ("(?s:.*)", "(?s:.*)");
     if let (false, Some(rest)) = (choices, inner.strip_prefix('^')) {
         (inner, before) = (rest, "");
@@ -289,10 +395,7 @@ fn whole_text(pattern: &str) -> Result<String> {
     if last && !choices {
         (inner, after) = (&inner[..inner.len() - 1], "");
     }
-    regex_syntax::parse(inner).map_err(|e| unsupported(e.to_string()))?;
-    let inner = inner
-        .replace('\n', "\\n")
-        .replace("\\/", "/")
-        .replace('/', "\\/");
+    regex_syntax::parse(&inner.replace("\\/", "/"))
+        .map_err(|_| format!("The pattern {pattern} is not supported"))?;
     Ok(format!("{before}({inner}){after}"))
 }

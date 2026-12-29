@@ -101,7 +101,7 @@ reply = client.chat.completions.create(
 print(json.loads(reply.choices[0].message.content))
 ```
 
-A model that reasons does so freely, and the answer after that follows the format. `/v1/responses` takes the format in `text.format`, and `/v1/messages` in `output_config.format`. `/v1/completions` takes none. With `strict: true` a schema with a keyword that LWIE cannot hold returns HTTP 400 and its name. Without it that keyword is ignored. An output limit can end the JSON early, and the reply then finishes with `length`. Say in the prompt what the JSON is for, because the model does not see the schema of a format. The first request of this kind after a load reads the vocabulary once more, which stays in memory until the model goes.
+A model that reasons does so freely, and the answer after that follows the format. With Qwen3.5 the reasoning stays in `content` before `</think>`, so send `enable_thinking: false` or read the text after that mark. `/v1/responses` takes the format in `text.format`, and `/v1/messages` in `output_config.format`. `/v1/completions` takes none. With `strict: true` a schema with a keyword that LWIE cannot hold returns HTTP 400 and its name. Without it that keyword is ignored. An output limit can end the JSON early, and the reply then finishes with `length`. Say in the prompt what the JSON is for, because the model does not see the schema of a format. The first request of this kind after a load reads the vocabulary once more, which stays in memory until the model goes.
 
 ### Reasoning
 

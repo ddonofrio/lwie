@@ -1,5 +1,6 @@
 //! Which tokens can follow a beginning of a reply.
 
+use crate::schema::Hold;
 use crate::{Outline, Result};
 use llguidance::api::TopLevelGrammar;
 use llguidance::toktrie::{
@@ -72,15 +73,10 @@ impl Vocabulary {
     /// Compiles `outline`. `thinking` says that the reply starts inside the reasoning. An
     /// error names what the request declares and no grammar can hold.
     pub fn rule(&self, outline: &Outline, thinking: bool) -> Result<Rule> {
-        let grammar = TopLevelGrammar::from_lark(outline.grammar(&self.marks)?);
-        let parser = self.factory.create_parser(grammar);
-        let matcher = Matcher::new(parser);
-        if let Some(error) = matcher.get_error() {
-            return Err(format!(
-                "The declared output is not supported: {}",
-                short(error)
-            ));
-        }
+        // Only the library knows which patterns it can read.
+        let matcher = self
+            .matcher(outline, Hold::Known)
+            .or_else(|error| self.matcher(outline, Hold::Shape).map_err(|_| error))?;
         let mut open = SimpleVob::alloc_ones(self.count);
         for &id in self.marks.ends.iter().chain([&self.marks.tool_call]) {
             open.disallow_token(id);
@@ -95,6 +91,20 @@ impl Vocabulary {
             read: Vec::new(),
             count: self.count,
         })
+    }
+}
+
+impl Vocabulary {
+    fn matcher(&self, outline: &Outline, softest: Hold) -> Result<Matcher> {
+        let grammar = TopLevelGrammar::from_lark(outline.grammar(&self.marks, softest)?);
+        let matcher = Matcher::new(self.factory.create_parser(grammar));
+        match matcher.get_error() {
+            Some(error) => Err(format!(
+                "The declared output is not supported: {}",
+                short(error)
+            )),
+            None => Ok(matcher),
+        }
     }
 }
 

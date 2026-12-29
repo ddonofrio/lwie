@@ -440,6 +440,138 @@ fn what_no_grammar_holds_is_refused_only_when_it_is_strict() {
     }
 }
 
+fn function_call(parameters: Value, strict: bool) -> Value {
+    json!({"tools":[tool("f", parameters, strict)],"tool_choice":"required"})
+}
+
+/// What a strict schema says holds, or it is an error.
+#[test]
+fn strict_arguments_follow_the_whole_schema() {
+    let defs =
+        json!({"A":{"type":"object","properties":{"x":{"type":"integer"}},"required":["x"]}});
+    for (parameters, allowed) in [
+        (
+            json!({"properties":{"x":{"type":["string","null"],"enum":["a","b"]}},"required":["x"]}),
+            json!(["a", "b"]),
+        ),
+        (
+            json!({"properties":{"x":{"enum":["a",null,3]}},"required":["x"]}),
+            json!(["a", null]),
+        ),
+        (
+            json!({"properties":{"x":{"type":["string","null"],"maxLength":0}},"required":["x"]}),
+            json!(["", null]),
+        ),
+        (
+            json!({"properties":{"x":{"oneOf":[{"const":"a"},{"type":"null"}]}},"required":["x"]}),
+            json!(["a", null]),
+        ),
+    ] {
+        let request = function_call(parameters, true);
+        for reply in replies(&request, 20) {
+            let value = &calls(&reply, &request["tools"])[0]["arguments"]["x"];
+            assert!(allowed.as_array().unwrap().contains(value), "{reply:?}");
+        }
+    }
+    let request = function_call(json!({"$ref":"#/$defs/A","$defs":defs}), true);
+    for reply in replies(&request, 20) {
+        assert!(calls(&reply, &request["tools"])[0]["arguments"]["x"].is_number());
+    }
+    let vocabulary = vocabulary();
+    let refused = |parameters: Value| {
+        let ask = |strict| {
+            vocabulary.rule(
+                &Outline::read(&function_call(parameters.clone(), strict))
+                    .unwrap()
+                    .unwrap(),
+                false,
+            )
+        };
+        ask(false).unwrap();
+        assert!(ask(true).is_err(), "{parameters}");
+    };
+    for schema in [
+        json!({"properties":{"a":{"type":"integer"}},"required":["a"]}),
+        json!({"minimum":5}),
+        json!({"anyOf":[{"type":"string"},{"type":"null"}],"maxLength":2}),
+        json!({"oneOf":[{"type":"string"},{"type":"string","maxLength":2}]}),
+        json!({"enum":["abc","a"],"maxLength":1}),
+        json!({"type":"string","contentEncoding":"base64"}),
+        json!({"type":"string","pattern":"\\bfoo"}),
+        json!({"type":"string","pattern":"^a|b$"}),
+        json!({"$ref":"https://example.com/a"}),
+    ] {
+        refused(json!({"properties":{"x":schema}}));
+    }
+    for parameters in [
+        json!({"type":"object","properties":{"x":{"type":"string"}},"minProperties":1}),
+        json!({"type":"object","additionalProperties":{"type":"string"}}),
+        json!({"type":"object","properties":{},"required":["y"]}),
+    ] {
+        refused(parameters);
+    }
+}
+
+#[test]
+fn a_format_that_is_not_strict_leaves_out_what_it_cannot_hold() {
+    let vocabulary = vocabulary();
+    for schema in [
+        json!({"type":"string","pattern":"\\bfoo"}),
+        json!({"type":"object","patternProperties":{"(":{"type":"string"}}}),
+        json!({"$ref":"https://example.com/a"}),
+        json!({"type":"array","items":{"$ref":"#/$defs/missing"}}),
+    ] {
+        let format = |strict| json!({"response_format":{"type":"json_schema","json_schema":{"strict":strict,"schema":schema}}});
+        let ask =
+            |strict| vocabulary.rule(&Outline::read(&format(strict)).unwrap().unwrap(), false);
+        assert!(ask(true).is_err(), "{schema}");
+        ask(false).unwrap();
+    }
+}
+
+#[test]
+fn patterns_are_those_of_javascript() {
+    let schema = |pattern: &str| json!({"properties":{"x":{"type":"string","pattern":pattern}},"required":["x"]});
+    let vocabulary = vocabulary();
+    let admits_text = |pattern: &str, value: &str| {
+        let outline = Outline::read(&function_call(schema(pattern), true))
+            .unwrap()
+            .unwrap();
+        let mut rule = vocabulary.rule(&outline, false).unwrap();
+        let mut reply = vec![CALL];
+        let text = format!("\n<function=f>\n<parameter=x>\n{value}\n</parameter>\n</function>\n");
+        reply.extend(text.bytes().map(u32::from));
+        !listed(&rule.admitted(&reply).unwrap().unwrap()).is_empty()
+    };
+    for (pattern, value, fits) in [
+        ("^\\d+$", "12", true),
+        ("^\\d+$", "\u{663}", false),
+        ("^[\\d-]+$", "1-2", true),
+        ("^\\w$", "é", false),
+        ("^\\\\/x$", "\\/x", true),
+        ("^\\/x$", "/x", true),
+        ("a/b", "1a/b2", true),
+        ("[$/]$", "a$", true),
+    ] {
+        assert_eq!(admits_text(pattern, value), fits, "{pattern} {value}");
+    }
+}
+
+/// References that multiply end before they fill the memory.
+#[test]
+fn a_schema_that_refers_to_itself_stays_small() {
+    let own = json!({"$ref":"#/$defs/a"});
+    let parameters = json!({"type":"object","properties":{"x":own},"$defs":{"a":{"anyOf":[own,own,own,{"type":"string"}]}}});
+    let started = std::time::Instant::now();
+    for strict in [true, false] {
+        let request = function_call(parameters.clone(), strict);
+        Schema::new(&request["tools"]).unwrap();
+        let outline = Outline::read(&request).unwrap().unwrap();
+        let _ = vocabulary().rule(&outline, false);
+    }
+    assert!(started.elapsed().as_secs() < 20);
+}
+
 /// A request cannot change how the library reads its schema.
 #[test]
 fn the_options_of_the_library_stay_ours() {

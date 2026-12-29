@@ -10,13 +10,44 @@ const DEEPEST: usize = 16;
 /// repeats itself can fill the reply with them.
 const SPACE: &str = r"[\x20\x0A\x0D\x09]{1,80}";
 
-/// `schema` with its local reference, its only `allOf` and those of its choices written out.
-/// The types of an `enum` or `const` that names none are added.
-pub fn plain(schema: &Value, root: &Value) -> Value {
-    resolve(schema, root, 0)
+/// The most parts that the references of a function can add, for each of its own and in all.
+/// References that meet again and again would otherwise fill the memory.
+const COPIES: usize = 16;
+const MOST_COPIED: usize = 20_000;
+
+/// The parameters of a function, as the grammar and the reader of its calls both see them.
+/// Their own local reference and those of each property are written out, with an only
+/// `allOf` and those of their choices, while there is room. The types of an `enum` or
+/// `const` that names none are added.
+pub fn parameters(root: &Value) -> Value {
+    let mut room = size(root, MOST_COPIED)
+        .saturating_mul(COPIES)
+        .min(MOST_COPIED);
+    let mut own = resolve(root, root, 0, &mut room);
+    if let Some(properties) = own.get_mut("properties").and_then(Value::as_object_mut) {
+        for schema in properties.values_mut() {
+            *schema = resolve(schema, root, 0, &mut room);
+        }
+    }
+    own
 }
 
-fn resolve(schema: &Value, root: &Value, depth: usize) -> Value {
+/// The parts of a value, counted up to about `most`.
+fn size(value: &Value, most: usize) -> usize {
+    let mut count = 1;
+    let mut add = |inner: &Value| {
+        count += size(inner, most.saturating_sub(count));
+        count < most
+    };
+    match value {
+        Value::Object(own) => _ = own.values().all(&mut add),
+        Value::Array(list) => _ = list.iter().all(&mut add),
+        _ => (),
+    }
+    count
+}
+
+fn resolve(schema: &Value, root: &Value, depth: usize, room: &mut usize) -> Value {
     let Value::Object(own) = schema else {
         return schema.clone();
     };
@@ -29,6 +60,11 @@ fn resolve(schema: &Value, root: &Value, depth: usize) -> Value {
         .and_then(Value::as_str)
         .and_then(|name| name.strip_prefix('#'))
         .and_then(|place| root.pointer(place))
+        .filter(|target| {
+            let left = room.checked_sub(size(target, *room + 1));
+            *room = left.unwrap_or(0);
+            left.is_some()
+        })
         .cloned();
     let only = match own
         .get("allOf")
@@ -39,7 +75,8 @@ fn resolve(schema: &Value, root: &Value, depth: usize) -> Value {
         _ => None,
     };
     for (key, found) in [("$ref", target), ("allOf", only)] {
-        let Some(Value::Object(mut inner)) = found.map(|found| resolve(&found, root, depth + 1))
+        let Some(Value::Object(mut inner)) =
+            found.map(|found| resolve(&found, root, depth + 1, room))
         else {
             continue;
         };
@@ -59,7 +96,7 @@ fn resolve(schema: &Value, root: &Value, depth: usize) -> Value {
     for key in ["anyOf", "oneOf"] {
         if let Some(Value::Array(choices)) = own.get_mut(key) {
             for choice in choices {
-                *choice = resolve(choice, root, depth + 1);
+                *choice = resolve(choice, root, depth + 1, room);
             }
         }
     }
@@ -78,14 +115,25 @@ fn resolve(schema: &Value, root: &Value, depth: usize) -> Value {
 }
 
 /// Keywords that describe a value and limit nothing.
-fn is_note(key: &str) -> bool {
+pub fn is_note(key: &str) -> bool {
     matches!(
         key,
-        "title" | "description" | "default" | "examples" | "deprecated" | "$comment"
+        "title"
+            | "description"
+            | "default"
+            | "examples"
+            | "deprecated"
+            | "readOnly"
+            | "writeOnly"
+            | "$comment"
+            | "$schema"
+            | "$id"
+            | "$defs"
+            | "definitions"
     )
 }
 
-fn kind(value: &Value) -> &'static str {
+pub fn kind(value: &Value) -> &'static str {
     match value {
         Value::Null => "null",
         Value::Bool(_) => "boolean",
@@ -111,43 +159,85 @@ pub fn kinds<'a>(schema: &'a Value, found: &mut Vec<&'a str>) {
     }
 }
 
-/// `schema` as the library compiles it, with the definitions of `root`. A `strict` one has
-/// only keywords that hold, and another loses those that cannot.
-pub fn compiled(schema: &Value, root: &Value, strict: bool) -> Result<Value> {
+/// How much of a schema has to hold.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Hold {
+    /// Every keyword, or it is an error.
+    Strict,
+    /// What the library knows.
+    Known,
+    /// That without the patterns, for a schema with one that the library cannot read.
+    Shape,
+}
+
+/// `schema` as the library compiles it, with the definitions of `root`.
+pub fn compiled(schema: &Value, root: &Value, hold: Hold) -> Result<Value> {
     let mut own = match schema {
         Value::Object(own) => own.clone(),
         // `true` admits any value.
         Value::Bool(true) => Map::new(),
         _ => return Err("Describe each value with a JSON schema object".into()),
     };
-    for key in ["$defs", "definitions"] {
-        if let (false, Some(found)) = (own.contains_key(key), root.get(key)) {
-            own.insert(key.into(), found.clone());
+    if refers(schema) {
+        for key in ["$defs", "definitions"] {
+            if let (false, Some(found)) = (own.contains_key(key), root.get(key)) {
+                own.insert(key.into(), found.clone());
+            }
         }
     }
     let mut own = Value::Object(own);
-    if !strict {
-        soften(&mut own);
+    if hold != Hold::Strict {
+        let whole = own.clone();
+        soften(&mut own, &whole, hold);
     }
-    own["x-guidance"] = json!({"whitespace_pattern":SPACE,"lenient":!strict});
+    own["x-guidance"] = json!({"whitespace_pattern":SPACE,"lenient":hold != Hold::Strict});
     Ok(own)
 }
 
-/// Removes the patterns that no regular expression without a look around can state.
-fn soften(schema: &mut Value) {
+fn refers(schema: &Value) -> bool {
+    match schema {
+        Value::Object(own) => own.contains_key("$ref") || own.values().any(refers),
+        Value::Array(list) => list.iter().any(refers),
+        _ => false,
+    }
+}
+
+/// Removes the references that lead nowhere, and the patterns that no regular expression
+/// can state, or all of them.
+fn soften(schema: &mut Value, root: &Value, hold: Hold) {
     match schema {
         Value::Object(own) => {
-            let broken = |pattern: &Value| {
-                pattern
-                    .as_str()
-                    .is_some_and(|text| regex_syntax::parse(text).is_err())
+            let lost = |name: &Value| {
+                let place = name.as_str().and_then(|name| name.strip_prefix('#'));
+                place.is_none_or(|place| root.pointer(place).is_none())
             };
-            if own.get("pattern").is_some_and(broken) {
+            let broken = |pattern: &Value| {
+                hold == Hold::Shape
+                    || pattern
+                        .as_str()
+                        .is_none_or(|text| regex_syntax::parse(text).is_err())
+            };
+            // A property can have the name of a keyword, but then its value is a schema.
+            if own
+                .get("$ref")
+                .is_some_and(|name| name.is_string() && lost(name))
+            {
+                own.shift_remove("$ref");
+            }
+            if own
+                .get("pattern")
+                .is_some_and(|text| text.is_string() && broken(text))
+            {
                 own.shift_remove("pattern");
             }
-            own.values_mut().for_each(soften);
+            if hold == Hold::Shape {
+                own.shift_remove("patternProperties");
+            }
+            for inner in own.values_mut() {
+                soften(inner, root, hold);
+            }
         }
-        Value::Array(list) => list.iter_mut().for_each(soften),
+        Value::Array(list) => list.iter_mut().for_each(|inner| soften(inner, root, hold)),
         _ => (),
     }
 }

@@ -27,7 +27,10 @@ pub fn translate(body: &mut Value) -> Result<()> {
         }
     }
     // The chat format keeps the schema and its options one level deeper.
-    let format = body["text"]["format"].take();
+    if !(body["text"].is_null() || body["text"].is_object()) {
+        return Err("Pass text as an object".into());
+    }
+    let format = body["text"]["format"].clone();
     if format["type"] == "json_schema" {
         body["response_format"] = json!({"type":"json_schema","json_schema":{
             "name":format["name"],"strict":format["strict"],"schema":format["schema"]}});
