@@ -1,0 +1,47 @@
+{
+  "$schema": "https://app.kilo.ai/config.json",
+  "model": "lwie/qwen4-35b-a3b",
+  "small_model": "lwie/qwen4-35b-a3b",
+  "enabled_providers": ["lwie"],
+  "autoupdate": false,
+  "share": "disabled",
+  "snapshot": false,
+  "provider": {
+    "lwie": {
+      "name": "LWIE on this Mac",
+      "npm": "@ai-sdk/openai-compatible",
+      "options": { "baseURL": "http://127.0.0.1:8080/v1", "apiKey": "local", "timeout": false },
+      "models": {
+        "qwen4-35b-a3b": {
+          "name": "Qwen4-35B-A3B",
+          "reasoning": true,
+          "tool_call": true,
+          "interleaved": { "field": "reasoning_content" },
+          "modalities": { "input": ["text"], "output": ["text"] },
+          "limit": { "context": 131056, "output": 32768 }
+        }
+      }
+    }
+  },
+  "permission": {
+    "agent_manager_models": "deny",
+    "background_process": "deny",
+    "board_post": "deny",
+    "board_read": "deny",
+    "cancel_wakeup": "deny",
+    "cron_create": "deny",
+    "cron_delete": "deny",
+    "cron_list": "deny",
+    "external_directory": "deny",
+    "goal": "deny",
+    "goal_report": "deny",
+    "kilo_local_recall": "deny",
+    "link_pr": "deny",
+    "question": "deny",
+    "schedule_wakeup": "deny",
+    "skill": "deny",
+    "task": "deny",
+    "webfetch": "deny",
+    "websearch": "deny"
+  }
+}

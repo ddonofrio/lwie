@@ -1,0 +1,15 @@
+; What the agent may touch. It runs with --auto, so nobody approves its commands.
+(version 1)
+(allow default)
+
+; Write: its own folder, and nothing else on the Mac.
+(deny file-write*)
+(allow file-write* (subpath (param "WORK")) (subpath (param "PRIVATE")) (subpath "/dev"))
+
+; Read: the system, its own folder and its program. Not the rest of the home folder.
+(deny file-read-data (subpath (param "HOME")))
+(allow file-read-data (subpath (param "WORK")) (subpath (param "PRIVATE")) (subpath (param "PROGRAM")))
+
+; Network: this Mac only. The control socket of LWIE is a file, so it is out of reach too.
+(deny network-outbound)
+(allow network-outbound (remote ip "localhost:*"))

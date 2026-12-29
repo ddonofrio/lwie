@@ -1,0 +1,164 @@
+#!/bin/bash
+# Qwen4 on LWIE as a coding agent, on Diego's Mac. See README.md.
+set -euo pipefail
+
+HERE=$(cd "$(dirname "$0")" && pwd -P)
+ROOT=${QWEN4_AGENT_ROOT:-$HOME/lwie-agent}
+MODEL=${QWEN4_AGENT_MODEL:-$HOME/Models/qwen4-35b-a3b/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf}
+# The lock that every measurement of this Mac takes, so that the two never meet.
+LOCK=${QWEN4_AGENT_LOCK:-/private/tmp/lwie-native-$UID.lock}
+URL=http://127.0.0.1:8080
+NAME=qwen4-35b-a3b
+WAIT=${QWEN4_AGENT_WAIT:-600}
+
+BIN=$ROOT/bin
+LOG=$ROOT/serve.log
+export LWIE_HOME=$ROOT/lwie
+unset LWIE_MODULE_PATH LWIE_PROFILE_DIR LWIE_API_KEY CARGO_TARGET_DIR
+
+say() { printf '%s\n' "$*"; }
+die() { printf 'qwen4-agent: %s\n' "$*" >&2; exit 1; }
+
+usage() {
+  cat <<'TEXT'
+qwen4-agent build [COMMIT]     Build LWIE at COMMIT (default: origin/main), if it is not built yet
+qwen4-agent up                 Load Qwen4 with 128K of context. Refuses while a measurement runs
+qwen4-agent hello              Ask for a greeting, without the agent
+qwen4-agent run TASK TEXT      Give the agent a new job in the folder work/TASK
+qwen4-agent again TASK TEXT    Go on with the last job of that folder, for example with corrections
+qwen4-agent status             What runs
+qwen4-agent down               Release the model, stop the service and free the lock
+TEXT
+}
+
+serving() { curl -fsS -m 5 "$URL/v1/models" 2>/dev/null | grep -q "\"$NAME\""; }
+ours() { [ -x "$BIN/lwie" ] && [ -S "$LWIE_HOME/control.sock" ]; }
+
+build() {
+  local repo commit
+  repo=$(git -C "$HERE" rev-parse --show-toplevel)
+  git -C "$repo" fetch -q origin
+  commit=$(git -C "$repo" rev-parse --verify "${1:-origin/main}^{commit}")
+  if [ -x "$BIN/lwie" ] && [ "$(cat "$BIN/commit" 2>/dev/null)" = "$commit" ]; then
+    say "LWIE is already built at $commit"
+    return
+  fi
+  ! ours || die "Run down first: the service is running"
+  mkdir -p "$ROOT" "$BIN"
+  if [ -e "$ROOT/src/.git" ]; then
+    git -C "$ROOT/src" checkout -q --detach "$commit"
+  else
+    git -C "$repo" worktree add -q --detach "$ROOT/src" "$commit"
+  fi
+  rm -f "$BIN/commit"
+  # A build takes every core, so it waits for no measurement and disturbs none.
+  (cd "$ROOT/src" && lockf -kt 0 "$LOCK" \
+    cargo build --release --locked --target-dir target -p lwie-cli -p lwied -p lwie-module-qwen4) ||
+    die "Not built. Another job holds $LOCK, or the build failed"
+  install -m 755 "$ROOT/src/target/release/lwie" "$ROOT/src/target/release/lwied" "$BIN/"
+  install -m 644 "$ROOT/src/target/release/liblwie_module_qwen4.dylib" "$BIN/"
+  say "$commit" >"$BIN/commit"
+  say "Built LWIE at $commit"
+}
+
+# Runs in the background under the lock, until the service stops.
+serve() {
+  trap '"$BIN/lwie" stop || true' EXIT
+  # The context is 131072 by default. Two more copies of the state keep the
+  # conversation from being read again after tool calls.
+  "$BIN/lwie" -m "$MODEL" --set context=131072 --set prefix-snapshots=3
+}
+
+up() {
+  [ -x "$BIN/lwie" ] || die "Run build first"
+  [ -f "$MODEL" ] || die "No model at $MODEL"
+  if ours && serving; then say "Already up at $URL/v1"; return; fi
+  if pgrep -x 'lwied|splash|llama-server|llama-cli|llama-bench' >/dev/null; then
+    die "Another engine is running. Only one model fits in memory"
+  fi
+  if curl -s -m 2 -o /dev/null "$URL/"; then die "Something else answers on port 8080"; fi
+  mkdir -p "$LWIE_HOME" && chmod 700 "$LWIE_HOME"
+  : >"$LOG"
+  nohup lockf -kt 0 "$LOCK" caffeinate -i "$HERE/qwen4-agent" _serve >>"$LOG" 2>&1 </dev/null &
+  local holder=$! left=$WAIT
+  until serving; do
+    if ! kill -0 "$holder" 2>/dev/null; then
+      cat "$LOG" >&2
+      die "Not loaded. With no message above, a measurement holds $LOCK"
+    fi
+    left=$((left - 1))
+    if [ "$left" -le 0 ]; then down; die "Not ready after $WAIT s. See $LOG"; fi
+    sleep 1
+  done
+  say "Qwen4 is ready at $URL/v1"
+}
+
+hello() {
+  serving || die "Run up first"
+  curl -fsS -m 300 "$URL/v1/chat/completions" -H 'Content-Type: application/json' \
+    -d "{\"model\":\"$NAME\",\"messages\":[{\"role\":\"user\",\"content\":\"${1:-Hola. ¿Quién eres?}\"}],\"max_tokens\":2048}"
+  echo
+}
+
+# The Kilo of the VS Code extension, a fork of OpenCode. The newest one wins.
+kilo_program() {
+  if [ -n "${KILO_BIN:-}" ]; then say "$KILO_BIN"; return; fi
+  local found
+  found=$(ls -td "$HOME"/.vscode/extensions/kilocode.kilo-code-*/bin/kilo 2>/dev/null | head -1)
+  [ -n "$found" ] || die "Kilo not found. Install the extension kilocode.kilo-code, or set KILO_BIN"
+  say "$found"
+}
+
+agent() {
+  local task=$1 text=$2 kilo work private
+  shift 2
+  case $task in '' | .* | *[!A-Za-z0-9._-]*) die "Name the task with letters, digits, . _ and -" ;; esac
+  [ -n "$text" ] || die "Say what the agent has to do"
+  serving || die "Run up first"
+  kilo=$(kilo_program)
+  mkdir -p "$ROOT/work/$task" "$ROOT/private/tmp" "$ROOT/private/config/kilo"
+  work=$(cd "$ROOT/work/$task" && pwd -P)
+  private=$(cd "$ROOT/private" && pwd -P)
+  cp "$HERE/agent.json" "$private/config/kilo/kilo.json"
+  # An empty environment and a home of its own: the agent sees no key and no
+  # setting of the usual Kilo, so it cannot fall back to a paid model.
+  cd "$work"
+  env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin LANG=en_US.UTF-8 TERM=dumb \
+    HOME="$private" TMPDIR="$private/tmp" \
+    XDG_CONFIG_HOME="$private/config" XDG_DATA_HOME="$private/data" \
+    XDG_STATE_HOME="$private/state" XDG_CACHE_HOME="$private/cache" \
+    "$(command -v sandbox-exec)" -D WORK="$work" -D PRIVATE="$private" -D HOME="$HOME" \
+    -D PROGRAM="$(dirname "$kilo")" -f "$HERE/agent.sb" \
+    "$kilo" run --auto --dir "$work" --model "lwie/$NAME" "$@" "$text" </dev/null
+  say "Files are in $work"
+}
+
+status() {
+  if serving; then
+    say "Qwen4 is up at $URL/v1, LWIE $(cat "$BIN/commit" 2>/dev/null || echo 'of another folder')"
+  else
+    say "Qwen4 is not up"
+  fi
+  if ours; then "$BIN/lwie" status || true; fi
+}
+
+down() {
+  if ours; then "$BIN/lwie" stop || true; fi
+  local left=60
+  while pgrep -f "$HERE/qwen4-agent _serve" >/dev/null; do
+    left=$((left - 1))
+    [ "$left" -gt 0 ] || die "The service did not end. See $LOG"
+    sleep 1
+  done
+  say "Qwen4 is down and the lock is free"
+}
+
+case ${1:-} in
+  build) build "${2:-}" ;;
+  up | status | down) "$1" ;;
+  hello) hello ;;
+  run) agent "${2:-}" "${3:-}" --title "${2:-}" ;;
+  again) agent "${2:-}" "${3:-}" --continue ;;
+  _serve) serve ;;
+  *) usage; [ "${1:-help}" = help ] || exit 2 ;;
+esac
