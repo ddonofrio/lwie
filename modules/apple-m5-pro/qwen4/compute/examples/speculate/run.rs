@@ -2,6 +2,7 @@ use crate::{profile, rest};
 use lwie_qwen4_metal::dense::Layout;
 use lwie_qwen4_metal::draft::{Draft, Folder, Sizes};
 use lwie_qwen4_metal::engine::{self, Engine};
+use lwie_qwen4_metal::expert_step::{self, Guesses as RouteGuesses, ReadAhead};
 use lwie_qwen4_metal::memory::{Limits, Parts, Plan, EXPERT_BYTES};
 use lwie_qwen4_metal::metal::{energy, footprint, Device, BEAT};
 use lwie_qwen4_metal::tokenizer::Tokenizer;
@@ -48,12 +49,16 @@ struct Arm {
     listing: bool,
     /// It guesses from Splash's ranges. Without either, the temperature decides.
     ranging: bool,
+    /// The rule by which it reads experts ahead.
+    ahead: Option<ReadAhead>,
 }
 
 impl Arm {
     fn read(name: &str) -> Outcome<Self> {
-        let plain = name.trim_end_matches(['a', 'k', 'l', 'p', 'q', 'r', 's', 'w', 'z']);
-        let has = |mark| name[plain.len()..].contains(mark);
+        // A rule can end with any letter, so it comes off first.
+        let (shape, rule) = name.split_once('@').map_or((name, None), |(shape, rule)| (shape, Some(rule)));
+        let plain = shape.trim_end_matches(['a', 'k', 'l', 'p', 'q', 'r', 's', 'w', 'z']);
+        let has = |mark| shape[plain.len()..].contains(mark);
         let (drawn, lookup) = plain.split_once('+').map_or((plain, None), |(drawn, lookup)| (drawn, Some(lookup)));
         let (cut, children) = drawn.split_once('x').ok_or_else(|| format!("{name} is no arm such as 0.95x4+3"))?;
         let (children, rows) = children.split_once('x').map_or((children, None), |(children, rows)| (children, Some(rows)));
@@ -61,6 +66,7 @@ impl Arm {
             name: name.into(), cut: cut.parse()?, children: children.parse()?, rows: rows.map_or(Ok(ROWS), str::parse)?,
             lookup: lookup.map(str::parse).transpose()?, always: has('a'), repeatable: has('r'), unplaced: has('z'),
             sharp: has('s'), wide: has('w'), profiled: has('p'), listing: has('l'), ranging: has('k'), quiet: has('q'),
+            ahead: rule.map(str::parse).transpose()?,
         };
         if !(arm.cut > 0.0 && arm.cut <= 1.0) || arm.children == 0 || !(1..=ROWS).contains(&arm.rows) {
             return Err(format!("{name} needs a cut above 0 and up to 1, a child, and 1 to {ROWS} rows").into());
@@ -92,9 +98,10 @@ impl Options {
 
     /// Refuses a misspelled option, which would otherwise measure the default.
     fn validate(&self) -> Outcome<()> {
-        const NAMES: [&str; 20] = [
+        const NAMES: [&str; 22] = [
             "--temperature", "--seed", "--arms", "--visits", "--slots", "--image-reserve", "--row", "--rate", "--stops", "--prompts",
             "--check", "--registers", "--replays", "--uses", "--learn", "--awake", "--repeat", "--stream-embedding", "--stream-draft", "--rests",
+            "--ahead", "--guesses",
         ];
         const ALONE: [&str; 5] = ["--check", "--registers", "--learn", "--stream-embedding", "--stream-draft"];
         let mut place = 0;
@@ -158,6 +165,10 @@ impl<E: Cycle> Cycle for Recorded<E> {
 
     fn guesses(&mut self) -> io::Result<Guesses> {
         self.engine.guesses()
+    }
+
+    fn chances(&mut self, chances: &[f32]) {
+        self.engine.chances(chances);
     }
 
     fn verify(&mut self, tokens: &[u32], parents: &[Option<usize>]) -> io::Result<()> {
@@ -272,7 +283,15 @@ pub fn main() -> Outcome<()> {
         model.add_draft(folder)?;
     }
     let (device, mut draft) = (model.device.clone(), model.draft.take());
-    let mut settings = engine::Settings { registers, uses: options.text("--uses")?.map(PathBuf::from), ..Default::default() };
+    let (ahead, guesses) = (options.number("--ahead")?.unwrap_or(0), options.text("--guesses")?);
+    if ahead == 0 && arms.iter().any(|arm| arm.ahead.is_some()) {
+        return Err("An arm that reads ahead needs --ahead".into());
+    }
+    let written = if ahead > 0 || guesses.is_some() { RouteGuesses::Both } else { RouteGuesses::Off };
+    let mut settings = engine::Settings {
+        registers, ahead, uses: options.text("--uses")?.map(PathBuf::from),
+        experts: expert_step::Options { guesses: written, ..Default::default() }, ..Default::default()
+    };
     if let Some(every) = options.number("--awake")? {
         settings.awake = (every > 0).then(|| Duration::from_micros(every));
     }
@@ -297,7 +316,9 @@ pub fn main() -> Outcome<()> {
             let order: Vec<_> = if visit % 2 == 0 { arms.iter().collect() } else { arms.iter().rev().collect() };
             let seed = setting.seed.wrapping_add(visit as u64);
             for arm in order {
-                let before = engine.counters();
+                engine.read_ahead(arm.ahead)?;
+                engine.record_guesses(guesses.is_some());
+                let (before, ahead_before) = (engine.counters(), engine.ahead());
                 engine.set_awake(awake.filter(|_| !arm.quiet))?;
                 let (began, joules) = (SystemTime::now(), energy()?);
                 let done = match &mut draft {
@@ -307,13 +328,19 @@ pub fn main() -> Outcome<()> {
                 let (joules, ended) = (energy()? - joules, SystemTime::now());
                 eprintln!("The process took {joules:.3} J for the reply");
                 let experts = format!("{before:?} to {:?}", engine.counters());
+                if let (Some(name), Some(trace)) = (guesses, engine.record_guesses(false)) {
+                    let words: Vec<_> = trace.0.iter().flat_map(|word| word.to_le_bytes()).collect();
+                    fs::write(format!("{name}-{index}-{visit}-{}", arm.name), words)?;
+                }
+                let ahead = engine.ahead() - ahead_before;
+                let ahead = json!({ "started": ahead.started, "refused": ahead.refused, "used": ahead.used, "late": ahead.late, "bytes": ahead.bytes });
                 if named("--learn") {
                     let start = Instant::now();
                     engine.end_reply()?;
                     eprintln!("Gave the uses of the reply away in {:.3} ms", start.elapsed().as_secs_f64() * 1e3);
                 }
                 let checked = if check { Some(compare(&mut engine, &done.text, prompt.len())?) } else { None };
-                let own = json!({ "prompt": index, "visit": visit, "seed": seed, "arm": arm.name, "registers": registers, "experts": experts, "footprint": footprint()?,
+                let own = json!({ "prompt": index, "visit": visit, "seed": seed, "arm": arm.name, "registers": registers, "slots": engine.slots(), "experts": experts, "ahead": ahead, "footprint": footprint()?,
                     "joules": joules, "began": epoch(began)?, "ended": epoch(ended)? });
                 println!("{}", line(own, &done, prompt.len(), checked));
                 eprintln!(
@@ -326,6 +353,7 @@ pub fn main() -> Outcome<()> {
                 }
             }
         }
+        engine.read_ahead(None)?;
         // They bring experts of this text into memory, so they come after every reply.
         for (visit, arm, cycles) in profiles {
             let replayed = match &mut draft {
