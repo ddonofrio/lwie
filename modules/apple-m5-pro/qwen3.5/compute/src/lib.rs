@@ -13,6 +13,8 @@ pub mod q8;
 pub mod int8_operands;
 pub mod metal;
 pub mod delta;
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+mod pipelines;
 pub mod attention;
 pub mod weights;
 pub mod conv;

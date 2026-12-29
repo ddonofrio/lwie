@@ -222,6 +222,7 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Run both products of a Qwen4 expert in one dispatch](2026-12-29-joined-experts.md)
 - [Find a stop string in the text of an incomplete call](2026-12-29-stop-in-withheld-text.md)
 - [Draw a new seed for each request](2026-12-29-seed-for-each-request.md)
+- [List the Qwen3.5 pipelines once](2026-12-29-pipeline-catalogue.md)
 - [Check where the vocabulary dispatches read and write](2026-12-29-vocabulary-arena-test.md)
 - [Tell a missing system header from a missing file](2026-12-29-unavailable-kernels.md)
 - [Pin the settings, the CLI keys and the power traces](2026-12-29-setting-tests.md)

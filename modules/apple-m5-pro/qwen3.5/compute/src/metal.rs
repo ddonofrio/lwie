@@ -78,6 +78,9 @@ pub const DELTA_OUTPUT_THREADS_PER_GROUP: u32 = 32;
 pub const ATTENTION_CHUNK: u32 = 64;
 /// Most rows that each entry of the joint reader takes (`attention_rows.metal`).
 pub const ATTENTION_ROW_WIDTHS: [usize; 5] = [2, 4, 5, 6, 8];
+/// Threads of a group of `PairHigh` and of the high pass of paired sampling.
+#[cfg(feature = "speculative")]
+pub(crate) const PAIR_HIGH_THREADS: u32 = 256;
 /// Floats per chunk partial: 256 unnormalized outputs, maximum, sum, padding.
 pub const ATTENTION_RECORD_FLOATS: usize = 260;
 /// Positions per span of the matrix attention reader (`attention-matrix`):
