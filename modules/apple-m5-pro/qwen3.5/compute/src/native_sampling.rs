@@ -336,14 +336,16 @@ impl NativeModel {
             let (area, scores) = (spec.top_area(i), spec.logits(i));
             let Some(admitted) = admitted else {
                 let (candidates, _) = self.candidates(area, scores, true, params.candidates())?;
-                return Ok(sample::choose(params, &candidates, self.history(at)?, at as u64));
+                return Self::valid(sample::choose(params, &candidates, self.history(at)?, at as u64)).map(Some);
             };
+            // Nothing follows the end of a reply.
+            if admitted.iter().all(|&word| word == 0) { return Ok(None); }
             let (known, below) = self.candidates(area, scores, true, usize::MAX)?;
             let id = sample::choose_admitted(params, &known, Some(below), &admitted, self.history(at)?, at as u64);
-            if id.is_some() || admitted.iter().all(|&word| word == 0) { return Ok(id); }
+            if id.is_some() { return Ok(id); }
             self.sampling.counts.whole += 1;
             let all = self.listed(scores, true)?;
-            Ok(sample::choose_admitted(params, &all, None, &admitted, self.history(at)?, at as u64))
+            Self::valid(sample::choose_admitted(params, &all, None, &admitted, self.history(at)?, at as u64)).map(Some)
         })
     }
 

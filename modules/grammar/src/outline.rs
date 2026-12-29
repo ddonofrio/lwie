@@ -14,7 +14,7 @@ const BREAKS: &str = r"/\n{0,2}/";
 pub struct Outline {
     /// The schema of an answer in JSON, and whether every keyword of it has to hold.
     format: Option<(Value, bool)>,
-    /// The functions that the reply can call.
+    /// The functions that the reply can call, with their references written out.
     tools: Vec<Value>,
     /// The reply calls a function, and has no other answer.
     must_call: bool,
@@ -48,6 +48,19 @@ impl Outline {
         };
         let mut tools = request["tools"].as_array().cloned().unwrap_or_default();
         let choice = &request["tool_choice"];
+        let strict = |tool: &Value| tool["function"]["strict"] == true;
+        if !matches!(choice.as_str(), Some("none")) {
+            // The reader of the calls sees the references of all tools in this order too.
+            let (found, whole) = parameters(&tools);
+            if !whole && tools.iter().any(strict) {
+                return Err("The references in the schemas of the tools are too large".into());
+            }
+            for (tool, found) in tools.iter_mut().zip(found) {
+                if tool["function"].is_object() {
+                    tool["function"]["parameters"] = found;
+                }
+            }
+        }
         let must_call = match choice.as_str() {
             _ if choice.is_null() => false,
             Some("auto") => false,
@@ -146,7 +159,7 @@ fn function(function: &Value, softest: Hold, text: &mut Text) -> Result<String> 
         false => softest,
     };
     let strict = hold == Hold::Strict;
-    let root = &parameters(&function["parameters"]);
+    let root = &function["parameters"];
     if strict {
         held_only(root, OBJECT).map_err(|error| format!("Parameters of {name}: {error}"))?;
     }
@@ -325,7 +338,7 @@ fn raw(
             return Ok(());
         }
     }
-    let count = |key: &str| schema[key].as_u64();
+    let count = |key: &str| schema[key].as_u64().filter(|_| hold != Hold::Shape);
     let (least, most) = (count("minLength"), count("maxLength"));
     let pattern = schema["pattern"].as_str().filter(|_| hold != Hold::Shape);
     let pattern = match pattern.map(whole_text) {

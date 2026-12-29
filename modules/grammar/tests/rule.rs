@@ -566,10 +566,37 @@ fn a_schema_that_refers_to_itself_stays_small() {
     for strict in [true, false] {
         let request = function_call(parameters.clone(), strict);
         Schema::new(&request["tools"]).unwrap();
-        let outline = Outline::read(&request).unwrap().unwrap();
-        let _ = vocabulary().rule(&outline, false);
+        let outline = Outline::read(&request);
+        assert_eq!(outline.is_err(), strict);
+        if let Ok(outline) = outline {
+            vocabulary().rule(&outline.unwrap(), false).unwrap();
+        }
     }
     assert!(started.elapsed().as_secs() < 20);
+}
+
+/// Many references to one definition are fine, but not a copy of a large text for each.
+#[test]
+fn references_are_written_out_within_a_limit() {
+    let names: Vec<_> = (0..250).map(|i| format!("choice-{i}")).collect();
+    let many = |count: usize, definition: Value| {
+        let one = json!({"$ref":"#/$defs/a"});
+        let all: serde_json::Map<_, _> =
+            (0..count).map(|i| (format!("p{i}"), one.clone())).collect();
+        function_call(
+            json!({"type":"object","properties":all,"$defs":{"a":definition}}),
+            true,
+        )
+    };
+    let request = many(40, json!({"enum":names}));
+    let outline = Outline::read(&request).unwrap().unwrap();
+    vocabulary().rule(&outline, false).unwrap();
+    let request = many(
+        400,
+        json!({"type":"string","description":"x".repeat(1 << 20)}),
+    );
+    let error = Outline::read(&request).unwrap_err();
+    assert!(error.contains("too large"), "{error}");
 }
 
 /// A request cannot change how the library reads its schema.

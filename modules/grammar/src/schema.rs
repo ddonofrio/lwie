@@ -10,44 +10,58 @@ const DEEPEST: usize = 16;
 /// repeats itself can fill the reply with them.
 const SPACE: &str = r"[\x20\x0A\x0D\x09]{1,80}";
 
-/// The most parts that the references of a function can add, for each of its own and in all.
-/// References that meet again and again would otherwise fill the memory.
-const COPIES: usize = 16;
-const MOST_COPIED: usize = 20_000;
+/// The bytes that the references of a request can add. Those that meet again and again
+/// would otherwise fill the memory.
+const MOST_COPIED: usize = 4 << 20;
 
-/// The parameters of a function, as the grammar and the reader of its calls both see them.
-/// Their own local reference and those of each property are written out, with an only
-/// `allOf` and those of their choices, while there is room. The types of an `enum` or
-/// `const` that names none are added.
-pub fn parameters(root: &Value) -> Value {
-    let mut room = size(root, MOST_COPIED)
-        .saturating_mul(COPIES)
-        .min(MOST_COPIED);
-    let mut own = resolve(root, root, 0, &mut room);
-    if let Some(properties) = own.get_mut("properties").and_then(Value::as_object_mut) {
-        for schema in properties.values_mut() {
-            *schema = resolve(schema, root, 0, &mut room);
+/// The parameters of each function of `tools`, as the grammar and the reader of the calls
+/// both see them, and whether there was room for all of their references. The local
+/// reference of the parameters and that of each property are written out, with an only
+/// `allOf` and those of their choices. The types of an `enum` or `const` that names none
+/// are added.
+pub fn parameters(tools: &[Value]) -> (Vec<Value>, bool) {
+    let mut room = Some(MOST_COPIED);
+    let each = tools.iter().map(|tool| {
+        let root = &tool["function"]["parameters"];
+        let mut own = resolve(root, root, 0, &mut room);
+        if let Some(properties) = own.get_mut("properties").and_then(Value::as_object_mut) {
+            for schema in properties.values_mut() {
+                *schema = resolve(schema, root, 0, &mut room);
+            }
         }
-    }
-    own
+        own
+    });
+    let each = each.collect();
+    (each, room.is_some())
 }
 
-/// The parts of a value, counted up to about `most`.
+/// About the bytes of a value, counted up to `most`.
 fn size(value: &Value, most: usize) -> usize {
-    let mut count = 1;
-    let mut add = |inner: &Value| {
-        count += size(inner, most.saturating_sub(count));
-        count < most
-    };
+    let mut count = 64;
     match value {
-        Value::Object(own) => _ = own.values().all(&mut add),
-        Value::Array(list) => _ = list.iter().all(&mut add),
+        Value::Object(own) => {
+            for (key, inner) in own {
+                if count > most {
+                    break;
+                }
+                count += key.len() + size(inner, most - count);
+            }
+        }
+        Value::Array(list) => {
+            for inner in list {
+                if count > most {
+                    break;
+                }
+                count += size(inner, most - count);
+            }
+        }
+        Value::String(text) => count += text.len(),
         _ => (),
     }
     count
 }
 
-fn resolve(schema: &Value, root: &Value, depth: usize, room: &mut usize) -> Value {
+fn resolve(schema: &Value, root: &Value, depth: usize, room: &mut Option<usize>) -> Value {
     let Value::Object(own) = schema else {
         return schema.clone();
     };
@@ -61,9 +75,8 @@ fn resolve(schema: &Value, root: &Value, depth: usize, room: &mut usize) -> Valu
         .and_then(|name| name.strip_prefix('#'))
         .and_then(|place| root.pointer(place))
         .filter(|target| {
-            let left = room.checked_sub(size(target, *room + 1));
-            *room = left.unwrap_or(0);
-            left.is_some()
+            *room = room.and_then(|left| left.checked_sub(size(target, left)));
+            room.is_some()
         })
         .cloned();
     let only = match own

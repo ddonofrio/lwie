@@ -23,10 +23,10 @@ impl Schema {
     /// `None` when the request declares no tools.
     pub fn new(tools: &Value) -> Option<Self> {
         let tools = tools.as_array().filter(|tools| !tools.is_empty())?;
-        let functions = tools.iter().filter_map(|tool| {
-            let function = &tool["function"];
-            let properties = parameters(&function["parameters"])["properties"].take();
-            Some((function["name"].as_str()?.to_owned(), properties))
+        let functions = tools.iter().zip(parameters(tools).0);
+        let functions = functions.filter_map(|(tool, mut parameters)| {
+            let name = tool["function"]["name"].as_str()?.to_owned();
+            Some((name, parameters["properties"].take()))
         });
         Some(Self(functions.collect()))
     }
