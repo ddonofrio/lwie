@@ -47,12 +47,17 @@ class LocalService(unittest.TestCase):
                                        stderr=subprocess.PIPE, text=True)
         self.addCleanup(self.close, self.daemon)
         for _ in range(300):
-            if self.socket.exists() or self.daemon.poll() is not None:
+            if self.accepts() or self.daemon.poll() is not None:
                 break
             time.sleep(.01)
         if self.daemon.poll() is not None:
             self.fail(self.daemon.stderr.read())
         self.base = self.call('status')['base_url'].split('/')[2]
+
+    def accepts(self):
+        """The file of the socket exists a moment before the daemon listens on it."""
+        with socket.socket(socket.AF_UNIX) as s:
+            return s.connect_ex(str(self.socket)) == 0
 
     def close(self, daemon):
         if daemon.poll() is None:
@@ -102,6 +107,12 @@ class LocalService(unittest.TestCase):
             return json.loads(raw)
         finally:
             conn.close()
+
+    def test_a_client_that_leaves_at_once_ends_no_service(self):
+        for _ in range(50):
+            self.assertTrue(self.accepts())
+        self.assertIsNone(self.daemon.poll())
+        self.assertIn('base_url', self.call('status'))
 
     def test_reasoning_has_its_own_field(self):
         self.load()
