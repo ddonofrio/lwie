@@ -1246,7 +1246,7 @@ pub(crate) fn greedy_verdict<E: Encoder>(e: &mut E, weights: Slice, norms: Slice
 }
 
 /// The high sweep uses eight SIMD groups per workgroup and two rows per SIMD group.
-pub(crate) const PAIR_HIGH_THREADS: u32 = 256;
+pub(crate) use crate::metal::PAIR_HIGH_THREADS;
 const PAIR_HIGH_ROWS_PER_GROUP: usize = PAIR_HIGH_THREADS as usize / 32 * 2;
 
 /// Only two logits planes are live for a greedy pair. Reuse two more
