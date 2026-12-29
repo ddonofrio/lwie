@@ -7,7 +7,7 @@ use compute::{
     tokenizer::Tokenizer,
 };
 use generate::Loaded;
-use lwie_module_api::{Domain, Emit, Module, Range, Result};
+use lwie_module_api::{Counter, Domain, Emit, Module, Range, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use serve::Sampling;
@@ -346,6 +346,15 @@ impl Module for Qwen4 {
             ids,
             &mut |id, bytes| emit.token(id, bytes),
         )
+    }
+    fn counter(path: &str, template: &str) -> Result<Counter> {
+        if template != TEMPLATE {
+            return Err(format!("Select the chat template {TEMPLATE}"));
+        }
+        let tokenizer = gguf::open(Path::new(path))
+            .and_then(|directory| Tokenizer::load(&directory))
+            .map_err(|e| e.to_string())?;
+        Ok(Box::new(move |request| serve::count(&tokenizer, request)))
     }
 }
 lwie_module_api::export_module!(Qwen4);

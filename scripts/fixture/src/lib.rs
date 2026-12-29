@@ -1,5 +1,5 @@
 //! Explicit test library. The production library scanner only matches lwie_module_*.
-use lwie_module_api::{output_budget, Emit, Module, Result};
+use lwie_module_api::{output_budget, Counter, Emit, Module, Result};
 use serde_json::{json, Value};
 
 struct Fixture;
@@ -124,6 +124,17 @@ impl Module for Fixture {
             }
         }
         Ok(result)
+    }
+    /// One token for each byte of the messages.
+    fn counter(path: &str, _: &str) -> Result<Counter> {
+        Self::probe(path)?;
+        Ok(Box::new(|req| {
+            let messages = req["messages"].as_array().ok_or("Supply messages")?;
+            Ok(messages
+                .iter()
+                .map(|m| m["content"].as_str().map_or(0, str::len))
+                .sum())
+        }))
     }
     /// One vector per input along (3, 4, 0, 0), scaled by its token count. A
     /// text input counts one token per byte. The input "slow" waits, and "narrow"

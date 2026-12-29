@@ -67,6 +67,18 @@ let stats = engine.embed(&json!({"input": ["first text", "second text"]}), &[], 
 
 Pass texts in `input`, or pass token inputs concatenated in the slice with their sizes in `lengths`. The callback receives each input's index and its unnormalized `f32` values in order. Return `false` to cancel the remaining inputs. `embed` fails, before the callback, at a vector whose size is not the declared one. `normalize` scales a vector to unit Euclidean length. A module without embeddings returns `EMBEDDINGS_UNSUPPORTED`. The Qwen3.5 module on Apple M5 Pro provides 4,096 values with last-token pooling. Its [device measurements](../docs/architecture/embeddings.md#measurements-on-apple-m5-pro) are open. The [embeddings example](examples/embeddings.rs) reports vectors, time and device memory for prepared input IDs.
 
+## Counting tokens
+
+`Counter::open(&engine.info()?)` reads the tokenizer of the loaded model again and none of its weights. The counter can go to another thread and works while the engine generates.
+
+```rust
+let config = engine.info()?;
+let mut counter = lwie::Counter::open(&config)?;
+let tokens = counter.count(&config, &json!({"messages": messages}))?;
+```
+
+`count` takes the request that `run` would take, with its `overrides`, and returns the tokens of its prompt, also when it is longer than the context. After a reply, Qwen4 can go on from the tokens that it wrote in place of those that its text gives, so `prompt_tokens` can differ slightly from the count. `serves` tells whether a counter still fits the loaded model. A module that cannot count returns `COUNTING_UNSUPPORTED`.
+
 ## Controlling a separate process
 
 Enable the optional `service` feature for a [local administration client](../control/README.md). The default SDK links the inference interface only.

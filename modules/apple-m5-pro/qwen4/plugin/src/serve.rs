@@ -115,6 +115,23 @@ pub trait Engine {
     ) -> Result<Value>;
 }
 
+/// The tokens of a request's prompt, and the positions that later prompts probably repeat.
+fn encode(tokenizer: &Tokenizer, request: &Value) -> Result<(Vec<u32>, Vec<usize>)> {
+    match request["prompt"].as_str() {
+        Some(text) => {
+            let mut encoded = Vec::new();
+            tokenizer.encode(text, &mut encoded);
+            Ok((encoded, Vec::new()))
+        }
+        None => Ok(Prompt::render(request)?.encode(tokenizer)),
+    }
+}
+
+/// How many tokens the prompt of `request` has.
+pub fn count(tokenizer: &Tokenizer, request: &Value) -> Result<usize> {
+    encode(tokenizer, request).map(|(ids, _)| ids.len())
+}
+
 /// Runs `request`, or `ids` as its prompt when there are any.
 pub fn run(
     engine: &mut dyn Engine,
@@ -134,10 +151,8 @@ pub fn run(
     let mut schema = None;
     let mut thinking = false;
     if ids.is_empty() {
-        if let Some(text) = request["prompt"].as_str() {
-            tokenizer.encode(text, &mut encoded);
-        } else {
-            (encoded, stable) = Prompt::render(request)?.encode(tokenizer);
+        (encoded, stable) = encode(tokenizer, request)?;
+        if !request["prompt"].is_string() {
             schema = Schema::new(&request["tools"]);
             thinking = Effort::read(request)? != Effort::Off;
         }

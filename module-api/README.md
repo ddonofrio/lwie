@@ -13,6 +13,8 @@ A call borrows a frame for its duration. Its operation is one JSON record. The o
 | `check` | Check the settings of a request without a prompt |
 | `run` | Execute a request in the module, with optional borrowed token IDs |
 | `embed` | Pool one vector per input with the resident weights. A module without embeddings returns `EMBEDDINGS_UNSUPPORTED` |
+| `counter` | Read the tokenizer of a model into a handle of its own, without a weight |
+| `count` | Count the tokens of the prompt that a `run` request would read, on such a handle. A module without it returns `COUNTING_UNSUPPORTED` |
 | `close` | Release the module-owned instance and clear the handle |
 
 `validate` takes the path, the resolved settings, the template and the generation settings, and calls `Module::prepare`. That function completes every check whose result is known before a weight is read: the ranges of the settings, the files that they name, the tokenizer and the memory. The resident model of the host stays in memory meanwhile, so `prepare` reads metadata only. The `Prepared` value that it returns goes to `Module::load`, which starts with the most expensive step and reads no metadata twice. `load` without an accepted `validate` is an error, and each `validate` serves one `load`. What remains for `load` to report is a failure of the device, of the system or of a file that changed in between.
@@ -22,6 +24,8 @@ The host sends `check` when the application changes the settings of a loaded mod
 A module that provides embeddings lists `embeddings` in `describe` with its `dimensions` and `pooling` modes, and implements `Module::embed`. Text inputs arrive in `input`. Token inputs arrive concatenated in the borrowed array with their sizes in `lengths`. The module calls `Emit::vector` once per input, in order, with exactly `dimensions` unnormalized values, and the SDK ends the request at a vector of another size. The values cross the boundary as little-endian `f32` bytes, and `vector` reads them back exactly. Returning false from the callback cancels the remaining inputs. The [embeddings decision](../docs/architecture/embeddings.md) records the contract and its rationale.
 
 The description of a numeric setting comes from one [`Domain`](src/lib.rs), and `Domain::admits` checks a value against the same numbers. `describe` writes `type`, `maximum` and either `minimum` or, when the bound itself is outside, `exclusive_minimum`. `disabled` is a value that turns the setting off and can be outside that range, and `nullable` says that null leaves the choice to the module. The SDK uses it for the generation settings and each module for its own.
+
+A host that counts prompts opens a second handle with `counter`, which takes the path and the template, and sends it `count` with the fields of a `run` request. `Module::counter` returns a closure that is `Send`. It shares nothing with the loaded instance, so the host can call it on another thread while the instance generates. A handle holds a counter or a model, never both.
 
 A manifest can list `features`. With `any-top-k` the SDK lets every `top_k` through, and 0 means the whole vocabulary. Without it a module gets 1 to 128. With `text-penalties` the presence and frequency penalties go from -2 to 2 and count the reply, `repeat_penalty` can be anything above 0 and counts the prompt too, and no `penalty_last_n` comes. Without it a penalty never favors a token.
 

@@ -193,6 +193,81 @@ fn responses_items_become_chat_messages() {
 }
 
 #[test]
+fn messages_become_a_chat_request() {
+    let tool = json!({"name":"read","description":"d","input_schema":{"type":"object"},"cache_control":{"type":"ephemeral"}});
+    let body = json!({"max_tokens":9,"temperature":0.5,"top_k":4,"stop_sequences":["x"],"stream":true,
+        "system":[{"type":"text","text":"x-anthropic-billing-header: cch=1;"},{"type":"text","text":"Be"},{"type":"text","text":" brief."}],
+        "tools":[tool],"tool_choice":{"type":"auto","disable_parallel_tool_use":true},
+        "thinking":{"type":"enabled","budget_tokens":2000},"output_config":{"effort":"low"},
+        "messages":[{"role":"user","content":"Read a"},
+        {"role":"assistant","content":[{"type":"thinking","thinking":"Hm","signature":"lwie"},{"type":"redacted_thinking","data":"z"},
+            {"type":"text","text":"Yes"},{"type":"tool_use","id":"t1","name":"read","input":{"path":"a"}}]},
+        {"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"text","text":"body"}]},
+            {"type":"tool_result","tool_use_id":"t2"},{"type":"text","text":"Go"},{"type":"text","text":" on"}]}]});
+    let mut chat = messages::translate(&body).unwrap();
+    assert_eq!(chat["parallel_tool_calls"], false);
+    assert_eq!(chat["stream"], true);
+    let (request, _) = http::translate(&mut chat, true).unwrap();
+    assert_eq!(
+        request["messages"],
+        json!([{"role":"system","content":"Be brief."},{"role":"user","content":"Read a"},
+            {"role":"assistant","content":"Yes","reasoning_content":"Hm","tool_calls":[{"id":"t1","type":"function","function":{"name":"read","arguments":{"path":"a"}}}]},
+            {"role":"tool","tool_call_id":"t1","content":"body"},{"role":"tool","tool_call_id":"t2","content":""},
+            {"role":"user","content":"Go on"}])
+    );
+    assert_eq!(
+        request["tools"],
+        json!([{"type":"function","function":{"name":"read","description":"d","parameters":{"type":"object"}}}])
+    );
+    assert_eq!(
+        request["overrides"],
+        json!({"max_tokens":9,"temperature":0.5,"top_k":4,"enable_thinking":true})
+    );
+    assert_eq!(
+        (&request["stop"], &request["reasoning_effort"]),
+        (&json!(["x"]), &json!("low"))
+    );
+    // Without a word about thinking there is none.
+    let hello = json!([{"role":"user","content":"x"}]);
+    let mut chat = messages::translate(&json!({"messages":hello})).unwrap();
+    let (request, _) = http::translate(&mut chat, true).unwrap();
+    assert_eq!(request["overrides"], json!({"enable_thinking":false}));
+    for (key, value) in [
+        ("messages", json!([])),
+        ("messages", json!([{"role":"assistant","content":"x"}])),
+        ("messages", json!([{"role":"system","content":"x"}])),
+        (
+            "messages",
+            json!([{"role":"user","content":[{"type":"image","source":{}}]}]),
+        ),
+        (
+            "messages",
+            json!([{"role":"user","content":[{"type":"tool_result"}]}]),
+        ),
+        (
+            "tools",
+            json!([{"type":"web_search_20250305","name":"web_search"}]),
+        ),
+        ("tools", json!([{"input_schema":{}}])),
+        ("tool_choice", json!({"type":"some"})),
+        ("tool_choice", json!("auto")),
+        ("stop_sequences", json!("x")),
+        ("stop_sequences", json!(["a", "b", "c", "d", "e"])),
+        ("thinking", json!({"type":"much"})),
+        (
+            "output_config",
+            json!({"format":{"type":"json_schema","schema":{}}}),
+        ),
+    ] {
+        let mut body = json!({"messages":hello,"tools":[]});
+        body[key] = value;
+        let chat = messages::translate(&body);
+        let refused = chat.and_then(|mut chat| http::translate(&mut chat, true));
+        assert!(refused.is_err(), "{body}");
+    }
+}
+
+#[test]
 fn reasoning_controls_reach_the_module() {
     let messages = json!([{"role":"user","content":"x"}]);
     for mut body in [
@@ -275,6 +350,7 @@ fn shared() -> Shared {
         })),
         events: broadcast::channel(1).0,
         stop: watch::channel(false).0,
+        counter: Arc::default(),
     }
 }
 /// A generation with room for two tokens, and what its client reads.

@@ -32,6 +32,12 @@ pub fn output_budget(capacity: usize, prompt: usize, requested: usize) -> Result
 /// report the missing capability as a client error.
 pub const EMBEDDINGS_UNSUPPORTED: &str = "This module does not provide embeddings";
 
+/// Error of a module that has no `counter`.
+pub const COUNTING_UNSUPPORTED: &str = "This module does not count tokens";
+
+/// Gives the tokens of the prompt that a `run` request would read.
+pub type Counter = Box<dyn Fn(&Value) -> Result<usize> + Send>;
+
 /// The numbers that a setting takes. What a client reads about the setting and
 /// what checks a value both come from here.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -147,6 +153,11 @@ pub trait Module: Sized {
     fn embed(&mut self, _request: &Value, _ids: &[u32], _emit: &mut Emit<'_>) -> Result<Value> {
         Err(EMBEDDINGS_UNSUPPORTED.into())
     }
+    /// Count the prompts of a model without loading it. The counter reads no weight and
+    /// shares nothing with a loaded instance, so it can work beside a generation.
+    fn counter(_path: &str, _template: &str) -> Result<Counter> {
+        Err(COUNTING_UNSUPPORTED.into())
+    }
 }
 
 /// V1 sends one JSON control record per operation. Token IDs use a borrowed
@@ -184,6 +195,7 @@ impl Emit<'_> {
 enum State<M: Module> {
     Prepared(M::Prepared),
     Loaded(M),
+    Counting(Counter),
 }
 
 /// # Safety
@@ -218,7 +230,7 @@ fn dispatch<M: Module>(frame: &mut Frame) -> Result<Value> {
         Some("describe") => Ok(M::describe()),
         Some("probe") => M::probe(path()?),
         // SAFETY: only this module sets the handle.
-        Some("validate" | "load") if unsafe { loaded::<M>(handle) }.is_ok() => {
+        Some("validate" | "load" | "counter") if unsafe { loaded::<M>(handle) }.is_ok() => {
             Err("Release the resident instance first".into())
         }
         Some("validate") => {
@@ -242,6 +254,20 @@ fn dispatch<M: Module>(frame: &mut Frame) -> Result<Value> {
             let info = model.status();
             frame.handle = keep(State::Loaded(model));
             Ok(info)
+        }
+        Some("counter") => {
+            // SAFETY: only this module sets the handle.
+            drop(unsafe { take::<M>(&mut frame.handle) });
+            let template = request["template"].as_str().ok_or("Select a template")?;
+            frame.handle = keep::<M>(State::Counting(M::counter(path()?, template)?));
+            Ok(Value::Null)
+        }
+        Some("count") => {
+            // SAFETY: the owner serializes calls, so nothing else borrows the state.
+            match unsafe { handle.cast::<State<M>>().as_ref() } {
+                Some(State::Counting(count)) => Ok(json!({"prompt_tokens":count(&request)?})),
+                _ => Err("Open a counter first".into()),
+            }
         }
         Some("close") => {
             // SAFETY: only this module sets the handle.

@@ -1,5 +1,6 @@
 use crate::reasoning::{Piece, Split};
 use crate::{
+    messages,
     worker::{Event, Events, Failure, Kind},
     Access, App, Result,
 };
@@ -30,6 +31,8 @@ pub fn routes(app: App) -> Router {
         .route("/v1/chat/completions", post(chat))
         .route("/v1/completions", post(complete))
         .route("/v1/responses", post(chat))
+        .route("/v1/messages", post(messages::create))
+        .route("/v1/messages/count_tokens", post(messages::count))
         .route("/v1/embeddings", post(crate::embeddings::create))
         .fallback(|| async { error(404, "Unknown endpoint") })
         .layer(axum::middleware::from_fn(local_request))
@@ -62,6 +65,11 @@ async fn local_request(req: Request, next: axum::middleware::Next) -> Response {
                     .parse::<std::net::IpAddr>()
                     .is_ok_and(|ip| ip.is_loopback())
         });
+    let error = if req.uri().path().starts_with("/v1/messages") {
+        messages::error
+    } else {
+        error
+    };
     if !local {
         return error(403, "Use the local host name or loopback address");
     }
@@ -83,7 +91,7 @@ async fn local_request(req: Request, next: axum::middleware::Next) -> Response {
 }
 
 /// The status, type and code of a failed request, the same on every route.
-fn meaning(kind: Kind) -> (u16, &'static str, &'static str) {
+pub(crate) fn meaning(kind: Kind) -> (u16, &'static str, &'static str) {
     match kind {
         Kind::Invalid => (400, "invalid_request_error", "invalid_request"),
         Kind::Context => (400, "invalid_request_error", "context_length_exceeded"),
@@ -127,19 +135,56 @@ pub(crate) fn error(code: u16, message: &str) -> Response {
     res
 }
 pub(crate) fn permit(app: &App, headers: &HeaderMap, op: Access) -> bool {
-    let key = headers
-        .get("authorization")
-        .and_then(|h| h.to_str().ok())
+    let text = |name: &str| headers.get(name).and_then(|h| h.to_str().ok());
+    let key = text("authorization")
         .and_then(|s| s.split_once(' '))
         .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
         .map(|(_, key)| key);
-    app.permitted(op, key)
+    // Where the Anthropic clients put it.
+    app.permitted(op, key.or(text("x-api-key")))
 }
+const UNAVAILABLE: &str = "Select a resident model from GET /v1/models";
+const UNAUTHORIZED: &str = "Provide a valid local Bearer key";
 pub(crate) fn unavailable() -> Response {
-    error(404, "Select a resident model from GET /v1/models")
+    error(404, UNAVAILABLE)
 }
 pub(crate) fn unauthorized() -> Response {
-    error(401, "Provide a valid local Bearer key")
+    error(401, UNAUTHORIZED)
+}
+/// The body of a request for the resident model and the model's ID, or the status and the
+/// text of a refusal.
+pub(crate) async fn accept(
+    app: &App,
+    req: Request,
+) -> std::result::Result<(Value, String), (u16, &'static str)> {
+    if !permit(app, req.headers(), Access::Inference) {
+        return Err((401, UNAUTHORIZED));
+    }
+    let data = to_bytes(req.into_body(), 8 << 20).await;
+    let data = data.map_err(|_| (413, "Request exceeds 8 MiB"))?;
+    let body: Value = serde_json::from_slice(&data).map_err(|_| (400, "Supply a JSON request"))?;
+    // Only one model is resident, so a request without a name means that one.
+    let named = match &body["model"] {
+        Value::Null => "",
+        Value::String(name) => name,
+        _ => return Err((400, "Supply a model ID")),
+    };
+    match resident(app).and_then(|m| m["id"].as_str().map(str::to_owned)) {
+        Some(id) if named.is_empty() || named == id => Ok((body, id)),
+        _ => Err((404, UNAVAILABLE)),
+    }
+}
+/// The part of a reply's ID that no other reply has.
+pub(crate) fn unique() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    format!(
+        "{}-{}",
+        now.as_micros(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
 }
 /// The served model. The embeddings listener lists a model only if its
 /// module provides embeddings.
@@ -475,9 +520,9 @@ fn usage(stats: &Value, split: &Split) -> Value {
 fn event(v: Value) -> std::result::Result<SseEvent, std::convert::Infallible> {
     Ok(SseEvent::default().data(v.to_string()))
 }
-/// The first event of a reply, or the answer to a request that fails before it. A
+/// The first event of a reply, or the failure of a request that ends before it. A
 /// stream does not wait for it longer than `SILENCE`.
-async fn first(rx: &mut Events, streams: bool) -> std::result::Result<Option<Event>, Response> {
+pub(crate) async fn first(rx: &mut Events, streams: bool) -> crate::Answer<Option<Event>> {
     let event = if streams {
         match tokio::time::timeout(SILENCE, rx.next()).await {
             Ok(event) => event,
@@ -487,31 +532,16 @@ async fn first(rx: &mut Events, streams: bool) -> std::result::Result<Option<Eve
         rx.next().await
     };
     match event {
-        Some(Event::Error(e)) => Err(failed(&e)),
+        Some(Event::Error(e)) => Err(e),
         first => Ok(first),
     }
 }
 pub(crate) async fn generate(app: App, req: Request, chat: bool) -> Response {
     let arrival = Instant::now();
     let responses = req.uri().path() == "/v1/responses";
-    if !permit(&app, req.headers(), Access::Inference) {
-        return unauthorized();
-    }
-    let Ok(data) = to_bytes(req.into_body(), 8 << 20).await else {
-        return error(413, "Request exceeds 8 MiB");
-    };
-    let Ok(mut body) = serde_json::from_slice::<Value>(&data) else {
-        return error(400, "Supply a JSON request");
-    };
-    // Only one model is resident, so a request without a name means that one.
-    let named = match &body["model"] {
-        Value::Null => "",
-        Value::String(name) => name,
-        _ => return error(400, "Supply a model ID"),
-    };
-    let model = match resident(&app).and_then(|m| m["id"].as_str().map(str::to_owned)) {
-        Some(id) if named.is_empty() || named == id => id,
-        _ => return unavailable(),
+    let (mut body, model) = match accept(&app, req).await {
+        Ok(accepted) => accepted,
+        Err((code, message)) => return error(code, message),
     };
     let declared = json!({"tools":body["tools"].clone(),"tool_choice":body["tool_choice"].clone(),
         "parallel_tool_calls":body["parallel_tool_calls"].clone()});
@@ -528,7 +558,6 @@ pub(crate) async fn generate(app: App, req: Request, chat: bool) -> Response {
         Ok(v) => v,
         Err(e) => return failed(&e),
     };
-    static NEXT: AtomicU64 = AtomicU64::new(0);
     let prefix = if chat { "chatcmpl" } else { "cmpl" };
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -536,11 +565,7 @@ pub(crate) async fn generate(app: App, req: Request, chat: bool) -> Response {
     let reply = Reply {
         chat,
         model,
-        id: format!(
-            "{prefix}-{}-{}",
-            now.as_micros(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ),
+        id: format!("{prefix}-{}", unique()),
         created: now.as_secs(),
         details: body["lwie_details"] == true,
         usage: body["stream_options"]["include_usage"] == true,
@@ -549,7 +574,7 @@ pub(crate) async fn generate(app: App, req: Request, chat: bool) -> Response {
     let streams = body["stream"] == true;
     let first = match first(&mut rx, streams).await {
         Ok(first) => first,
-        Err(refusal) => return refusal,
+        Err(e) => return failed(&e),
     };
     if responses {
         return crate::responses::send(

@@ -1,6 +1,7 @@
 mod control;
 mod embeddings;
 mod http;
+mod messages;
 mod reasoning;
 mod responses;
 #[cfg(test)]
@@ -13,7 +14,7 @@ use std::{
     fs,
     net::SocketAddr,
     os::unix::fs::PermissionsExt,
-    sync::{Arc, RwLock},
+    sync::{Arc, Mutex, RwLock},
     time::Instant,
 };
 use subtle::ConstantTimeEq;
@@ -40,6 +41,8 @@ struct Shared {
     policy: Arc<RwLock<Policy>>,
     events: broadcast::Sender<String>,
     stop: watch::Sender<bool>,
+    /// Of the resident model, from the first request that counts tokens.
+    counter: Arc<Mutex<Option<lwie::Counter>>>,
 }
 #[derive(Clone)]
 struct App {
@@ -197,6 +200,7 @@ async fn run() -> Result<()> {
         policy: Arc::new(RwLock::new(Policy { config, key })),
         events: broadcast::channel(512).0,
         stop,
+        counter: Arc::default(),
     };
     let (tx, rx) = mpsc::channel(QUEUE);
     let (ready, wait) = oneshot::channel();

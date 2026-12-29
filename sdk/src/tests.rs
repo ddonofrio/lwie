@@ -1,6 +1,7 @@
 use super::*;
-use lwie_module_api::{Emit, Module};
+use lwie_module_api::{Counter, Emit, Module};
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 thread_local! {
     static LIVE: Cell<u32> = const { Cell::new(0) };
@@ -92,6 +93,17 @@ impl Module for TestModel {
         }
         Ok(r["generation"].clone())
     }
+    /// Counts the words, and one more with reasoning.
+    fn counter(path: &str, template: &str) -> Result<Counter> {
+        if path == "unreadable.gguf" || template.is_empty() {
+            return Err("no tokenizer".into());
+        }
+        Ok(Box::new(|r| {
+            let words = r["prompt"].as_str().ok_or("Supply a prompt")?;
+            let thinks = r["generation"]["enable_thinking"] == true;
+            Ok(words.split(' ').count() + usize::from(thinks))
+        }))
+    }
 }
 lwie_module_api::export_module!(TestModel);
 fn engine() -> Engine {
@@ -134,6 +146,35 @@ fn replace_only_after_probe_and_release_before_loading_again() {
     assert!(e.eject());
     assert!(!e.eject());
     assert_eq!(LIVE.get(), 0);
+}
+
+#[test]
+fn a_counter_works_beside_the_engine_with_the_settings_of_a_request() {
+    let mut e = engine();
+    let config = e.load("first.gguf", &json!({})).unwrap();
+    let source = Source::Fixture(lwie_module_v1);
+    let mut counter = super::Counter::connect(&source, &config).unwrap();
+    events();
+    // On another thread, and also after the model has gone.
+    e.eject();
+    let count = std::thread::spawn(move || {
+        let prompt = json!({"prompt":"a b c"});
+        assert_eq!(counter.count(&config, &prompt), Ok(4));
+        let plain = json!({"prompt":"a b c","overrides":{"enable_thinking":false}});
+        assert_eq!(counter.count(&config, &plain), Ok(3));
+        let wrong = json!({"prompt":"a","overrides":{"temperature":"hot"}});
+        assert!(counter.count(&config, &wrong).is_err());
+        assert!(counter.count(&config, &json!({})).is_err());
+        let mut other = config.clone();
+        other["library"] = json!("");
+        assert!(counter.serves(&other));
+        other["path"] = json!("second.gguf");
+        assert!(!counter.serves(&other));
+        other["path"] = json!("unreadable.gguf");
+        super::Counter::connect(&Source::Fixture(lwie_module_v1), &other).err()
+    });
+    assert_eq!(count.join().unwrap(), Some("no tokenizer".into()));
+    assert_eq!(events(), ["close first.gguf"]);
 }
 
 #[test]

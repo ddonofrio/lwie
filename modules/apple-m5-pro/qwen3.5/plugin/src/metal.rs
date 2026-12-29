@@ -45,12 +45,48 @@ pub fn probe(path: &str) -> io::Result<Value> {
     )
 }
 
+/// The tokenizer of a model with its special tokens.
+pub struct Text {
+    bpe: ByteBpe,
+    specials: Specials,
+}
+
+impl Text {
+    /// Read it alone, without a weight.
+    pub fn open(path: &str) -> io::Result<Self> {
+        let mut reader = BufReader::new(File::open(path)?);
+        let len = reader.get_ref().metadata()?.len();
+        Self::read(&mut reader, len)
+    }
+
+    fn read(reader: &mut BufReader<File>, len: u64) -> io::Result<Self> {
+        let data = gguf::read_tokenizer(reader, len)?;
+        let specials = Specials::from_gguf(&data);
+        let bpe = ByteBpe::from_gguf(data)?;
+        Ok(Self { bpe, specials })
+    }
+
+    /// The prompt's IDs and the lengths that later prompts are likely to share.
+    pub fn tokenize(&self, req: &Value) -> io::Result<(Vec<u32>, Vec<usize>)> {
+        if let Some(text) = req["prompt"].as_str() {
+            return Ok((compute::text::encode(&self.bpe, text)?, Vec::new()));
+        }
+        let prompt = crate::template::render(req).map_err(|e| bad(&e))?;
+        let mut tokens = Vec::new();
+        let mut ends = vec![0];
+        for part in &prompt.parts {
+            tokens.extend(self.specials.encode(&self.bpe, &part.text, !part.input)?);
+            ends.push(tokens.len());
+        }
+        Ok((tokens, prompt.stable.iter().map(|&n| ends[n]).collect()))
+    }
+}
+
 /// A load whose settings, files and memory are checked. It holds no weight.
 pub struct Prepared {
     settings: Settings,
     model: Planned<BufReader<File>>,
-    bpe: ByteBpe,
-    specials: Specials,
+    text: Text,
     /// The head's file, or why requests run plain steps.
     head: std::result::Result<PathBuf, String>,
 }
@@ -63,9 +99,7 @@ impl Prepared {
     ) -> io::Result<Self> {
         let mut reader = BufReader::new(File::open(path)?);
         let len = reader.get_ref().metadata()?.len();
-        let data = gguf::read_tokenizer(&mut reader, len)?;
-        let specials = Specials::from_gguf(&data);
-        let bpe = ByteBpe::from_gguf(data)?;
+        let text = Text::read(&mut reader, len)?;
         let model = Planned::new(reader, len, settings.context)?;
         if let Ok(file) = &head {
             if settings.mtp_head != "auto" {
@@ -81,8 +115,7 @@ impl Prepared {
         Ok(Self {
             settings,
             model,
-            bpe,
-            specials,
+            text,
             head,
         })
     }
@@ -90,8 +123,7 @@ impl Prepared {
 
 pub struct State {
     model: NativeModel,
-    bpe: ByteBpe,
-    specials: Specials,
+    text: Text,
     head: Option<MtpHead>,
     /// The head's file, or why requests run plain steps.
     speculation: Value,
@@ -155,8 +187,7 @@ impl State {
         let Prepared {
             settings: s,
             model,
-            bpe,
-            specials,
+            text,
             head,
         } = prepared;
         let mut model = NativeModel::load_planned(model)?;
@@ -182,8 +213,7 @@ impl State {
         }
         Ok(Self {
             model,
-            bpe,
-            specials,
+            text,
             head,
             speculation,
         })
@@ -193,21 +223,6 @@ impl State {
         json!({"context":self.model.capacity(),"position":self.model.position(),
             "metal_bytes":self.model.metal_allocated_bytes(),"speculation":self.speculation,
             "prefix_snapshot_bytes":self.model.prefix_snapshot_bytes()})
-    }
-
-    /// The prompt's IDs and the lengths that later prompts are likely to share.
-    fn tokenize(&self, req: &Value) -> io::Result<(Vec<u32>, Vec<usize>)> {
-        if let Some(text) = req["prompt"].as_str() {
-            return Ok((compute::text::encode(&self.bpe, text)?, Vec::new()));
-        }
-        let prompt = crate::template::render(req).map_err(|e| bad(&e))?;
-        let mut tokens = Vec::new();
-        let mut ends = vec![0];
-        for part in &prompt.parts {
-            tokens.extend(self.specials.encode(&self.bpe, &part.text, !part.input)?);
-            ends.push(tokens.len());
-        }
-        Ok((tokens, prompt.stable.iter().map(|&n| ends[n]).collect()))
     }
 
     /// Set the session controls of a request, except the attention reader,
@@ -246,7 +261,9 @@ impl State {
         let mut prompts = Vec::with_capacity(inputs.len());
         for input in inputs {
             let tokens = match input {
-                Input::Text(text) => Cow::Owned(self.specials.encode(&self.bpe, text, true)?),
+                Input::Text(text) => {
+                    Cow::Owned(self.text.specials.encode(&self.text.bpe, text, true)?)
+                }
                 Input::Ids(ids) => Cow::Borrowed(*ids),
             };
             output_budget(self.model.capacity(), tokens.len(), 1).map_err(|e| bad(&e))?;
@@ -279,7 +296,7 @@ impl State {
     ) -> io::Result<Value> {
         let (max, params) = sampling(&req["generation"])?;
         let (owned, stable) = if ids.is_empty() {
-            self.tokenize(req)?
+            self.text.tokenize(req)?
         } else {
             Default::default()
         };
@@ -322,11 +339,11 @@ impl State {
             let mut reason = "length";
             let mut deliver = |id| {
                 count += 1;
-                let stop = qwen35::ends_generation(id, self.bpe.eos());
+                let stop = qwen35::ends_generation(id, self.text.bpe.eos());
                 let bytes = if stop {
                     Vec::new()
                 } else {
-                    self.specials.decode(&self.bpe, id)?
+                    self.text.specials.decode(&self.text.bpe, id)?
                 };
                 if !emit.token(id, &bytes) {
                     reason = "cancelled";
@@ -356,7 +373,7 @@ impl State {
             None
         };
         let head = self.head.as_mut().filter(|_| drafts(max, &s.attention));
-        let (bpe, specials) = (&self.bpe, &self.specials);
+        let Text { bpe, specials } = &self.text;
         let mut sink = |id: u32, bytes: &[u8]| emit.token(id, bytes);
         let mut delivery = Delivery::new(max, calls, &mut sink);
         let mut deliver = |id: u32| -> io::Result<bool> {

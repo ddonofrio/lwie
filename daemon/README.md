@@ -39,6 +39,8 @@ print(reply.choices[0].message.content)
 | `GET /v1/models/{id}` | Retrieve one served model |
 | `POST /v1/chat/completions` | One assistant reply or tool calls for a text conversation |
 | `POST /v1/responses` | One stateless text response, function calls or a sequence of typed events |
+| `POST /v1/messages` | One reply, tool uses or a stream of events in the [Anthropic format](#anthropic-messages) |
+| `POST /v1/messages/count_tokens` | The tokens of the prompt that the same request would read |
 | `POST /v1/completions` | Continue a string or an array of token IDs |
 | `POST /v1/embeddings` | One unit vector per input from the resident model, when [embeddings](#embeddings) are enabled |
 
@@ -99,6 +101,28 @@ print(response.output_text)
 
 This interface supports synchronous text requests. Use the local control client for model administration and application storage for conversation history. See the [client interoperability test](../scripts/openai_client.py).
 
+### Anthropic Messages
+
+`POST /v1/messages` serves clients that speak the [Anthropic format](https://platform.claude.com/docs/en/api/messages), such as Claude Code or the Anthropic Python client. Their base URL has no `/v1`.
+
+```sh
+export ANTHROPIC_BASE_URL=http://127.0.0.1:8080 ANTHROPIC_AUTH_TOKEN=local
+export ANTHROPIC_MODEL=qwen4-35b-a3b ANTHROPIC_DEFAULT_HAIKU_MODEL=qwen4-35b-a3b
+claude
+```
+
+- `max_tokens` and `messages` are required, and the last message is one of the user. `model` names the resident model or is absent.
+- `system`, text, `thinking`, `tool_use` and `tool_result` blocks, custom `tools`, up to four `stop_sequences`, `temperature`, `top_p`, `top_k` and `stream` work. Images, documents and the tools that Anthropic runs return HTTP 400.
+- The model reasons only if `thinking` is `enabled` or `adaptive`. `output_config.effort` is the `reasoning_effort` of the chat route. `budget_tokens` is ignored.
+- `tool_choice` is `auto` or `none`. `any`, `tool` and `output_config.format` return HTTP 400, because the engine does not constrain generation. `disable_parallel_tool_use` keeps only the first use.
+- `usage.input_tokens` leaves out the tokens reused from the previous request, which are in `cache_read_input_tokens`. In a stream both come with the last `message_delta`. `cache_control` is ignored: the reuse is automatic.
+- The line `x-anthropic-billing-header:` that Claude Code puts before its instructions is left out of the prompt. It changes with each request, and no prompt could then reuse the start of the last one.
+- The `signature` of a thinking block has no meaning here. Other fields are ignored.
+
+`POST /v1/messages/count_tokens` runs beside a generation and does not wait in the queue. The first count after a load reads the tokenizer again, which stays in memory until the model goes.
+
+A failure has the status of the [table below](#lifetime-and-capacity) in the form `{"type":"error","error":{"type":…,"message":…}}`. A prompt that exceeds the context says `prompt is too long`, the words by which clients shorten a conversation. See the [client interoperability test](../scripts/anthropic_client.py).
+
 ### Embeddings
 
 The daemon opens a second listener, `http://127.0.0.1:8081/v1` by default, and serves `POST /v1/embeddings` on both addresses. The embeddings address also serves `/health` and the model routes, and lists a model only if its module provides embeddings. Both services use the one resident model. Set `embeddings.enabled` to false in the [local policy](#local-policy) and restart the daemon to turn them off. `lwie status` prints the embeddings address, and the control status reports it under `embeddings.base_url`.
@@ -136,7 +160,7 @@ The daemon reads `~/.lwie/config.json` at startup. Set `LWIE_HOME` to select a d
 
 Use loopback addresses, and a separate port for embeddings. A port of zero selects an available port. Use `error`, `warn`, `info`, `debug` or `trace` for logging. Normal logs show lifecycle and timings. Debug also shows control operation names. Keep credentials, prompts and generated text in their respective clients.
 
-**Local requests are open by default.** To require a key, supply `LWIE_API_KEY` at startup or create `api.key` with mode `600` in the service directory. Set `auth.enabled` to true. For a public catalog with protected inference, set `auth.models` to false and `auth.inference` to true. Send `Authorization: Bearer <key>` for protected HTTP operations. A client library that requires a key argument can use `local` when authentication is disabled.
+**Local requests are open by default.** To require a key, supply `LWIE_API_KEY` at startup or create `api.key` with mode `600` in the service directory. Set `auth.enabled` to true. For a public catalog with protected inference, set `auth.models` to false and `auth.inference` to true. Send `Authorization: Bearer <key>` or `x-api-key: <key>` for protected HTTP operations. A client library that requires a key argument can use `local` when authentication is disabled.
 
 The private control socket checks the local user identity. The `management` flag additionally protects load, settings, eject and stop commands. Local configuration administration uses the owner's socket permission. The [SDK control client](../control/README.md) can read, apply and save an updated policy. Reload reads saved policy and credentials. Restart to change a listening address or the embeddings switch.
 
@@ -144,7 +168,7 @@ The private control socket checks the local user identity. The `management` flag
 
 One worker owns one resident model. The daemon accepts up to 32 queued jobs in order. A full queue returns HTTP 429. Generation returns a stream of valid UTF-8 fragments. A disconnected consumer cancels at a token boundary, and so does a client that falls 256 tokens behind. Every connected client learns how its reply ended: the queued tokens arrive first, followed by the end of the reply or its error.
 
-A failure has the same status, type and code on every route:
+A failure has the same status, type and code on every route but the [Anthropic ones](#anthropic-messages), which share the status:
 
 | Failure | HTTP status | `type` | `code` |
 | --- | --- | --- | --- |

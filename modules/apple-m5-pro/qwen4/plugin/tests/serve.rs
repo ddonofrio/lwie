@@ -3,7 +3,7 @@
 use compute::output::penalties::Penalties;
 use compute::tokenizer::{Tokenizer, IM_END, THINK_END, TOOL_CALL, TOOL_CALL_END};
 use lwie_module_api::{Result, CONTEXT_EXCEEDED};
-use lwie_module_qwen4::serve::{run, Engine, Sampling};
+use lwie_module_qwen4::serve::{count, run, Engine, Sampling};
 use serde_json::{json, Value};
 
 mod vocabulary;
@@ -204,6 +204,18 @@ fn a_chat_reaches_the_engine_with_the_launch_settings() {
     let budget = &bench.engine.seen[0].2;
     // Without a limit of its own a reply may use all the context, as in the launch.
     assert_eq!(*budget, 4096 - 24 + 1);
+}
+
+#[test]
+fn a_count_is_what_the_engine_would_read() {
+    let mut bench = Bench::new("Why.</think>Yes.<|im_end|>");
+    let off = json!({"enable_thinking":false});
+    let text = json!({"generation":generation(json!({})),"prompt":"Hi."});
+    for request in [chat(json!({})), chat(off), with_tools(json!({})), text] {
+        let counted = count(&bench.tokenizer, &request).unwrap();
+        assert_eq!(bench.run(&request).1["prompt_tokens"], counted);
+    }
+    assert!(count(&bench.tokenizer, &json!({"messages":[]})).is_err());
 }
 
 #[test]
