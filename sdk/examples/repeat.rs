@@ -7,9 +7,11 @@
 //!
 //! It prints a JSON line for each reply and fails if the token IDs of a case differ,
 //! or if another seed gives the same sampled reply.
-use lwie::{Engine, Result};
+use lwie::Engine;
 use serde_json::{json, Value};
 use std::{env, fs, process::Command};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const SEED: u64 = 7;
 const OTHERS: usize = 100;
@@ -149,7 +151,7 @@ fn main() -> Result<()> {
     let settings = match rest.first() {
         Some(path) => {
             let text = fs::read(path).map_err(|e| format!("{path}: {e}"))?;
-            serde_json::from_slice(&text).map_err(|e| e.to_string())?
+            serde_json::from_slice(&text)?
         }
         None => json!({}),
     };
@@ -162,18 +164,17 @@ fn main() -> Result<()> {
     }
 
     // One model at a time fits in memory, so these end before this process loads it.
-    let program = env::current_exe().map_err(|e| e.to_string())?;
+    let program = env::current_exe()?;
     let mut wanted = Vec::new();
     for (index, case) in cases().enumerate() {
         let output = Command::new(&program)
             .args(["--fresh", &index.to_string()])
             .args(&args)
-            .output()
-            .map_err(|e| e.to_string())?;
+            .output()?;
         if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+            return Err(String::from_utf8_lossy(&output.stderr).into());
         }
-        let reply: Vec<u32> = serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
+        let reply: Vec<u32> = serde_json::from_slice(&output.stdout)?;
         if reply.is_empty() {
             return Err("A case gave no tokens".into());
         }
@@ -223,6 +224,6 @@ fn main() -> Result<()> {
     if failed.is_empty() {
         Ok(())
     } else {
-        Err(failed.join(", "))
+        Err(failed.join(", ").into())
     }
 }

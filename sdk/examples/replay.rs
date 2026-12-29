@@ -4,12 +4,14 @@
 //! that many tokens. It serves the array twice and prints one JSON
 //! line per request. Every prompt runs in full unless the load settings name
 //! `prefix_snapshots`.
-use lwie::{Engine, Result};
+use lwie::Engine;
 use serde_json::{json, Value};
 use std::{env, fs, time::Instant};
 
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
 fn read(path: &str) -> Result<Value> {
-    serde_json::from_slice(&fs::read(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+    Ok(serde_json::from_slice(&fs::read(path)?)?)
 }
 
 fn main() -> Result<()> {

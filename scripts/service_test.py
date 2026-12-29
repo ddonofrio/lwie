@@ -154,6 +154,13 @@ class LocalService(unittest.TestCase):
             ('output_text.delta', 1), ('output_text.delta', 1), ('output_text.done', 1),
             ('content_part.done', 1), ('output_item.done', 1)])
 
+    def test_a_failure_before_the_first_token_says_whose_it_is(self):
+        self.load()
+        for text, status, code in (('refuse', 400, 'invalid_request'), ('break', 500, 'server_error')):
+            chat = {'messages': [{'role': 'user', 'content': text}]}
+            for path, body in (('chat/completions', chat), ('responses', {'input': text})):
+                self.assertEqual(self.http(path, body, code=status)['error']['code'], code)
+
     def test_a_request_without_a_model_uses_the_resident_one(self):
         body = {'messages': [{'role': 'user', 'content': 'hello'}]}
         self.http('chat/completions', body, code=404)

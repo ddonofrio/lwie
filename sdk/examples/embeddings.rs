@@ -1,10 +1,12 @@
 //! Embed prepared input IDs through the public SDK and report vectors, time,
 //! device memory and the greedy output around them.
-use lwie::{normalize, Engine, Result};
+use lwie::{normalize, Engine};
 use serde_json::{json, Value};
 use std::fmt::Write;
 use std::io::Read;
 use std::time::Instant;
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn hex(values: &[f32]) -> String {
     values
@@ -18,10 +20,8 @@ fn hex(values: &[f32]) -> String {
 
 fn main() -> Result<()> {
     let mut text = String::new();
-    std::io::stdin()
-        .read_to_string(&mut text)
-        .map_err(|e| e.to_string())?;
-    let job: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    std::io::stdin().read_to_string(&mut text)?;
+    let job: Value = serde_json::from_str(&text)?;
     let library = job["library"].as_str().ok_or("Pin the native module")?;
     let outputs = job["output_tokens"].as_u64().unwrap_or(32);
     let mut engine = Engine::from_paths([library.into()])?;
@@ -36,9 +36,7 @@ fn main() -> Result<()> {
     );
     for file in job["input_files"].as_array().ok_or("Supply input IDs")? {
         let file = file.as_str().ok_or("Supply input IDs")?;
-        let ids: Vec<u32> =
-            serde_json::from_slice(&std::fs::read(file).map_err(|e| e.to_string())?)
-                .map_err(|e| e.to_string())?;
+        let ids: Vec<u32> = serde_json::from_slice(&std::fs::read(file)?)?;
         let generate = |engine: &mut Engine| -> Result<(Vec<u32>, Value)> {
             let mut output = Vec::new();
             let stats = engine.run(&json!({}), &ids, &mut |id, _| {
@@ -62,7 +60,7 @@ fn main() -> Result<()> {
             if visit == 0 {
                 raw = vector;
             } else if hex(&raw) != hex(&vector) {
-                return Err(format!("Repeated embeddings of {file} differ"));
+                return Err(format!("Repeated embeddings of {file} differ").into());
             }
         }
         let (after, _) = generate(&mut engine)?;

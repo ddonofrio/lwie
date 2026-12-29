@@ -17,7 +17,7 @@ fn produce(request: &Value, ids: &[u32], emit: &mut Output<'_>) -> Result<Value>
     let count = request["generation"]["max_tokens"].as_u64().unwrap() as usize;
     for id in &ids[..count] {
         if !emit(*id, b"x") {
-            return Err("Stopped".into());
+            return Err(Fault::internal("Stopped"));
         }
     }
     Ok(json!({"completion_tokens":count,"prompt_tokens":ids.len(),"finish_reason":"length"}))
@@ -97,7 +97,7 @@ fn checksums() -> Result<(Tokens, Tokens)> {
             v.push((id, bytes[0]));
             true
         })?;
-        Ok::<_, String>(v)
+        Ok::<_, Fault>(v)
     };
     Ok((run(false)?, run(true)?))
 }

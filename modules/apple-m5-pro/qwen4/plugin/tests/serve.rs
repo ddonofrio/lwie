@@ -2,7 +2,7 @@
 
 use compute::output::penalties::Penalties;
 use compute::tokenizer::{Tokenizer, IM_END, THINK_END, TOOL_CALL, TOOL_CALL_END};
-use lwie_module_api::{Result, CONTEXT_EXCEEDED};
+use lwie_module_api::{FaultKind, Result, CONTEXT_EXCEEDED};
 use lwie_module_qwen4::serve::{run, Engine, Sampling};
 use serde_json::{json, Value};
 
@@ -402,7 +402,7 @@ fn text_and_ids_are_prompts_too() {
     assert_eq!(from_ids.unwrap(), from_text);
     assert_eq!(bench.engine.seen[1].0, ids);
     let (_, error) = bench.run_until(&settings, &[5, 248_320], 0);
-    assert!(error.unwrap_err().contains("248320 is outside"));
+    assert!(error.unwrap_err().message.contains("248320 is outside"));
 }
 
 #[test]
@@ -453,7 +453,10 @@ fn a_reply_ends_for_one_reason() {
     }
     let mut short = Bench::new("abc");
     let (_, result) = short.run_until(&chat(json!({})), &[], 0);
-    assert!(result.unwrap_err().contains("before the reply ended"));
+    assert!(result
+        .unwrap_err()
+        .message
+        .contains("before the reply ended"));
 }
 
 #[test]
@@ -527,11 +530,13 @@ fn what_the_module_cannot_do_is_refused_before_the_engine() {
         ),
     ] {
         let error = bench.run_until(&request, &[], 0).1.unwrap_err();
-        assert!(error.contains(needle), "{error}");
+        assert!(error.message.contains(needle), "{error}");
+        assert_eq!(error.kind, FaultKind::Invalid, "{error}");
     }
     bench.engine.capacity = 23;
     let error = bench.run_until(&chat(json!({})), &[], 0).1.unwrap_err();
-    assert!(error.starts_with(CONTEXT_EXCEEDED), "{error}");
+    assert!(error.message.starts_with(CONTEXT_EXCEEDED), "{error}");
+    assert_eq!(error.kind, FaultKind::Context);
     assert!(bench.engine.seen.is_empty());
 
     // The host checks the same settings without a request.

@@ -9,12 +9,14 @@
 use compute::tokenizer::{
     ends_reply, Tokenizer, IM_END, IM_START, THINK, THINK_END, TOOL_CALL, TOOL_CALL_END,
 };
-use lwie_module_api::Result;
 use serde_json::{json, Map, Value};
 
 const TOOLS: &str = "\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>";
 const FORMAT: &str = "\n</tools>\n\nIf you choose to call a function, use exactly this format:\n";
 const EXAMPLE: &str = "\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n";
+
+/// Everything here refuses a request, so its text is enough. `serve::run` adds the kind.
+type Result<T> = std::result::Result<T, String>;
 
 /// How much the model is asked to reason. The word goes into the first turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

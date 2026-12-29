@@ -5,12 +5,63 @@ use std::ffi::c_void;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::{ptr, slice};
 
-pub type Result<T> = std::result::Result<T, String>;
+/// Who can repair a failure. A host reads this and leaves the message to people.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FaultKind {
+    /// The caller: a request, a setting or a file that one of them names.
+    Invalid,
+    /// The caller, with a prompt that fits the context.
+    Context,
+    /// Nobody by changing the request: the module, the device or the system failed.
+    Internal,
+}
+
+/// Why an operation failed. The kind is set where the failure starts.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Fault {
+    pub kind: FaultKind,
+    pub message: String,
+}
+
+impl Fault {
+    /// A refusal of what the caller asked for.
+    pub fn invalid(message: impl ToString) -> Self {
+        Self {
+            kind: FaultKind::Invalid,
+            message: message.to_string(),
+        }
+    }
+    /// A failure of the module, the device or the system.
+    pub fn internal(message: impl ToString) -> Self {
+        Self {
+            kind: FaultKind::Internal,
+            message: message.to_string(),
+        }
+    }
+}
+
+impl std::fmt::Display for Fault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+impl std::error::Error for Fault {}
+
+/// The device and the files of a loaded model report through `io`. Text has no such
+/// conversion, so whoever writes a message also chooses its kind.
+impl From<std::io::Error> for Fault {
+    fn from(error: std::io::Error) -> Self {
+        Self::internal(error)
+    }
+}
+
+pub type Result<T> = std::result::Result<T, Fault>;
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Reply(Result<Value>);
 
-/// Leading text of the error for a prompt longer than the context. Clients
-/// recognize this OpenAI wording and shorten the conversation.
+/// Leading text of the error for a prompt longer than the context. Clients of
+/// the service recognize this OpenAI wording and shorten the conversation.
 pub const CONTEXT_EXCEEDED: &str = "This model's maximum context length is ";
 
 /// Output tokens a request may generate after a `prompt` of token IDs. A limit
@@ -18,18 +69,20 @@ pub const CONTEXT_EXCEEDED: &str = "This model's maximum context length is ";
 /// `length`. The last output token needs no context position.
 pub fn output_budget(capacity: usize, prompt: usize, requested: usize) -> Result<usize> {
     if prompt == 0 {
-        return Err("Supply a nonempty prompt".into());
+        return Err(Fault::invalid("Supply a nonempty prompt"));
     }
     if prompt > capacity {
-        return Err(format!(
-            "{CONTEXT_EXCEEDED}{capacity} tokens. However, your prompt resulted in {prompt} tokens. Reduce the length of the prompt"
-        ));
+        return Err(Fault {
+            kind: FaultKind::Context,
+            message: format!(
+                "{CONTEXT_EXCEEDED}{capacity} tokens. However, your prompt resulted in {prompt} tokens. Reduce the length of the prompt"
+            ),
+        });
     }
     Ok(requested.min(capacity - prompt + 1))
 }
 
-/// Error of a module that has no `embed` operation. Hosts match this text to
-/// report the missing capability as a client error.
+/// Message for a request of embeddings to a module without the `embed` operation.
 pub const EMBEDDINGS_UNSUPPORTED: &str = "This module does not provide embeddings";
 
 /// The numbers that a setting takes. What a client reads about the setting and
@@ -109,7 +162,9 @@ pub type Output<'a> = dyn FnMut(u32, &[u8]) -> bool + 'a;
 /// Read one embedding delivered by `Emit::vector`: little-endian `f32` values.
 pub fn vector(bytes: &[u8]) -> Result<Vec<f32>> {
     if bytes.is_empty() || !bytes.len().is_multiple_of(4) {
-        return Err("Expected a nonempty array of 32-bit values".into());
+        return Err(Fault::internal(
+            "Expected a nonempty array of 32-bit values",
+        ));
     }
     Ok(bytes
         .as_chunks::<4>()
@@ -145,7 +200,7 @@ pub trait Module: Sized {
     /// `request["input"]`. Token inputs arrive concatenated in `ids`, with
     /// their sizes in `request["lengths"]`. The vectors are unnormalized.
     fn embed(&mut self, _request: &Value, _ids: &[u32], _emit: &mut Emit<'_>) -> Result<Value> {
-        Err(EMBEDDINGS_UNSUPPORTED.into())
+        Err(Fault::invalid(EMBEDDINGS_UNSUPPORTED))
     }
 }
 
@@ -204,22 +259,26 @@ unsafe fn loaded<'a, M: Module>(handle: *mut c_void) -> Result<&'a mut M> {
     // SAFETY: the owner serializes calls, so nothing else borrows the state.
     match unsafe { handle.cast::<State<M>>().as_mut() } {
         Some(State::Loaded(model)) => Ok(model),
-        _ => Err("Load a model first".into()),
+        _ => Err(Fault::invalid("Load a model first")),
     }
 }
 
 fn dispatch<M: Module>(frame: &mut Frame) -> Result<Value> {
     // SAFETY: entry provides valid borrowed input for the entire call.
     let bytes = unsafe { slice::from_raw_parts(frame.command, frame.length) };
-    let request: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
-    let path = || request["path"].as_str().ok_or("Supply a model path");
+    let request: Value = serde_json::from_slice(bytes).map_err(Fault::internal)?;
+    let path = || {
+        request["path"]
+            .as_str()
+            .ok_or_else(|| Fault::invalid("Supply a model path"))
+    };
     let handle = frame.handle;
     match request["op"].as_str() {
         Some("describe") => Ok(M::describe()),
         Some("probe") => M::probe(path()?),
         // SAFETY: only this module sets the handle.
         Some("validate" | "load") if unsafe { loaded::<M>(handle) }.is_ok() => {
-            Err("Release the resident instance first".into())
+            Err(Fault::invalid("Release the resident instance first"))
         }
         Some("validate") => {
             // SAFETY: only this module sets the handle.
@@ -227,7 +286,9 @@ fn dispatch<M: Module>(frame: &mut Frame) -> Result<Value> {
             let prepared = M::prepare(
                 path()?,
                 &request["settings"],
-                request["template"].as_str().ok_or("Select a template")?,
+                request["template"]
+                    .as_str()
+                    .ok_or_else(|| Fault::invalid("Select a template"))?,
                 &request["generation"],
             )?;
             frame.handle = keep::<M>(State::Prepared(prepared));
@@ -236,7 +297,7 @@ fn dispatch<M: Module>(frame: &mut Frame) -> Result<Value> {
         Some("load") => {
             // SAFETY: only this module sets the handle.
             let Some(State::Prepared(prepared)) = (unsafe { take::<M>(&mut frame.handle) }) else {
-                return Err("Validate the model first".into());
+                return Err(Fault::invalid("Validate the model first"));
             };
             let model = M::load(prepared)?;
             let info = model.status();
@@ -273,7 +334,7 @@ fn dispatch<M: Module>(frame: &mut Frame) -> Result<Value> {
             };
             model.embed(&request, ids, &mut Emit(frame))
         }
-        _ => Err("Unknown module operation".into()),
+        _ => Err(Fault::internal("Unknown module operation")),
     }
 }
 
@@ -284,7 +345,7 @@ pub unsafe fn serve<M: Module>(raw: *mut Frame) {
     // SAFETY: the caller keeps the frame alive until finish returns.
     let frame = unsafe { &mut *raw };
     let result = catch_unwind(AssertUnwindSafe(|| dispatch::<M>(frame)))
-        .unwrap_or_else(|_| Err("Module panicked".into()));
+        .unwrap_or_else(|_| Err(Fault::internal("Module panicked")));
     let response = serde_json::to_vec(&Reply(result)).expect("JSON response");
     // SAFETY: the callback consumes all bytes synchronously.
     unsafe { (frame.finish)(frame.context, response.as_ptr(), response.len()) }
@@ -333,7 +394,7 @@ unsafe extern "C" fn finish(raw: *mut c_void, data: *const u8, len: usize) {
     receiver.response = Some(
         serde_json::from_slice::<Reply>(bytes)
             .map(|r| r.0)
-            .unwrap_or_else(|e| Err(e.to_string())),
+            .unwrap_or_else(|e| Err(Fault::internal(e))),
     );
 }
 
@@ -358,7 +419,7 @@ impl Instance {
     }
 
     pub fn call(&mut self, request: &Value, ids: &[u32], sink: &mut Output<'_>) -> Result<Value> {
-        let command = serde_json::to_vec(request).map_err(|e| e.to_string())?;
+        let command = serde_json::to_vec(request).map_err(Fault::internal)?;
         let mut receiver = Receiver {
             output: sink,
             response: None,
@@ -378,9 +439,11 @@ impl Instance {
         unsafe { (self.entry)(&mut frame) };
         self.handle = frame.handle;
         if receiver.panicked {
-            return Err("Token callback panicked".into());
+            return Err(Fault::internal("Token callback panicked"));
         }
-        receiver.response.ok_or("Missing module response")?
+        receiver
+            .response
+            .ok_or_else(|| Fault::internal("Missing module response"))?
     }
 }
 
@@ -402,7 +465,10 @@ mod budget {
         assert_eq!(output_budget(100, 40, 32_000), Ok(61));
         assert_eq!(output_budget(100, 100, usize::MAX), Ok(1));
         let error = output_budget(100, 101, 1).unwrap_err();
-        assert!(error.starts_with(CONTEXT_EXCEEDED) && error.contains("101 tokens"));
-        assert!(output_budget(100, 0, 1).is_err());
+        assert_eq!(error.kind, FaultKind::Context);
+        let text = error.message;
+        assert!(text.starts_with(CONTEXT_EXCEEDED) && text.contains("101 tokens"));
+        let empty = output_budget(100, 0, 1).unwrap_err();
+        assert_eq!(empty.kind, FaultKind::Invalid);
     }
 }

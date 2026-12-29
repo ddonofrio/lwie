@@ -153,7 +153,7 @@ A failure has the same status, type and code on every route:
 | The request queue is full | 429 | `rate_limit_error` | `queue_full` |
 | The daemon is stopping, or the model was replaced while the request waited | 503 | `server_error` | `unavailable` |
 | The client fell behind | 500 | `server_error` | `cancelled` |
-| Any other failure | 500 | `server_error` | `server_error` |
+| The module, the device or the system fails, and any other failure | 500 | `server_error` | `server_error` |
 
 A stream that has already sent its status reports the same `code` in its last event.
 

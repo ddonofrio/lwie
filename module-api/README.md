@@ -12,8 +12,22 @@ A call borrows a frame for its duration. Its operation is one JSON record. The o
 | `load` | Create one instance from what `validate` kept |
 | `check` | Check the settings of a request without a prompt |
 | `run` | Execute a request in the module, with optional borrowed token IDs |
-| `embed` | Pool one vector per input with the resident weights. A module without embeddings returns `EMBEDDINGS_UNSUPPORTED` |
+| `embed` | Pool one vector per input with the resident weights. A module without embeddings refuses with `EMBEDDINGS_UNSUPPORTED` |
 | `close` | Release the module-owned instance and clear the handle |
+
+## Failures
+
+Every operation returns a `Fault`: a message and a `FaultKind`. The code that finds a failure sets its kind, and the kind crosses the boundary in the reply. No host reads the message to decide.
+
+| Kind | Meaning |
+| --- | --- |
+| `Invalid` | The caller can correct it: a request, a setting or a file that one of them names |
+| `Context` | The prompt is longer than the context |
+| `Internal` | The module, the device or the system failed |
+
+Write `Fault::invalid` or `Fault::internal`. An `io::Error` converts to `Internal`. Text has no conversion, so whoever writes a message also chooses the kind. `Module::prepare` and `Module::check` find mostly `Invalid` failures, and a pass that fails on the device is `Internal`.
+
+## Operations
 
 `validate` takes the path, the resolved settings, the template and the generation settings, and calls `Module::prepare`. That function completes every check whose result is known before a weight is read: the ranges of the settings, the files that they name, the tokenizer and the memory. The resident model of the host stays in memory meanwhile, so `prepare` reads metadata only. The `Prepared` value that it returns goes to `Module::load`, which starts with the most expensive step and reads no metadata twice. `load` without an accepted `validate` is an error, and each `validate` serves one `load`. What remains for `load` to report is a failure of the device, of the system or of a file that changed in between.
 
@@ -29,7 +43,7 @@ A host that wants the reasoning apart from the answer sets `mark_reasoning` in a
 
 The SDK sets `seeded` in a `run` request: true when the application or its client chose the seed, and false for the seed of the profile, for a new one that the SDK drew, or for none. `generation.seed` is null when the profile sets no seed and nobody chose one. The module then draws its own. A module whose fastest path does not repeat a reply uses the one that does only when it is true.
 
-Use `output_budget` in `run` to fit the requested output within the context. It returns the shared error for a prompt that exceeds the capacity.
+Use `output_budget` in `run` to fit the requested output within the context. A prompt that exceeds the capacity gives a `Context` fault with the shared message.
 
 A host serializes calls to a given instance and keeps the library alive until the instance drops. A module is native code in the application's process. Install libraries from trusted sources in a dedicated location.
 

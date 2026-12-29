@@ -1,7 +1,9 @@
 //! One timed request, shared by the prefix examples.
-use lwie::{Engine, Result};
+use lwie::Engine;
 use serde_json::Value;
 use std::time::Instant;
+
+pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 pub struct Visit {
     pub ids: Vec<u32>,

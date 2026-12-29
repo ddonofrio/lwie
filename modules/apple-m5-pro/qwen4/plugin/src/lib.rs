@@ -7,7 +7,7 @@ use compute::{
     tokenizer::Tokenizer,
 };
 use generate::Loaded;
-use lwie_module_api::{Domain, Emit, Module, Range, Result};
+use lwie_module_api::{Domain, Emit, Fault, Module, Range, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use serve::Sampling;
@@ -107,7 +107,7 @@ impl Default for Settings {
 }
 
 impl Settings {
-    fn read(settings: &Value) -> Result<Self> {
+    fn read(settings: &Value) -> std::result::Result<Self, String> {
         if !settings.is_object() {
             return Err("Expected module settings".into());
         }
@@ -286,7 +286,7 @@ impl Module for Qwen4 {
             "version":env!("CARGO_PKG_VERSION"),"options":options(),"features":["any-top-k","text-penalties"]})
     }
     fn probe(path: &str) -> Result<Value> {
-        inspect(path).map_err(|e| e.to_string())
+        inspect(path).map_err(Fault::invalid)
     }
     fn prepare(
         path: &str,
@@ -295,11 +295,14 @@ impl Module for Qwen4 {
         generation: &Value,
     ) -> Result<Prepared> {
         if template != TEMPLATE {
-            return Err(format!("Select the chat template {TEMPLATE}"));
+            return Err(Fault::invalid(format!(
+                "Select the chat template {TEMPLATE}"
+            )));
         }
-        let settings = Settings::read(settings)?;
+        let settings = Settings::read(settings).map_err(Fault::invalid)?;
         Sampling::check(generation)?;
-        prepare(path, settings).map_err(|e| e.to_string())
+        // The caller named the files and the sizes, so what is wrong with them is a refusal.
+        prepare(path, settings).map_err(Fault::invalid)
     }
     fn load(prepared: Prepared) -> Result<Self> {
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -321,12 +324,12 @@ impl Module for Qwen4 {
                 let engine = Loaded::load(directory, plan, found, snapshots, uses, lookup)?;
                 io::Result::Ok(Self { engine, tokenizer })
             };
-            load().map_err(|e| e.to_string())
+            Ok(load()?)
         }
         #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
         {
             drop(prepared);
-            Err("This module needs Apple M5 Pro".into())
+            Err(Fault::internal("This module needs Apple M5 Pro"))
         }
     }
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

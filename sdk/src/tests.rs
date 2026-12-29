@@ -23,7 +23,7 @@ impl Drop for TestModel {
 /// Fails for the generation setting that a sampler would refuse.
 fn sampling(generation: &Value) -> Result<()> {
     if generation["repeat_penalty"] == 1.5 {
-        return Err("refused sampling".into());
+        return Err(Fault::invalid("refused sampling"));
     }
     Ok(())
 }
@@ -36,7 +36,7 @@ impl Module for TestModel {
     }
     fn probe(path: &str) -> Result<Value> {
         if path.ends_with("bad.gguf") {
-            return Err("tensor mismatch".into());
+            return Err(Fault::invalid("tensor mismatch"));
         }
         let i = usize::from(path.ends_with("second.gguf"));
         Ok(json!({"header_sha256":profiles()[i].header_sha256}))
@@ -49,13 +49,13 @@ impl Module for TestModel {
     ) -> Result<Self::Prepared> {
         note(format!("validate {path}"));
         if settings["threshold"] == 0 {
-            return Err("invalid threshold".into());
+            return Err(Fault::invalid("invalid threshold"));
         }
         if settings["draft"] == "missing" {
-            return Err("no such draft".into());
+            return Err(Fault::invalid("no such draft"));
         }
         if settings["context"].as_u64() > Some(1000) {
-            return Err("the plan does not fit".into());
+            return Err(Fault::invalid("the plan does not fit"));
         }
         sampling(generation)?;
         Ok((path.into(), settings.clone()))
@@ -64,7 +64,7 @@ impl Module for TestModel {
         note(format!("load {path}"));
         assert_eq!(LIVE.get(), 0, "previous model must release first");
         if settings["draft"] == "no memory" {
-            return Err("allocation failed".into());
+            return Err(Fault::internal("allocation failed"));
         }
         LIVE.set(1);
         Ok(Self(path))
@@ -72,17 +72,17 @@ impl Module for TestModel {
     fn check(&self, r: &Value) -> Result<()> {
         note("check");
         if r["module"]["threshold"] == 0 {
-            return Err("invalid threshold".into());
+            return Err(Fault::invalid("invalid threshold"));
         }
         sampling(&r["generation"])
     }
     fn run(&mut self, r: &Value, ids: &[u32], emit: &mut Emit<'_>) -> Result<Value> {
         note("run");
         if ids.is_empty() && r["whole"].is_null() {
-            return Err("empty prompt".into());
+            return Err(Fault::invalid("empty prompt"));
         }
         if r["module"]["threshold"] == 0 {
-            return Err("invalid threshold".into());
+            return Err(Fault::invalid("invalid threshold"));
         }
         for &id in ids {
             emit.token(id, b"ok");
@@ -147,7 +147,8 @@ fn a_rejected_replacement_keeps_the_resident() {
         (json!({"repeat_penalty":1.5}), "refused sampling"),
     ] {
         let error = e.load("second.gguf", &changes).unwrap_err();
-        assert!(error.contains(needle), "{error}");
+        assert!(error.message.contains(needle), "{error}");
+        assert_eq!(error.kind, FaultKind::Invalid, "{error}");
         assert_eq!(events(), ["validate second.gguf"]);
         assert_eq!(e.info().unwrap()["path"], "first.gguf");
         assert!(e.run(&json!({}), &[1], &mut |_, _| true).is_ok());
@@ -170,7 +171,7 @@ fn a_failure_after_the_release_leaves_the_engine_empty() {
     events();
     let changes = json!({"draft":"no memory"});
     let error = e.load("second.gguf", &changes).unwrap_err();
-    assert!(error.contains("allocation failed"), "{error}");
+    assert_eq!(error, Fault::internal("allocation failed"));
     let released = [
         "validate second.gguf",
         "close first.gguf",
@@ -234,7 +235,8 @@ fn updates_are_atomic_and_request_overrides_are_temporary() {
     assert!(e
         .run(&json!({"overrides":{"threshold":6}}), &[], &mut |_, _| true)
         .is_err());
-    assert!(e.set(&json!({"temperature":-2})).is_err());
+    let refused = e.set(&json!({"temperature":-2})).unwrap_err();
+    assert_eq!(refused.kind, FaultKind::Invalid);
     e.reset().unwrap();
     assert_eq!(e.info().unwrap()["settings"]["top_k"], 28);
 }
@@ -440,7 +442,7 @@ impl Module for Other {
                 _ => 2,
             };
             if !emit.vector(index as u32, &values[..width]) {
-                return Err("interrupted".into());
+                return Err(Fault::internal("interrupted"));
             }
         }
         Ok(json!({"prompt_tokens":ids.len(),"pooling":req["pooling"]}))
@@ -470,7 +472,7 @@ fn embeddings_need_a_capable_resident_and_arrive_exact_and_in_order() {
     e.load("a.gguf", &json!({})).unwrap();
     assert_eq!(
         e.embed(&request, &[], &mut |_, _| true),
-        Err(EMBEDDINGS_UNSUPPORTED.to_owned())
+        Err(Fault::invalid(EMBEDDINGS_UNSUPPORTED))
     );
     let info = e.load("bad.gguf", &json!({})).unwrap();
     assert_eq!(info["embeddings"]["dimensions"], 2);
@@ -500,7 +502,9 @@ fn an_embedding_of_another_width_never_reaches_the_application() {
             seen.push((index, values.to_vec()));
             true
         });
-        assert!(result.unwrap_err().contains("declares 2"), "{wrong}");
+        let error = result.unwrap_err();
+        assert!(error.message.contains("declares 2"), "{wrong}");
+        assert_eq!(error.kind, FaultKind::Internal, "{wrong}");
         assert_eq!(seen, [(0, vec![3., 4.])], "{wrong}");
     }
 }
@@ -536,7 +540,7 @@ fn a_profile_can_leave_the_seed_open() {
     let mut seen = |overrides: Value| {
         let request = json!({"whole":true,"overrides":overrides});
         let seen = e.run(&request, &[], &mut |_, _| true)?;
-        Ok::<_, String>((seen["generation"]["seed"].clone(), seen["seeded"].clone()))
+        Ok::<_, Fault>((seen["generation"]["seed"].clone(), seen["seeded"].clone()))
     };
     assert_eq!(seen(json!({})), Ok((Value::Null, json!(false))));
     assert_eq!(seen(json!({"seed":0})), Ok((json!(0), json!(true))));

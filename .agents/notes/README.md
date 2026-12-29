@@ -221,3 +221,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Draw a new seed for each request](2026-12-29-seed-for-each-request.md)
 - [Separate the artifact encoding from the offline verifier](2026-12-29-artifact-encoding.md)
 - [Find a lost wait between SIMD groups in CI](2026-12-29-lost-waits.md)
+- [Carry the kind of a failure across the module boundary](2026-12-29-kind-of-a-failure.md)

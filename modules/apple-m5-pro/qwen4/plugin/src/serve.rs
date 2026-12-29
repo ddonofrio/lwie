@@ -6,7 +6,7 @@ use crate::prompt::{repeated, Effort, Prompt};
 use compute::output::penalties::Penalties;
 use compute::prefix::take_tokens;
 use compute::tokenizer::Tokenizer;
-use lwie_module_api::{output_budget, Result};
+use lwie_module_api::{output_budget, Fault, Result};
 use serde_json::{json, Value};
 use std::{fs::File, io::Read, time::Instant};
 
@@ -48,19 +48,19 @@ impl Sampling {
         let number = |name: &str| {
             settings[name]
                 .as_f64()
-                .ok_or_else(|| format!("Set {name} to a number"))
+                .ok_or_else(|| Fault::invalid(format!("Set {name} to a number")))
         };
         let count = |name: &str| {
             settings[name]
                 .as_u64()
-                .ok_or_else(|| format!("Set {name} to a whole number"))
+                .ok_or_else(|| Fault::invalid(format!("Set {name} to a whole number")))
         };
         let penalties = Penalties {
             presence: number("presence_penalty")?,
             frequency: number("frequency_penalty")?,
             repetition: number("repeat_penalty")?,
         };
-        penalties.validate().map_err(|e| e.to_string())?;
+        penalties.validate().map_err(Fault::invalid)?;
         Ok(Self {
             temperature: number("temperature")?,
             top_k: count("top_k")? as usize,
@@ -85,7 +85,7 @@ fn fresh_seed() -> Result<u64> {
     let mut bytes = [0; 8];
     File::open("/dev/urandom")
         .and_then(|mut source| source.read_exact(&mut bytes))
-        .map_err(|e| format!("Random seed: {e}"))?;
+        .map_err(|e| Fault::internal(format!("Random seed: {e}")))?;
     Ok(u64::from_le_bytes(bytes) >> (u64::BITS - SEED_BITS))
 }
 
@@ -127,7 +127,8 @@ pub fn run(
     let requested = request["generation"]["max_tokens"]
         .as_u64()
         .filter(|&most| most > 0);
-    let requested = requested.ok_or("Set max_tokens to a positive integer")?;
+    let requested =
+        requested.ok_or_else(|| Fault::invalid("Set max_tokens to a positive integer"))?;
 
     let start = Instant::now();
     let (mut encoded, mut stable) = (Vec::new(), Vec::new());
@@ -137,15 +138,17 @@ pub fn run(
         if let Some(text) = request["prompt"].as_str() {
             tokenizer.encode(text, &mut encoded);
         } else {
-            (encoded, stable) = Prompt::render(request)?.encode(tokenizer);
+            (encoded, stable) = Prompt::render(request)
+                .map_err(Fault::invalid)?
+                .encode(tokenizer);
             schema = Schema::new(&request["tools"]);
-            thinking = Effort::read(request)? != Effort::Off;
+            thinking = Effort::read(request).map_err(Fault::invalid)? != Effort::Off;
         }
     } else if let Some(id) = ids.iter().find(|&&id| id as usize >= tokenizer.count()) {
-        return Err(format!(
+        return Err(Fault::invalid(format!(
             "Token {id} is outside the vocabulary of {} tokens",
             tokenizer.count()
-        ));
+        )));
     }
     // A client sends the last reply back as text. With the tokens that the model wrote, the
     // prompt goes on from it. A request with a seed keeps its own, and so does one that
@@ -212,7 +215,7 @@ mod tests {
     fn only_a_reply_without_a_seed_draws_one() {
         let mut settings = json!({"max_tokens":8,"temperature":1.0,"top_k":20,"top_p":0.95,"min_p":0.0,
             "presence_penalty":0.0,"frequency_penalty":0.0,"repeat_penalty":1.0,"seed":null});
-        let broken = || Err("no random source".to_owned());
+        let broken = || Err(Fault::internal("no random source"));
         assert!(Sampling::with(&settings, false, broken).is_err());
         Sampling::check(&settings).unwrap();
         settings["seed"] = json!(7);

@@ -638,22 +638,29 @@ async fn a_full_queue_and_a_closed_one_are_told_apart() {
     }
 }
 #[test]
-fn an_error_of_the_engine_gets_its_kind_from_one_rule() {
+fn an_error_of_the_engine_keeps_its_kind_whenever_it_comes() {
+    use lwie::FaultKind;
+    // The words of another kind change nothing.
     let context = format!("{}4 tokens", lwie::CONTEXT_EXCEEDED);
-    for (message, tokens, kind) in [
-        (context.as_str(), 0, Kind::Context),
-        ("bad", 0, Kind::Invalid),
-        ("broken", 1, Kind::Internal),
+    for (fault, tokens, kind) in [
+        (FaultKind::Context, 0, Kind::Context),
+        (FaultKind::Invalid, 0, Kind::Invalid),
+        (FaultKind::Internal, 0, Kind::Internal),
+        (FaultKind::Invalid, 1, Kind::Invalid),
+        (FaultKind::Internal, 1, Kind::Internal),
         // The error of a module that was cut off is the client's doing.
-        ("Stopped", 3, Kind::Cancelled),
+        (FaultKind::Internal, 3, Kind::Cancelled),
     ] {
         let (req, _events) = generation(json!({}));
         let outcome = worker::deliver(&shared(), &req, |emit| {
             for i in 0..tokens {
                 emit(i, b"a");
             }
-            Err(message.into())
+            Err(lwie::Fault {
+                kind: fault,
+                message: context.clone(),
+            })
         });
-        assert_eq!(outcome.unwrap_err().kind, kind, "{message}");
+        assert_eq!(outcome.unwrap_err().kind, kind, "{fault:?} {tokens}");
     }
 }

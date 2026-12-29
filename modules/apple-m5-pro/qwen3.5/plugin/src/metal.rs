@@ -17,7 +17,7 @@ use compute::{
     qwen35,
     sample::Params,
 };
-use lwie_module_api::{output_budget, Emit};
+use lwie_module_api::{output_budget, Emit, Fault, Result};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
@@ -97,17 +97,27 @@ pub struct State {
     speculation: Value,
 }
 
-fn bad(msg: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, msg)
+/// Refuses token IDs of a client that the vocabulary does not have.
+fn known(ids: &[u32]) -> Result<()> {
+    match ids.iter().find(|&&id| u64::from(id) >= qwen35::VOCABULARY) {
+        Some(id) => Err(Fault::invalid(format!(
+            "Token {id} is outside the vocabulary of {} tokens",
+            qwen35::VOCABULARY
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// The reply's longest length and how its tokens are chosen.
-pub fn sampling(g: &Value) -> io::Result<(usize, Params)> {
+pub fn sampling(g: &Value) -> Result<(usize, Params)> {
     let max = g["max_tokens"]
         .as_u64()
-        .ok_or_else(|| bad("Set max_tokens"))? as usize;
-    let f = |k: &str| -> io::Result<f32> { g[k].as_f64().map(|n| n as f32).ok_or_else(|| bad(k)) };
-    let u = |k: &str| -> io::Result<u64> { g[k].as_u64().ok_or_else(|| bad(k)) };
+        .ok_or_else(|| Fault::invalid("Set max_tokens"))? as usize;
+    let f = |k: &str| -> Result<f32> {
+        let number = g[k].as_f64().map(|n| n as f32);
+        number.ok_or_else(|| Fault::invalid(k))
+    };
+    let u = |k: &str| -> Result<u64> { g[k].as_u64().ok_or_else(|| Fault::invalid(k)) };
     let params = Params {
         temperature: f("temperature")?,
         top_k: u("top_k")? as usize,
@@ -119,7 +129,7 @@ pub fn sampling(g: &Value) -> io::Result<(usize, Params)> {
         penalty_last_n: u("penalty_last_n")? as usize,
         seed: u("seed")?,
     };
-    params.validate()?;
+    params.validate().map_err(Fault::invalid)?;
     Ok((max, params))
 }
 
@@ -196,15 +206,17 @@ impl State {
     }
 
     /// The prompt's IDs and the lengths that later prompts are likely to share.
-    fn tokenize(&self, req: &Value) -> io::Result<(Vec<u32>, Vec<usize>)> {
+    fn tokenize(&self, req: &Value) -> Result<(Vec<u32>, Vec<usize>)> {
         if let Some(text) = req["prompt"].as_str() {
-            return Ok((compute::text::encode(&self.bpe, text)?, Vec::new()));
+            let tokens = compute::text::encode(&self.bpe, text).map_err(Fault::invalid)?;
+            return Ok((tokens, Vec::new()));
         }
-        let prompt = crate::template::render(req).map_err(|e| bad(&e))?;
+        let prompt = crate::template::render(req).map_err(Fault::invalid)?;
         let mut tokens = Vec::new();
         let mut ends = vec![0];
         for part in &prompt.parts {
-            tokens.extend(self.specials.encode(&self.bpe, &part.text, !part.input)?);
+            let encoded = self.specials.encode(&self.bpe, &part.text, !part.input);
+            tokens.extend(encoded.map_err(Fault::invalid)?);
             ends.push(tokens.len());
         }
         Ok((tokens, prompt.stable.iter().map(|&n| ends[n]).collect()))
@@ -241,15 +253,21 @@ impl State {
         s: &Settings,
         inputs: &[Input<'_>],
         emit: &mut Emit<'_>,
-    ) -> io::Result<Value> {
+    ) -> Result<Value> {
         // Special spellings parse as their tokens, as in llama.cpp.
         let mut prompts = Vec::with_capacity(inputs.len());
         for input in inputs {
             let tokens = match input {
-                Input::Text(text) => Cow::Owned(self.specials.encode(&self.bpe, text, true)?),
-                Input::Ids(ids) => Cow::Borrowed(*ids),
+                Input::Text(text) => {
+                    let encoded = self.specials.encode(&self.bpe, text, true);
+                    Cow::Owned(encoded.map_err(Fault::invalid)?)
+                }
+                Input::Ids(ids) => {
+                    known(ids)?;
+                    Cow::Borrowed(*ids)
+                }
             };
-            output_budget(self.model.capacity(), tokens.len(), 1).map_err(|e| bad(&e))?;
+            output_budget(self.model.capacity(), tokens.len(), 1)?;
             prompts.push(tokens);
         }
         // An active sampler turns off the fastest prompt routes. Generation
@@ -261,7 +279,7 @@ impl State {
             self.model.set_attention_path(s.attention.parse()?)?;
             let values = self.model.hidden(tokens)?;
             if !emit.vector(index as u32, &values) {
-                return Err(bad("Embedding cancelled"));
+                return Err(Fault::internal("Embedding cancelled"));
             }
         }
         Ok(
@@ -276,18 +294,19 @@ impl State {
         req: &Value,
         ids: &[u32],
         emit: &mut Emit<'_>,
-    ) -> io::Result<Value> {
+    ) -> Result<Value> {
         let (max, params) = sampling(&req["generation"])?;
         let (owned, stable) = if ids.is_empty() {
             self.tokenize(req)?
         } else {
             Default::default()
         };
+        known(ids)?;
         let input = if ids.is_empty() { &owned[..] } else { ids };
         if max == 0 {
-            return Err(bad("Set max_tokens to a positive integer"));
+            return Err(Fault::invalid("Set max_tokens to a positive integer"));
         }
-        let max = output_budget(self.model.capacity(), input.len(), max).map_err(|e| bad(&e))?;
+        let max = output_budget(self.model.capacity(), input.len(), max)?;
         self.model
             .set_sampling((params.temperature > 0.).then_some(params))?;
         self.apply(s)?;
@@ -412,6 +431,14 @@ mod tests {
         assert!(!drafts(1, "chunked") && !drafts(2, "chunked"));
         assert!(drafts(3, "chunked"));
         assert!(!drafts(1024, "legacy"));
+    }
+    #[test]
+    fn a_token_outside_the_vocabulary_is_the_callers_error() {
+        let last = qwen35::VOCABULARY as u32 - 1;
+        known(&[0, last]).unwrap();
+        let error = known(&[0, last + 1]).unwrap_err();
+        assert_eq!(error.kind, lwie_module_api::FaultKind::Invalid);
+        assert!(error.message.contains("Token 248320 is outside"));
     }
     #[test]
     fn native_clocks_are_opt_in_and_monotonic() {
