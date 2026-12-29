@@ -1,7 +1,7 @@
 //! Calls the module through its exported entry, as the SDK does.
 
 use compute::memory::{Limits, Parts, Plan};
-use lwie_module_api::Instance;
+use lwie_module_api::{Fault, FaultKind, Instance};
 use lwie_module_qwen4::{find_draft, lwie_module_v1, report, uses_file};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -21,7 +21,7 @@ fn instance() -> Instance {
     unsafe { Instance::new(lwie_module_v1) }
 }
 
-fn call(request: Value) -> Result<Value, String> {
+fn call(request: Value) -> Result<Value, Fault> {
     instance().control(&request)
 }
 
@@ -84,7 +84,7 @@ fn every_number_is_accepted_as_described() {
             let stated = inside || off.is_some() && number == off;
             let error = call(validate(Path::new("missing.gguf"), json!({name:value}))).unwrap_err();
             assert_eq!(
-                error.contains("missing.gguf"),
+                error.message.contains("missing.gguf"),
                 stated,
                 "{name} {value}: {error}"
             );
@@ -127,9 +127,12 @@ fn a_probe_reports_the_reader_and_binder_errors() {
     wrong[0].set("qwen4exp.block_count", Meta::U32(48));
     let files = Files::new(&wrong);
     let error = call(json!({"op":"probe","path":files.first()})).unwrap_err();
-    assert!(error.contains("block_count is 48; expected 41"), "{error}");
+    assert!(
+        error.message.contains("block_count is 48; expected 41"),
+        "{error}"
+    );
     let error = call(json!({"op":"probe","path":"missing.gguf"})).unwrap_err();
-    assert!(error.contains("missing.gguf"), "{error}");
+    assert!(error.message.contains("missing.gguf"), "{error}");
 }
 
 #[test]
@@ -165,17 +168,24 @@ fn a_model_that_cannot_load_is_refused_before_the_current_one_goes() {
         (json!({"draft":damaged}), "damaged-draft"),
     ] {
         let error = call(validate(&files.first(), settings)).unwrap_err();
-        assert!(error.contains(needle), "{error}");
+        assert!(error.message.contains(needle), "{error}");
+        assert_eq!(error.kind, FaultKind::Invalid);
     }
     let error = call(validate(Path::new("missing.gguf"), json!({}))).unwrap_err();
-    assert!(error.contains("missing.gguf"), "{error}");
+    assert!(error.message.contains("missing.gguf"), "{error}");
 
     let mut request = validate(&files.first(), json!({}));
     request["template"] = json!("qwen35");
-    assert!(call(request).unwrap_err().contains("chat template qwen4"));
+    assert!(call(request)
+        .unwrap_err()
+        .message
+        .contains("chat template qwen4"));
     let mut request = validate(&files.first(), json!({}));
     request["generation"]["repeat_penalty"] = json!(0);
-    assert!(call(request).unwrap_err().contains("repetition_penalty"));
+    assert!(call(request)
+        .unwrap_err()
+        .message
+        .contains("repetition_penalty"));
 
     // This one has the placeholder of a tokenizer.
     let untold = Files::named(&model(), "untold");
@@ -184,7 +194,7 @@ fn a_model_that_cannot_load_is_refused_before_the_current_one_goes() {
         json!({}),
     ))
     .unwrap_err();
-    assert!(error.contains("is not spelled in bytes"), "{error}");
+    assert!(error.message.contains("is not spelled in bytes"), "{error}");
 }
 
 /// Apple silicon would read the weights here, and the fixture has none.
@@ -194,13 +204,21 @@ fn a_load_takes_what_the_validation_left() {
     let files = Files::new(&vocabulary_file::spelled(&vocabulary::reduced()));
     let mut module = instance();
     let load = json!({"op":"load"});
-    assert!(module.control(&load).unwrap_err().contains("Validate"));
+    assert!(module
+        .control(&load)
+        .unwrap_err()
+        .message
+        .contains("Validate"));
     module
         .control(&validate(&files.first(), json!({})))
         .unwrap();
     // It needs the files no more.
     drop(files);
-    assert!(module.control(&load).unwrap_err().contains("M5 Pro"));
+    assert!(module
+        .control(&load)
+        .unwrap_err()
+        .message
+        .contains("M5 Pro"));
 }
 
 #[test]
@@ -264,7 +282,8 @@ fn settings_are_checked_first() {
         (json!(null), "Expected module settings"),
     ] {
         let error = call(validate(Path::new("model.gguf"), settings)).unwrap_err();
-        assert!(error.contains(needle), "{error}");
+        assert!(error.message.contains(needle), "{error}");
+        assert_eq!(error.kind, FaultKind::Invalid);
     }
     let accepted = json!({"context":4096,"memory_ceiling":20_000_000_000_u64,"short_saving":374_000_000,"stream_embedding":true,"stream_draft":true,"image_reserve":0,"draft":"off","expert_uses":"uses.bin","lookup":3});
     let files = Files::new(&vocabulary_file::spelled(&vocabulary::reduced()));

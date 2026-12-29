@@ -6,7 +6,7 @@ use crate::draft::{Draft, Request, Vocabulary, MOST_ROWS as MOST_JOINED};
 use crate::engine::{self, Copy, Session};
 use crate::metal::{now, Command, Device, Running, Times, View};
 use crate::output::sampler::Settings;
-use crate::output::Candidate;
+use crate::output::{Candidate, Rule};
 use crate::prompt::Options;
 use std::io;
 use std::ops::Range;
@@ -186,6 +186,10 @@ pub struct Joined<'a, G> {
     spent: Spent,
     record: Option<Recorder>,
     unread: Option<Unread>,
+    /// The rule of the reply, and the tokens before it.
+    rule: Option<(&'a mut dyn Rule, usize)>,
+    /// What the rule has seen of the reply, up to the token that the next pass reads first.
+    reply: Vec<u32>,
 }
 
 impl<'a, G: Guesser> Joined<'a, G> {
@@ -199,12 +203,21 @@ impl<'a, G: Guesser> Joined<'a, G> {
             device: device.clone(), engine, session, guesser, sampler, running: None, open: false,
             rows: Default::default(), best: Vec::new(), spent: Spent::default(), record: None,
             unread: None,
+            rule: None,
+            reply: Vec::new(),
         })
     }
 
     /// The guesser still has to read these rows. `Engine::begin` does it.
     pub fn after(mut self, unread: Unread) -> Self {
         self.unread = Some(unread);
+        self
+    }
+
+    /// The reply, which starts after `before` tokens of the text, keeps to `rule`.
+    /// `engine::Engine::hold` came before the prompt.
+    pub fn held(mut self, rule: Option<&'a mut dyn Rule>, before: usize) -> Self {
+        self.rule = rule.map(|rule| (rule, before));
         self
     }
 
@@ -361,6 +374,9 @@ impl<G: Guesser> Engine for Joined<'_, G> {
             record.end(kept, at);
             record.start(at);
         }
+        if let Some((_, before)) = self.rule {
+            self.reply = text[before..text.len() - 1].to_vec();
+        }
         self.guesser.follow(text, &self.best);
         let running = self.keep(kept, |own, command| {
             let read = own.session.tokens() as usize;
@@ -432,9 +448,25 @@ impl<G: Guesser> Engine for Joined<'_, G> {
     }
 
     fn odds(&mut self, row: usize) -> io::Result<Vec<Share>> {
-        let depth = std::iter::successors(Some(row), |&row| self.rows.1[row]).count();
-        let position = self.session.tokens() + depth as u32;
-        Ok(self.engine.odds(&self.sampler, row, position, &self.best[row])?.into_iter().map(|share| (share.id, share.odds)).collect())
+        let mut path: Vec<_> = std::iter::successors(Some(row), |&row| self.rows.1[row]).collect();
+        path.reverse();
+        let position = self.session.tokens() + path.len() as u32;
+        let admitted = match &mut self.rule {
+            Some((rule, _)) => {
+                let known = self.reply.len();
+                self.reply.extend(path.iter().map(|&row| self.rows.0[row]));
+                let admitted = rule.admitted(&self.reply);
+                self.reply.truncate(known);
+                admitted?
+            }
+            None => None,
+        };
+        let best = &self.best[row];
+        let odds = match admitted {
+            Some(admitted) => self.engine.odds_admitted(&self.sampler, row, position, best, &admitted)?,
+            None => self.engine.odds(&self.sampler, row, position, best)?,
+        };
+        Ok(odds.into_iter().map(|share| (share.id, share.odds)).collect())
     }
 
     fn settle(&mut self, kept: &[usize]) -> io::Result<()> {

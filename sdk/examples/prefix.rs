@@ -5,12 +5,14 @@
 //! `control` runs both arms in full to measure the noise. `sampled` uses the
 //! model's recommended sampler with a fixed seed. `plain` leaves the
 //! prediction head out. Different output fails.
-use lwie::{Engine, Result};
+use lwie::Engine;
 use serde_json::json;
 use std::{collections::HashMap, env, fs};
 use visit::{rate, visit};
 
 mod visit;
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// Enough IDs for one full block of the widest automatic schedule.
 const UNRELATED: usize = 2100;
@@ -31,11 +33,10 @@ fn main() -> Result<()> {
     let (outputs, pairs) = (number(outputs)?, number(pairs)?);
     let known = ["control", "sampled", "plain"];
     if let Some(mode) = modes.iter().find(|m| !known.contains(&m.as_str())) {
-        return Err(format!("Unknown mode {mode}"));
+        return Err(format!("Unknown mode {mode}").into());
     }
     let [control, sampled, plain] = known.map(|k| modes.iter().any(|m| m == k));
-    let input: Vec<u32> = serde_json::from_slice(&fs::read(input).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    let input: Vec<u32> = serde_json::from_slice(&fs::read(input)?)?;
     if first == 0 || first > follow || follow > input.len() || outputs == 0 {
         return Err("Use 1 <= FIRST <= FOLLOW_UP <= input length and positive outputs".into());
     }
@@ -87,9 +88,7 @@ fn main() -> Result<()> {
             );
             let output = (v.ids, v.bytes);
             if *expected.entry(prompt).or_insert_with(|| output.clone()) != output {
-                return Err(format!(
-                    "Pair {n}: the {arm} arm changed the {prompt} output"
-                ));
+                return Err(format!("Pair {n}: the {arm} arm changed the {prompt} output").into());
             }
         }
     }

@@ -6,7 +6,7 @@
 
 For a new environment, follow the [installation and verification walkthrough](docs/install.md).
 
-Use Git, Python 3.9 or newer, stable Rust with rustfmt and Clippy, and Lefthook 2. On macOS, install the command line tools and use Homebrew for Lefthook. From a fresh clone run
+Use Git, Python 3.9 or newer, stable Rust with rustfmt and Clippy, and Lefthook 2. On Linux, add Clang 16 or newer. On macOS, install the command line tools and use Homebrew for Lefthook. From a fresh clone run
 
 ```sh
 rustup component add rustfmt clippy
@@ -54,7 +54,7 @@ The designer of a change is its Git author. Use the person's configured name and
 
 ## Releases
 
-LWIE has one version across its components, currently `0.58.38-beta`. Increment it in every change merged to `main`: raise minor for a feature and patch for a fix, documentation or maintenance. Keep the current [stage suffix](#version-stages) in every increment. Update the workspace and compute manifests, every lock file, the [README](README.md) and the [installation guide](docs/install.md) together. Before stability, implement the current contract directly and reset saved development data when formats change.
+LWIE has one version across its components, currently `0.59.1-beta`. Increment it in every change merged to `main`: raise minor for a feature and patch for a fix, documentation or maintenance. Keep the current [stage suffix](#version-stages) in every increment. Update the workspace and compute manifests, every lock file and the [README](README.md) together. The [installation guide](docs/install.md) names the version of the commit that it pins. At a release, pin the tag there and in the [Qwen4 guide](modules/apple-m5-pro/qwen4/guide.md). Before stability, implement the current contract directly and reset saved development data when formats change.
 
 ### Version stages
 

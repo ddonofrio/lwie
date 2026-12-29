@@ -412,14 +412,15 @@ impl Reader {
 enum RouterForm {
     /// In their operands, for that many sets of 16 rows. With 0 each set writes its own.
     Held(usize),
-    /// In threadgroup memory, where four SIMD groups share them.
-    Shared,
+    /// In threadgroup memory, where four SIMD groups share them. The rows have one FP16
+    /// value if they are rounded, and two if not.
+    Shared { rounded: bool },
 }
 
 impl RouterForm {
     fn of(forms: Forms) -> Self {
         if forms.has(Forms::ROUTER_SHARED) {
-            Self::Shared
+            Self::Shared { rounded: forms.has(Forms::ROUTER_ROUNDED) }
         } else if forms.has(Forms::ROUTER_TWO) {
             Self::Held(2)
         } else {
@@ -430,7 +431,7 @@ impl RouterForm {
     fn library(self, device: &Device) -> io::Result<Library> {
         match self {
             Self::Held(sets) => device.library(prompt::ROUTER_SOURCE, &[("HELD_SETS", sets as i64)]),
-            Self::Shared => device.library(prompt::ROUTER_SOURCE, &[("SHARED", 1)]),
+            Self::Shared { rounded } => device.library(prompt::ROUTER_SOURCE, &[("SHARED", 1), ("SMALL_ROWS", i64::from(!rounded))]),
         }
     }
 }
@@ -445,7 +446,7 @@ impl RouteTiles {
     fn new(device: &Device, form: RouterForm) -> io::Result<Self> {
         let threads = match form {
             RouterForm::Held(_) => 256,
-            RouterForm::Shared => 128,
+            RouterForm::Shared { .. } => 128,
         };
         Ok(Self { form, scores: form.library(device)?.pipeline("lwie_prompt_route_tiles", threads)? })
     }
@@ -457,7 +458,7 @@ impl RouteTiles {
         let groups = match self.form {
             RouterForm::Held(0) => rows.div_ceil(64),
             RouterForm::Held(sets) => rows.div_ceil(16 * sets),
-            RouterForm::Shared => rows.div_ceil(64) * EXPERTS as usize / 32,
+            RouterForm::Shared { .. } => rows.div_ceil(64) * EXPERTS as usize / 32,
         };
         command.dispatch(&self.scores, views, &[rows as u32, weights, factor, back], groups);
     }
@@ -2508,7 +2509,7 @@ mod tests {
         for layout in [4, 0] {
             PromptExperts::library(&device, prompt::ExpertForm::BEST, layout).unwrap();
         }
-        for form in (0..=4).map(RouterForm::Held).chain([RouterForm::Shared]) {
+        for form in (0..=4).map(RouterForm::Held).chain([false, true].map(|rounded| RouterForm::Shared { rounded })) {
             form.library(&device).unwrap();
         }
         for form in StateForm::ALL {
@@ -2735,7 +2736,8 @@ mod tests {
         let scales = [power(largest), power(bound), 1.0 / (power(largest) * power(bound))];
         let first = device.library(prompt::ROWS_SOURCE, &[]).unwrap().pipeline("lwie_prompt_route", 256).unwrap();
         let mut errors = Vec::new();
-        for form in [None].into_iter().chain([RouterForm::Held(0), RouterForm::Held(1), RouterForm::Held(2), RouterForm::Held(4), RouterForm::Shared].map(Some)) {
+        let exact_rows = [RouterForm::Held(0), RouterForm::Held(1), RouterForm::Held(2), RouterForm::Held(4), RouterForm::Shared { rounded: false }];
+        for form in [None].into_iter().chain(exact_rows.map(Some)).chain([Some(RouterForm::Shared { rounded: true })]) {
             let scores = device.buffer(ROWS.next_multiple_of(64) * SCORES * FLOAT).unwrap().whole();
             let mut command = device.command().unwrap();
             if let Some(form) = form {
@@ -2753,9 +2755,12 @@ mod tests {
             errors.push((mean, most));
         }
         // Each form has 32 short chains of sums. One chain over all inputs loses more.
+        let rounded = errors.pop().unwrap();
         for (mean, most) in &errors {
             assert!(*mean <= 2.0_f64.powi(-24) && *most <= 2.0_f64.powi(-20));
         }
+        // One FP16 value has 11 bits of a row value.
+        assert!(rounded.0 <= 2.0_f64.powi(-15) && rounded.1 <= 2.0_f64.powi(-12));
     }
 
     /// The spread sort gives the lists of the first one, whatever the experts.

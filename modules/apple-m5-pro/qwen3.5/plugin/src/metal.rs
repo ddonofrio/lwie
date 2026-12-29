@@ -15,15 +15,17 @@ use compute::{
         NativeModel, Planned,
     },
     qwen35,
-    sample::Params,
+    sample::{Params, Rule},
 };
-use lwie_module_api::{output_budget, Emit};
+use lwie_grammar::{Marks, Outline, Vocabulary};
+use lwie_module_api::{output_budget, Emit, Fault, Result};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek};
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 /// Output rows every draft scores, before the request's own tokens.
 const DRAFT_ROWS: u32 = 16_384;
@@ -45,12 +47,101 @@ pub fn probe(path: &str) -> io::Result<Value> {
     )
 }
 
+/// The tokenizer of a model with its special tokens.
+pub struct Text {
+    bpe: ByteBpe,
+    specials: Specials,
+    /// The tokens as the grammars of the replies read them. The first request that declares
+    /// its output prepares them.
+    vocabulary: OnceLock<std::result::Result<Vocabulary, String>>,
+}
+
+/// The rule of one reply, as the sampler asks it.
+struct Held(lwie_grammar::Rule);
+
+impl Rule for Held {
+    fn admitted(&mut self, reply: &[u32]) -> io::Result<Option<Vec<u32>>> {
+        self.0.admitted(reply).map_err(io::Error::other)
+    }
+}
+
+impl Text {
+    /// Read it alone, without a weight.
+    pub fn open(path: &str) -> io::Result<Self> {
+        let mut reader = BufReader::new(File::open(path)?);
+        let len = reader.get_ref().metadata()?.len();
+        Self::read(&mut reader, len)
+    }
+
+    fn read(reader: &mut BufReader<File>, len: u64) -> io::Result<Self> {
+        let data = gguf::read_tokenizer(reader, len)?;
+        let specials = Specials::from_gguf(&data);
+        let bpe = ByteBpe::from_gguf(data)?;
+        Ok(Self {
+            bpe,
+            specials,
+            vocabulary: OnceLock::new(),
+        })
+    }
+
+    /// The rule that a request asks for, if it leaves its reply less than free.
+    fn rule(&self, req: &Value) -> Result<Option<Held>> {
+        if !req["messages"].is_array() {
+            return Ok(None);
+        }
+        let Some(outline) = Outline::read(req).map_err(Fault::invalid)? else {
+            return Ok(None);
+        };
+        let vocabulary = self.vocabulary.get_or_init(|| self.read_vocabulary());
+        let vocabulary = vocabulary.as_ref().map_err(Fault::internal)?;
+        let rule = vocabulary.rule(&outline, thinks(req));
+        Ok(Some(Held(rule.map_err(Fault::invalid)?)))
+    }
+
+    fn read_vocabulary(&self) -> std::result::Result<Vocabulary, String> {
+        let count = qwen35::VOCABULARY as usize;
+        let find = |name: &str| {
+            let id = (0..count as u32).find(|&id| self.specials.spelling(id) == Some(name));
+            id.ok_or_else(|| format!("The model has no token {name}"))
+        };
+        let eos = self.bpe.eos();
+        let others = (0..count as u32).filter(|&id| id != eos && qwen35::ends_generation(id, eos));
+        let marks = Marks {
+            think_end: find("</think>")?,
+            tool_call: find("<tool_call>")?,
+            tool_call_end: find("</tool_call>")?,
+            ends: [eos].into_iter().chain(others).collect(),
+            calls_in_reasoning: false,
+        };
+        Vocabulary::new(count, marks, |id| match self.specials.spelling(id) {
+            Some(name) => Err(name.into()),
+            None => self.bpe.decode_bytes(id).map_err(|_| Vec::new()),
+        })
+    }
+
+    /// The prompt's IDs and the lengths that later prompts are likely to share.
+    pub fn tokenize(&self, req: &Value) -> Result<(Vec<u32>, Vec<usize>)> {
+        if let Some(text) = req["prompt"].as_str() {
+            let tokens = compute::text::encode(&self.bpe, text).map_err(encoding)?;
+            return Ok((tokens, Vec::new()));
+        }
+        let prompt = crate::template::render(req).map_err(Fault::invalid)?;
+        let mut tokens = Vec::new();
+        let mut ends = vec![0];
+        for part in &prompt.parts {
+            let encoded = self.specials.encode(&self.bpe, &part.text, !part.input);
+            tokens.extend(encoded.map_err(encoding)?);
+            ends.push(tokens.len());
+        }
+        Ok((tokens, prompt.stable.iter().map(|&n| ends[n]).collect()))
+    }
+}
+
 /// A load whose settings, files and memory are checked. It holds no weight.
 pub struct Prepared {
     settings: Settings,
     model: Planned<BufReader<File>>,
-    bpe: ByteBpe,
-    specials: Specials,
+    text: Text,
     /// The head's file, or why requests run plain steps.
     head: std::result::Result<PathBuf, String>,
 }
@@ -63,9 +154,7 @@ impl Prepared {
     ) -> io::Result<Self> {
         let mut reader = BufReader::new(File::open(path)?);
         let len = reader.get_ref().metadata()?.len();
-        let data = gguf::read_tokenizer(&mut reader, len)?;
-        let specials = Specials::from_gguf(&data);
-        let bpe = ByteBpe::from_gguf(data)?;
+        let text = Text::read(&mut reader, len)?;
         let model = Planned::new(reader, len, settings.context)?;
         if let Ok(file) = &head {
             if settings.mtp_head != "auto" {
@@ -81,8 +170,7 @@ impl Prepared {
         Ok(Self {
             settings,
             model,
-            bpe,
-            specials,
+            text,
             head,
         })
     }
@@ -90,24 +178,60 @@ impl Prepared {
 
 pub struct State {
     model: NativeModel,
-    bpe: ByteBpe,
-    specials: Specials,
+    text: Text,
     head: Option<MtpHead>,
     /// The head's file, or why requests run plain steps.
     speculation: Value,
 }
 
-fn bad(msg: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, msg)
+/// A text that the tokenizer refuses is the caller's. Its other errors are not.
+fn encoding(error: io::Error) -> Fault {
+    match error.kind() {
+        io::ErrorKind::InvalidInput => Fault::invalid(error),
+        _ => Fault::internal(error),
+    }
+}
+
+/// Refuses token IDs of a client that the vocabulary does not have.
+fn known(ids: &[u32]) -> Result<()> {
+    match ids.iter().find(|&&id| u64::from(id) >= qwen35::VOCABULARY) {
+        Some(id) => Err(Fault::invalid(format!(
+            "Token {id} is outside the vocabulary of {} tokens",
+            qwen35::VOCABULARY
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// Whether the reply starts inside the reasoning.
+fn thinks(req: &Value) -> bool {
+    req["generation"]["enable_thinking"] != false
+}
+
+/// The highest admitted score, for a reply that keeps to a rule.
+fn highest(params: Params) -> Params {
+    Params {
+        temperature: 0.,
+        top_k: 1,
+        top_p: 1.,
+        min_p: 0.,
+        presence_penalty: 0.,
+        frequency_penalty: 0.,
+        repeat_penalty: 1.,
+        ..params
+    }
 }
 
 /// The reply's longest length and how its tokens are chosen.
-pub fn sampling(g: &Value) -> io::Result<(usize, Params)> {
+pub fn sampling(g: &Value) -> Result<(usize, Params)> {
     let max = g["max_tokens"]
         .as_u64()
-        .ok_or_else(|| bad("Set max_tokens"))? as usize;
-    let f = |k: &str| -> io::Result<f32> { g[k].as_f64().map(|n| n as f32).ok_or_else(|| bad(k)) };
-    let u = |k: &str| -> io::Result<u64> { g[k].as_u64().ok_or_else(|| bad(k)) };
+        .ok_or_else(|| Fault::invalid("Set max_tokens"))? as usize;
+    let f = |k: &str| -> Result<f32> {
+        let number = g[k].as_f64().map(|n| n as f32);
+        number.ok_or_else(|| Fault::invalid(k))
+    };
+    let u = |k: &str| -> Result<u64> { g[k].as_u64().ok_or_else(|| Fault::invalid(k)) };
     let params = Params {
         temperature: f("temperature")?,
         top_k: u("top_k")? as usize,
@@ -119,7 +243,7 @@ pub fn sampling(g: &Value) -> io::Result<(usize, Params)> {
         penalty_last_n: u("penalty_last_n")? as usize,
         seed: u("seed")?,
     };
-    params.validate()?;
+    params.validate().map_err(Fault::invalid)?;
     Ok((max, params))
 }
 
@@ -155,8 +279,7 @@ impl State {
         let Prepared {
             settings: s,
             model,
-            bpe,
-            specials,
+            text,
             head,
         } = prepared;
         let mut model = NativeModel::load_planned(model)?;
@@ -182,8 +305,7 @@ impl State {
         }
         Ok(Self {
             model,
-            bpe,
-            specials,
+            text,
             head,
             speculation,
         })
@@ -193,21 +315,6 @@ impl State {
         json!({"context":self.model.capacity(),"position":self.model.position(),
             "metal_bytes":self.model.metal_allocated_bytes(),"speculation":self.speculation,
             "prefix_snapshot_bytes":self.model.prefix_snapshot_bytes()})
-    }
-
-    /// The prompt's IDs and the lengths that later prompts are likely to share.
-    fn tokenize(&self, req: &Value) -> io::Result<(Vec<u32>, Vec<usize>)> {
-        if let Some(text) = req["prompt"].as_str() {
-            return Ok((compute::text::encode(&self.bpe, text)?, Vec::new()));
-        }
-        let prompt = crate::template::render(req).map_err(|e| bad(&e))?;
-        let mut tokens = Vec::new();
-        let mut ends = vec![0];
-        for part in &prompt.parts {
-            tokens.extend(self.specials.encode(&self.bpe, &part.text, !part.input)?);
-            ends.push(tokens.len());
-        }
-        Ok((tokens, prompt.stable.iter().map(|&n| ends[n]).collect()))
     }
 
     /// Set the session controls of a request, except the attention reader,
@@ -241,15 +348,21 @@ impl State {
         s: &Settings,
         inputs: &[Input<'_>],
         emit: &mut Emit<'_>,
-    ) -> io::Result<Value> {
+    ) -> Result<Value> {
         // Special spellings parse as their tokens, as in llama.cpp.
         let mut prompts = Vec::with_capacity(inputs.len());
         for input in inputs {
             let tokens = match input {
-                Input::Text(text) => Cow::Owned(self.specials.encode(&self.bpe, text, true)?),
-                Input::Ids(ids) => Cow::Borrowed(*ids),
+                Input::Text(text) => {
+                    let encoded = self.text.specials.encode(&self.text.bpe, text, true);
+                    Cow::Owned(encoded.map_err(encoding)?)
+                }
+                Input::Ids(ids) => {
+                    known(ids)?;
+                    Cow::Borrowed(*ids)
+                }
             };
-            output_budget(self.model.capacity(), tokens.len(), 1).map_err(|e| bad(&e))?;
+            output_budget(self.model.capacity(), tokens.len(), 1)?;
             prompts.push(tokens);
         }
         // An active sampler turns off the fastest prompt routes. Generation
@@ -261,7 +374,7 @@ impl State {
             self.model.set_attention_path(s.attention.parse()?)?;
             let values = self.model.hidden(tokens)?;
             if !emit.vector(index as u32, &values) {
-                return Err(bad("Embedding cancelled"));
+                return Err(Fault::internal("Embedding cancelled"));
             }
         }
         Ok(
@@ -276,25 +389,37 @@ impl State {
         req: &Value,
         ids: &[u32],
         emit: &mut Emit<'_>,
-    ) -> io::Result<Value> {
+    ) -> Result<Value> {
         let (max, params) = sampling(&req["generation"])?;
         let (owned, stable) = if ids.is_empty() {
-            self.tokenize(req)?
+            self.text.tokenize(req)?
         } else {
             Default::default()
         };
+        known(ids)?;
         let input = if ids.is_empty() { &owned[..] } else { ids };
         if max == 0 {
-            return Err(bad("Set max_tokens to a positive integer"));
+            return Err(Fault::invalid("Set max_tokens to a positive integer"));
         }
-        let max = output_budget(self.model.capacity(), input.len(), max).map_err(|e| bad(&e))?;
+        let max = output_budget(self.model.capacity(), input.len(), max)?;
+        let rule = if ids.is_empty() {
+            self.text.rule(req)?
+        } else {
+            None
+        };
+        let held = rule.is_some();
+        let sampled = (params.temperature > 0.).then_some(params);
         self.model
-            .set_sampling((params.temperature > 0.).then_some(params))?;
+            .set_sampling(sampled.or(held.then(|| highest(params))))?;
+        if let Some(rule) = rule {
+            self.model.set_rule(Box::new(rule), input.len())?;
+        }
         self.apply(s)?;
         let measured = req.get("native_timing").and_then(Value::as_bool) == Some(true);
         let reset_start = native_phase_clock(measured && self.model.position() != 0);
         // The benchmark build measures a fixed depth on greedy timed requests.
         let fixed_depth = cfg!(feature = "bench-mtp")
+            && !held
             && self.head.is_some()
             && measured
             && params.temperature == 0.0
@@ -322,11 +447,11 @@ impl State {
             let mut reason = "length";
             let mut deliver = |id| {
                 count += 1;
-                let stop = qwen35::ends_generation(id, self.bpe.eos());
+                let stop = qwen35::ends_generation(id, self.text.bpe.eos());
                 let bytes = if stop {
                     Vec::new()
                 } else {
-                    self.specials.decode(&self.bpe, id)?
+                    self.text.specials.decode(&self.text.bpe, id)?
                 };
                 if !emit.token(id, &bytes) {
                     reason = "cancelled";
@@ -351,12 +476,12 @@ impl State {
             );
         }
         let calls = if req["messages"].is_array() && ids.is_empty() {
-            Calls::new(&req["tools"], req["generation"]["enable_thinking"] != false)
+            Calls::new(&req["tools"], thinks(req), held)
         } else {
             None
         };
         let head = self.head.as_mut().filter(|_| drafts(max, &s.attention));
-        let (bpe, specials) = (&self.bpe, &self.specials);
+        let Text { bpe, specials, .. } = &self.text;
         let mut sink = |id: u32, bytes: &[u8]| emit.token(id, bytes);
         let mut delivery = Delivery::new(max, calls, &mut sink);
         let mut deliver = |id: u32| -> io::Result<bool> {
@@ -412,6 +537,21 @@ mod tests {
         assert!(!drafts(1, "chunked") && !drafts(2, "chunked"));
         assert!(drafts(3, "chunked"));
         assert!(!drafts(1024, "legacy"));
+    }
+    #[test]
+    fn only_a_refused_text_is_the_callers_error() {
+        use lwie_module_api::FaultKind;
+        let kind = |kind| encoding(io::Error::new(kind, "text")).kind;
+        assert_eq!(kind(io::ErrorKind::InvalidInput), FaultKind::Invalid);
+        assert_eq!(kind(io::ErrorKind::InvalidData), FaultKind::Internal);
+    }
+    #[test]
+    fn a_token_outside_the_vocabulary_is_the_callers_error() {
+        let last = qwen35::VOCABULARY as u32 - 1;
+        known(&[0, last]).unwrap();
+        let error = known(&[0, last + 1]).unwrap_err();
+        assert_eq!(error.kind, lwie_module_api::FaultKind::Invalid);
+        assert!(error.message.contains("Token 248320 is outside"));
     }
     #[test]
     fn native_clocks_are_opt_in_and_monotonic() {

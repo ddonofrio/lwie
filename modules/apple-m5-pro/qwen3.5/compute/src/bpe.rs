@@ -91,7 +91,8 @@ impl ByteBpe {
     /// Encodes one piece already split by the Qwen pre-tokenizer.
     pub fn encode_piece(&self, piece: &str) -> io::Result<Vec<u32>> {
         if piece.len() > MAX_SEGMENT_BYTES {
-            return Err(invalid("Tokenizer piece exceeds the MVP limit"));
+            // The one refusal of a text. The other errors are faults of the tokenizer.
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Tokenizer piece exceeds the MVP limit"));
         }
         let mut nodes: Vec<Node> = piece.bytes().enumerate().map(|(i, byte)| Node {
             symbol: self.byte_symbols[byte as usize],

@@ -1,6 +1,7 @@
 use super::*;
-use lwie_module_api::{Emit, Module};
+use lwie_module_api::{Counter, Emit, Module};
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 thread_local! {
     static LIVE: Cell<u32> = const { Cell::new(0) };
@@ -23,7 +24,7 @@ impl Drop for TestModel {
 /// Fails for the generation setting that a sampler would refuse.
 fn sampling(generation: &Value) -> Result<()> {
     if generation["repeat_penalty"] == 1.5 {
-        return Err("refused sampling".into());
+        return Err(Fault::invalid("refused sampling"));
     }
     Ok(())
 }
@@ -36,7 +37,7 @@ impl Module for TestModel {
     }
     fn probe(path: &str) -> Result<Value> {
         if path.ends_with("bad.gguf") {
-            return Err("tensor mismatch".into());
+            return Err(Fault::invalid("tensor mismatch"));
         }
         let i = usize::from(path.ends_with("second.gguf"));
         Ok(json!({"header_sha256":profiles()[i].header_sha256}))
@@ -49,13 +50,13 @@ impl Module for TestModel {
     ) -> Result<Self::Prepared> {
         note(format!("validate {path}"));
         if settings["threshold"] == 0 {
-            return Err("invalid threshold".into());
+            return Err(Fault::invalid("invalid threshold"));
         }
         if settings["draft"] == "missing" {
-            return Err("no such draft".into());
+            return Err(Fault::invalid("no such draft"));
         }
         if settings["context"].as_u64() > Some(1000) {
-            return Err("the plan does not fit".into());
+            return Err(Fault::invalid("the plan does not fit"));
         }
         sampling(generation)?;
         Ok((path.into(), settings.clone()))
@@ -64,7 +65,7 @@ impl Module for TestModel {
         note(format!("load {path}"));
         assert_eq!(LIVE.get(), 0, "previous model must release first");
         if settings["draft"] == "no memory" {
-            return Err("allocation failed".into());
+            return Err(Fault::internal("allocation failed"));
         }
         LIVE.set(1);
         Ok(Self(path))
@@ -72,17 +73,17 @@ impl Module for TestModel {
     fn check(&self, r: &Value) -> Result<()> {
         note("check");
         if r["module"]["threshold"] == 0 {
-            return Err("invalid threshold".into());
+            return Err(Fault::invalid("invalid threshold"));
         }
         sampling(&r["generation"])
     }
     fn run(&mut self, r: &Value, ids: &[u32], emit: &mut Emit<'_>) -> Result<Value> {
         note("run");
         if ids.is_empty() && r["whole"].is_null() {
-            return Err("empty prompt".into());
+            return Err(Fault::invalid("empty prompt"));
         }
         if r["module"]["threshold"] == 0 {
-            return Err("invalid threshold".into());
+            return Err(Fault::invalid("invalid threshold"));
         }
         for &id in ids {
             emit.token(id, b"ok");
@@ -91,6 +92,19 @@ impl Module for TestModel {
             return Ok(r.clone());
         }
         Ok(r["generation"].clone())
+    }
+    /// Counts the words, and one more with reasoning.
+    fn counter(path: &str, template: &str) -> Result<Counter> {
+        if path == "unreadable.gguf" || template.is_empty() {
+            return Err(Fault::invalid("no tokenizer"));
+        }
+        Ok(Box::new(|r| {
+            let words = r["prompt"]
+                .as_str()
+                .ok_or_else(|| Fault::invalid("Supply a prompt"))?;
+            let thinks = r["generation"]["enable_thinking"] == true;
+            Ok(words.split(' ').count() + usize::from(thinks))
+        }))
     }
 }
 lwie_module_api::export_module!(TestModel);
@@ -137,6 +151,35 @@ fn replace_only_after_probe_and_release_before_loading_again() {
 }
 
 #[test]
+fn a_counter_works_beside_the_engine_with_the_settings_of_a_request() {
+    let mut e = engine();
+    let config = e.load("first.gguf", &json!({})).unwrap();
+    let source = Source::Fixture(lwie_module_v1);
+    let mut counter = super::Counter::connect(&source, &config).unwrap();
+    events();
+    // On another thread, and also after the model has gone.
+    e.eject();
+    let count = std::thread::spawn(move || {
+        let prompt = json!({"prompt":"a b c"});
+        assert_eq!(counter.count(&config, &prompt), Ok(4));
+        let plain = json!({"prompt":"a b c","overrides":{"enable_thinking":false}});
+        assert_eq!(counter.count(&config, &plain), Ok(3));
+        let wrong = json!({"prompt":"a","overrides":{"temperature":"hot"}});
+        assert!(counter.count(&config, &wrong).is_err());
+        assert!(counter.count(&config, &json!({})).is_err());
+        let mut other = config.clone();
+        other["library"] = json!("");
+        assert!(counter.serves(&other));
+        other["path"] = json!("second.gguf");
+        assert!(!counter.serves(&other));
+        other["path"] = json!("unreadable.gguf");
+        super::Counter::connect(&Source::Fixture(lwie_module_v1), &other).err()
+    });
+    assert_eq!(count.join().unwrap(), Some(Fault::invalid("no tokenizer")));
+    assert_eq!(events(), ["close first.gguf"]);
+}
+
+#[test]
 fn a_rejected_replacement_keeps_the_resident() {
     let mut e = engine();
     e.load("first.gguf", &json!({})).unwrap();
@@ -147,7 +190,8 @@ fn a_rejected_replacement_keeps_the_resident() {
         (json!({"repeat_penalty":1.5}), "refused sampling"),
     ] {
         let error = e.load("second.gguf", &changes).unwrap_err();
-        assert!(error.contains(needle), "{error}");
+        assert!(error.message.contains(needle), "{error}");
+        assert_eq!(error.kind, FaultKind::Invalid, "{error}");
         assert_eq!(events(), ["validate second.gguf"]);
         assert_eq!(e.info().unwrap()["path"], "first.gguf");
         assert!(e.run(&json!({}), &[1], &mut |_, _| true).is_ok());
@@ -170,7 +214,7 @@ fn a_failure_after_the_release_leaves_the_engine_empty() {
     events();
     let changes = json!({"draft":"no memory"});
     let error = e.load("second.gguf", &changes).unwrap_err();
-    assert!(error.contains("allocation failed"), "{error}");
+    assert_eq!(error, Fault::internal("allocation failed"));
     let released = [
         "validate second.gguf",
         "close first.gguf",
@@ -182,7 +226,7 @@ fn a_failure_after_the_release_leaves_the_engine_empty() {
 }
 
 #[test]
-fn an_inspection_reports_settings_that_would_not_load() {
+fn an_inspection_names_the_profile_and_asks_the_module_for_no_check() {
     let e = engine();
     assert_eq!(e.inspect("second.gguf").unwrap()["profile"], "qwen3.5-9b");
     assert!(events().is_empty());
@@ -234,7 +278,8 @@ fn updates_are_atomic_and_request_overrides_are_temporary() {
     assert!(e
         .run(&json!({"overrides":{"threshold":6}}), &[], &mut |_, _| true)
         .is_err());
-    assert!(e.set(&json!({"temperature":-2})).is_err());
+    let refused = e.set(&json!({"temperature":-2})).unwrap_err();
+    assert_eq!(refused.kind, FaultKind::Invalid);
     e.reset().unwrap();
     assert_eq!(e.info().unwrap()["settings"]["top_k"], 28);
 }
@@ -353,12 +398,12 @@ fn every_number_is_accepted_as_described() {
         profile.settings["seed"] = if open { Value::Null } else { json!(0) };
         let mut config = configuration(&manifest, &profile).unwrap();
         apply(&mut config, &neutral, "request").unwrap();
-        let mut count = 0;
+        let mut checked = Vec::new();
         for (name, option) in config["options"].as_object().unwrap() {
             let Some(most) = option["maximum"].as_f64() else {
                 continue;
             };
-            count += 1;
+            checked.push(name.as_str());
             let least = option["minimum"].as_f64();
             let least = least.unwrap_or_else(|| option["exclusive_minimum"].as_f64().unwrap());
             let mut tried = vec![json!(0), json!(0.5), Value::Null];
@@ -384,7 +429,21 @@ fn every_number_is_accepted_as_described() {
                 );
             }
         }
-        assert_eq!(count, 10);
+        // A new numeric setting is checked too. These have to be among them.
+        for required in [
+            "temperature",
+            "top_k",
+            "top_p",
+            "min_p",
+            "presence_penalty",
+            "frequency_penalty",
+            "repeat_penalty",
+            "penalty_last_n",
+            "seed",
+            "max_tokens",
+        ] {
+            assert!(checked.contains(&required), "{features} {required}");
+        }
         let repeat = &config["options"]["repeat_penalty"];
         if features
             .as_array()
@@ -396,6 +455,26 @@ fn every_number_is_accepted_as_described() {
         } else {
             assert_eq!(repeat["minimum"], 1.0);
         }
+    }
+}
+
+#[test]
+fn a_declared_output_needs_a_module_that_holds_it() {
+    for (request, declares) in [
+        (json!({}), false),
+        (
+            json!({"response_format":{"type":"text"},"tool_choice":"auto"}),
+            false,
+        ),
+        (json!({"tool_choice":"none"}), false),
+        (json!({"response_format":{"type":"json_object"}}), true),
+        (json!({"tool_choice":"required"}), true),
+        (
+            json!({"tool_choice":{"type":"function","function":{"name":"f"}}}),
+            true,
+        ),
+    ] {
+        assert_eq!(declares_output(&request), declares, "{request}");
     }
 }
 
@@ -440,7 +519,7 @@ impl Module for Other {
                 _ => 2,
             };
             if !emit.vector(index as u32, &values[..width]) {
-                return Err("interrupted".into());
+                return Err(Fault::internal("interrupted"));
             }
         }
         Ok(json!({"prompt_tokens":ids.len(),"pooling":req["pooling"]}))
@@ -470,7 +549,7 @@ fn embeddings_need_a_capable_resident_and_arrive_exact_and_in_order() {
     e.load("a.gguf", &json!({})).unwrap();
     assert_eq!(
         e.embed(&request, &[], &mut |_, _| true),
-        Err(EMBEDDINGS_UNSUPPORTED.to_owned())
+        Err(Fault::invalid(EMBEDDINGS_UNSUPPORTED))
     );
     let info = e.load("bad.gguf", &json!({})).unwrap();
     assert_eq!(info["embeddings"]["dimensions"], 2);
@@ -500,7 +579,9 @@ fn an_embedding_of_another_width_never_reaches_the_application() {
             seen.push((index, values.to_vec()));
             true
         });
-        assert!(result.unwrap_err().contains("declares 2"), "{wrong}");
+        let error = result.unwrap_err();
+        assert!(error.message.contains("declares 2"), "{wrong}");
+        assert_eq!(error.kind, FaultKind::Internal, "{wrong}");
         assert_eq!(seen, [(0, vec![3., 4.])], "{wrong}");
     }
 }
@@ -536,7 +617,7 @@ fn a_profile_can_leave_the_seed_open() {
     let mut seen = |overrides: Value| {
         let request = json!({"whole":true,"overrides":overrides});
         let seen = e.run(&request, &[], &mut |_, _| true)?;
-        Ok::<_, String>((seen["generation"]["seed"].clone(), seen["seeded"].clone()))
+        Ok::<_, Fault>((seen["generation"]["seed"].clone(), seen["seeded"].clone()))
     };
     assert_eq!(seen(json!({})), Ok((Value::Null, json!(false))));
     assert_eq!(seen(json!({"seed":0})), Ok((json!(0), json!(true))));

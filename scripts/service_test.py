@@ -100,7 +100,7 @@ class LocalService(unittest.TestCase):
             raw = r.read().decode()
             if r.getheader('Content-Type').startswith('text/event-stream'):
                 lines = [line[5:].strip() for line in raw.splitlines() if line.startswith('data:')]
-                if path == 'responses':
+                if path in ('responses', 'messages'):
                     return [json.loads(v) for v in lines]
                 self.assertEqual(lines[-1], '[DONE]')
                 return [json.loads(v) for v in lines[:-1]]
@@ -153,6 +153,186 @@ class LocalService(unittest.TestCase):
             ('output_item.done', 0), ('output_item.added', 1), ('content_part.added', 1),
             ('output_text.delta', 1), ('output_text.delta', 1), ('output_text.done', 1),
             ('content_part.done', 1), ('output_item.done', 1)])
+
+    def test_a_failure_before_the_first_token_says_whose_it_is(self):
+        self.load()
+        for text, status, code, kind in (('refuse', 400, 'invalid_request', 'invalid_request_error'),
+                                         ('break', 500, 'server_error', 'api_error')):
+            chat = {'messages': [{'role': 'user', 'content': text}]}
+            for path, body in (('chat/completions', chat), ('responses', {'input': text})):
+                self.assertEqual(self.http(path, body, code=status)['error']['code'], code)
+            # The Anthropic format names the kind alone.
+            failed = self.http('messages', chat | {'model': 'first', 'max_tokens': 50}, code=status)
+            self.assertEqual(failed['error']['type'], kind)
+
+    def test_messages(self):
+        self.load()
+
+        def ask(text='hello', code=200, **more):
+            body = {'model': 'first', 'max_tokens': 50, 'messages': [{'role': 'user', 'content': text}]}
+            return self.http('messages', body | more, code=code)
+        reply = ask()
+        self.assertTrue(reply.pop('id').startswith('msg_'))
+        self.assertEqual(reply, {
+            'type': 'message', 'role': 'assistant', 'model': 'first', 'content': [{'type': 'text', 'text': 'Hi é!'}],
+            'stop_reason': 'end_turn', 'stop_sequence': None,
+            'usage': {'input_tokens': 1, 'cache_creation_input_tokens': 0, 'cache_read_input_tokens': 0,
+                      'output_tokens': 4}})
+        self.assertEqual(ask(max_tokens=2)['stop_reason'], 'max_tokens')
+        cut = ask(stop_sequences=['?', 'é'])
+        self.assertEqual((cut['content'][0]['text'], cut['stop_reason'], cut['stop_sequence']),
+                         ('Hi ', 'stop_sequence', 'é'))
+        thought = ask('think')['content']
+        self.assertEqual([b['type'] for b in thought], ['thinking', 'text'])
+        self.assertEqual((thought[0]['thinking'], thought[1]['text']), ('Why?', 'Yes.'))
+
+        tools = [{'name': name, 'input_schema': {'type': 'object'}} for name in ('read', 'write')]
+        used = ask(tools=tools)
+        self.assertEqual([b['type'] for b in used['content']], ['text', 'tool_use', 'tool_use'])
+        self.assertEqual(used['content'][2]['input'], {'path': 'a.txt', 'n': 2})
+        self.assertEqual(used['stop_reason'], 'tool_use')
+        one = ask(tools=tools, tool_choice={'type': 'auto', 'disable_parallel_tool_use': True})
+        self.assertEqual(len(one['content']), 2)
+
+        def replay(events):
+            """The message that a client builds from the events."""
+            message = events[0]['message']
+            for e in events[1:]:
+                if e['type'] == 'content_block_start':
+                    self.assertEqual(e['index'], len(message['content']))
+                    message['content'].append(e['content_block'])
+                elif e['type'] == 'content_block_delta':
+                    block, delta = message['content'][e['index']], e['delta']
+                    if delta['type'] == 'input_json_delta':
+                        block['input'] = json.loads(delta['partial_json'])
+                    else:
+                        name = delta['type'].removesuffix('_delta')
+                        block[name] += delta[name]
+                elif e['type'] == 'message_delta':
+                    message.update(e['delta'], usage=e['usage'])
+            self.assertEqual(events[-1], {'type': 'message_stop'})
+            return message
+        for text, more in (('hello', {}), ('think', {}), ('hello', {'tools': tools}),
+                           ('hello', {'stop_sequences': ['é']}), ('broken', {'tools': tools})):
+            events = ask(text, stream=True, **more)
+            whole = ask(text, **more)
+            built = replay(events)
+            for message in (whole, built):
+                message.pop('id')
+                for block in message['content']:
+                    block.pop('id', None)
+            self.assertEqual(built, whole)
+        failed = ask('think fail', stream=True)[-1]
+        self.assertEqual(failed, {'type': 'error', 'error': {'type': 'api_error', 'message': 'The fixture failed'}})
+
+        def refuse(code, kind, **more):
+            error = ask(code=code, **more)
+            self.assertEqual((error['type'], error['error']['type']), ('error', kind))
+            return error['error']['message']
+        refuse(404, 'not_found_error', model='other')
+        refuse(400, 'invalid_request_error', max_tokens=None)
+        refuse(400, 'invalid_request_error', tool_choice={'type': 'any'})
+        self.assertEqual(ask(tool_choice={'type': 'any'}, tools=tools)['stop_reason'], 'tool_use')
+        format = {'type': 'json_schema', 'schema': {'type': 'object'}}
+        held = json.loads(ask(output_config={'format': format})['content'][0]['text'])
+        self.assertEqual(held['json_schema']['schema'], format['schema'])
+        body = {'model': 'first', 'max_tokens': 5, 'messages': [{'role': 'user', 'content': 'hello'}]}
+        self.assertEqual(self.http('messages', body, key='wrong', code=401)['error']['type'], 'authentication_error')
+
+    def test_the_fan_follows_the_work(self):
+        """A socket of the test in place of the helper, whose connections it counts."""
+        path = self.home / 'fan.sock'
+        self.daemon.terminate()
+        self.daemon.wait(timeout=5)
+        self.env['LWIE_FAN_SOCKET'] = str(path)
+        self.start()
+        self.load()
+        body = {'model': 'first', 'messages': [{'role': 'user', 'content': 'hello'}]}
+        missing = 'The fan helper is not installed'
+        self.until(lambda: (self.call('status')['fan'] or {}).get('reason') == missing)
+        self.http('chat/completions', body)
+        self.assertEqual(self.call('status')['fan']['reason'], missing)
+        with socket.socket(socket.AF_UNIX) as helper:
+            helper.bind(str(path))
+            helper.listen()
+            helper.settimeout(8)
+            client = helper.accept()[0]
+            with client:
+                client.sendall(b'{"state":"held","rpm":4900,"before":"automatic"}\n')
+                self.until(lambda: self.call('status')['fan']['state'] == 'held')
+                self.call('eject', model='first')
+                client.settimeout(4)
+                self.assertEqual(client.recv(1), b'')
+            self.load()
+            self.http('chat/completions', body)
+            client = helper.accept()[0]
+            with client:
+                config = self.call('config')['config']
+                config['fan']['hold'] = False
+                self.call('configure', config=config)
+                client.settimeout(4)
+                self.assertEqual(client.recv(1), b'')
+            self.until(lambda: self.call('status')['fan'] == {'state': 'off'})
+            config['fan']['hold'] = True
+            self.call('configure', config=config)
+            with helper.accept()[0] as client:
+                client.sendall(b'{"state":"refused","reason":"unknown"}\n')
+            self.until(lambda: self.call('status')['fan'].get('reason') == 'unknown')
+            # It says so until another helper takes its place.
+            self.call('eject', model='first')
+            time.sleep(0.6)
+            self.assertEqual(self.call('status')['fan']['reason'], 'unknown')
+            path.touch()
+            self.until(lambda: self.call('status')['fan'] == {'state': 'free'})
+            self.load()
+            config['fan']['hold'] = False
+            self.call('configure', config=config)
+            self.until(lambda: self.call('status')['fan'] == {'state': 'off'})
+            config['fan']['hold'] = True
+            self.call('configure', config=config)
+            self.http('chat/completions', body)
+            client = helper.accept()[0]
+            with client:
+                self.daemon.kill()
+                self.daemon.wait()
+                client.settimeout(4)
+                self.assertEqual(client.recv(1), b'')
+
+    def until(self, done):
+        for _ in range(200):
+            if done():
+                return
+            time.sleep(.02)
+        self.fail('It did not happen')
+
+    def test_the_key_of_an_anthropic_client(self):
+        self.load()
+        body = json.dumps({'max_tokens': 5, 'messages': [{'role': 'user', 'content': 'hello'}]})
+        for key, code in (('unit-test-key', 200), ('wrong', 401)):
+            with contextlib.closing(http.client.HTTPConnection(self.base, timeout=4)) as conn:
+                conn.request('POST', '/v1/messages?beta=true', body,
+                             {'Content-Type': 'application/json', 'x-api-key': key})
+                self.assertEqual(conn.getresponse().status, code)
+
+    def test_tokens_are_counted_beside_a_generation(self):
+        count = {'model': 'first', 'messages': [{'role': 'user', 'content': 'hello'}], 'system': 'abc'}
+        self.http('messages/count_tokens', count, code=404)
+        self.load()
+        with contextlib.closing(http.client.HTTPConnection(self.base, timeout=4)) as slow:
+            slow.request('POST', '/v1/completions', json.dumps({'prompt': 'slow', 'max_tokens': 250, 'stream': True}),
+                         {'Content-Type': 'application/json', 'Authorization': 'Bearer unit-test-key'})
+            reply = slow.getresponse()
+            self.assertIn(b'data:', reply.readline())
+            start = time.monotonic()
+            for _ in range(3):
+                self.assertEqual(self.http('messages/count_tokens', count), {'input_tokens': 8})
+            self.assertLess(time.monotonic() - start, .5)
+            self.assertIn(b'[DONE]', reply.read())
+            self.assertGreater(time.monotonic() - start, .5)
+        self.load('second')
+        self.http('messages/count_tokens', count, code=404)
+        self.assertEqual(self.http('messages/count_tokens', count | {'model': 'second'}), {'input_tokens': 8})
+        self.http('messages/count_tokens', count | {'model': 'second', 'messages': []}, code=400)
 
     def test_a_request_without_a_model_uses_the_resident_one(self):
         body = {'messages': [{'role': 'user', 'content': 'hello'}]}
@@ -214,20 +394,23 @@ class LocalService(unittest.TestCase):
             self.assertEqual(reply['usage'], {'prompt_tokens': 3, 'total_tokens': 3})
             unit = reply['data'][0].pop('embedding')
             self.assertEqual(reply['data'], [{'object': 'embedding', 'index': 0}])
-            for value, expected in zip(unit, (.6, .8, 0, 0), strict=True):
+            self.assertEqual(len(unit), 4)
+            for value, expected in zip(unit, (.6, .8, 0, 0)):
                 self.assertAlmostEqual(value, expected, places=6)
             self.assertAlmostEqual(sum(v * v for v in unit), 1, places=6)
         many = self.http('embeddings', {'model': 'first', 'input': ['a', 'private text'],
                                         'encoding_format': 'float', 'dimensions': 4}, base=port)
         self.assertEqual([d['index'] for d in many['data']], [0, 1])
-        for a, b in zip(many['data'][0]['embedding'], many['data'][1]['embedding'], strict=True):
+        self.assertEqual([len(d['embedding']) for d in many['data']], [4, 4])
+        for a, b in zip(many['data'][0]['embedding'], many['data'][1]['embedding']):
             self.assertAlmostEqual(a, b, places=6)
         self.assertEqual(many['usage']['prompt_tokens'], 13)
         packed = self.http('embeddings', {'model': 'first', 'input': [[5, 6], [7]],
                                           'encoding_format': 'base64'}, base=port)
         self.assertEqual(packed['usage']['total_tokens'], 3)
         plain = self.http('embeddings', {'model': 'first', 'input': [[5, 6], [7]]}, base=port)
-        for item, same in zip(packed['data'], plain['data'], strict=True):
+        self.assertEqual([len(packed['data']), len(plain['data'])], [2, 2])
+        for item, same in zip(packed['data'], plain['data']):
             self.assertEqual(base64.b64decode(item['embedding']), struct.pack('<4f', *same['embedding']))
         self.assertEqual(len(self.http('embeddings', {'model': 'first', 'input': [5, 6]}, base=port)['data']), 1)
         for bad in ({'input': 'abc'}, {'model': 'first'}, {'model': 'first', 'input': ''},
@@ -424,7 +607,13 @@ class LocalService(unittest.TestCase):
         chunks = self.http('chat/completions', dict(half, stream=True))
         self.assertEqual(chunks[-1]['choices'][0]['finish_reason'], 'tool_calls')
         self.assertEqual(sum('tool_calls' in c['choices'][0]['delta'] for c in chunks), 1)
-        self.http('chat/completions', dict(req, tool_choice='required'), code=400)
+        self.http('chat/completions', dict(req, tool_choice='some'), code=400)
+        forced = self.http('chat/completions', dict(req, tool_choice='required'))['choices'][0]
+        self.assertEqual(forced['finish_reason'], 'tool_calls')
+        format = dict(type='json_object')
+        question = dict(model='first', messages=[dict(role='user', content='x')], response_format=format)
+        held = self.http('chat/completions', question)['choices'][0]
+        self.assertEqual(json.loads(held['message']['content']), format)
 
         tools = [dict(type='function', name='write_file', parameters=dict(type='object'))]
         items = [dict(role='user', content='Write a'),
@@ -476,6 +665,11 @@ class LocalService(unittest.TestCase):
                        lines='list\nset top-k=32\nset interval=6\nhello\nexport snapshot.json\nexit\n')
         self.assertIn('Hi é!', out)
         self.assertIn('lwie eject first', out)
+        out = self.cli('--console', lines='think\nexit\n')
+        self.assertIn('Why?\n\nYes.\n', out)
+        self.assertNotIn('</th', out)
+        # The error stands on a line of its own.
+        self.assertIn('Why\n', self.cli('--console', lines='think fail\nexit\n'))
         cfg = json.loads((self.home / 'snapshot.json').read_text())
         self.assertEqual(cfg['settings']['temperature'], .2)
         self.assertEqual(cfg['settings']['top_k'], 32)

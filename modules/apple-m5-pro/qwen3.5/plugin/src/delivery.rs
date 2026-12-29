@@ -89,7 +89,7 @@ mod tests {
             out.push((id, bytes.to_vec()));
             out.len() != cancel
         };
-        let mut delivery = Delivery::new(max, Calls::new(&tools, true), &mut sink);
+        let mut delivery = Delivery::new(max, Calls::new(&tools, true, false), &mut sink);
         'passes: for (p, pass) in script.chunks(width).enumerate() {
             for (i, token) in pass.iter().enumerate() {
                 if !delivery.token((p * width + i) as u32, token.map(str::as_bytes)) {

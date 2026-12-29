@@ -30,6 +30,7 @@ At 32,000 tokens it gave a margin of 4.026 to 4.450, another one in each of eigh
 - **Cause.** Each SIMD group read the highest score that every other one had left in threadgroup memory, and then wrote its count into the same place. Rows with 513 to 4,095 complete blocks had no barrier between the two. A slow group then took a count for a score.
 - **Repair.** One `threadgroup_barrier`. The margins since then equal the control's in every visit: 14 of each arm at 4,000, 8,000 and 32,000 tokens, and one at 99,000.
 - **A test on the device does not guard it.** `every_way_chooses_the_same_blocks_each_time` passed 3 of 3 runs there without the barrier. In the emulator of the Mac code, `EMU_APART=1` runs each SIMD group alone up to the next barrier of its threadgroup. The same test then fails in its first round without the barrier, and passes with it.
+- **What guards it.** Since 29 December, `tests/choice_apart.rs` does the same in the repository, on Linux and on every pull request. Without the barrier, the sifted choice gives other blocks at 2,600 and 9,001 tokens in each run.
 
 ## Results
 
@@ -79,3 +80,4 @@ The sifted choice is the default for prompts. Products of eight rows are the fas
 
 - 2026-12-25 · Written, and proved in the emulator. Not timed.
 - 2026-12-28 · First times, changing margins, the cause and its repair. On by default.
+- 2026-12-29 · A test of the CI finds the lost barrier ([issue 257](https://github.com/ddonofrio/lwie/issues/257)).

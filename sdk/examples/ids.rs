@@ -2,9 +2,11 @@
 //! same engine. `ids MODEL.gguf SEQUENCES COUNT SEED [SETTINGS.json]` takes a file with
 //! a line of IDs for each prompt and prints a JSON line for each reply.
 //! `benchmarks/tools/routes.py` compares the lines.
-use lwie::{Engine, Result};
+use lwie::Engine;
 use serde_json::{json, Value};
 use std::{env, fs, time::Instant};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
@@ -14,7 +16,7 @@ fn main() -> Result<()> {
     let number = |text: &str| text.parse::<u64>().map_err(|e| format!("{text}: {e}"));
     let read = |path: &str| fs::read_to_string(path).map_err(|e| format!("{path}: {e}"));
     let mut settings = match rest.first() {
-        Some(path) => serde_json::from_str(&read(path)?).map_err(|e| e.to_string())?,
+        Some(path) => serde_json::from_str(&read(path)?)?,
         None => json!({}),
     };
     settings["max_tokens"] = json!(number(count)?);
@@ -26,7 +28,7 @@ fn main() -> Result<()> {
         let prompt = line
             .split_whitespace()
             .map(|id| number(id).map(|id| id as u32))
-            .collect::<Result<Vec<_>>>()?;
+            .collect::<std::result::Result<Vec<_>, _>>()?;
         let mut reply = Vec::new();
         let mut times = Vec::new();
         let start = Instant::now();

@@ -1,5 +1,5 @@
 //! Public SDK adapter for the external benchmark runner.
-use lwie::{Engine, Result};
+use lwie::Engine;
 use serde_json::{json, Value};
 use std::fmt::Write;
 use std::io::Read;
@@ -18,6 +18,8 @@ fn now() -> u64 {
     t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
 }
 
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
 fn input(job: &Value) -> Result<Vec<u32>> {
     if job["concurrency"] != 1
         || (job["mtp"] != false
@@ -30,8 +32,7 @@ fn input(job: &Value) -> Result<Vec<u32>> {
         );
     }
     let file = job["input_files"][0].as_str().ok_or("Supply input IDs")?;
-    let ids: Vec<u32> = serde_json::from_slice(&std::fs::read(file).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    let ids: Vec<u32> = serde_json::from_slice(&std::fs::read(file)?)?;
     if job["input_tokens"] != ids.len() {
         return Err("Input length mismatch".into());
     }
@@ -40,10 +41,8 @@ fn input(job: &Value) -> Result<Vec<u32>> {
 
 fn main() -> Result<()> {
     let mut text = String::new();
-    std::io::stdin()
-        .read_to_string(&mut text)
-        .map_err(|e| e.to_string())?;
-    let job: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    std::io::stdin().read_to_string(&mut text)?;
+    let job: Value = serde_json::from_str(&text)?;
     let ids = input(&job)?;
     let explicit = job["explicit"] == true;
     let mut args = if explicit {

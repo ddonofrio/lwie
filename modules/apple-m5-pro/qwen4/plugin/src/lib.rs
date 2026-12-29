@@ -7,16 +7,15 @@ use compute::{
     tokenizer::Tokenizer,
 };
 use generate::Loaded;
-use lwie_module_api::{Domain, Emit, Module, Range, Result};
+use lwie_module_api::{Counter, Domain, Emit, Fault, Module, Range, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use serve::Sampling;
+use serve::{Grammars, Sampling};
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-mod calls;
 pub mod delivery;
 pub mod generate;
 pub mod prompt;
@@ -107,7 +106,7 @@ impl Default for Settings {
 }
 
 impl Settings {
-    fn read(settings: &Value) -> Result<Self> {
+    fn read(settings: &Value) -> std::result::Result<Self, String> {
         if !settings.is_object() {
             return Err("Expected module settings".into());
         }
@@ -277,16 +276,17 @@ fn inspect(path: &str) -> io::Result<Value> {
 struct Qwen4 {
     engine: Loaded,
     tokenizer: Tokenizer,
+    grammars: Grammars,
 }
 
 impl Module for Qwen4 {
     type Prepared = Prepared;
     fn describe() -> Value {
         json!({"id":"apple-m5-pro/qwen4","hardware":"Apple M5 Pro","architecture":ARCHITECTURE,
-            "version":env!("CARGO_PKG_VERSION"),"options":options(),"features":["any-top-k","text-penalties"]})
+            "version":env!("CARGO_PKG_VERSION"),"options":options(),"features":["any-top-k","text-penalties","declared-output"]})
     }
     fn probe(path: &str) -> Result<Value> {
-        inspect(path).map_err(|e| e.to_string())
+        inspect(path).map_err(Fault::invalid)
     }
     fn prepare(
         path: &str,
@@ -295,11 +295,14 @@ impl Module for Qwen4 {
         generation: &Value,
     ) -> Result<Prepared> {
         if template != TEMPLATE {
-            return Err(format!("Select the chat template {TEMPLATE}"));
+            return Err(Fault::invalid(format!(
+                "Select the chat template {TEMPLATE}"
+            )));
         }
-        let settings = Settings::read(settings)?;
+        let settings = Settings::read(settings).map_err(Fault::invalid)?;
         Sampling::check(generation)?;
-        prepare(path, settings).map_err(|e| e.to_string())
+        // The caller named the files and the sizes, so what is wrong with them is a refusal.
+        prepare(path, settings).map_err(Fault::invalid)
     }
     fn load(prepared: Prepared) -> Result<Self> {
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -319,14 +322,18 @@ impl Module for Qwen4 {
                 );
                 let (snapshots, lookup) = (settings.prefix_snapshots, settings.lookup);
                 let engine = Loaded::load(directory, plan, found, snapshots, uses, lookup)?;
-                io::Result::Ok(Self { engine, tokenizer })
+                io::Result::Ok(Self {
+                    engine,
+                    tokenizer,
+                    grammars: Grammars::default(),
+                })
             };
-            load().map_err(|e| e.to_string())
+            Ok(load()?)
         }
         #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
         {
             drop(prepared);
-            Err("This module needs Apple M5 Pro".into())
+            Err(Fault::internal("This module needs Apple M5 Pro"))
         }
     }
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -342,10 +349,22 @@ impl Module for Qwen4 {
         serve::run(
             &mut self.engine,
             &self.tokenizer,
+            &self.grammars,
             request,
             ids,
             &mut |id, bytes| emit.token(id, bytes),
         )
+    }
+    fn counter(path: &str, template: &str) -> Result<Counter> {
+        if template != TEMPLATE {
+            return Err(Fault::invalid(format!(
+                "Select the chat template {TEMPLATE}"
+            )));
+        }
+        let tokenizer = gguf::open(Path::new(path))
+            .and_then(|directory| Tokenizer::load(&directory))
+            .map_err(Fault::invalid)?;
+        Ok(Box::new(move |request| serve::count(&tokenizer, request)))
     }
 }
 lwie_module_api::export_module!(Qwen4);

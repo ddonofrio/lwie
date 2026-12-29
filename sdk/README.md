@@ -14,10 +14,11 @@ cargo run --release --locked -p lwie --example chat -- "$MODEL" "What is 4 + 5?"
 An application can use `lwie = { path = "/path/to/lwie/sdk" }` and `serde_json = "1"` as dependencies. Put the module library beside the executable or set `LWIE_MODULE_PATH` to the installed library or a list of installation directories separated by the platform path separator.
 
 ```rust
-use lwie::{Engine, Result};
+use lwie::Engine;
 use serde_json::json;
+use std::error::Error;
 
-fn answer(path: &str) -> Result<String> {
+fn answer(path: &str) -> Result<String, Box<dyn Error>> {
     let mut engine = Engine::discover()?;
     let info = engine.inspect(path)?;
     eprintln!("{} on {}", info["model"], info["hardware"]);
@@ -32,7 +33,7 @@ fn answer(path: &str) -> Result<String> {
         true
     })?;
     engine.eject();
-    String::from_utf8(output).map_err(|e| e.to_string())
+    Ok(String::from_utf8(output)?)
 }
 ```
 
@@ -48,6 +49,7 @@ Install trusted native libraries. They run with the application's memory and per
 - `load(path, &json!({"context": 8192}))` selects capacity at preparation time. Use `eject` before changing a load setting on the same path.
 - `set(&json!({"top_k": 32}))` updates the session atomically. `reset` restores the original load settings. The `overrides` object applies to just one request.
 - `resolve(&json!({"top_k": 24}))` returns the effective configuration for a prospective request with each override marked as a request source. Each setting describes its type, scope and default. Module choices accompany the descriptions, and numeric limits do in the [fields of a domain](../module-api/README.md): what they admit is what a check accepts. With penalties enabled, keep `top_k + penalty_last_n` at or below 128. A module with the feature `any-top-k` takes any `top_k`, with 0 or -1 for the whole vocabulary. With the feature `text-penalties` the penalties count the whole text, go from -2 to 2 and above 0 for `repeat_penalty`, and there is no `penalty_last_n`. `seed: -1`, or null, draws a new one for each request, also when `load` or `set` gives it: `info`, `export` and `resolve` then show null, and the result of `run` has the `seed` that it used. Only a generation draws.
+- Every operation returns `lwie::Result`. Its error is a `Fault` with a `message` and a `kind`: `Invalid` for a request, a setting or a file that the application can correct, `Context` for a prompt longer than the context, and `Internal` for a failure of the module, the device or the system.
 - `run` accepts one text conversation, a raw `prompt` string or a borrowed slice of token IDs. Supply the full history for each conversation. Return `true` to continue from the token callback and `false` to cancel. Decode complete UTF-8 sequences across token boundaries. The result gives token counts, finish reason and device state.
 - The [measurement example](examples/measure.rs) compares two consecutive requests against a JSON array of expected IDs. Use it with a separate JSON array of input IDs and the same GGUF used to create the reference.
 
@@ -65,7 +67,19 @@ let stats = engine.embed(&json!({"input": ["first text", "second text"]}), &[], 
 })?;
 ```
 
-Pass texts in `input`, or pass token inputs concatenated in the slice with their sizes in `lengths`. The callback receives each input's index and its unnormalized `f32` values in order. Return `false` to cancel the remaining inputs. `embed` fails, before the callback, at a vector whose size is not the declared one. `normalize` scales a vector to unit Euclidean length. A module without embeddings returns `EMBEDDINGS_UNSUPPORTED`. The Qwen3.5 module on Apple M5 Pro provides 4,096 values with last-token pooling. Its [device measurements](../docs/architecture/embeddings.md#measurements-on-apple-m5-pro) are open. The [embeddings example](examples/embeddings.rs) reports vectors, time and device memory for prepared input IDs.
+Pass texts in `input`, or pass token inputs concatenated in the slice with their sizes in `lengths`. The callback receives each input's index and its unnormalized `f32` values in order. Return `false` to cancel the remaining inputs. `embed` fails, before the callback, at a vector whose size is not the declared one. `normalize` scales a vector to unit Euclidean length. A module without embeddings refuses with `EMBEDDINGS_UNSUPPORTED`. The Qwen3.5 module on Apple M5 Pro provides 4,096 values with last-token pooling. Its [device measurements](../docs/architecture/embeddings.md#measurements-on-apple-m5-pro) are open. The [embeddings example](examples/embeddings.rs) reports vectors, time and device memory for prepared input IDs.
+
+## Counting tokens
+
+`Counter::open(&engine.info()?)` reads the tokenizer of the loaded model again and none of its weights. The counter can go to another thread and works while the engine generates.
+
+```rust
+let config = engine.info()?;
+let mut counter = lwie::Counter::open(&config)?;
+let tokens = counter.count(&config, &json!({"messages": messages}))?;
+```
+
+`count` takes the request that `run` would take, with its `overrides`, and returns the tokens of its prompt, also when it is longer than the context. After a reply, Qwen4 can go on from the tokens that it wrote in place of those that its text gives, so `prompt_tokens` can differ slightly from the count. `serves` tells whether a counter still fits the loaded model. A module that cannot count returns `COUNTING_UNSUPPORTED`.
 
 ## Controlling a separate process
 

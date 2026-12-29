@@ -1246,7 +1246,7 @@ pub(crate) fn greedy_verdict<E: Encoder>(e: &mut E, weights: Slice, norms: Slice
 }
 
 /// The high sweep uses eight SIMD groups per workgroup and two rows per SIMD group.
-pub(crate) const PAIR_HIGH_THREADS: u32 = 256;
+pub(crate) use crate::metal::PAIR_HIGH_THREADS;
 const PAIR_HIGH_ROWS_PER_GROUP: usize = PAIR_HIGH_THREADS as usize / 32 * 2;
 
 /// Only two logits planes are live for a greedy pair. Reuse two more
@@ -1488,7 +1488,7 @@ mod tests {
                 Kernel::PrefillDeltaOutput => &[0],
                 Kernel::AttentionChunks | Kernel::AttentionChunksF16 | Kernel::AttentionChunksSplit
                 | Kernel::AttentionChunksSplitF16 | Kernel::AttentionMatrix8 | Kernel::AttentionMatrix16
-                | Kernel::AttentionMatrix32 => &[3, 4],
+                | Kernel::AttentionMatrix32 | Kernel::AttentionChunksRows(_) => &[3, 4],
                 other => panic!("{other:?} runs in a concurrent pass: say here what it writes"),
             };
             for (i, slice) in bindings.iter().enumerate() {

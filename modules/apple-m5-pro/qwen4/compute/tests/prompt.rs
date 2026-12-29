@@ -379,7 +379,9 @@ fn every_form_of_the_kernels_gives_the_same_rows() {
         let mut found = Vec::new();
         let read = own.score_prompt(&mut session, &text, &options, 0, &mut |_, hidden, _| found.extend_from_slice(hidden)).unwrap();
         println!("{forms:?}: {} of {} rows have other experts than sums in f64", read.strays, read.checked);
-        assert!(read.checked > 0 && read.strays <= 1);
+        // The rounded router took other experts in 11 of 4,992 rows of a real prompt.
+        let most = if forms.has(Forms::ROUTER_ROUNDED) { read.checked / 50 } else { 1 };
+        assert!(read.checked > 0 && read.strays <= most);
         (found, read.chosen)
     };
     let mut report = Report::default();
@@ -408,7 +410,8 @@ fn every_form_of_the_kernels_gives_the_same_rows() {
     for forms in [Forms::SORT, Forms::GROUPED, Forms::GROUPED | Forms::ONE_SUM, Forms::STATE_SUMS, Forms::STATE_PAIRS, Forms::GROUPED | Forms::SORT | Forms::STATE_SUMS] {
         assert!(bits(&rows(forms).0) == bits(&first.0), "{forms:?}");
     }
-    let routers = [Forms::ROUTER, Forms::ROUTER | Forms::ROUTER_TWO, Forms::ROUTER | Forms::ROUTER_SHARED];
+    let shared = Forms::ROUTER | Forms::ROUTER_SHARED;
+    let routers = [Forms::ROUTER, Forms::ROUTER | Forms::ROUTER_TWO, shared, shared | Forms::ROUTER_ROUNDED];
     for form in [Forms::EXPERTS, Forms::STATE_BLOCKS, Forms::STATE_ROUNDED, Forms::STATE_JOINED, Forms::ATTENTION_TILES, Forms::BEST - Forms::MIX_INJECT, Forms::BEST].into_iter().chain(routers) {
         compare(form, &rows(form | Forms::SORT));
     }

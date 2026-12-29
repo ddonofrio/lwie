@@ -104,11 +104,11 @@ mod device {
     use compute::gguf::Directory;
     use compute::memory::{Plan, EXTENT_TOKENS};
     use compute::model::Model;
-    use compute::output::sampler;
+    use compute::output::{sampler, Rule};
     use compute::prompt::Options;
     use compute::speculation::conversation::{Conversation, Prompt};
     use compute::speculation::{DFlash, Draws, Guesser, Joined, Nothing, Reply, Seeded};
-    use lwie_module_api::Result;
+    use lwie_module_api::{Fault, Result};
     use serde_json::{json, Value};
     use std::{io, path::PathBuf, time::Instant};
 
@@ -238,6 +238,7 @@ mod device {
             stable: &[usize],
             sampling: &Sampling,
             budget: usize,
+            rule: Option<&mut dyn Rule>,
             deliver: &mut dyn FnMut(u32) -> bool,
             lasts: &dyn Fn(&[u32]) -> usize,
         ) -> Result<Value> {
@@ -266,6 +267,7 @@ mod device {
                         prompt,
                         sampling,
                         asked,
+                        rule,
                         deliver,
                         lasts,
                     )
@@ -279,6 +281,7 @@ mod device {
                         prompt,
                         sampling,
                         asked,
+                        rule,
                         deliver,
                         lasts,
                     )
@@ -292,7 +295,7 @@ mod device {
             if self.probes.due(Instant::now()) {
                 self.engine.experts_mut().start_probe();
             }
-            result.map_err(|e| e.to_string())
+            result
         }
     }
 
@@ -304,29 +307,47 @@ mod device {
         prompt: Prompt<'_>,
         sampling: &Sampling,
         asked: Reply,
+        mut rule: Option<&mut dyn Rule>,
         deliver: &mut dyn FnMut(u32) -> bool,
         lasts: &dyn Fn(&[u32]) -> usize,
-    ) -> io::Result<Value> {
+    ) -> Result<Value> {
         let settings = sampler::Settings {
             temperature: sampling.temperature,
             top_k: sampling.top_k,
             top_p: sampling.top_p,
             min_p: sampling.min_p,
         };
-        settings.validate()?;
+        settings.validate().map_err(Fault::invalid)?;
         engine.serve(&settings, sampling.seed)?;
+        if rule.is_some() {
+            engine.hold();
+        }
         let device = engine.device().clone();
         let used = engine.counters();
         let start = Instant::now();
         let options = Options::default();
         let read = conversation.read(&device, engine, &mut guesser, prompt, &options)?;
         let reading = start.elapsed() - read.before;
-        let odds = engine.odds(&settings, 0, prompt.tokens.len() as u32, &read.best)?;
+        let position = prompt.tokens.len() as u32;
+        let admitted = match &mut rule {
+            Some(rule) => rule.admitted(&[])?,
+            None => None,
+        };
+        let odds = match admitted {
+            Some(admitted) => {
+                engine.odds_admitted(&settings, 0, position, &read.best, &admitted)?
+            }
+            None => engine.odds(&settings, 0, position, &read.best)?,
+        };
         let weights: Vec<_> = odds.iter().map(|share| share.odds).collect();
         let mut draws = Seeded::new(sampling.seed);
         let first = odds[draws.pick(&weights)].id;
+        // A shorter loan, which ends with `joined`.
+        let rule = rule.map(|rule| rule as &mut dyn Rule);
         let session = conversation.session().expect("the prompt left it");
-        let joined = Joined::new(&device, engine, session, guesser, settings)?.after(read.unread);
+        let joined = Joined::new(&device, engine, session, guesser, settings)?
+            .after(read.unread)
+            .held(rule, prompt.tokens.len());
         let (joined, text, counts) =
             reply(joined, prompt.tokens, first, asked, draws, deliver, lasts)?;
         let window = joined.spent().window;
@@ -363,6 +384,7 @@ impl crate::serve::Engine for Loaded {
         _: &[usize],
         _: &Sampling,
         _: usize,
+        _: Option<&mut dyn compute::output::Rule>,
         _: &mut dyn FnMut(u32) -> bool,
         _: &dyn Fn(&[u32]) -> usize,
     ) -> lwie_module_api::Result<Value> {

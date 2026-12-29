@@ -39,6 +39,8 @@ print(reply.choices[0].message.content)
 | `GET /v1/models/{id}` | Retrieve one served model |
 | `POST /v1/chat/completions` | One assistant reply or tool calls for a text conversation |
 | `POST /v1/responses` | One stateless text response, function calls or a sequence of typed events |
+| `POST /v1/messages` | One reply, tool uses or a stream of events in the [Anthropic format](#anthropic-messages) |
+| `POST /v1/messages/count_tokens` | The tokens of the prompt that the same request would read |
 | `POST /v1/completions` | Continue a string or an array of token IDs |
 | `POST /v1/embeddings` | One unit vector per input from the resident model, when [embeddings](#embeddings) are enabled |
 
@@ -56,7 +58,7 @@ Each model entry reports the context capacity in tokens, as `context_length` and
 
 ### Tool calls
 
-Declare function tools with `tools` in the [chat completions format](https://developers.openai.com/api/docs/guides/function-calling). The model decides when to call them. Use `tool_choice` `auto` or omit it; `none` hides the tools for that request. Other choices return HTTP 400 because the engine does not constrain generation. A reply with calls has `finish_reason: "tool_calls"`, `message.tool_calls` with JSON string arguments and any text the model wrote before the first call as `content`. Streaming sends that text as it is generated and then one `tool_calls` delta per call. Set `parallel_tool_calls: false` to keep only the first call.
+Declare function tools with `tools` in the [chat completions format](https://developers.openai.com/api/docs/guides/function-calling). The model decides when to call them. Use `tool_choice` `auto` or omit it; `none` hides the tools for that request. `required` or a named function makes the reply [a call](#declared-output). A reply with calls has `finish_reason: "tool_calls"`, `message.tool_calls` with JSON string arguments and any text the model wrote before the first call as `content`. Streaming sends that text as it is generated and then one `tool_calls` delta per call. Set `parallel_tool_calls: false` to keep only the first call.
 
 Return each result as a `tool` message after the assistant message that carries its `tool_calls`, then send the conversation again. A call of the history whose arguments are no JSON object, as an output limit can leave one, goes to the module as it is: Qwen4 shows it to the model as incomplete, and Qwen3.5 refuses it. The module never reads calls inside that reasoning. If the output ends inside an incomplete call, the reply returns that markup as text, up to a stop string if it has one.
 
@@ -77,9 +79,33 @@ reply = client.chat.completions.create(model=model, messages=messages, tools=too
 
 The Responses route accepts `function` tools, `function_call` and `function_call_output` input items and returns `function_call` output items. In a stream each call produces `response.function_call_arguments.delta` and `response.function_call_arguments.done`. Input `reasoning` items are ignored.
 
+### Declared output
+
+LWIE [holds the reply](../modules/grammar/README.md) to what a request declares, token by token, while the model writes it.
+
+| Request | Reply |
+| --- | --- |
+| `response_format: {"type": "json_object"}` | One JSON object |
+| `response_format: {"type": "json_schema", ...}` | JSON that follows the schema |
+| `tool_choice: "required"` | One or more calls of the declared functions |
+| `tool_choice: {"type": "function", "function": {"name": ...}}` | One call of that function |
+| `strict: true` in a function | Calls whose arguments follow its parameters |
+
+```python
+schema = {"type": "object", "properties": {"city": {"type": "string"}, "people": {"type": "integer"}},
+          "required": ["city", "people"], "additionalProperties": False}
+reply = client.chat.completions.create(
+    model=model, messages=[{"role": "user", "content": "Which city is the largest in Japan?"}],
+    response_format={"type": "json_schema", "json_schema": {"name": "city", "strict": True, "schema": schema}},
+)
+print(json.loads(reply.choices[0].message.content))
+```
+
+A model that reasons does so freely, and the answer after that follows the format. With Qwen3.5 the reasoning stays in `content` before `</think>`, so send `enable_thinking: false` or read the text after that mark. `/v1/responses` takes the format in `text.format`, and `/v1/messages` in `output_config.format`. `/v1/completions` takes none. With `strict: true` a schema with a keyword that LWIE cannot hold returns HTTP 400 and its name. Without it that keyword is ignored. An output limit can end the JSON early, and the reply then finishes with `length`. Say in the prompt what the JSON is for, because the model does not see the schema of a format. The first request of this kind after a load reads the vocabulary once more, which stays in memory until the model goes.
+
 ### Reasoning
 
-A model that reasons does so before its answer. With Qwen4 a chat gives the two apart, `reasoning_content` beside `content`, both in a message and in the changes of a stream, and `/v1/responses` returns an item of type `reasoning` before the message. `usage` counts the reasoning tokens. Send `reasoning_content` back with the history. Stop strings are also found in the reasoning. With the Qwen3.5 module both parts stay in `content`, with `</think>` between them, and so they do in the SDK.
+A model that reasons does so before its answer. With Qwen4 a chat gives the two apart, `reasoning_content` beside `content`, both in a message and in the changes of a stream, and `/v1/responses` returns an item of type `reasoning` before the message. `usage` counts the reasoning tokens. Send `reasoning_content` back with the history. Stop strings are also found in the reasoning. With the Qwen3.5 module both parts stay in `content`, with `</think>` between them, and so they do in the SDK. The local `chat` operation, which the [terminal console](../cli/README.md#load-chat-and-release) uses, gives them apart as `reasoning` and `text`.
 
 ### Long prompts
 
@@ -98,6 +124,30 @@ print(response.output_text)
 ```
 
 This interface supports synchronous text requests. Use the local control client for model administration and application storage for conversation history. See the [client interoperability test](../scripts/openai_client.py).
+
+### Anthropic Messages
+
+`POST /v1/messages` serves clients that speak the [Anthropic format](https://platform.claude.com/docs/en/api/messages), such as Claude Code or the Anthropic Python client. Their base URL has no `/v1`.
+
+```sh
+export ANTHROPIC_BASE_URL=http://127.0.0.1:8080 ANTHROPIC_AUTH_TOKEN=local
+export ANTHROPIC_MODEL=qwen4-35b-a3b ANTHROPIC_DEFAULT_HAIKU_MODEL=qwen4-35b-a3b
+claude
+```
+
+- `max_tokens` and `messages` are required, and the last message is one of the user. `model` names the resident model or is absent.
+- `system`, text, `thinking`, `tool_use` and `tool_result` blocks, custom `tools`, up to four `stop_sequences`, `temperature`, `top_p`, `top_k` and `stream` work. Images, documents and the tools that Anthropic runs return HTTP 400.
+- The model reasons only if `thinking` is `enabled` or `adaptive`. `output_config.effort` is the `reasoning_effort` of the chat route. `budget_tokens` is ignored.
+- `tool_choice` is `auto`, `none`, `any` or `tool`. The last two and `output_config.format` [hold the reply](#declared-output). `disable_parallel_tool_use` keeps only the first use.
+- `usage.input_tokens` leaves out the tokens reused from the previous request, which are in `cache_read_input_tokens`. In a stream both come with the last `message_delta`. `cache_control` is ignored: the reuse is automatic.
+- The line `x-anthropic-billing-header:` that Claude Code puts before its instructions is left out of the prompt. It is no instruction, and where it changes between requests no prompt could reuse the start of the last one.
+- Messages have the role `user` or `assistant`. Another one returns HTTP 400. Claude Code tries `system` at the start of a session, and sends its request again without it.
+- An image in a tool result is refused too, also when it comes back with the history.
+- The model does not see `is_error`, so the text of a tool result has to say what failed. The `signature` of a thinking block has no meaning here. Other fields are ignored.
+
+`POST /v1/messages/count_tokens` runs beside a generation and does not wait in the queue. The first count after a load reads the tokenizer again, which stays in memory until the model goes.
+
+A failure has the status of the [table below](#lifetime-and-capacity) in the form `{"type":"error","error":{"type":…,"message":…}}`. A prompt that exceeds the context says `prompt is too long`, the words by which clients shorten a conversation. See the [client interoperability test](../scripts/anthropic_client.py).
 
 ### Embeddings
 
@@ -124,6 +174,9 @@ The daemon reads `~/.lwie/config.json` at startup. Set `LWIE_HOME` to select a d
     "enabled": true,
     "listen": "127.0.0.1:8081"
   },
+  "fan": {
+    "hold": true
+  },
   "log": "info",
   "auth": {
     "enabled": false,
@@ -136,7 +189,9 @@ The daemon reads `~/.lwie/config.json` at startup. Set `LWIE_HOME` to select a d
 
 Use loopback addresses, and a separate port for embeddings. A port of zero selects an available port. Use `error`, `warn`, `info`, `debug` or `trace` for logging. Normal logs show lifecycle and timings. Debug also shows control operation names. Keep credentials, prompts and generated text in their respective clients.
 
-**Local requests are open by default.** To require a key, supply `LWIE_API_KEY` at startup or create `api.key` with mode `600` in the service directory. Set `auth.enabled` to true. For a public catalog with protected inference, set `auth.models` to false and `auth.inference` to true. Send `Authorization: Bearer <key>` for protected HTTP operations. A client library that requires a key argument can use `local` when authentication is disabled.
+`fan.hold` asks for the fan at its maximum while the model works. It needs [the fan helper](../fan/README.md), which is installed apart. Without the helper the fan stays automatic, and the status says so under `fan`.
+
+**Local requests are open by default.** To require a key, supply `LWIE_API_KEY` at startup or create `api.key` with mode `600` in the service directory. Set `auth.enabled` to true. For a public catalog with protected inference, set `auth.models` to false and `auth.inference` to true. Send `Authorization: Bearer <key>` or `x-api-key: <key>` for protected HTTP operations. A client library that requires a key argument can use `local` when authentication is disabled.
 
 The private control socket checks the local user identity. The `management` flag additionally protects load, settings, eject and stop commands. Local configuration administration uses the owner's socket permission. The [SDK control client](../control/README.md) can read, apply and save an updated policy. Reload reads saved policy and credentials. Restart to change a listening address or the embeddings switch.
 
@@ -144,7 +199,7 @@ The private control socket checks the local user identity. The `management` flag
 
 One worker owns one resident model. The daemon accepts up to 32 queued jobs in order. A full queue returns HTTP 429. Generation returns a stream of valid UTF-8 fragments. A disconnected consumer cancels at a token boundary, and so does a client that falls 256 tokens behind. Every connected client learns how its reply ended: the queued tokens arrive first, followed by the end of the reply or its error.
 
-A failure has the same status, type and code on every route:
+A failure has the same status, type and code on every route but the [Anthropic ones](#anthropic-messages), which share the status:
 
 | Failure | HTTP status | `type` | `code` |
 | --- | --- | --- | --- |
@@ -153,7 +208,7 @@ A failure has the same status, type and code on every route:
 | The request queue is full | 429 | `rate_limit_error` | `queue_full` |
 | The daemon is stopping, or the model was replaced while the request waited | 503 | `server_error` | `unavailable` |
 | The client fell behind | 500 | `server_error` | `cancelled` |
-| Any other failure | 500 | `server_error` | `server_error` |
+| The module, the device or the system fails, and any other failure | 500 | `server_error` | `server_error` |
 
 A stream that has already sent its status reports the same `code` in its last event.
 

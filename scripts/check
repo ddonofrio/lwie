@@ -16,6 +16,14 @@ if [ -f Cargo.toml ]; then
         cargo test --quiet --locked --manifest-path modules/apple-m5-pro/qwen4/compute/Cargo.toml
     fi
 fi
-if [ "$(uname -s)" = Darwin ] && [ "${1:-}" != --staged ]; then
-    cargo test --quiet --locked --manifest-path modules/apple-m5-pro/qwen3.5/compute/Cargo.toml
+if [ "${1:-}" != --staged ]; then
+    if [ "$(uname -s)" = Darwin ]; then
+        cargo test --quiet --locked --manifest-path modules/apple-m5-pro/qwen3.5/compute/Cargo.toml
+    else
+        # The pipelines of each feature set, alone and together. They need no Metal.
+        for features in '' batch-verify batch-verify,prefill-fp16 sampling attention-matrix speculative sequences,mtp default; do
+            RUSTFLAGS=-Awarnings cargo test --quiet --locked --lib --manifest-path modules/apple-m5-pro/qwen3.5/compute/Cargo.toml \
+                --no-default-features --features "$features" pipelines
+        done
+    fi
 fi

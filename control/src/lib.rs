@@ -79,11 +79,25 @@ impl Default for Embeddings {
     }
 }
 
+/// What the service does with the fan of the machine.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Fan {
+    /// Ask the fan helper for the maximum while the model works.
+    pub hold: bool,
+}
+impl Default for Fan {
+    fn default() -> Self {
+        Self { hold: true }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub listen: SocketAddr,
     pub embeddings: Embeddings,
+    pub fan: Fan,
     pub auth: Auth,
     pub log: Level,
 }
@@ -92,6 +106,7 @@ impl Default for Config {
         Self {
             listen: "127.0.0.1:8080".parse().unwrap(),
             embeddings: Embeddings::default(),
+            fan: Fan::default(),
             auth: Auth::default(),
             log: Level::Info,
         }

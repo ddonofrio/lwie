@@ -1,5 +1,5 @@
 //! Explicit test library. The production library scanner only matches lwie_module_*.
-use lwie_module_api::{output_budget, Emit, Module, Result};
+use lwie_module_api::{output_budget, Counter, Emit, Fault, Module, Result};
 use serde_json::{json, Value};
 
 struct Fixture;
@@ -20,14 +20,14 @@ impl Module for Fixture {
         #[cfg(not(target_os = "macos"))]
         let hardware = std::env::consts::ARCH;
         json!({"hardware":hardware,"id":"test","architecture":"fixture","version":"0.0.1",
-        "embeddings":{"dimensions":4,"pooling":["last"]},
+        "features":["declared-output"],"embeddings":{"dimensions":4,"pooling":["last"]},
         "options":{"context":{"scope":"load","default":256,"help":"Fixture capacity"},"interval":{"scope":"session","default":4,"help":"Step interval"}}})
     }
     fn probe(path: &str) -> Result<Value> {
         match std::fs::read(path).as_deref() {
             Ok(b"first") => Ok(json!({"header_sha256":"first","quantization":"test"})),
             Ok(b"second") => Ok(json!({"header_sha256":"second","quantization":"test"})),
-            _ => Err("Select a test fixture".into()),
+            _ => Err(Fault::invalid("Select a test fixture")),
         }
     }
     fn prepare(_: &str, _: &Value, _: &str, _: &Value) -> Result<()> {
@@ -47,6 +47,12 @@ impl Module for Fixture {
         // into two tokens. "think late" waits first, and "think fail" breaks off.
         let asked = req["messages"].as_array().and_then(|m| m.last());
         let asked = asked.and_then(|m| m["content"].as_str()).unwrap_or("");
+        // "refuse" and "break" fail before the first token.
+        match asked {
+            "refuse" => return Err(Fault::invalid("The fixture refused")),
+            "break" => return Err(Fault::internal("The fixture broke")),
+            _ => (),
+        }
         if asked.starts_with("think") {
             if asked == "think late" {
                 std::thread::sleep(std::time::Duration::from_millis(2500));
@@ -59,10 +65,10 @@ impl Module for Fixture {
             let pieces: [&[u8]; 5] = [open, b"?</th", b"ink>", b"\n\nYes", b"."];
             for (id, piece) in (0..max as u32).zip(pieces) {
                 if !emit.token(id, piece) {
-                    return Err("Stopped".into());
+                    return Err(Fault::internal("Stopped"));
                 }
                 if asked == "think fail" {
-                    return Err("The fixture failed".into());
+                    return Err(Fault::internal("The fixture failed"));
                 }
             }
             let count = max.min(pieces.len());
@@ -72,6 +78,11 @@ impl Module for Fixture {
                 "stop"
             };
             return Ok(json!({"finish_reason":reason,"prompt_tokens":1,"completion_tokens":count}));
+        }
+        // A declared format comes back as it arrived.
+        if let Some(format) = req.get("response_format") {
+            emit.token(0, format.to_string().as_bytes());
+            return Ok(json!({"finish_reason":"stop","prompt_tokens":1,"completion_tokens":1}));
         }
         let mut count = 0;
         let mut reason = "stop";
@@ -125,6 +136,19 @@ impl Module for Fixture {
         }
         Ok(result)
     }
+    /// One token for each byte of the messages.
+    fn counter(path: &str, _: &str) -> Result<Counter> {
+        Self::probe(path)?;
+        Ok(Box::new(|req| {
+            let messages = req["messages"]
+                .as_array()
+                .ok_or_else(|| Fault::invalid("Supply messages"))?;
+            Ok(messages
+                .iter()
+                .map(|m| m["content"].as_str().map_or(0, str::len))
+                .sum())
+        }))
+    }
     /// One vector per input along (3, 4, 0, 0), scaled by its token count. A
     /// text input counts one token per byte. The input "slow" waits, and "narrow"
     /// gets fewer values than the module declares.
@@ -142,13 +166,13 @@ impl Module for Fixture {
                 .collect(),
             None => req["lengths"]
                 .as_array()
-                .ok_or("Supply input or lengths")?
+                .ok_or_else(|| Fault::invalid("Supply input or lengths"))?
                 .iter()
                 .map(|n| n.as_u64().unwrap() as usize)
                 .collect(),
         };
         if req["input"].is_null() && sizes.iter().sum::<usize>() != ids.len() {
-            return Err("Token lengths do not match the IDs".into());
+            return Err(Fault::invalid("Token lengths do not match the IDs"));
         }
         for (index, &n) in sizes.iter().enumerate() {
             output_budget(context, n, 1)?;
@@ -156,7 +180,7 @@ impl Module for Fixture {
             let narrow = req["input"][index] == "narrow";
             let values = [3. * scale, 4. * scale, 0., 0.];
             if !emit.vector(index as u32, &values[..if narrow { 3 } else { 4 }]) {
-                return Err("Embedding cancelled".into());
+                return Err(Fault::internal("Embedding cancelled"));
             }
         }
         Ok(json!({"prompt_tokens":sizes.iter().sum::<usize>(),"dimensions":4,"pooling":"last"}))

@@ -209,6 +209,76 @@ fn a_request_past_the_selection_gets_the_odds_of_a_full_sort() {
     assert!(proven * 2 > asked, "{proven} of {asked}");
 }
 
+/// Whatever a rule admits, the odds are those of a full sort of the admitted tokens.
+#[test]
+fn an_admitted_row_gets_the_odds_of_a_masked_sort() {
+    let (uniforms, count) = (Uniforms::new(5), 4096);
+    let mut read = 0;
+    for case in 0..6 {
+        let scores = scores(count, 40 + case);
+        // From every token to a handful, and the best ones refused.
+        for part in [1.0, 0.5, 0.02, 0.001] {
+            let mut admitted = vec![0_u32; count / 32];
+            (0..count as u32)
+                .filter(|&id| uniforms.at(id, case as u32) < part || id == 77)
+                .for_each(|id| admitted[id as usize / 32] |= 1 << (id % 32));
+            if case % 2 == 1 {
+                sorted(&scores, None, 40)
+                    .into_iter()
+                    .for_each(|(id, _)| admitted[id as usize / 32] &= !(1 << (id % 32)));
+            }
+            let full: Vec<_> = sorted(&scores, Some(&admitted), count)
+                .into_iter()
+                .map(|(id, score)| Candidate { id, score })
+                .collect();
+            for (temperature, top_k, top_p, min_p) in [
+                (0.0, 20, 0.95, 0.0),
+                (1.0, 20, 0.95, 0.0),
+                (0.7, 128, 1.0, 0.05),
+                (1.0, 0, 0.95, 0.0),
+                (1.3, 1000, 0.999, 0.0),
+                (1.0, 1, 1.0, 0.0),
+            ] {
+                let settings = Settings {
+                    temperature,
+                    top_k,
+                    top_p,
+                    min_p,
+                };
+                let best = best_of(&scores, None, settings.kept());
+                let found = settings.odds_admitted(
+                    &best,
+                    &admitted,
+                    || {
+                        read += 1;
+                        scores.clone()
+                    },
+                    0.5,
+                );
+                let Ok(expected) = settings.odds(&full) else {
+                    assert!(found.is_err());
+                    continue;
+                };
+                let found = found.unwrap();
+                assert_eq!(found.len(), expected.len(), "{settings:?} {part}");
+                assert!(
+                    found
+                        .iter()
+                        .zip(&expected)
+                        .all(|(a, b)| a.id == b.id && (a.odds - b.odds).abs() < 1e-12),
+                    "{settings:?} {part}"
+                );
+            }
+        }
+    }
+    // The selected tokens are enough for some rows, and not for all.
+    assert!(read > 0 && read < 6 * 4 * 6, "{read}");
+    let best = best_of(&scores(count, 1), None, 20);
+    let nothing =
+        Settings::LAUNCH.odds_admitted(&best, &vec![0; count / 32], || scores(count, 1), 0.5);
+    assert!(nothing.is_err());
+}
+
 /// The mean of the odds over the uniform numbers is the odds of each token.
 #[test]
 fn one_other_token_stands_for_all_that_were_not_selected() {

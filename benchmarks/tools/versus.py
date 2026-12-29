@@ -161,7 +161,7 @@ class Lwie(Engine):
         # A short path, because the control socket lies in it.
         self.home = Path(tempfile.mkdtemp(prefix="lwie-versus-", dir="/tmp"))
         (self.home / "config.json").write_text(json.dumps({"listen": f"127.0.0.1:{self.args.port}", "embeddings": {"enabled": False}}))
-        env = {**os.environ, "LWIE_HOME": str(self.home), "LWIE_MODULE_PATH": str(self.args.module)}
+        env = {**os.environ, "LWIE_HOME": str(self.home), "LWIE_MODULE_PATH": str(self.args.module), "LWIE_FAN_SOCKET": str(self.home / "no-fan-helper")}  # The testbed holds the fan for both engines, and LWIE's helper would give it back
         for name in ("LWIE_API_KEY", "LWIE_PROFILE_DIR"):
             env.pop(name, None)
         if self.args.profiles:
