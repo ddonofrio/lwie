@@ -19,6 +19,7 @@ import shlex
 import shutil
 import signal
 import socket
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -550,43 +551,53 @@ def with_neighbors(cells, prompts):
 # What LWIE does for a request
 
 
-def requests(plan):
-    """Each request of the plan once, as (stage, series, prompt). A second turn is about its first token alone."""
-    return [(stage, *cell.split(":")) for stage, chosen in plan["stages"].items() for cell in dict.fromkeys(chosen["cells"]) if not cell.startswith("T:")]
+ONCE = ("code-100k", "code-129k")  # Reading them is most of the time, and one count of each is enough
 
 
-def counted(engine, args, plan, prompts):
-    """Makes every request `args.rounds` times through the control socket, whose answer has the engine's own counts."""
-    texts = json.loads((args.out / TEXTS).read_text(encoding="utf-8")) if plan.get("new_texts") else {}
+def requests(chosen):
+    """The visits of a timed process of a stage in its own order, as `drive` makes them, without the second turns. What the expert store holds depends on what came before."""
+    cells = [tuple(cell.split(":")) for cell in chosen["cells"]]
+    visits, seen = splash.order(cells, chosen["rounds"], 0, chosen["rotate"]), set()
+    if chosen.get("warm_up"):
+        visits[0] = ("warm-up", *chosen["warm_up"].split(":"))
+    for number, series, name in visits:
+        if series == "T" or name in ONCE and name in seen:
+            continue
+        seen.add(name)
+        yield number, series, name
+
+
+def counted(engine, stage, plan, prompts):
+    """Makes the requests of a stage through the control socket, whose answer has the engine's own counts."""
     model = splash.call("/v1/models")["data"][0]["id"]
-    for number in range(args.rounds):
-        for stage, series, name in requests(plan):
-            overrides = {"max_tokens": plan["tokens"]} | ({} if series in ("L", "E") else {"temperature": 0}) | ({"enable_thinking": False} if series.startswith("E") else {})
-            text = texts[name][number] if name in texts else prompts[name]
-            result = engine.control("chat", model=model, messages=[{"role": "user", "content": text}], overrides=overrides)
-            if result["cached_tokens"]:
-                raise Refused(f"{series}:{name} started from a cached prompt")
-            loop, experts = result["speculation"], result["experts"]
-            yield {"stage": stage, "series": series, "prompt": name, "round": number, "prompt_tokens": result["prompt_tokens"], "tokens": result["completion_tokens"], "finish": result["finish_reason"],
-                   "cycles": loop["cycles"], "loop_tokens": loop["tokens"], "rows": loop["rows"], "missing_experts": loop["missing_experts"], "experts_read": experts["read"], "slots": experts["slots"]}
+    for number, series, name in requests(plan["stages"][stage]):
+        overrides = {"max_tokens": plan["tokens"]} | ({} if series in ("L", "E") else {"temperature": 0}) | ({"enable_thinking": False} if series.startswith("E") else {})
+        result = engine.control("chat", model=model, messages=[{"role": "user", "content": prompts[name]}], overrides=overrides)
+        if result["cached_tokens"]:
+            raise Refused(f"{series}:{name} started from a cached prompt")
+        loop, experts = result["speculation"], result["experts"]
+        yield {"stage": stage, "series": series, "prompt": name, "round": number, "prompt_tokens": result["prompt_tokens"], "tokens": result["completion_tokens"], "finish": result["finish_reason"],
+               "cycles": loop["cycles"], "loop_tokens": loop["tokens"], "rows": loop["rows"], "missing_experts": loop["missing_experts"], "experts_read": experts["read"], "slots": experts["slots"]}
 
 
 def cycles(args):
-    """The service of a run names no cycles to its HTTP clients, so one more process makes the requests and counts. Nothing in it is timed."""
+    """The service names no cycles to its HTTP clients, so one more process for each stage makes the requests and counts. Nothing in it is timed."""
     plan, prompts = json.loads(args.plan.read_text()), {}
     for path in args.prompts:
         prompts |= json.loads(path.read_text(encoding="utf-8"))
     file = args.out / CYCLES
     if file.exists():
         raise Refused(f"{file} exists")
-    engine = Lwie(args, plan, shipped=True)
-    clear(plan, args.out, [splash.BASE, engine.base])
+    texts = json.loads((args.out / TEXTS).read_text(encoding="utf-8")) if plan.get("new_texts") else {}
+    engine, found = Lwie(args, plan, shipped=True), []
     (args.out / "logs").mkdir(exist_ok=True)
-    try:
-        engine.start(args.out / "logs" / "cycles.log")
-        found = list(counted(engine, args, plan, prompts))
-    finally:
-        engine.stop()
+    for stage in plan["stages"]:
+        clear(plan, args.out, [splash.BASE, engine.base])
+        try:
+            engine.start(args.out / "logs" / f"cycles-{stage}.log")
+            found += counted(engine, stage, plan, new_texts.Pool(prompts, texts, Counter()))
+        finally:
+            engine.stop()
     file.write_text("".join(json.dumps(row) + "\n" for row in found))
     return 0
 
@@ -692,7 +703,7 @@ def fidelity(args):
     lengths = ["--prompts", ",".join(str(text["prompt"]) for text in texts)]
     plans = []
     if args.passes:
-        turns = [([(index, reply["passes"]) for index, reply in chosen], [{"prompt": texts[index]["name"], "seed": reply["seed"]} for index, reply in chosen]) for chosen in replies(args.passes, texts, args.replays)]
+        turns = [([(index, reply["passes"]) for index, reply in chosen], [{"prompt": texts[index]["name"], "seed": reply["seed"], "rows_a_pass": statistics.mean(len(one["parents"]) for one in reply["passes"])} for index, reply in chosen]) for chosen in replies(args.passes, texts, args.replays)]
     else:
         turns = [([(index, visit["result"]["passes"]) for index, visit in chosen], [{"process": visit["process"], "round": visit["round"], "prompt": visit["prompt"], "seed": visit["result"].get("seed")} for _, visit in chosen]) for chosen in replays(visits, texts, args.replays)]
     for turn, (chosen, source) in enumerate(turns, 1):
@@ -746,7 +757,6 @@ def main(argv=None):
     one.add_argument("out", type=Path, help="folder of a run")
     one.add_argument("--plan", type=Path, required=True)
     one.add_argument("--prompts", type=Path, nargs="+", required=True)
-    one.add_argument("--rounds", type=int, default=2)
     one.add_argument("--lwied", type=Path, required=True)
     one.add_argument("--module", type=Path, required=True)
     one.add_argument("--model", type=Path, required=True)

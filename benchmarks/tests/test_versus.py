@@ -572,9 +572,11 @@ class Defaults(unittest.TestCase):
         self.assertEqual(stub_engines.cycles(self.out), 0)
         self.assertEqual(stub_engines.cycles(self.out), 2)  # It is made once
         work = versus.lines(self.out / "cycles.jsonl")
-        self.assertEqual(Counter(row["stage"] for row in work), {"depth": 16, "main": 16, "repeat": 12})
+        self.assertEqual(Counter(row["stage"] for row in work), {"depth": 15, "main": 17, "repeat": 13})  # With the warm-ups, and the two longest prompts once
+        timed = [(row["round"], row["series"], row["prompt"]) for row in visits if row["process"] == "main-lwie-2"]
+        self.assertEqual([(row["round"], row["series"], row["prompt"]) for row in work if row["stage"] == "main"], timed)
         rows, own = versus_report.read(self.out)
-        found = versus_report.reduce(rows, own, self.PLAN, fidelity(), BETS, work=work)
+        found = versus_report.reduce(rows, own, self.PLAN, fidelity() | {"routes": [route | {"visits": [{"rows_a_pass": 2.5}]} for route in fidelity()["routes"]]}, BETS, work=work)
         self.assertEqual({mark for goal, (mark, _) in found["goals"].items() if goal != "Fidelity"}, {None})
         self.assertIs(found["goals"]["Fidelity"][0], True)
         with tempfile.TemporaryDirectory() as folder:
@@ -585,7 +587,7 @@ class Defaults(unittest.TestCase):
             self.assertEqual([line.split(",")[-2] for line in lines[1:]], ["8", "8", "8", "8"])
             self.assertIn("| `code-4k`, second turn, temperature 0 |", (Path(folder) / "report.md").read_text())
             report = (Path(folder) / "report.md").read_text()
-            for present in ("| 129,000 | every reply |", "| 129,000 | new text |", "## Cycles, experts and slots", "| D `code-129k` | 1.88 | 1.88 |", "## Fidelity"):
+            for present in ("| 129,000 | every reply |", "| 129,000 | new text |", "## Cycles, experts and slots", "| D `code-129k` | 1.88 | 1.88 |", "## Fidelity", "2.50 rows in the mean, and the service's 2.00 on"):
                 self.assertIn(present, report)
         text = versus_report.write(found, "T")
         self.assertIn("**The second turn (T)**", text)

@@ -248,11 +248,11 @@ def make(found, title, folder, about=None):
             if group == "second-turn" and found.get("turns"):
                 text += [found["turns"], ""]
     if any((group == "length-long") for _, group in charts):
-        text += ["## New and repeated text after long prompts", "", f"At temperature 0 a reply can repeat itself or its prompt, and a draft guesses such text almost whole. A reply is new text if under half of its runs of {tables.RUN} words came before. This rule was fixed before the series. A cell has the median, the lowest and the highest median of a process, and the replies.", "", *kinds_of_text(found["counted"]), ""]
+        text += ["## New and repeated text after long prompts", "", f"At temperature 0 a reply can repeat itself or its prompt, and a draft guesses such text almost whole. A reply is new text if under half of its runs of {tables.RUN} words came before. This rule was fixed before the series. It sorts each engine's replies by their own text, so the two columns need not hold the same prompts. A cell has the median, the lowest and the highest median of a process, and the replies.", "", *kinds_of_text(found["counted"]), ""]
     if work := tables.work_part(found):
         text += ["## Cycles, experts and slots", "", *work, ""]
     if found["fidelity"]:
-        text += ["## Fidelity", "", *tables.fidelity_part(found["fidelity"]), ""]
+        text += ["## Fidelity", "", *tables.fidelity_part(found["fidelity"], found["work"]), ""]
     if gaps:
         text += ["## Charts that are missing", "", *(f"- {one}." for one in gaps), ""]
     if behind := side_by_side(charts, "Splash ahead"):

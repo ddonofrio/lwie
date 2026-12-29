@@ -1,7 +1,7 @@
 #!/bin/bash
 # The series of this folder on the Mac mini, step by step. Run it from a worktree of the tools.
 #   run.sh check            what the series needs is there. Starts nothing
-#   run.sh build COMMIT     lwied, the module and the two programs of the fidelity steps
+#   run.sh build COMMIT     lwied, the module and the two programs of the fidelity steps. It removes its build folders, so each build is whole
 #   run.sh first            the first process of each engine, which the series keeps
 #   run.sh series           the rest. The same command continues a run that stopped
 #   run.sh cycles           what LWIE counts for each request, not timed

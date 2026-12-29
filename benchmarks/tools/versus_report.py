@@ -879,7 +879,17 @@ def bets_table(bets):
     return table(["Bet", "Estimate in #54", "Ticket", "Measured", "On by default"], body)
 
 
-def fidelity_part(record):
+def loop_note(record, work):
+    """Whether the passes of a replay are like those of the service, if they come from the loop's own program."""
+    ours = [source["rows_a_pass"] for route in record["routes"] for source in route.get("visits") or [] if "rows_a_pass" in source]
+    served = [row for row in work if row["series"] == "L" and row["prompt"] in SHORT and row["round"] != "warm-up" and row["cycles"]]
+    if not ours:
+        return []
+    beside = f", and the service's {sum(row['rows'] for row in served) / sum(row['cycles'] for row in served):.2f} on the same prompts (L)" if served else ""
+    return ["", f"The passes of the replays come from the loop's own program at the same commit, because the service does not list them. It holds the draft's tables in memory, so its expert store is a little smaller. Its passes have {statistics.mean(ours):.2f} rows in the mean{beside}."]
+
+
+def fidelity_part(record, work=()):
     if not record:
         return ["Not measured."]
     body = []
@@ -891,7 +901,7 @@ def fidelity_part(record):
         overall = report["overall"]
         body.append([route["name"], overall["positions"], f"{overall['same_top']:.2%}", f"{overall['overlap']:.2%}", MARK[report["passes"]]])
     text = table(["Route", "Positions", "Same first choice", "Shared odds", "Against the mark"], body)
-    text += ["", f"The mark is {0.98 * record['own']['same_top']:.2%} of first choices or {0.98 * record['own']['overlap']:.2%} of shared odds, 98% of Splash's agreement with itself. Plain steps are shown for comparison and decide nothing."]
+    text += ["", f"The mark is {0.98 * record['own']['same_top']:.2%} of first choices or {0.98 * record['own']['overlap']:.2%} of shared odds, 98% of Splash's agreement with itself. Plain steps are shown for comparison and decide nothing.", *loop_note(record, work)]
     scored = [(route["name"], route["report"]["kinds"]) for route in record["routes"] if route.get("report")]
     text += ["", "**Code and prose apart.** The mark holds for all positions together, and neither kind has one of its own. Agreement on prose is lower than on code for Splash with itself too, so read each beside that line:", ""]
     kinds = list(record["own_kinds"])
@@ -1012,7 +1022,7 @@ def work_part(found):
     """Cycles, experts and slots. LWIE's come from replies that nobody timed, Splash's cycles from the timed visits."""
     body = []
     for key in dict.fromkeys((row["stage"], row["series"], row["prompt"]) for row in found["work"]):
-        own = [row for row in found["work"] if (row["stage"], row["series"], row["prompt"]) == key and row["cycles"]]
+        own = [row for row in found["work"] if (row["stage"], row["series"], row["prompt"]) == key and row["cycles"] and row["round"] != "warm-up"]
         timed = {arm: [row for row in found["counted"] if (length_of(row), row["series"], row["prompt"], arm_of(row["process"])) == (*key, arm)] for arm in NAMES}
         if not own or not all(timed.values()):
             continue
@@ -1023,8 +1033,8 @@ def work_part(found):
                      f"{sum(row['missing_experts'] for row in own) / tokens:.2f}", f"{statistics.median(row['slots'] for row in own):,.0f}", len(own)])
     if not body:
         return []
-    return ["The service names no cycles to its HTTP clients. So after the timed series one more process of the same build made LWIE's replies again through the control socket, which gives the engine's own counts, and nothing in it was timed. "
-            "A time per cycle is the tokens of a cycle divided by the measured rate, in both engines. The slots are those after the reply.", "",
+    return ["The service names no cycles to its HTTP clients. So after the timed series one more process of the same build for each stage made LWIE's requests again through the control socket, in the order of a timed process. That gives the engine's own counts, and nothing in it was timed. "
+            "**These are other replies than the timed ones**, and L and E draw other texts. So LWIE's time per cycle is rough: the tokens of a cycle of these replies divided by the rate of the timed ones. Splash's cycles and rate come from the same visits. The slots are those after the reply.", "",
             *table(["Request", "LWIE, tokens a cycle", "Splash, tokens a cycle", "LWIE, ms a cycle", "Splash, ms a cycle", "LWIE, experts read a token", "LWIE, expert slots", "LWIE's counted replies"], body)]
 
 
@@ -1081,7 +1091,7 @@ def write(found, title, warning=None, about=None):
                      "Each process begins with this visit. It is what a user gets on the first long prompt, takes longer than the later ones even at a steady clock, and is in no other table.", ""]
         text += second_turns(found) if usual else ["**Where LWIE's first token goes, s**", "", *first_token(found), ""]
     text += ["A long prompt slower than Splash's does not fail the version. The `code` row is the short prompt in the same processes. " + ("LWIE runs with its default settings." if usual else "LWIE runs without prefix reuse. By default its copies of a long prompt's state take the place of up to 117 experts, so these rows can be a little faster than a user sees.") + (" [LWIE as it ships](#lwie-as-it-ships) measures that." if "shipped" in found["plan"]["stages"] else ""), "", "## Memory", "", *memory_table(found), "",
-             f"The ceiling is {found['plan']['memory_ceiling_bytes'] / 1e9:.2f} GB and holds for the highest visit. Each figure is the median peak of the visits, with the lowest and the highest and their number. The last column decides nothing.{fresh_note(found)}", "", "## Fidelity", "", *fidelity_part(found["fidelity"]), "",
+             f"The ceiling is {found['plan']['memory_ceiling_bytes'] / 1e9:.2f} GB and holds for the highest visit. Each figure is the median peak of the visits, with the lowest and the highest and their number. The last column decides nothing.{fresh_note(found)}", "", "## Fidelity", "", *fidelity_part(found["fidelity"], found["work"]), "",
              *(["## LWIE with the file of expert uses", "", *start_part(found), ""] if "start" in found["plan"]["stages"] else []),
              *(["## Replies that repeat the request", "", *repeat_part(found), ""] if "repeat" in found["plan"]["stages"] else []),
              *(["## LWIE as it ships", "", *shipped_part(found), ""] if "shipped" in found["plan"]["stages"] else []),
