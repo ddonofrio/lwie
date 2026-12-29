@@ -22,6 +22,8 @@ const FREE: usize = 3;
 const TARGET_AND_FREE: usize = 4;
 /// The end of a release, after the speed fell.
 const MODE: usize = 5;
+/// Nothing, but the new speed shows only after some readings, as on a Mac.
+const LATE: usize = 6;
 
 #[derive(Clone)]
 struct Fake(Arc<Mutex<Vec<Reading>>>, Arc<AtomicUsize>);
@@ -53,11 +55,19 @@ impl Fans for Fake {
         self.0.lock().unwrap().len()
     }
     fn read(&mut self, fan: usize) -> Result<Reading> {
+        if self.fan(fan).0 && self.1.load(Ordering::Relaxed) >= LATE {
+            let readings = self.1.fetch_add(1, Ordering::Relaxed) - LATE;
+            if readings == 5 {
+                self.set(fan, true, MOST);
+                self.refuse(NOTHING);
+            }
+        }
         Ok(self.0.lock().unwrap()[fan])
     }
     fn hold(&mut self, fan: usize, most: f64) -> Result<()> {
         match self.1.load(Ordering::Relaxed) {
             HOLD if fan > 0 => return Err("refused".into()),
+            LATE => self.set(fan, true, 1000.),
             TARGET | TARGET_AND_FREE => {
                 self.set(fan, true, 1000.);
                 return Err("refused".into());
@@ -255,6 +265,18 @@ fn a_rest_of_a_hold_goes_back_while_a_client_waits() {
     fans.refuse(NOTHING);
     keeper.check(wanted());
     assert_eq!((fans.fan(0), fans.fan(1).0), ((true, 2000.), false));
+}
+
+#[test]
+fn a_speed_that_shows_late_is_a_hold() {
+    let (fans, folder) = (Fake::new(1), Folder::new());
+    let mut keeper = Keeper::new(fans.clone(), folder.marker());
+    fans.refuse(LATE);
+    keeper.check(wanted());
+    assert_eq!(
+        (fans.fan(0), keeper.state()["state"].as_str()),
+        ((true, MOST), Some("held"))
+    );
 }
 
 #[test]

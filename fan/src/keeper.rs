@@ -3,6 +3,7 @@
 use crate::Result;
 use serde_json::{json, Value};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 /// What a fan says of itself.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -75,6 +76,10 @@ enum Debt {
 const PATIENCE: u32 = 30;
 /// How often a hold starts again at once when macOS takes a fan back in the middle of it.
 const MOST_AGAIN: u32 = 5;
+/// How long the controller can take to show a new speed. It took up to 0.2 s on an M5 Pro.
+const SETTLE: Duration = Duration::from_secs(1);
+/// The same for the end of a hold, which took 3 ms.
+const LEAVE: Duration = Duration::from_millis(100);
 const STUCK: &str = "The fan does not go back to macOS yet";
 
 /// Holds the fans while there are holders, and gives back only what is still its own.
@@ -113,7 +118,7 @@ impl<F: Fans> Keeper<F> {
             if keeper.release() {
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            std::thread::sleep(Duration::from_millis(100));
         }
         keeper
     }
@@ -222,13 +227,27 @@ impl<F: Fans> Keeper<F> {
         self.owe(Debt::Taking)?;
         for (fan, reading) in readings.iter().enumerate() {
             self.fans.hold(fan, reading.most)?;
-            if !self.fans.read(fan)?.is_ours() {
+            if !self.shows(fan, SETTLE, Reading::is_ours) {
                 return Err("The fan did not take its maximum".into());
             }
         }
         self.owe(Debt::Holding)?;
         let most = readings.iter().map(|fan| fan.most).fold(0., f64::max);
         Ok(State::Held { most })
+    }
+
+    /// Whether the fan reads as `done` within `time`.
+    fn shows(&mut self, fan: usize, time: Duration, done: impl Fn(&Reading) -> bool) -> bool {
+        let start = Instant::now();
+        loop {
+            if self.fans.read(fan).is_ok_and(|own| done(&own)) {
+                return true;
+            }
+            if start.elapsed() >= time {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     fn owe(&mut self, debt: Debt) -> Result<()> {
@@ -260,7 +279,7 @@ impl<F: Fans> Keeper<F> {
                 // A write that macOS accepts can still have no effect.
                 Ok(own) if ours(&own) => {
                     self.tried |= bit;
-                    self.fans.free(fan).is_ok() && self.fans.read(fan).is_ok_and(|own| !own.manual)
+                    self.fans.free(fan).is_ok() && self.shows(fan, LEAVE, |own| !own.manual)
                 }
                 Ok(_) => true,
                 Err(_) => false,
