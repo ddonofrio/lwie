@@ -125,7 +125,8 @@ impl Module for Fixture {
         Ok(result)
     }
     /// One vector per input along (3, 4, 0, 0), scaled by its token count. A
-    /// text input counts one token per byte. The input "slow" waits.
+    /// text input counts one token per byte. The input "slow" waits, and "narrow"
+    /// gets fewer values than the module declares.
     fn embed(&mut self, req: &Value, ids: &[u32], emit: &mut Emit<'_>) -> Result<Value> {
         let context = req["module"]["context"].as_u64().unwrap() as usize;
         let sizes: Vec<usize> = match req["input"].as_array() {
@@ -151,7 +152,9 @@ impl Module for Fixture {
         for (index, &n) in sizes.iter().enumerate() {
             output_budget(context, n, 1)?;
             let scale = n as f32;
-            if !emit.vector(index as u32, &[3. * scale, 4. * scale, 0., 0.]) {
+            let narrow = req["input"][index] == "narrow";
+            let values = [3. * scale, 4. * scale, 0., 0.];
+            if !emit.vector(index as u32, &values[..if narrow { 3 } else { 4 }]) {
                 return Err("Embedding cancelled".into());
             }
         }

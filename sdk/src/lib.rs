@@ -338,6 +338,7 @@ impl Engine {
             }
         }
         log::debug!("Starting embeddings with {}", resident.config["profile"]);
+        let declared = resident.config["embeddings"]["dimensions"].clone();
         let mut malformed = None;
         let stats = resident
             .backend
@@ -346,7 +347,14 @@ impl Engine {
                 &body,
                 ids,
                 &mut |index, bytes| match lwie_module_api::vector(bytes) {
-                    Ok(values) => sink(index as usize, &values),
+                    Ok(values) if declared == values.len() => sink(index as usize, &values),
+                    Ok(values) => {
+                        malformed = Some(format!(
+                            "The module declares {declared} embedding values and returned {}",
+                            values.len()
+                        ));
+                        false
+                    }
                     Err(e) => {
                         malformed = Some(e);
                         false
