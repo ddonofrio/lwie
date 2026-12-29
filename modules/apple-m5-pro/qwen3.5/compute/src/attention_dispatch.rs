@@ -109,18 +109,9 @@ impl MatrixReader {
     /// Measured crossing: from this table length on the matrix reader is
     /// faster than the chunked one for every lane width from 1 to 8.
     pub const DEFAULT_FROM: u32 = 2048;
-    /// The same with a prediction head, where plain steps change reader too: the
-    /// shortest timed length at which no width of a pass loses (ATTN-04).
-    pub const DRAFTED_FROM: u32 = 3000;
 
     pub fn auto() -> Self {
         Self::Lanes(std::num::NonZeroU32::new(Self::DEFAULT_FROM).unwrap())
-    }
-
-    /// The automatic choice of a session with a prediction head. The position alone
-    /// decides, so a token has one reader whether a plain step or a pass computes it.
-    pub fn drafted() -> Self {
-        Self::From(std::num::NonZeroU32::new(Self::DRAFTED_FROM).unwrap())
     }
 
     /// Rows of a lane at `start..start + rows` that the chunked reader takes;
@@ -164,18 +155,10 @@ pub const fn attention_spans(tokens: u32) -> u32 {
     tokens.div_ceil(crate::metal::ATTENTION_SPAN)
 }
 
-#[cfg(all(test, feature = "attention-matrix"))]
-thread_local! {
-    /// Gives narrower launches the kernel of this many positions (issue 63).
-    pub(crate) static MATRIX_LEAST_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
 /// The matrix reader's kernel for a lane of `rows` positions: 4 query rows
 /// per position, padded to 8, 16 or 32.
 #[cfg(feature = "attention-matrix")]
 pub fn matrix_kernel(rows: usize) -> Kernel {
-    #[cfg(test)]
-    let rows = rows.max(MATRIX_LEAST_ROWS.get());
     match rows {
         0..=2 => Kernel::AttentionMatrix8,
         3..=4 => Kernel::AttentionMatrix16,

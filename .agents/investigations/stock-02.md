@@ -32,7 +32,6 @@ The prediction is a shorter request at every length for the ordinary load agains
 - 2026-12-24 · Peer review: against the published values the gain over 0.0.1 also contains the machine shift. In the same rounds, with MTP off, prefill gains 3 to 4% at the four control points. The ordinary load takes 22.5% less time at 100K, not 27.6%. The report and the README now lead with [these values](../../benchmarks/results/omnicoder-m5-pro-v3/README.md).
 - 2026-12-25 · Correction: the MTP acceptance table of the report had Proposed and Accepted exchanged, and Verifications and Bonuses. The [generator](../notes/2026-12-25-draft-acceptance-columns.md) now reads the counts by name. The summary and the figures were correct.
 - 2026-12-25 · The maintainer withdrew the speed report, because the GPU clock depends on what ran before a process. [Withdrawal](../notes/2026-12-25-withdraw-speed-reports.md) The data and the output checks stay. The clock is a likely cause of the failed control points, which no run isolates.
-- 2026-12-29 · The reader is a cause: with the matrix one, drafted replies at 100,000 tokens go from 66.6 to 89.7 tokens/s ([ATTN-04](attn-04.md)).
 
 ## Next step
 

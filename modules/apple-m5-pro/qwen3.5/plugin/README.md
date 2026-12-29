@@ -22,7 +22,7 @@ The `mtp_head` load setting controls drafting. `auto`, the default, loads `nextn
 
 The prompt runs exactly as it does without a head. The head prepares after the first token is delivered.
 
-With a head and `attention_matrix=auto`, every position from 3,000 on goes to the matrix reader, in plain steps and in passes. It rounds queries to FP16, and it gives a row the same bits in a pass of any width as in a plain step. In seven prompts of 10,000 to 100,000 tokens the 1,024 greedy tokens were the same with either reader, drafted or not. Drafted replies took 4% to 5% less time at 10,000 tokens, 16% less at 50,000 and 26% less at 100,000 ([ATTN-04](../../../../.agents/investigations/attn-04.md)). `attention_matrix=off` keeps the exact chunked reader, which does not round them. An explicit value remains in effect. Requests for one or two tokens and `attention=legacy` run plain steps.
+With a head and `attention_matrix=auto`, generation keeps the exact chunked reader for every pass width. The matrix reader rounds queries to FP16, which can change a sampled token. An explicit `attention_matrix` value remains in effect. Requests for one or two tokens and `attention=legacy` run plain steps.
 
 The `validate` operation checks the template, the tuning and generation settings, the tokenizer, the prediction head and the memory of the load before any weight is read. A model that is already loaded stays when one of them is refused. The module descriptor lists threshold forms, numeric bounds and enumerated choices for clients.
 

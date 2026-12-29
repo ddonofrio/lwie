@@ -49,4 +49,4 @@ The cause of issue #63 is confirmed by the same runs. A pass of five rows at 100
 
 ## Next step
 
-None here. [ATTN-04](attn-04.md) takes the matrix reader back for sessions with a head.
+None here. [Issue #63](https://github.com/ddonofrio/lwie/issues/63) goes on with the matrix reader in sessions with a head.
