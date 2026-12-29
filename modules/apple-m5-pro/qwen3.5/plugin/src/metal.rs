@@ -327,8 +327,14 @@ impl State {
                 _ => ChunkedReader::Auto,
             });
         self.model.set_kv_sharing(s.kv_sharing.parse()?)?;
-        self.model
-            .set_matrix_reader(matrix_reader(&s.attention_matrix, self.head.is_some())?)?;
+        // Passes must score each position as a plain step does. The matrix
+        // reader rounds queries to FP16, so automatic selection leaves it out.
+        let matrix = if self.head.is_some() && s.attention_matrix == "auto" {
+            MatrixReader::Off
+        } else {
+            s.attention_matrix.parse()?
+        };
+        self.model.set_matrix_reader(matrix)?;
         self.model
             .set_prefill_attention(s.prefill_attention.parse()?);
         Ok(())
@@ -523,28 +529,9 @@ impl State {
     }
 }
 
-/// With a head, automatic selection gives a position the same reader in a plain
-/// step as in a pass.
-fn matrix_reader(setting: &str, head: bool) -> io::Result<MatrixReader> {
-    if head && setting == "auto" {
-        return Ok(MatrixReader::drafted());
-    }
-    setting.parse()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn a_head_changes_only_the_automatic_matrix_reader() {
-        let reader = |setting, head| matrix_reader(setting, head).unwrap();
-        assert_eq!(reader("auto", true), MatrixReader::drafted());
-        assert_eq!(reader("auto", false), MatrixReader::auto());
-        for setting in ["off", "always", "lanes:100", "from:100"] {
-            assert_eq!(reader(setting, true), reader(setting, false));
-        }
-        assert!(matrix_reader("on", true).is_err());
-    }
     #[test]
     fn short_outputs_and_other_attention_readers_take_plain_steps() {
         assert!(!drafts(1, "chunked") && !drafts(2, "chunked"));
