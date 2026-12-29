@@ -1,6 +1,5 @@
-//! The joint attention reader in the engine, against the split one: the same
-//! bits after a pass of 2 to 8 rows, and the time of that pass. The matrix
-//! reader is timed beside them as the mark to reach.
+//! The time of a pass of 2 to 8 rows in the engine with the split attention
+//! reader and with the matrix one.
 //!
 //! The caches hold noise up to `LWIE_ROWS_CONTEXT` (default 100,000), so no
 //! prompt runs: the time of a read does not depend on the values.
@@ -12,7 +11,7 @@
 //! `LWIE_ROWS_VISITS` (default 4) sets the visits of each reader. Run it under
 //! `benchmarks/tools/steady.py`, one process for each context.
 use super::*;
-use crate::{attention_dispatch::{ChunkedReader, MatrixReader}, decode_workspace::Persistent, speculate::MAX_WIDTH};
+use crate::{attention_dispatch::MatrixReader, decode_workspace::Persistent, speculate::MAX_WIDTH};
 use std::{env, fs::File, io::BufReader, time::Instant};
 
 const PASSES: usize = 8;
@@ -66,7 +65,7 @@ fn fill(model: &mut NativeModel, positions: usize) {
 
 #[test]
 #[ignore = "loads OmniCoder and times Metal passes; requires exclusive machine access"]
-fn attention_rows_bits_and_pass_times() {
+fn attention_rows_pass_times() {
     let context = setting("LWIE_ROWS_CONTEXT", 100_000);
     let visits = setting("LWIE_ROWS_VISITS", 4);
     let file = File::open(env::var_os("LWIE_TEST_GGUF").expect("point at OmniCoder Q8_0")).unwrap();
@@ -76,40 +75,26 @@ fn attention_rows_bits_and_pass_times() {
     model.greedy(&[1642, 632, 32779]).unwrap();
     fill(&mut model, context);
     let start_state = written(&mut model, context, MAX_WIDTH);
-    let readers = [("split", ChunkedReader::Split, MatrixReader::Off), ("joint", ChunkedReader::Joint, MatrixReader::Off),
-        ("matrix", ChunkedReader::Split, MatrixReader::From(std::num::NonZeroU32::MIN))];
+    let readers = [("split", MatrixReader::Off), ("matrix", MatrixReader::From(std::num::NonZeroU32::MIN))];
     let pass = |model: &mut NativeModel, reader: usize, rows: usize| {
-        model.set_chunked_reader(readers[reader].1);
-        model.set_matrix_reader(readers[reader].2).unwrap();
+        model.set_matrix_reader(readers[reader].1).unwrap();
         restore(model, &start_state, context);
         let ids: Vec<u32> = (0..rows as u32).map(|i| 1000 + 7919 * i).collect();
         let t = Instant::now();
-        let tokens = model.run_pass(&ids).unwrap();
-        (t.elapsed().as_secs_f64() * 1e3, tokens)
+        model.run_pass(&ids).unwrap();
+        t.elapsed().as_secs_f64() * 1e3
     };
-    for rows in 2..=MAX_WIDTH {
-        let mut results = [0, 1].map(|reader| {
-            let (_, tokens) = pass(&mut model, reader, rows);
-            // The last layer's attention reaches only the final rows.
-            let scratch = &model.speculation.as_ref().unwrap().scratch;
-            let last: Vec<Vec<u8>> = (0..rows).map(|i|
-                model.speculation_bytes(scratch.final_row(i), crate::qwen35::WIDTH as usize * 4).unwrap().to_vec()).collect();
-            (tokens, last, written(&mut model, context, rows))
-        }).into_iter();
-        assert!(results.next() == results.next(), "the joint reader changed a bit at {rows} rows");
-        println!("ROWS_BITS context={context} rows={rows} equal=true");
-    }
     for rows in [2, 4, 5, 8] {
-        let mut times = [const { Vec::new() }; 3];
+        let mut times = [const { Vec::new() }; 2];
         for visit in 0..visits {
-            let order = if visit % 2 == 0 { [0, 1, 2] } else { [2, 1, 0] };
+            let order = if visit % 2 == 0 { [0, 1] } else { [1, 0] };
             for reader in order {
                 // The first pass after a change of reader is left out.
                 pass(&mut model, reader, rows);
-                times[reader].extend((0..PASSES).map(|_| pass(&mut model, reader, rows).0));
+                times[reader].extend((0..PASSES).map(|_| pass(&mut model, reader, rows)));
             }
         }
-        for (times, (name, ..)) in times.iter_mut().zip(&readers) {
+        for (times, (name, _)) in times.iter_mut().zip(&readers) {
             times.sort_by(f64::total_cmp);
             println!("ROWS_TIME context={context} rows={rows} reader={name} passes={} median_ms={:.3} min_ms={:.3} max_ms={:.3}",
                 times.len(), times[times.len() / 2], times[0], times[times.len() - 1]);

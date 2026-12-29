@@ -1,6 +1,6 @@
 # ATTN-03 · Read the K/V caches once for all the rows of a pass, with the same bits
 
-**Status.** Open · **Stage.** Device test · **Scope.** Qwen3.5 on Apple M5 Pro, passes of 2 to 8 rows of one sequence · **Opened.** 2026-12-29
+**Status.** Rejected · **Stage.** Device test · **Scope.** Qwen3.5 on Apple M5 Pro, passes of 2 to 8 rows of one sequence · **Opened.** 2026-12-29
 
 ## Reason
 
@@ -16,18 +16,37 @@ The split reader launches one threadgroup for each row, chunk and K/V head, so a
 
 ## Evidence
 
-- Code: [attention_rows.metal](../../modules/apple-m5-pro/qwen3.5/compute/src/attention_rows.metal), `ChunkedReader::Joint` in [attention_dispatch.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/attention_dispatch.rs)
-- Checks: the last part of [attention_chunked_metal.swift](../../modules/apple-m5-pro/qwen3.5/compute/tests/attention_chunked_metal.swift) compares each row with its launch alone. `attention_rows_bits_and_pass_times` in [attention_rows_check.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/attention_rows_check.rs) compares and times whole passes.
+- Code: [attention_rows.metal](https://github.com/ddonofrio/lwie/blob/95430c05/modules/apple-m5-pro/qwen3.5/compute/src/attention_rows.metal), `ChunkedReader::Joint` in [attention_dispatch.rs](https://github.com/ddonofrio/lwie/blob/95430c05/modules/apple-m5-pro/qwen3.5/compute/src/attention_dispatch.rs)
+- Checks: the last part of [attention_chunked_metal.swift](https://github.com/ddonofrio/lwie/blob/95430c05/modules/apple-m5-pro/qwen3.5/compute/tests/attention_chunked_metal.swift) compares each row with its launch alone. `attention_rows_bits_and_pass_times` in [attention_rows_check.rs](https://github.com/ddonofrio/lwie/blob/95430c05/modules/apple-m5-pro/qwen3.5/compute/src/attention_rows_check.rs) compares and times whole passes.
 - Logic, off the device: both kernels compiled as C++ with 128 emulated threads gave equal partials, bit for bit, in 63 cases of 2 to 8 rows from 64 to 632 positions. Slots after the last row held NaN and none reached a partial. This says nothing about the Metal compiler or about time.
 - Bits, on the Mac mini with M5 Pro at `ed10b447`: the Swift check passed. In 49 cases of 2 to 8 rows, whose first row sees 65 positions or more, up to 6,100, of an FP16 cache, every row equals its launch alone bit for bit, and slots after its own position leave it unchanged.
-- **Missing.** Whole passes in the engine, and every time.
+- Whole passes on the Mac mini with M5 Pro on 2026-12-29, at `ccc3fe43`, ten processes on the [steady testbed](../../benchmarks/steady.md), all accepted at 1,620 MHz. The bits are equal in all 70 comparisons of 2 to 8 rows. Median milliseconds of a pass, the second process where there are two:
+
+| Positions | Rows | Split | Joint | Matrix |
+| ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 5 | 34.64 | 34.84 | 34.81 |
+| 10,000 | 2 | 33.89 | 34.54 | 33.43 |
+| 10,000 | 5 | 37.74 | 38.27 | 36.08 |
+| 50,000 | 2 | 40.67 | 43.29 | 38.59 |
+| 50,000 | 5 | 51.17 | 52.73 | 42.09 |
+| 100,000 | 2 | 49.26 | 54.36 | 44.82 |
+| 100,000 | 4 | 62.38 | 65.34 | 46.38 |
+| 100,000 | 5 | 68.76 | 71.62 | 49.63 |
+| 100,000 | 8 | 98.49 | 113.01 | 64.08 |
+
+**The falsifier occurred.** The joint reader loses at every length and width. A further row costs the split reader about 6.5 ms at 100,000 positions, close to 1 T multiply-adds a second. So the arithmetic in the SIMD groups sets the time, and one read less saves nothing. Fewer rows in a group cannot help either: two rows are the smallest group and lose 5 ms.
+
+The cause of issue #63 is confirmed by the same runs. A pass of five rows at 100,000 positions takes 19.1 ms less with the matrix reader, 28%.
 
 ## History
 
 - 2026-12-29 · Opened. Kernels, dispatch and checks written. `Auto` does not select the reader, so the dispatches and outputs of the served engine stay as they were. A load compiles five more pipelines, whose time is not measured.
 - 2026-12-29 · The maintainer decided to merge the pending work first and measure afterwards. The code goes in with the reader off, and the choice to switch it on stays with the times.
 - 2026-12-29 · The kernels compile on the M5 Pro and keep every bit in the Swift check.
+- 2026-12-29 · Timed. Rejected.
+- 2026-12-29 · [An independent review](https://github.com/ddonofrio/lwie/issues/63#issuecomment-8190711442) found the evidence sufficient. Register spills were not looked at, so the runs show that this kernel loses. An exact reader that streams its keys would be other code.
+- 2026-12-29 · The reader, its kernels and their checks left the code. The links above go to the last commit that has them.
 
 ## Next step
 
-Run the pass times at 10,000, 50,000 and 100,000 positions on the [steady testbed](../../benchmarks/steady.md). If the reader gains, select it from the length where it does, give it its own row in the cost tables of [speculate.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/speculate.rs), and compare whole replies of 1,024 tokens with plain steps.
+None here. [Issue #63](https://github.com/ddonofrio/lwie/issues/63) goes on with the matrix reader in sessions with a head.

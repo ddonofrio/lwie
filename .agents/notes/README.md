@@ -237,3 +237,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Hold a reply to its declared format](2026-12-29-declared-output.md)
 - [Hold the fan while the model works](2026-12-29-fan-helper.md)
 - [Start no service for an argument](2026-12-29-lwied-arguments.md)
+- [Take the forms that lost out of the code](2026-12-29-lost-forms-out.md)

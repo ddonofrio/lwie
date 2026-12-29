@@ -149,16 +149,6 @@ pipelines! {
     AttentionChunksSplitF16Pair => ("lwie_attention_chunks_split_f16_pair", "", 128),
     #[cfg(all(feature = "sequences", feature = "attention-chunked", feature = "kv-fp16"))]
     AttentionMergeSplitPair => ("lwie_attention_merge_split_pair", "", 64),
-    #[cfg(all(feature = "attention-chunked", feature = "kv-fp16"))]
-    AttentionChunksRows2 [Kernel::AttentionChunksRows(0)] => ("lwie_attention_chunks_rows_2", include_str!("attention_rows.metal"), 128),
-    #[cfg(all(feature = "attention-chunked", feature = "kv-fp16"))]
-    AttentionChunksRows4 [Kernel::AttentionChunksRows(1)] => ("lwie_attention_chunks_rows_4", "", 128),
-    #[cfg(all(feature = "attention-chunked", feature = "kv-fp16"))]
-    AttentionChunksRows5 [Kernel::AttentionChunksRows(2)] => ("lwie_attention_chunks_rows_5", "", 128),
-    #[cfg(all(feature = "attention-chunked", feature = "kv-fp16"))]
-    AttentionChunksRows6 [Kernel::AttentionChunksRows(3)] => ("lwie_attention_chunks_rows_6", "", 128),
-    #[cfg(all(feature = "attention-chunked", feature = "kv-fp16"))]
-    AttentionChunksRows8 [Kernel::AttentionChunksRows(4)] => ("lwie_attention_chunks_rows_8", "", 128),
     // Exact multi-position projections, layout-major, then width. Pipelines::compile appends their template instantiations to the source.
     #[cfg(feature = "speculative")]
     SpecRowBlocksTwo [Kernel::Spec(SpecLayout::RowBlocks, SpecWidth::Two)] => ("lwie_spec_rows_2", metal::SPEC_SOURCE, crate::spec_q8::SHAPES[0][0].threads()),
@@ -278,8 +268,6 @@ pipelines! {
     #[cfg(feature = "attention-matrix")]
     Kernel::AttentionMatrix8 | Kernel::AttentionMatrix16 | Kernel::AttentionMatrix32 | Kernel::AttentionMatrixMerge =>
         "The matrix attention reader uses a separate Metal library",
-    #[cfg(all(feature = "attention-chunked", feature = "kv-fp16"))]
-    Kernel::AttentionChunksRows(5..) => "The joint reader has five widths",
     #[cfg(feature = "speculative")]
     Kernel::Spec(_, SpecWidth::ThirtyTwo) => "Only the matrix units take 32 positions",
     #[cfg(feature = "sequences")]
@@ -361,8 +349,6 @@ mod tests {
             Kernel::AttentionChunksSplit, Kernel::AttentionChunksSplitF16, Kernel::AttentionMergeSplit]);
         #[cfg(all(feature = "sequences", feature = "attention-chunked", feature = "kv-fp16"))]
         all.extend([Kernel::AttentionChunksSplitF16Pair, Kernel::AttentionMergeSplitPair]);
-        #[cfg(all(feature = "attention-chunked", feature = "kv-fp16"))]
-        all.extend((0..metal::ATTENTION_ROW_WIDTHS.len() as u8).map(Kernel::AttentionChunksRows));
         #[cfg(feature = "speculative")]
         all.extend([Kernel::SpecCopy, Kernel::SpecRankPair, Kernel::FirstProjectionLoad, Kernel::FirstProjectionStore,
             Kernel::PairHigh, Kernel::PairSeed, Kernel::PairExact]);

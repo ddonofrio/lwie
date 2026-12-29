@@ -85,7 +85,7 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [KV-01](kv-01.md) | Does FP16 K/V storage keep outputs and reduce attention traffic? | Unrecorded | Attention cache |
 | [ATTN-01](attn-01.md) | Which single-row attention reader is fastest: legacy, shared, serial or split chunks? | Unrecorded | Decode attention |
 | [ATTN-02](attn-02.md) | From which context length does the matrix reader beat the chunked reader? | Unrecorded | Lanes of 1 to 8 rows |
-| [ATTN-03](attn-03.md) | Does one read of the K/V caches for all the rows of a pass save time with the same bits? | Open | Qwen3.5 on Apple M5 Pro, passes of 2 to 8 rows |
+| [ATTN-03](attn-03.md) | Does one read of the K/V caches for all the rows of a pass save time with the same bits? | Rejected | Qwen3.5 on Apple M5 Pro, passes of 2 to 8 rows |
 | [SPEC-01](spec-01.md) | What does a multi-position pass cost relative to a plain step? | Unrecorded | Passes of 2, 4, 8 and 16 positions |
 | [SPEC-02](spec-02.md) | Does a suffix-lookup proposer make speculative generation faster? | Unrecorded | Greedy and sampled generation |
 | [SPEC-03](spec-03.md) | Do passes of eight rows cost about what one row does in the matrix units? | Confirmed | Joint passes of several requests |

@@ -1488,7 +1488,7 @@ mod tests {
                 Kernel::PrefillDeltaOutput => &[0],
                 Kernel::AttentionChunks | Kernel::AttentionChunksF16 | Kernel::AttentionChunksSplit
                 | Kernel::AttentionChunksSplitF16 | Kernel::AttentionMatrix8 | Kernel::AttentionMatrix16
-                | Kernel::AttentionMatrix32 | Kernel::AttentionChunksRows(_) => &[3, 4],
+                | Kernel::AttentionMatrix32 => &[3, 4],
                 other => panic!("{other:?} runs in a concurrent pass: say here what it writes"),
             };
             for (i, slice) in bindings.iter().enumerate() {
