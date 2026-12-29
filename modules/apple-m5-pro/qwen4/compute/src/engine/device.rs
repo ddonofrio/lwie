@@ -6,7 +6,7 @@ use crate::decode::from_bf16;
 use crate::dense::Weights;
 use crate::dense_product::{prepare, DenseProducts, Rows, Shape, MOST_ROWS};
 use crate::embedding::{Embedding, Table, ROW_BYTES};
-use crate::expert_step::{Chain, Conversion, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Output, Pass};
+use crate::expert_step::{Chain, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Output, Pass};
 use crate::expert_store::{model_mark, Counters, ExpertFiles, Growth, KeepAwake, Reading, Recent, Slots, UsesAtStart, UsesFile, CHUNK};
 use crate::gguf::Tensor;
 use crate::memory::{self, EXPERT_BYTES, FEWEST_SLOTS};
@@ -486,9 +486,7 @@ impl Engine {
         }
         let mut experts = settings.experts.clone();
         if settings.in_registers(Stage::Experts) {
-            // An expert in the order of the file adds up in another order, so the
-            // bits of a row would depend on which experts it misses.
-            (experts.registers, experts.conversion) = (true, Conversion::First);
+            experts.registers = true;
         }
 
         Ok(Self {

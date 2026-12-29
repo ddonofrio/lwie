@@ -13,6 +13,7 @@ A form that loses or gains nothing leaves the code, after an independent review 
 - `state_blocks` of Qwen4 prompts, the default state in four kernels. It takes 142 ms for 4,096 tokens and `state_joined` 99. `state_rounded` keeps its kernels until issue #191 is decided. After the preprocessor, the kernels of both forms that stay are the same text as before.
 - The study of the model's own block as a second opinion: the program, its script, its forms on the reference and their tests. The block adds 0.39 ms to a cycle when sampling and 0.44 at temperature 0, against limits of 0.20 and 0.23 ([QWEN4-92](../investigations/qwen4-92.md), [issue #144](https://github.com/ddonofrio/lwie/issues/144)).
 - `Chaining::Always` of the expert step, a chained dispatch for the experts that a block misses. It takes 15.2 ms against 14.5 at 4 rows with 6,614 slots ([QWEN4-36](../investigations/qwen4-36.md), [issue #84](https://github.com/ddonofrio/lwie/issues/84)).
+- `Conversion::Later` of the expert step, products with a missing expert in the order of the file. Its time stayed within two visits of one arm, and the bits of a row then depend on what the store holds, so it can never be on (QWEN4-36, issue #84).
 
 ## Validation
 

@@ -11,13 +11,6 @@
 //   ROWS    the most rows of a pass: 1, 2, 4, 8 or 16
 //   SYSTEM  1 lets a running kernel see what the host writes, as in the expert
 //           pass. With 0 the host has to write before the command starts
-//   LATER   1 computes a missing expert in the order of the file, from where the
-//           host read it, and converts it beside the products of down. With 0,
-//           and in a block that misses more than the staging memory holds, its
-//           threadgroups of gate and up convert it first. In two dispatches the
-//           converting threadgroups free the room, while products of the same
-//           dispatch may still read it. The host has to refill a room only after
-//           the route of a later block, which runs after this dispatch
 //   EACH_ROW  1 adds a row into the streams once its last expert has ended, so that
 //           threadgroups share the rows. 0 adds all rows after the last expert. The
 //           host takes that for one and two rows, which gain nothing from the other
@@ -33,15 +26,15 @@
 //           from them. 0 leaves both out
 //   FORMS   1 gives the blocks that miss no expert both products in one dispatch,
 //           whose down starts beside the last threadgroups of gate and up. 0 none.
-//           Its kernels are compiled apart, with CHAINED 2
+//           Its kernels are compiled apart, with CHAINED 2. In other blocks the
+//           threadgroups of gate and up convert a missing expert first, so that a
+//           row rounds as if its experts had been there. The last of them frees the
+//           room of the expert
 #ifndef ROWS
 #define ROWS 16
 #endif
 #ifndef FORMS
 #define FORMS 0
-#endif
-#ifndef LATER
-#define LATER 0
 #endif
 #ifndef GUESSES
 #define GUESSES 0
@@ -87,8 +80,6 @@ constant constexpr uint MOST_USED = MOST_ROWS * USED, SCORES = EXPERT_COUNT + 1,
 constant constexpr uint ROUTE_OUTPUTS = EXPERT_COUNT / ROUTE_GROUPS, ROUTE_SIMDS = 4;
 // In place of its slot, a missing expert has this bit and its number among the missing.
 constant constexpr uint WAITING = 0x80000000u;
-// Experts that the staging memory holds.
-constant constexpr uint ROOMS = 8;
 // Threadgroups of 64 threads that a chained pass has for each tile, and the parts
 // in which an expert is converted.
 constant constexpr uint CHAINED_IN = 16, CHAINED_DOWN = 32, CONVERTERS = 16;
@@ -112,7 +103,6 @@ struct Step {
     uint tiles;                // those of resident experts first
     uint resident;
     uint missing;              // missing experts
-    uint later;                // those that the dispatch of down converts
     atomic_uint stalled;       // 1 once an expert did not come. Later steps then do nothing
     atomic_uint routed;        // router parts that ended
     // For each part of the outputs, the experts of each row that ended. Without
@@ -446,9 +436,8 @@ inline void guess(device coherent(device) const float *scores, device const uint
 }
 #endif
 
-// The dispatch of down also has the groups that convert `later` experts.
-inline void set_groups(device Step *step, uint choice, uint tiles, uint later, uint chained) {
-    const uint sizes[3] = {tiles * GATE_UP_GROUPS, (tiles + later) * DOWN_GROUPS, chained};
+inline void set_groups(device Step *step, uint choice, uint tiles, uint chained) {
+    const uint sizes[3] = {tiles * GATE_UP_GROUPS, tiles * DOWN_GROUPS, chained};
 #pragma unroll
     for (uint product = 0; product < 3; ++product) {
         step->groups[choice][product][0] = sizes[product];
@@ -499,7 +488,6 @@ inline void set_tiles(device const uint *table, device Step *step, HostWords rec
     all_used = simd_sum(used);
     uint4 next = simd_prefix_exclusive_sum(own);
     uint2 next_used = simd_prefix_exclusive_sum(used);
-    const uint later = LATER && all_used.y <= ROOMS ? all_used.y : 0;
     next += uint4(shared_tiles, rows, total.x + shared_tiles, total.y + rows);
     for (uint i = 0; i < 8; ++i) {
         const uint expert = lane * 8 + i;
@@ -514,7 +502,7 @@ inline void set_tiles(device const uint *table, device Step *step, HostWords rec
         const uint slot = missing ? WAITING | next_used.y : own_slot, tiles = tiles_of(count);
         record[next_used.x] = (pass.key + expert) | count << 16;
         if (missing) {
-            atomic_store_explicit(&step->converting[next_used.y], later > 0 ? DOWN_GROUPS : tiles * GATE_UP_GROUPS, memory_order_relaxed);
+            atomic_store_explicit(&step->converting[next_used.y], tiles * GATE_UP_GROUPS, memory_order_relaxed);
             step->slot[next_used.y] = LWIE_ABSENT;
         }
         for (uint t = 0; t < tiles; ++t) step->tile[tile + t] = Tile{slot, route + t * TILE_ROWS, min(count - t * TILE_ROWS, TILE_ROWS), 0};
@@ -595,17 +583,15 @@ inline void choose(device coherent(device) const float *scores, device const uin
     threadgroup_barrier(mem_flags::mem_device);
     if (thread_index != 0) return;
     const bool chained = FORMS && all_used.y == 0;
-    const uint later = LATER && all_used.y <= ROOMS ? all_used.y : 0;
     const uint stalled = atomic_load_explicit(&step->stalled, memory_order_relaxed);
     const uint resident = total.x + shared_tiles, tiles = resident + total.z;
     step->tiles = tiles;
     step->resident = resident;
     step->missing = all_used.y;
-    step->later = later;
     const uint apart = stalled || chained ? 0 : 1, together = stalled || !chained ? 0 : 1;
-    set_groups(step, 0, apart * tiles, apart * later, 0);
-    set_groups(step, RESIDENT, apart * resident, 0, together * resident * (CHAINED_IN + CHAINED_DOWN));
-    set_groups(step, MISSING, apart * total.z, apart * later, 0);
+    set_groups(step, 0, apart * tiles, 0);
+    set_groups(step, RESIDENT, apart * resident, together * resident * (CHAINED_IN + CHAINED_DOWN));
+    set_groups(step, MISSING, apart * total.z, 0);
     record[RECORD_USED] = all_used.x;
     record[RECORD_MISSING] = all_used.y;
     record[RECORD_STALLED] = stalled;
@@ -730,49 +716,6 @@ inline uint store_part(FromHost arrival, device const uchar *staging, HostWords 
     return slot;
 }
 
-#if LATER
-typedef Bytes<STORED> FromStaging;
-
-// The products of an expert in the order of the file. Below MATRIX_FROM rows the
-// lanes share an output there, because its bytes are consecutive.
-inline void stored_gate_up(FromStaging gate, FromStaging up, GateRows source, HiddenOut hidden, uint simd_group,
-                           Pairs pairs, uint lane, threadgroup Exchange *exchange) {
-    constexpr uint F = IQ4_XS | STORED;
-#if MATRIX_FROM <= 8
-    if (source.rows >= MATRIX_FROM) {
-        gate_up_tile<F>(gate, up, source, hidden, simd_group, pairs, lane, nullptr, exchange);
-        return;
-    }
-#endif
-    const uint first = simd_group * (32 / PIECES);
-    const uint rows = form_rows(source.rows);
-    if (rows == 1) gate_up_rows<F, 1>(gate, up, source, hidden, first, pairs, lane);
-    else if (rows == 2) gate_up_rows<F, 2>(gate, up, source, hidden, first, pairs, lane);
-#if MATRIX_FROM > 3
-    else if (rows <= 4) gate_up_rows<F, 4>(gate, up, source, hidden, first, pairs, lane);
-    else gate_up_rows<F, 8>(gate, up, source, hidden, first, pairs, lane);
-#endif
-}
-
-inline void stored_down(FromStaging down, HiddenRows source, OutputRows output, uint first, uint lane,
-                        threadgroup RowSums &sums, threadgroup GroupScales *staged) {
-    constexpr uint F = Q4_K | STORED;
-#if MATRIX_FROM <= 8
-    if (source.rows >= MATRIX_FROM) {
-        down_tile<F>(down, source, output, first, nullptr, lane, sums, staged);
-        return;
-    }
-#endif
-    const uint rows = form_rows(source.rows);
-    if (rows == 1) down_rows<F, 1>(down, source, output, first, nullptr, lane);
-    else if (rows == 2) down_rows<F, 2>(down, source, output, first, nullptr, lane);
-#if MATRIX_FROM > 3
-    else if (rows <= 4) down_rows<F, 4>(down, source, output, first, nullptr, lane);
-    else down_rows<F, 8>(down, source, output, first, nullptr, lane);
-#endif
-}
-#endif
-
 // Adds an output of a row into its streams, each expert times its weight: the
 // best one first and the shared one last. Or writes it, if `plain`.
 inline void add_output(device const Step *step, device coherent(device) const Output *outputs, device const float *stream_weights,
@@ -822,7 +765,7 @@ inline void add_outputs(device const Step *step, device coherent(device) const O
 }
 
 #if !CHAINED
-static_assert(GATE_UP_GROUPS == CONVERTERS && (!LATER || DOWN_GROUPS == CONVERTERS), "an expert is converted in as many parts");
+static_assert(GATE_UP_GROUPS == CONVERTERS, "an expert is converted in as many parts");
 
 // The grid is GATE_UP_GROUPS threadgroups for each tile.
 kernel void lwie_expert_step_in(
@@ -846,12 +789,11 @@ kernel void lwie_expert_step_in(
     threadgroup uint found;
     threadgroup uint4 copy[DOWN_VECTORS];
     // The tile keeps its bit, because each threadgroup has a part to convert.
-    const bool missing = tile.slot & WAITING, later = LATER && missing && step->later > 0;
+    const bool missing = tile.slot & WAITING;
     const FromHost arrival = arrivals + (missing ? tile.slot & ~WAITING : 0) * ARRIVAL_WORDS;
     if (missing) {
         if (!arrives(arrival, step, pass, simd * 32 + lane, found)) return;
-        if (!later)
-            tile.slot = store_part(arrival, staging, freed, chunks, table, step, pass, tile.slot & ~WAITING, part, simd * 32 + lane, copy);
+        tile.slot = store_part(arrival, staging, freed, chunks, table, step, pass, tile.slot & ~WAITING, part, simd * 32 + lane, copy);
     }
     threadgroup half2 local_pairs[256];
     for (uint i = simd * 32 + lane; i < 256; i += SIMDS * 32) local_pairs[i] = pairs[i];
@@ -864,20 +806,12 @@ kernel void lwie_expert_step_in(
         gate_up_tile<Q8_0>(shared_gate, shared_up, source, rows, simd_group, local_pairs, lane, nullptr, exchange);
         return;
     }
-#if LATER
-    if (later) {
-        stored_gate_up((FromStaging)(staging + arrival[ARRIVAL_GATE]), (FromStaging)(staging + arrival[ARRIVAL_UP]),
-                       source, rows, simd_group, local_pairs, lane, exchange);
-        return;
-    }
-#endif
     device const uchar *expert = lwie_slot(chunks, tile.slot);
     gate_up_tile<IQ4_XS>(expert, expert + GATE_BYTES, source, rows, simd_group, local_pairs, lane, nullptr, exchange);
 }
 
 // The grid is DOWN_GROUPS threadgroups for each tile. The last one of all tiles
-// for its 128 outputs adds them into the streams. DOWN_GROUPS more follow for
-// each expert that is converted here.
+// for its 128 outputs adds them into the streams.
 kernel void lwie_expert_step_out(
     device const LwieChunk *chunks [[buffer(0)]],
     device const uchar *shared_down [[buffer(1)]],
@@ -886,26 +820,12 @@ kernel void lwie_expert_step_out(
     device Step *step [[buffer(4)]],
     device const float *stream_weights [[buffer(5)]],
     device float *streams [[buffer(6)]],
-    device uint *table [[buffer(7)]],
-    FromHost arrivals [[buffer(8)]],
-    device const uchar *staging [[buffer(9)]],
-    HostWords freed [[buffer(10)]],
-    constant Pass &pass [[buffer(11)]],
+    constant Pass &pass [[buffer(7)]],
     uint group [[threadgroup_position_in_grid]],
     uint simd [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
     const uint index = (pass.tiles == MISSING ? step->resident : 0) + group / DOWN_GROUPS;
     const uint part = group % DOWN_GROUPS;
-#if LATER
-    threadgroup uint4 copy[DOWN_VECTORS];
-    if (pass.tiles != RESIDENT && index >= step->tiles) {
-        const uint missing = index - step->tiles;
-        if (atomic_load_explicit(&step->stalled, memory_order_relaxed)) return;
-        fence_with_host();
-        store_part(arrivals + missing * ARRIVAL_WORDS, staging, freed, chunks, table, step, pass, missing, part, simd * 32 + lane, copy);
-        return;
-    }
-#endif
     const Tile tile = step->tile[index];
     const uint first = (part * SIMDS + simd) * 32;
     threadgroup RowSums sums[SIMDS];
@@ -915,13 +835,6 @@ kernel void lwie_expert_step_out(
     const OutputRows rows = (OutputRows)(outputs + tile.first_route * WIDTH);
     if (tile.shared) {
         down_tile<Q8_0>(shared_down, source, rows, first, nullptr, lane, sums[simd], own);
-    } else if (LATER && tile.slot & WAITING && step->later > 0) {
-#if LATER
-        fence_with_host();
-        const FromHost arrival = arrivals + (tile.slot & ~WAITING) * ARRIVAL_WORDS;
-        if (!atomic_load_explicit(&step->stalled, memory_order_relaxed))
-            stored_down((FromStaging)(staging + arrival[ARRIVAL_DOWN]), source, rows, first, lane, sums[simd], own);
-#endif
     } else {
         // A stalled pass has no slot here, and its outputs do not count.
         const uint slot = tile.slot & WAITING ? step->slot[tile.slot & ~WAITING] : tile.slot;

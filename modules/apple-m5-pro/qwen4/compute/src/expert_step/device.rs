@@ -40,19 +40,6 @@ const SPARE_ROWS: usize = 15;
 const INNER: usize = EXPERT_WIDTH as usize;
 const ROW: usize = WIDTH as usize;
 
-/// When the device rearranges a missing expert. Two passes that miss more experts
-/// than `STAGED` always do it first.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Conversion {
-    /// The device multiplies with the bytes as the file has them, and rearranges
-    /// them beside the products of down.
-    Later,
-    /// The threadgroups that waited for the expert, before their products. The
-    /// outputs of a row then have the same bits whether its experts were in the
-    /// store or not.
-    First,
-}
-
 /// Which blocks compute both products of their experts in one dispatch, whose
 /// down starts beside the last threadgroups of gate and up. Others wait between them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,7 +97,6 @@ pub struct Options {
     pub fails_probe: bool,
     /// What the route guesses for reading ahead. Nothing reads ahead yet.
     pub guesses: Guesses,
-    pub conversion: Conversion,
     pub chaining: Chaining,
     pub sharing: Sharing,
     /// A copy of all slots, one after another, which the passes read in place of
@@ -160,7 +146,7 @@ impl Default for Sharing {
 impl Options {
     /// Whether blocks that miss experts take two passes that round as the chained one.
     fn rounds_alike(&self) -> bool {
-        self.chaining == Chaining::Resident && self.conversion == Conversion::First
+        self.chaining == Chaining::Resident
     }
 
     /// The rows that the kernels for passes of `class` rows are compiled for. With
@@ -173,7 +159,7 @@ impl Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            mechanism: None, joined: true, registers: false, scratches: 1, loses_at: None, fails_probe: false, guesses: Guesses::Off, conversion: Conversion::First,
+            mechanism: None, joined: true, registers: false, scratches: 1, loses_at: None, fails_probe: false, guesses: Guesses::Off,
             chaining: Chaining::Resident, sharing: Sharing::default(), one_buffer: None,
             form: Form::default(),
         }
@@ -413,7 +399,6 @@ fn compile(device: &Device, system: bool, options: &Options, rows: usize, chaine
         ("ROWS", rows as i64),
         ("SYSTEM", system.into()),
         ("JOINED", options.joined.into()),
-        ("LATER", (options.conversion == Conversion::Later).into()),
         ("FORMS", options.chaining as i64),
         ("GUESSES", options.guesses as i64),
         ("EACH_ROW", (options.sharing.each_row && rows > 2).into()),
@@ -752,8 +737,7 @@ impl ExpertStep {
             &passes.down,
             &[
                 experts, &at.matrices.shared_down, &scratch.hidden.whole(), &scratch.outputs.whole(), &step,
-                at.operands.stream_weights, at.operands.streams, &store.table(), &self.arrivals.whole(), &store.staging(),
-                &self.freed.whole(),
+                at.operands.stream_weights, at.operands.streams,
             ],
             &constants, &groups(tiles, Product::Down),
         );

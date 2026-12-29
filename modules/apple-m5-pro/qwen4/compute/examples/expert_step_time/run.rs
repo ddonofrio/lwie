@@ -1,6 +1,6 @@
 use lwie_qwen4_metal::dense::{Layout, Weights};
 use lwie_qwen4_metal::dense_product::{prepare, Rows};
-use lwie_qwen4_metal::expert_step::{Chaining, Conversion, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Output, Pass, Sharing};
+use lwie_qwen4_metal::expert_step::{Chaining, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Output, Pass, Sharing};
 use lwie_qwen4_metal::expert_store::{ExpertFiles, KeepAwake, Reading, Recent, Slots};
 use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::gguf::{self, Directory, Tensor};
@@ -354,11 +354,10 @@ struct Misses {
 fn missing(setup: &Setup<'_>, bench: &Bench<'_>, sessions: &[Session], slots: usize, misses: &Misses) -> Result<(), Box<dyn Error>> {
     let (last, session) = (sessions.len() - 1, sessions.last().expect("there is a sequence"));
     let arms = [
-        ("spin", Mechanism::Spin, Conversion::First, Chaining::Resident),
-        ("spin, converts later", Mechanism::Spin, Conversion::Later, Chaining::Resident),
-        ("spin, two passes", Mechanism::Spin, Conversion::First, Chaining::Never),
-        ("host step", Mechanism::HostStep, Conversion::First, Chaining::Resident),
-        (NOT_SHARED, Mechanism::Spin, Conversion::First, Chaining::Resident),
+        ("spin", Mechanism::Spin, Chaining::Resident),
+        ("spin, two passes", Mechanism::Spin, Chaining::Never),
+        ("host step", Mechanism::HostStep, Chaining::Resident),
+        (NOT_SHARED, Mechanism::Spin, Chaining::Resident),
     ];
     let places = if misses.arms.is_empty() { (0..arms.len()).collect() } else { misses.arms.clone() };
     let chosen: Vec<_> = places.iter().flat_map(|&place| misses.keeps.iter().map(move |&keep| (place, keep))).collect();
@@ -368,9 +367,9 @@ fn missing(setup: &Setup<'_>, bench: &Bench<'_>, sessions: &[Session], slots: us
         let (mut wholes, mut missed) = (vec![Vec::new(); chosen.len()], Vec::new());
         for at in (0..chosen.len()).chain((0..chosen.len()).rev()) {
             let (turn, keep) = chosen[at];
-            let (name, mechanism, conversion, chaining) = *arms.get(turn).ok_or("There is no such arm")?;
+            let (name, mechanism, chaining) = *arms.get(turn).ok_or("There is no such arm")?;
             let sharing = if name == NOT_SHARED { Sharing::NONE } else { Sharing::default() };
-            let options = Options { mechanism: Some(mechanism), conversion, chaining, sharing, ..Options::default() };
+            let options = Options { mechanism: Some(mechanism), chaining, sharing, ..Options::default() };
             let mut step = ExpertStep::new(setup.device, &options)?;
             let mut store = setup.store(slots)?;
             for load in replay.loads.iter().filter(|load| !load.counted) {

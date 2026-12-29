@@ -9,7 +9,7 @@ mod fixture;
 use lwie_qwen4_metal::check::difference;
 use lwie_qwen4_metal::decode::Format;
 use lwie_qwen4_metal::expert::MATRICES;
-use lwie_qwen4_metal::expert_step::{Chain, Chaining, Conversion, ExpertStep, Finished, Form, Guesses, Matrices, Mechanism, Operands, Options, Output, Pass, Sharing};
+use lwie_qwen4_metal::expert_step::{Chain, Chaining, ExpertStep, Finished, Form, Guesses, Matrices, Mechanism, Operands, Options, Output, Pass, Sharing};
 use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots, ABSENT, STAGED};
 use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::gguf::{self, Directory, Tensor};
@@ -236,9 +236,8 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
     if default.mechanism() == Mechanism::Spin {
         arms.push(Options { mechanism: Some(Mechanism::Spin), ..Options::default() });
     }
-    let (apart, first, forms) = (arms.clone(), arms.clone(), arms.clone());
+    let (apart, forms) = (arms.clone(), arms.clone());
     arms.extend(apart.into_iter().map(|options| Options { joined: false, ..options }));
-    arms.extend(first.into_iter().map(|options| Options { conversion: Conversion::Later, ..options }));
     arms.extend(forms.iter().map(|options| Options { chaining: Chaining::Never, ..options.clone() }));
     // Its bits have to be those of the default.
     arms.extend(forms.iter().map(|options| Options { sharing: Sharing::NONE, ..options.clone() }));
@@ -281,7 +280,7 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
     }
 
     let mut most = 0;
-    // The bits of each case, which are the same for every form that converts first.
+    // The bits of each case, which are the same for every form that chains.
     let mut alike: Vec<Option<Vec<Vec<u32>>>> = vec![None; cases.len()];
     for options in &arms {
         let mut step = ExpertStep::new(&device, &Options { scratches: 40, ..options.clone() }).unwrap();
@@ -304,11 +303,9 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
                 let (again, streams) = bench.run(&mut step, &mut store, case, mechanism).unwrap();
                 assert_eq!((again.reads, again.waits), (0, 0), "{label}");
                 bench.check(&step, &BLOCKS, case, &streams, &label);
-                if options.conversion == Conversion::First {
-                    assert!(before == bits(case, &streams), "{label}: other bits once the store has the experts");
-                    if options.chaining != Chaining::Never {
-                        assert!(*alike[index].get_or_insert_with(|| before.clone()) == before, "{label}: other bits than another form");
-                    }
+                assert!(before == bits(case, &streams), "{label}: other bits once the store has the experts");
+                if options.chaining != Chaining::Never {
+                    assert!(*alike[index].get_or_insert_with(|| before.clone()) == before, "{label}: other bits than another form");
                 }
                 let (_, streams) = bench.pass(&mut step, &mut store, case, mechanism, false).unwrap();
                 bench.check(&step, &BLOCKS, case, &streams, &format!("{label}, the passes alone"));
@@ -322,33 +319,30 @@ fn the_step_agrees_with_the_reference_and_survives_a_failed_read() {
     // The forms that change no arithmetic keep the bits, with the experts missing and there.
     let quiet = Form { narrow: true, ahead: true, ..Form::PLAIN };
     let usual = Form::default();
-    let first = arms.iter().rfind(|options| options.joined && options.chaining == Chaining::Resident && options.conversion == Conversion::First);
-    for conversion in [Conversion::First, Conversion::Later] {
-        let options = Options { conversion, ..first.unwrap().clone() };
-        let longer = Form { short_route: false, ..usual };
-        let forms = [Form::PLAIN, quiet, longer, usual, Form { rounded: false, ..usual }];
-        let mut expected: Vec<Vec<Vec<u32>>> = Vec::new();
-        for form in forms {
-            let mut step = ExpertStep::new(&device, &Options { form, scratches: 40, ..options.clone() }).unwrap();
-            let mechanism = step.mechanism();
-            let mut store = store();
-            let mut last = None;
-            for index in [4, 0, 2, 3, 3] {
-                let case = &cases[index];
-                let label = format!("{options:?} with {form:?}, {} rows", case.rows);
-                let (_, streams) = bench.run(&mut step, &mut store, case, mechanism).unwrap();
-                bench.check(&step, &BLOCKS, case, &streams, &label);
-                let found = bits(case, &streams);
-                if let Some((_, before)) = last.replace((index, found.clone())).filter(|(before, _)| *before == index) {
-                    // `Later` computes a missing expert in the order of the file, which adds up in another order.
-                    assert!(conversion == Conversion::Later || before == found, "{label}: other bits once the store has the experts");
-                }
-                // `quiet` has the bits of `PLAIN`, and the shorter route those of the longer one.
-                if form == Form::PLAIN || form == longer {
-                    expected.push(found);
-                } else if form == quiet || form == usual {
-                    assert!(expected.remove(0) == found, "{label}: other bits");
-                }
+    let first = arms.iter().rfind(|options| options.joined && options.chaining == Chaining::Resident);
+    let options = first.unwrap().clone();
+    let longer = Form { short_route: false, ..usual };
+    let forms = [Form::PLAIN, quiet, longer, usual, Form { rounded: false, ..usual }];
+    let mut expected: Vec<Vec<Vec<u32>>> = Vec::new();
+    for form in forms {
+        let mut step = ExpertStep::new(&device, &Options { form, scratches: 40, ..options.clone() }).unwrap();
+        let mechanism = step.mechanism();
+        let mut store = store();
+        let mut last = None;
+        for index in [4, 0, 2, 3, 3] {
+            let case = &cases[index];
+            let label = format!("{options:?} with {form:?}, {} rows", case.rows);
+            let (_, streams) = bench.run(&mut step, &mut store, case, mechanism).unwrap();
+            bench.check(&step, &BLOCKS, case, &streams, &label);
+            let found = bits(case, &streams);
+            if let Some((_, before)) = last.replace((index, found.clone())).filter(|(before, _)| *before == index) {
+                assert!(before == found, "{label}: other bits once the store has the experts");
+            }
+            // `quiet` has the bits of `PLAIN`, and the shorter route those of the longer one.
+            if form == Form::PLAIN || form == longer {
+                expected.push(found);
+            } else if form == quiet || form == usual {
+                assert!(expected.remove(0) == found, "{label}: other bits");
             }
         }
     }
