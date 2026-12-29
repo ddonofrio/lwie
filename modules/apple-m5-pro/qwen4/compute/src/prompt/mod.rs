@@ -150,7 +150,7 @@ pub struct Probe {
 }
 
 impl Probe {
-    pub const BEST: Self = Self { blocks: 2, block: [400_000, 8_800], waited: 285_000, beside: 400_000, ahead: 278_000, turn: 10_000_000 };
+    pub const BEST: Self = Self { blocks: 2, block: [400_000, 8_800], waited: 285_000, beside: 400_000, ahead: 278_000, turn: 25_000_000 };
     pub const NONE: Self = Self { blocks: 0, ..Self::BEST };
 
     /// How many nanoseconds the `left` blocks of a group of `rows` rows gain if their `absent`
@@ -190,7 +190,7 @@ impl Guess {
 
 impl Default for Options {
     fn default() -> Self {
-        Self { width: 2048, group: 4, products: product::Selection::ByMatrix, experts: ExpertForm::COPIED, rooms: 3, room: ROOM, ahead_from: 640, probe: Probe::BEST, guess: Guess::BEST, lead: 6, rows_first: true, rows_early: true, row_readers: 96, borrow: true, inside: true, grow_later: true, window: 2048, prime: 0, hand_over: true, answer: true, apart: false, forms: Forms::BEST, checks: false, mixes: product::Staged::BEST, few: Few::BEST }
+        Self { width: 2048, group: 4, products: product::Selection::ByMatrix, experts: ExpertForm::COPIED, rooms: 3, room: ROOM, ahead_from: 608, probe: Probe::BEST, guess: Guess::BEST, lead: 6, rows_first: true, rows_early: true, row_readers: 96, borrow: true, inside: true, grow_later: true, window: 2048, prime: 0, hand_over: true, answer: true, apart: false, forms: Forms::BEST, checks: false, mixes: product::Staged::BEST, few: Few::BEST }
     }
 }
 

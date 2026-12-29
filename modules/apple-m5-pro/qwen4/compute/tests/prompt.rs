@@ -759,6 +759,14 @@ fn a_probe_reads_ahead_where_the_mac_mini_gained() {
     ] {
         assert_eq!(Probe::BEST.gain(rows, 37, absent, lacked, Guess::BEST.most) > 0, ahead, "{rows} rows, {lacked} experts");
     }
+    // Larger ones have begun to read ahead, and turn only if that gains more than it costs.
+    for (rows, absent, lacked, turns) in [
+        (638, 1158, 44, false), (638, 788, 10, false), (638, 1184, 12, true), (680, 1182, 12, true), (680, 831, 11, false),
+        (850, 1159, 44, false), (850, 1178, 15, true), (940, 1178, 17, false),
+    ] {
+        let gain = Probe::BEST.gain(rows, 37, absent, lacked, Guess::BEST.most);
+        assert_eq!(gain < -(Probe::BEST.turn as isize), turns, "{rows} rows, {lacked} experts: {gain}");
+    }
 }
 
 #[test]
@@ -767,8 +775,8 @@ fn a_group_guesses_only_after_blocks_that_lacked_experts() {
     assert!(guess.pays(0, 0) && guess.pays(2, 5) && !guess.pays(2, 4) && guess.pays(4, 10) && !guess.pays(4, 9));
     assert!(!Guess::NONE.pays(2, 500));
     // It depends on the tokens that are read, and not on those before them.
-    let options = Options { room: 32, few: Few::BEST, guess, ahead_from: 640, ..OPTIONS };
-    assert_eq!([639, 640].map(|tokens| options.at(tokens).room), [Few::BEST.room, 32]);
+    let options = Options { room: 32, few: Few::BEST, guess, ahead_from: 608, ..OPTIONS };
+    assert_eq!([607, 608].map(|tokens| options.at(tokens).room), [Few::BEST.room, 32]);
     for whole in [100, 100_000] {
         let rest = options.as_whole(whole, 24).at(24);
         assert_eq!((rest.guess, rest.room, rest.mixes.parts), (guess, Few::BEST.room, if whole > Few::BEST.tokens { options.mixes.parts } else { Few::BEST.parts }));

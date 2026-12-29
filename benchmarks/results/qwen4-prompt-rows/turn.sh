@@ -106,7 +106,7 @@ guess-long)
 # The default since QWEN4-102 against everything ahead from 512 tokens on.
 guess-range)
     guess_texts
-    for file in code-after-prose prose-after-code code-after-code prose-after-prose; do
+    for file in ${FILES:-code-after-prose prose-after-code code-after-code prose-after-prose}; do
         guessed "range-$file" $file "${ARMS:-ahead-512,best}" "${TOKENS:-450,638,680,760,850,940}" --cold-rows
     done ;;
 # A turn after a prompt of 4,000 tokens and 256 steps over the text of a reply. The turn goes on in code or changes to prose.
