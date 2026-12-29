@@ -1,9 +1,7 @@
 use super::{Check, Setup};
 use lwie_qwen4_metal::check::{best_share, difference, largest_share, Report};
 use lwie_qwen4_metal::decode::to_bf16;
-use lwie_qwen4_metal::dense_product::{
-    matrices, prepare, row_class, Choice, Kernel, Rows, Shape, MOST_ROWS,
-};
+use lwie_qwen4_metal::dense_product::{matrices, prepare, row_class, Choice, Kernel, Rows, Shape, MOST_ROWS};
 use lwie_qwen4_metal::gguf::Tensor;
 use lwie_qwen4_metal::qwen4::{Mix, Mixer, WIDTH};
 use lwie_qwen4_metal::reference::Stage;
@@ -84,12 +82,7 @@ pub fn check(setup: &Setup<'_>, kind: Kind) -> io::Result<Box<dyn Check>> {
         unsafe { prepare(setup.weights, &matrices(&setup.model.trunk))? };
     }
     Ok(Box::new(Products {
-        kind,
-        kernels: HashMap::new(),
-        worst: BTreeMap::new(),
-        scores: BTreeMap::new(),
-        moved: BTreeMap::new(),
-        equal: 0,
+        kind, kernels: HashMap::new(), worst: BTreeMap::new(), scores: BTreeMap::new(), moved: BTreeMap::new(), equal: 0,
     }))
 }
 
@@ -97,31 +90,18 @@ impl Products {
     /// Multiplies up to 16 rows by a matrix, for every size of a pass, and
     /// returns the exact outputs. The scalar products are sums in f32, whose own
     /// error can pass the limit, so the kernels compare with sums in f64.
-    fn product(
-        &mut self,
-        setup: &Setup<'_>,
-        tensor: &Tensor,
-        values: &[f32],
-    ) -> io::Result<Vec<f32>> {
+    fn product(&mut self, setup: &Setup<'_>, tensor: &Tensor, values: &[f32]) -> io::Result<Vec<f32>> {
         let shape = Shape::of(tensor);
         let scalar = setup.reference.multiply(tensor, values)?;
         let (sums, terms) = exact(setup, tensor, values)?;
         let exact: Vec<f32> = sums.iter().map(|sum| *sum as f32).collect();
         let matrix = setup.weights.view(tensor)?;
         let halves: Vec<_> = values.iter().copied().map(to_bf16).collect();
-        let stored = [
-            setup.device.buffer_of(values)?.whole(),
-            setup.device.buffer_of(&halves)?.whole(),
-        ];
+        let stored = [setup.device.buffer_of(values)?.whole(), setup.device.buffer_of(&halves)?.whole()];
         // A kernel refuses the marked view, and this check has to reach the comparison.
         let copy = if self.kind == Kind::Unprepared {
             // SAFETY: no command writes the weights.
-            Some(
-                setup
-                    .device
-                    .buffer_of(&unsafe { matrix.read::<u8>(0, matrix.length()) })?
-                    .whole(),
-            )
+            Some(setup.device.buffer_of(&unsafe { matrix.read::<u8>(0, matrix.length()) })?.whole())
         } else {
             None
         };
@@ -137,51 +117,20 @@ impl Products {
                 _ => choice,
             };
             // `short` changes no bit, and only late codes allow it without `direct`.
-            let plain = Choice {
-                rounded: false,
-                direct: false,
-                short: choice.short && choice.decode.late(),
-                ..choice
-            };
-            let units =
-                (choice.matrix && plain.valid(shape) && plain.fits(shape, class)).then_some(plain);
+            let plain = Choice { rounded: false, direct: false, short: choice.short && choice.decode.late(), ..choice };
+            let units = (choice.matrix && plain.valid(shape) && plain.fits(shape, class)).then_some(plain);
             // The part of the name after the block.
-            let name = tensor
-                .name
-                .splitn(3, '.')
-                .last()
-                .unwrap_or(&tensor.name)
-                .trim_end_matches(".weight");
-            let name = if tensor.name.starts_with("blk.") {
-                name
-            } else {
-                tensor.name.as_str()
-            };
+            let name = tensor.name.splitn(3, '.').last().unwrap_or(&tensor.name).trim_end_matches(".weight");
+            let name = if tensor.name.starts_with("blk.") { name } else { tensor.name.as_str() };
             let mut run = |choice: Choice| -> io::Result<Vec<f32>> {
                 let kernel = match self.kernels.entry((choice, shape, class)) {
                     std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-                    std::collections::hash_map::Entry::Vacant(entry) => {
-                        entry.insert(Kernel::new(setup.device, shape, choice, class, false)?)
-                    }
+                    std::collections::hash_map::Entry::Vacant(entry) => entry.insert(Kernel::new(setup.device, shape, choice, class, false)?),
                 };
                 let output = setup.device.buffer(rows * shape.outputs * 4)?.whole();
                 let mut command = setup.device.command()?;
-                let input = Rows {
-                    view: &stored[usize::from(choice.rounded)],
-                    stride: shape.inputs,
-                };
-                kernel.encode(
-                    &mut command,
-                    shape,
-                    matrix,
-                    input,
-                    Rows {
-                        view: &output,
-                        stride: shape.outputs,
-                    },
-                    None,
-                    rows,
-                );
+                let input = Rows { view: &stored[usize::from(choice.rounded)], stride: shape.inputs };
+                kernel.encode(&mut command, shape, matrix, input, Rows { view: &output, stride: shape.outputs }, None, rows);
                 command.commit().wait()?;
                 // SAFETY: the only command that uses the output has ended.
                 Ok(unsafe { output.read(0, rows * shape.outputs) })
@@ -190,37 +139,20 @@ impl Products {
             if let (Kind::Stored, Some(units)) = (self.kind, units) {
                 let exact = run(units)?;
                 self.equal += 1;
-                if exact
-                    .iter()
-                    .zip(&found)
-                    .any(|(exact, stored)| exact.to_bits() != stored.to_bits())
-                {
-                    self.moved
-                        .entry((tensor.name.clone(), rows))
-                        .or_insert((exact, found.clone()));
+                if exact.iter().zip(&found).any(|(exact, stored)| exact.to_bits() != stored.to_bits()) {
+                    self.moved.entry((tensor.name.clone(), rows)).or_insert((exact, found.clone()));
                 }
             }
             let mut expected = exact[..rows * shape.outputs].to_vec();
-            let mut bounds: Vec<f32> = terms[..rows * shape.outputs]
-                .iter()
-                .map(|terms| (terms * TERM) as f32)
-                .collect();
+            let mut bounds: Vec<f32> = terms[..rows * shape.outputs].iter().map(|terms| (terms * TERM) as f32).collect();
             by_row(&mut expected, &mut found, &mut bounds, shape.outputs);
             if tensor.name == setup.model.trunk.output.name {
                 let share = best_share(shape.outputs, BEST, &expected, &found);
-                if self
-                    .scores
-                    .get(&rows)
-                    .is_none_or(|(worst, ..)| share > *worst)
-                {
-                    self.scores
-                        .insert(rows, (share, expected.clone(), found.clone()));
+                if self.scores.get(&rows).is_none_or(|(worst, ..)| share > *worst) {
+                    self.scores.insert(rows, (share, expected.clone(), found.clone()));
                 }
             }
-            let (error, rounded) = (
-                difference(&expected, &found),
-                choice.matrix || choice.rounded,
-            );
+            let (error, rounded) = (difference(&expected, &found), choice.matrix || choice.rounded);
             let error = if rounded {
                 (error.mean / ROUNDED).max(largest_share(&expected, &found, &bounds))
             } else {
@@ -229,17 +161,7 @@ impl Products {
             let key = (name.to_owned(), rows);
             if self.worst.get(&key).is_none_or(|worst| error > worst.error) {
                 let place = place(tensor, &sums, &terms, &scalar, &expected, &found);
-                self.worst.insert(
-                    key,
-                    Worst {
-                        error,
-                        place,
-                        rounded,
-                        expected,
-                        found,
-                        bounds,
-                    },
-                );
+                self.worst.insert(key, Worst { error, place, rounded, expected, found, bounds });
             }
         }
         Ok(exact)
@@ -247,15 +169,8 @@ impl Products {
 
     fn mix(&mut self, setup: &Setup<'_>, mix: &Mix<'_>, streams: &[f32]) -> io::Result<()> {
         let down = self.product(setup, mix.down, last_rows(streams, 4 * WIDTH as usize))?;
-        let (rank, rows) = (
-            mix.up.dimensions[0] as usize,
-            mix.down.dimensions[1] as usize,
-        );
-        let low: Vec<_> = down
-            .chunks_exact(rows)
-            .flat_map(|row| &row[..rank])
-            .map(|value| silu(value / 4.0))
-            .collect();
+        let (rank, rows) = (mix.up.dimensions[0] as usize, mix.down.dimensions[1] as usize);
+        let low: Vec<_> = down.chunks_exact(rows).flat_map(|row| &row[..rank]).map(|value| silu(value / 4.0)).collect();
         self.product(setup, mix.up, &low).map(drop)
     }
 }
@@ -267,54 +182,32 @@ fn last_rows(rows: &[f32], width: usize) -> &[f32] {
 }
 
 /// The products of the rows in f64, and the sum of the sizes of the terms of each.
-pub(super) fn exact(
-    setup: &Setup<'_>,
-    tensor: &Tensor,
-    input: &[f32],
-) -> io::Result<(Vec<f64>, Vec<f64>)> {
+pub(super) fn exact(setup: &Setup<'_>, tensor: &Tensor, input: &[f32]) -> io::Result<(Vec<f64>, Vec<f64>)> {
     let shape = Shape::of(tensor);
     let (rows, stored) = (input.len() / shape.inputs, shape.bytes() / shape.outputs);
-    let share = shape
-        .outputs
-        .div_ceil(std::thread::available_parallelism().map_or(1, usize::from));
+    let share = shape.outputs.div_ceil(std::thread::available_parallelism().map_or(1, usize::from));
     // For each part of the outputs, the pairs of the first output, then of the next.
     let part = |first: usize| -> io::Result<Vec<(f64, f64)>> {
         let outputs = share.min(shape.outputs - first);
         let mut bytes = vec![0; outputs * stored];
-        setup
-            .files
-            .read(tensor, (first * stored) as u64, &mut bytes)?;
+        setup.files.read(tensor, (first * stored) as u64, &mut bytes)?;
         let mut weights = vec![0.0_f32; shape.inputs];
         let mut pairs = Vec::with_capacity(outputs * rows);
         for bytes in bytes.chunks_exact(stored) {
             shape.format.decode(bytes, &mut weights)?;
             pairs.extend(input.chunks_exact(shape.inputs).map(|row| {
-                weights
-                    .iter()
-                    .zip(row)
-                    .map(|(a, b)| f64::from(*a) * f64::from(*b))
-                    .fold((0.0, 0.0), |(sum, terms), one| {
-                        (sum + one, terms + one.abs())
-                    })
+                weights.iter().zip(row).map(|(a, b)| f64::from(*a) * f64::from(*b))
+                    .fold((0.0, 0.0), |(sum, terms), one| (sum + one, terms + one.abs()))
             }));
         }
         Ok(pairs)
     };
     let parts = std::thread::scope(|scope| {
         let part = &part;
-        let running: Vec<_> = (0..shape.outputs)
-            .step_by(share)
-            .map(|first| scope.spawn(move || part(first)))
-            .collect();
-        running
-            .into_iter()
-            .map(|one| one.join().expect("a product does not panic"))
-            .collect::<io::Result<Vec<_>>>()
+        let running: Vec<_> = (0..shape.outputs).step_by(share).map(|first| scope.spawn(move || part(first))).collect();
+        running.into_iter().map(|one| one.join().expect("a product does not panic")).collect::<io::Result<Vec<_>>>()
     })?;
-    let (mut sums, mut terms) = (
-        vec![0.0; rows * shape.outputs],
-        vec![0.0; rows * shape.outputs],
-    );
+    let (mut sums, mut terms) = (vec![0.0; rows * shape.outputs], vec![0.0; rows * shape.outputs]);
     for (at, (sum, sizes)) in parts.into_iter().flatten().enumerate() {
         let to = at % rows * shape.outputs + at / rows;
         (sums[to], terms[to]) = (sum, sizes);
@@ -323,61 +216,31 @@ pub(super) fn exact(
 }
 
 /// Where `found` is furthest from `expected`, both divided by the size of their rows.
-fn place(
-    tensor: &Tensor,
-    sums: &[f64],
-    terms: &[f64],
-    scalar: &[f32],
-    expected: &[f32],
-    found: &[f32],
-) -> Place {
+fn place(tensor: &Tensor, sums: &[f64], terms: &[f64], scalar: &[f32], expected: &[f32], found: &[f32]) -> Place {
     let width = Shape::of(tensor).outputs;
     let error = |at: &usize| (f64::from(expected[*at]) - f64::from(found[*at])).abs();
-    let at = (0..expected.len())
-        .max_by(|a, b| error(a).total_cmp(&error(b)))
-        .unwrap_or(0);
+    let at = (0..expected.len()).max_by(|a, b| error(a).total_cmp(&error(b))).unwrap_or(0);
     let (row, output) = (at / width, at % width);
-    let size = (sums[row * width..][..width]
-        .iter()
-        .map(|sum| sum * sum)
-        .sum::<f64>()
-        / width as f64)
-        .sqrt();
+    let size = (sums[row * width..][..width].iter().map(|sum| sum * sum).sum::<f64>() / width as f64).sqrt();
     Place {
-        tensor: tensor.name.clone(),
-        row,
-        output,
-        value: sums[at] / size,
-        terms: terms[at] / size,
-        scalar: (f64::from(scalar[at]) - sums[at]).abs() / size,
-        kernel: error(&at),
+        tensor: tensor.name.clone(), row, output, value: sums[at] / size, terms: terms[at] / size,
+        scalar: (f64::from(scalar[at]) - sums[at]).abs() / size, kernel: error(&at),
     }
 }
 
 /// The root mean square.
 fn size(row: &[f32]) -> f64 {
-    (row.iter()
-        .map(|value| f64::from(*value).powi(2))
-        .sum::<f64>()
-        / row.len() as f64)
-        .sqrt()
+    (row.iter().map(|value| f64::from(*value).powi(2)).sum::<f64>() / row.len() as f64).sqrt()
 }
 
 /// Divides each row by its own scalar size. Some tokens have rows far larger than
 /// the rest, and their rounding would count against the size of all.
 fn by_row(expected: &mut [f32], found: &mut [f32], bounds: &mut [f32], width: usize) {
-    let rows = expected
-        .chunks_exact_mut(width)
-        .zip(found.chunks_exact_mut(width))
-        .zip(bounds.chunks_exact_mut(width));
+    let rows = expected.chunks_exact_mut(width).zip(found.chunks_exact_mut(width)).zip(bounds.chunks_exact_mut(width));
     for ((expected, found), bounds) in rows {
         let size = size(expected) as f32;
         if size > 0.0 {
-            expected
-                .iter_mut()
-                .chain(found)
-                .chain(bounds)
-                .for_each(|value| *value /= size);
+            expected.iter_mut().chain(found).chain(bounds).for_each(|value| *value /= size);
         }
     }
 }
@@ -387,42 +250,25 @@ fn silu(value: f32) -> f32 {
 }
 
 impl Check for Products {
-    fn stage(
-        &mut self,
-        setup: &Setup<'_>,
-        stage: Stage<'_>,
-        report: &mut Report,
-    ) -> io::Result<()> {
+    fn stage(&mut self, setup: &Setup<'_>, stage: Stage<'_>, report: &mut Report) -> io::Result<()> {
         let (trunk, width) = (&setup.model.trunk, WIDTH as usize);
         match stage {
-            Stage::MixerMix { block, streams, .. } => {
-                self.mix(setup, &trunk.layers[block].mixer_mix, streams)?
-            }
-            Stage::ExpertMix { block, streams, .. } => {
-                self.mix(setup, &trunk.layers[block].expert_mix, streams)?
-            }
+            Stage::MixerMix { block, streams, .. } => self.mix(setup, &trunk.layers[block].mixer_mix, streams)?,
+            Stage::ExpertMix { block, streams, .. } => self.mix(setup, &trunk.layers[block].expert_mix, streams)?,
             Stage::Mixer { block, input, .. } => {
                 let input = last_rows(input, width);
                 // The stage does not show what the output matrix reads. Another
                 // product of the same rows stands in for it.
                 let (first, others, output) = match &trunk.layers[block].mixer {
                     Mixer::Recurrent(own) => (own.qkv_gate, vec![own.beta_alpha], own.output),
-                    Mixer::Attention(own) => (
-                        own.q,
-                        vec![own.k, own.v, own.indexer_q, own.indexer_k],
-                        own.output,
-                    ),
+                    Mixer::Attention(own) => (own.q, vec![own.k, own.v, own.indexer_q, own.indexer_k], own.output),
                 };
                 let values = self.product(setup, first, input)?;
                 for tensor in others {
                     self.product(setup, tensor, input)?;
                 }
                 let (from, to) = (first.dimensions[1] as usize, output.dimensions[0] as usize);
-                let joined: Vec<_> = values
-                    .chunks_exact(from)
-                    .flat_map(|row| &row[from - to..])
-                    .copied()
-                    .collect();
+                let joined: Vec<_> = values.chunks_exact(from).flat_map(|row| &row[from - to..]).copied().collect();
                 self.product(setup, output, &joined)?;
             }
             Stage::Experts { block, input, .. } => {
@@ -430,10 +276,7 @@ impl Check for Products {
                 self.product(setup, own.router, input)?;
                 let mut hidden = self.product(setup, own.shared_gate, input)?;
                 let up = self.product(setup, own.shared_up, input)?;
-                hidden
-                    .iter_mut()
-                    .zip(up)
-                    .for_each(|(gate, up)| *gate = silu(*gate) * up);
+                hidden.iter_mut().zip(up).for_each(|(gate, up)| *gate = silu(*gate) * up);
                 self.product(setup, own.shared_down, &hidden)?;
             }
             Stage::OutputMix { streams, hidden } => {
@@ -441,45 +284,21 @@ impl Check for Products {
                 self.product(setup, trunk.output, last_rows(hidden, width))?;
                 let scores = setup.model.trunk.output.dimensions[1] as usize;
                 for (rows, (_, expected, found)) in std::mem::take(&mut self.scores) {
-                    report.compare_best(
-                        format!("first {BEST} tokens x{rows}"),
-                        scores,
-                        BEST,
-                        &expected,
-                        &found,
-                    );
+                    report.compare_best(format!("first {BEST} tokens x{rows}"), scores, BEST, &expected, &found);
                 }
                 if self.kind == Kind::Stored {
-                    println!(
-                        "# {} products over both forms of the rows, {} with other bits",
-                        self.equal,
-                        self.moved.len()
-                    );
+                    println!("# {} products over both forms of the rows, {} with other bits", self.equal, self.moved.len());
                 }
                 for ((name, rows), (exact, stored)) in std::mem::take(&mut self.moved) {
                     report.equal_bits(format!("{name} x{rows}"), &exact, &stored);
                 }
                 println!("# Largest errors: matrix, rows, row, output, value, sum of term sizes, error of the scalar product, of the kernel");
                 for ((name, rows), worst) in std::mem::take(&mut self.worst) {
-                    let Place {
-                        tensor,
-                        row,
-                        output,
-                        value,
-                        terms,
-                        scalar,
-                        kernel,
-                    } = worst.place;
+                    let Place { tensor, row, output, value, terms, scalar, kernel } = worst.place;
                     println!("# {tensor}\t{rows}\t{row}\t{output}\t{value:.3}\t{terms:.1}\t{scalar:.1e}\t{kernel:.1e}");
                     let name = format!("{name} x{rows}");
                     if worst.rounded {
-                        report.compare_bounded(
-                            name,
-                            ROUNDED,
-                            &worst.expected,
-                            &worst.found,
-                            &worst.bounds,
-                        );
+                        report.compare_bounded(name, ROUNDED, &worst.expected, &worst.found, &worst.bounds);
                     } else {
                         report.compare(name, EXACT, &worst.expected, &worst.found);
                     }

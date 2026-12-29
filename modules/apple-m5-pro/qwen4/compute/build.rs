@@ -3,13 +3,8 @@
 use std::{env, path::PathBuf, process::Command};
 
 fn run(command: &mut Command) {
-    let status = command
-        .status()
-        .expect("could not start the Apple toolchain");
-    assert!(
-        status.success(),
-        "Apple toolchain command failed: {command:?}"
-    );
+    let status = command.status().expect("could not start the Apple toolchain");
+    assert!(status.success(), "Apple toolchain command failed: {command:?}");
 }
 
 fn main() {
@@ -23,24 +18,11 @@ fn main() {
     // rustc's default deployment target for aarch64-apple-darwin.
     let deployment = env::var("MACOSX_DEPLOYMENT_TARGET").unwrap_or_else(|_| "11.0".into());
     run(Command::new("xcrun")
-        .args([
-            "--sdk",
-            "macosx",
-            "clang",
-            "-arch",
-            "arm64",
-            "-fobjc-arc",
-            "-O2",
-            "-Wall",
-            "-Werror",
-        ])
+        .args(["--sdk", "macosx", "clang", "-arch", "arm64", "-fobjc-arc", "-O2", "-Wall", "-Werror"])
         .arg(format!("-mmacosx-version-min={deployment}"))
-        .args(["-c", "src/metal/bridge.m", "-o"])
-        .arg(&object));
-    run(Command::new("xcrun")
-        .args(["--sdk", "macosx", "ar", "crs"])
-        .arg(out.join("liblwie_qwen4_bridge.a"))
-        .arg(&object));
+        .args(["-c", "src/metal/bridge.m", "-o"]).arg(&object));
+    run(Command::new("xcrun").args(["--sdk", "macosx", "ar", "crs"])
+        .arg(out.join("liblwie_qwen4_bridge.a")).arg(&object));
     println!("cargo:rustc-link-search=native={}", out.display());
     println!("cargo:rustc-link-lib=static=lwie_qwen4_bridge");
     println!("cargo:rustc-link-lib=framework=Metal");

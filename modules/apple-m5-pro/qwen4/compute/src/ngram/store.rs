@@ -38,11 +38,7 @@ impl Window {
     /// The window of `token` when it follows this one.
     pub fn then(self, token: u32) -> Self {
         let [last, before, _] = self.0;
-        Self([
-            token,
-            last,
-            if last == END_TOKEN { END_TOKEN } else { before },
-        ])
+        Self([token, last, if last == END_TOKEN { END_TOKEN } else { before }])
     }
 
     /// One number for each group, and never zero.
@@ -51,9 +47,7 @@ impl Window {
         const NONE: u32 = (1 << BITS) - 1;
         let [token, last, before] = self.0;
         debug_assert!(self.0.iter().all(|&token| token < NONE));
-        [NONE, before].map(|third| {
-            1 + (u64::from(token) | u64::from(last) << BITS | u64::from(third) << (2 * BITS))
-        })
+        [NONE, before].map(|third| 1 + (u64::from(token) | u64::from(last) << BITS | u64::from(third) << (2 * BITS)))
     }
 }
 
@@ -67,14 +61,8 @@ struct Hash {
 
 impl Hash {
     fn rows(&self, window: Window, group: usize) -> [u64; GROUP_ROWS] {
-        let mixed = window
-            .0
-            .iter()
-            .zip(self.multipliers)
-            .take(group + 2)
-            .fold(0, |mixed, (&token, multiplier)| {
-                mixed ^ u64::from(token).wrapping_mul(multiplier)
-            });
+        let mixed = window.0.iter().zip(self.multipliers).take(group + 2)
+            .fold(0, |mixed, (&token, multiplier)| mixed ^ u64::from(token).wrapping_mul(multiplier));
         std::array::from_fn(|index| {
             let head = group * GROUP_ROWS + index;
             mixed % self.sizes[head] + self.offsets[head]
@@ -101,12 +89,7 @@ pub const MOST_BLOCK: usize = 16_384;
 
 impl Default for Reads {
     fn default() -> Self {
-        Self {
-            readers: 48,
-            block: 4096,
-            file_cache: false,
-            sorted: true,
-        }
+        Self { readers: 48, block: 4096, file_cache: false, sorted: true }
     }
 }
 
@@ -127,18 +110,10 @@ pub struct RowStore {
 
 impl RowStore {
     /// `cache_bytes` bounds the memory of the cached rows and their index.
-    pub fn open(
-        directory: &Directory,
-        ngram: &Ngram<'_>,
-        cache_bytes: u64,
-        reads: Reads,
-    ) -> io::Result<Self> {
-        let invalid =
-            |message: &str| io::Error::new(io::ErrorKind::InvalidInput, message.to_owned());
+    pub fn open(directory: &Directory, ngram: &Ngram<'_>, cache_bytes: u64, reads: Reads) -> io::Result<Self> {
+        let invalid = |message: &str| io::Error::new(io::ErrorKind::InvalidInput, message.to_owned());
         if reads.readers == 0 || !reads.block.is_power_of_two() || reads.block > MOST_BLOCK {
-            return Err(invalid(
-                "The n-gram table needs a reader, and blocks of a power of two up to 16,384 bytes",
-            ));
+            return Err(invalid("The n-gram table needs a reader, and blocks of a power of two up to 16,384 bytes"));
         }
         let wrong = |_| invalid("The n-gram arrays have another length");
         let hash = Hash {
@@ -147,9 +122,7 @@ impl RowStore {
             sizes: ngram.head_vocab_sizes.try_into().map_err(wrong)?,
         };
         let rows = ngram.table.bytes / ROW_BYTES as u64;
-        if hash.offsets.iter().zip(hash.sizes).any(|(offset, size)| {
-            size == 0 || offset.checked_add(size).is_none_or(|end| end > rows)
-        }) {
+        if hash.offsets.iter().zip(hash.sizes).any(|(offset, size)| size == 0 || offset.checked_add(size).is_none_or(|end| end > rows)) {
             return Err(invalid("The n-gram heads extend past the table"));
         }
         let path = &directory.parts[ngram.table.part].path;
@@ -160,19 +133,9 @@ impl RowStore {
             }
             Ok(file)
         };
-        let file = open().map_err(|error: io::Error| {
-            io::Error::new(error.kind(), format!("{}: {error}", path.display()))
-        })?;
-        let table = Table {
-            file,
-            start: ngram.table.offset,
-            block: reads.block as u64,
-        };
-        Ok(Self {
-            hash,
-            cache: Cache::new(cache_bytes),
-            readers: Readers::new(table, reads)?,
-        })
+        let file = open().map_err(|error: io::Error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))?;
+        let table = Table { file, start: ngram.table.offset, block: reads.block as u64 };
+        Ok(Self { hash, cache: Cache::new(cache_bytes), readers: Readers::new(table, reads)? })
     }
 
     /// The table rows of a token, one for each head.
@@ -183,11 +146,7 @@ impl RowStore {
 
     /// Lets this many threads read at once from now on. 0 is the number of `Reads::default`.
     pub fn set_readers(&mut self, count: usize) -> io::Result<()> {
-        self.readers.set(if count == 0 {
-            Reads::default().readers
-        } else {
-            count
-        })
+        self.readers.set(if count == 0 { Reads::default().readers } else { count })
     }
 
     /// Drops every cached row, so that the next fetch reads all of its own. For measurements.
@@ -197,11 +156,7 @@ impl RowStore {
 
     /// Writes `TOKEN_BYTES` for each window, and returns when all are there.
     pub fn fetch(&mut self, windows: &[Window], output: &mut [u8]) -> io::Result<Fetched> {
-        assert_eq!(
-            output.len(),
-            windows.len() * TOKEN_BYTES,
-            "The output holds the rows of each window"
-        );
+        assert_eq!(output.len(), windows.len() * TOKEN_BYTES, "The output holds the rows of each window");
         let groups = output.as_chunks_mut::<GROUP_BYTES>().0;
         self.cache.clock += 1;
         let mut absent = Vec::new();
@@ -214,16 +169,12 @@ impl RowStore {
         }
         absent.sort_unstable();
         let same: Vec<_> = absent.chunk_by(|a, b| a.0 == b.0).collect();
-        let wanted = same
-            .iter()
-            .flat_map(|uses| {
-                let index = uses[0].1;
-                self.hash.rows(windows[index / GROUPS], index % GROUPS)
-            })
-            .collect();
+        let wanted = same.iter().flat_map(|uses| {
+            let index = uses[0].1;
+            self.hash.rows(windows[index / GROUPS], index % GROUPS)
+        }).collect();
         self.readers.read(wanted, |place, row| {
-            groups[same[place / GROUP_ROWS][0].1][place % GROUP_ROWS * ROW_BYTES..][..ROW_BYTES]
-                .copy_from_slice(row);
+            groups[same[place / GROUP_ROWS][0].1][place % GROUP_ROWS * ROW_BYTES..][..ROW_BYTES].copy_from_slice(row);
         })?;
         for uses in &same {
             let (key, first) = uses[0];
@@ -233,10 +184,7 @@ impl RowStore {
                 groups[index] = rows;
             }
         }
-        Ok(Fetched {
-            groups: groups.len(),
-            read: same.len(),
-        })
+        Ok(Fetched { groups: groups.len(), read: same.len() })
     }
 }
 
@@ -259,12 +207,7 @@ impl Cache {
     fn new(bytes: u64) -> Self {
         let set = WAYS * (GROUP_BYTES + size_of::<u64>() + size_of::<u32>());
         let sets = (bytes as usize / set).max(1);
-        Self {
-            keys: vec![[0; WAYS]; sets],
-            used: vec![[0; WAYS]; sets],
-            rows: vec![0; sets * WAYS * GROUP_BYTES],
-            clock: 0,
-        }
+        Self { keys: vec![[0; WAYS]; sets], used: vec![[0; WAYS]; sets], rows: vec![0; sets * WAYS * GROUP_BYTES], clock: 0 }
     }
 
     fn set(&self, key: u64) -> usize {
@@ -282,9 +225,7 @@ impl Cache {
 
     fn insert(&mut self, key: u64, rows: &[u8]) {
         let set = self.set(key);
-        let way = (0..WAYS)
-            .min_by_key(|&way| self.used[set][way])
-            .expect("a set has ways");
+        let way = (0..WAYS).min_by_key(|&way| self.used[set][way]).expect("a set has ways");
         self.keys[set][way] = key;
         self.used[set][way] = self.clock;
         self.rows[(set * WAYS + way) * GROUP_BYTES..][..GROUP_BYTES].copy_from_slice(rows);
@@ -318,12 +259,7 @@ impl Table {
     }
 
     /// Reads rows that start in the same block, in the order of the file.
-    fn read(
-        &self,
-        rows: &[(u64, usize)],
-        blocks: &mut Blocks,
-        found: &mut Vec<(usize, Row)>,
-    ) -> io::Result<()> {
+    fn read(&self, rows: &[(u64, usize)], blocks: &mut Blocks, found: &mut Vec<(usize, Row)>) -> io::Result<()> {
         let from = self.block_of(rows[0].0) * self.block;
         let skip = |row: u64| (self.start + row * ROW_BYTES as u64 - from) as usize;
         let end = skip(rows[rows.len() - 1].0) + ROW_BYTES;
@@ -331,28 +267,15 @@ impl Table {
         // The last block of the file can be short.
         let mut held = 0;
         while held < end {
-            match self
-                .file
-                .read_at(&mut blocks.0[held..length], from + held as u64)
-            {
-                Ok(0) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "The n-gram table ends early",
-                    ))
-                }
+            match self.file.read_at(&mut blocks.0[held..length], from + held as u64) {
+                Ok(0) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "The n-gram table ends early")),
                 Ok(bytes) => held += bytes,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) => return Err(error),
             }
         }
         found.extend(rows.iter().map(|&(row, place)| {
-            (
-                place,
-                blocks.0[skip(row)..][..ROW_BYTES]
-                    .try_into()
-                    .expect("a row has this length"),
-            )
+            (place, blocks.0[skip(row)..][..ROW_BYTES].try_into().expect("a row has this length"))
         }));
         Ok(())
     }
@@ -379,28 +302,19 @@ impl Batch {
         }
         for (index, &(row, _)) in rows.iter().enumerate() {
             match runs.last_mut() {
-                Some(run) if sorted && table.block_of(rows[run.start].0) == table.block_of(row) => {
-                    run.end = index + 1
-                }
+                Some(run) if sorted && table.block_of(rows[run.start].0) == table.block_of(row) => run.end = index + 1,
                 _ => runs.push(index..index + 1),
             }
         }
-        Self {
-            rows,
-            runs,
-            next: AtomicUsize::new(0),
-        }
+        Self { rows, runs, next: AtomicUsize::new(0) }
     }
 
     /// Reads until no run is left. An error leaves none for the other threads.
     fn work(&self, table: &Table, blocks: &mut Blocks) -> Found {
         let mut found = Vec::new();
         loop {
-            let Some(run) = self.runs.get(self.next.fetch_add(1, Ordering::Relaxed)) else {
-                return Ok(found);
-            };
-            table
-                .read(&self.rows[run.clone()], blocks, &mut found)
+            let Some(run) = self.runs.get(self.next.fetch_add(1, Ordering::Relaxed)) else { return Ok(found) };
+            table.read(&self.rows[run.clone()], blocks, &mut found)
                 .inspect_err(|_| self.next.store(self.runs.len(), Ordering::Relaxed))?;
         }
     }
@@ -422,13 +336,7 @@ type Work = (Arc<Batch>, mpsc::Sender<Found>);
 
 impl Readers {
     fn new(table: Table, reads: Reads) -> io::Result<Self> {
-        let mut readers = Self {
-            table: Arc::new(table),
-            sorted: reads.sorted,
-            blocks: Blocks::new(),
-            helpers: Vec::new(),
-            used: 0,
-        };
+        let mut readers = Self { table: Arc::new(table), sorted: reads.sorted, blocks: Blocks::new(), helpers: Vec::new(), used: 0 };
         readers.set(reads.readers)?;
         Ok(readers)
     }
@@ -447,12 +355,7 @@ impl Readers {
                     let _ = found.send(batch.work(&table, &mut blocks));
                 }
             };
-            self.helpers.push((
-                sender,
-                thread::Builder::new()
-                    .name(format!("ngram-{index}"))
-                    .spawn(run)?,
-            ));
+            self.helpers.push((sender, thread::Builder::new().name(format!("ngram-{index}")).spawn(run)?));
         }
         Ok(())
     }
@@ -466,11 +369,7 @@ impl Readers {
         let (sender, found) = mpsc::channel();
         let batch = Arc::new(Batch::new(rows, &self.table, self.sorted));
         // The calling thread reads too.
-        for (helper, _) in self
-            .helpers
-            .iter()
-            .take(self.used.min(batch.runs.len() - 1))
-        {
+        for (helper, _) in self.helpers.iter().take(self.used.min(batch.runs.len() - 1)) {
             // The others read the rows of a thread that is gone.
             let _ = helper.send((batch.clone(), sender.clone()));
         }
@@ -480,9 +379,7 @@ impl Readers {
         // A thread that wakes late finds no run left. The fetch does not wait for it.
         let mut left = count;
         while left > 0 {
-            let read = found
-                .recv()
-                .map_err(|_| io::Error::other("A reader of the n-gram table ended early"))??;
+            let read = found.recv().map_err(|_| io::Error::other("A reader of the n-gram table ended early"))??;
             left -= read.len();
             read.iter().for_each(|(place, row)| see(*place, row));
         }

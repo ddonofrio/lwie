@@ -12,23 +12,15 @@ pub fn attention_head(
     output: &mut [f32],
 ) -> io::Result<()> {
     let width = query.len();
-    if width == 0
-        || output.len() != width
-        || gate.len() != width
-        || keys.is_empty()
-        || keys.len() % width != 0
-        || keys.len() != values.len()
+    if width == 0 || output.len() != width || gate.len() != width
+        || keys.is_empty() || keys.len() % width != 0 || keys.len() != values.len()
     {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Invalid single-query attention shape",
-        ));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid single-query attention shape"));
     }
     let scale = (width as f32).sqrt().recip();
-    let scores: Vec<f32> = keys
-        .chunks_exact(width)
-        .map(|key| query.iter().zip(key).map(|(&q, &k)| q * k).sum::<f32>() * scale)
-        .collect();
+    let scores: Vec<f32> = keys.chunks_exact(width).map(|key| {
+        query.iter().zip(key).map(|(&q, &k)| q * k).sum::<f32>() * scale
+    }).collect();
     let peak = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let mut total = 0.0;
     output.fill(0.0);

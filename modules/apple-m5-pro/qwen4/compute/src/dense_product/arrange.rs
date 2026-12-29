@@ -31,10 +31,7 @@ const HEADER: usize = 16;
 
 /// Whether `arrange` takes the format.
 pub const fn supported(format: Format) -> bool {
-    matches!(
-        format,
-        Format::F32 | Format::BF16 | Format::Q8_0 | Format::Q5_K | Format::Q6_K
-    )
+    matches!(format, Format::F32 | Format::BF16 | Format::Q8_0 | Format::Q5_K | Format::Q6_K)
 }
 
 /// Bytes of 256 inputs of a row.
@@ -55,18 +52,10 @@ const fn run_bytes(format: Format) -> (usize, usize) {
 /// Rewrites a whole matrix from the order of the file, over `threads` threads.
 pub fn arrange(format: Format, inputs: usize, matrix: &mut [u8], threads: usize) -> io::Result<()> {
     let row = inputs / BLOCK * block_bytes(format);
-    if !supported(format)
-        || inputs == 0
-        || !inputs.is_multiple_of(BLOCK)
-        || !matrix.len().is_multiple_of(row)
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!(
-                "A {format:?} matrix of {} bytes and {inputs} inputs has no arranged order",
-                matrix.len()
-            ),
-        ));
+    if !supported(format) || inputs == 0 || !inputs.is_multiple_of(BLOCK) || !matrix.len().is_multiple_of(row) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!(
+            "A {format:?} matrix of {} bytes and {inputs} inputs has no arranged order", matrix.len()
+        )));
     }
     let tiles = matrix.len().div_ceil(LANES * row);
     std::thread::scope(|scope| {
@@ -123,18 +112,13 @@ fn arrange_tile(format: Format, row: usize, source: &[u8], tile: &mut [u8]) {
             for (run, values) in values.as_chunks::<RUN>().0.iter().enumerate() {
                 let at = run * lanes + lane;
                 let (first, second) = values.split_at(RUN / 2);
-                for ((out, first), second) in all_codes[at * codes..][..codes]
-                    .iter_mut()
-                    .zip(first)
-                    .zip(second)
-                {
+                for ((out, first), second) in all_codes[at * codes..][..codes].iter_mut().zip(first).zip(second) {
                     *out = first & 15 | second << 4;
                 }
                 let high = &mut all_extra[at * extra..][..extra];
                 high.fill(0);
                 for (input, value) in values.iter().enumerate() {
-                    high[input / group * 4 + input % 4] |=
-                        value >> 4 << (input % group / 4 * width);
+                    high[input / group * 4 + input % 4] |= value >> 4 << (input % group / 4 * width);
                 }
             }
         }

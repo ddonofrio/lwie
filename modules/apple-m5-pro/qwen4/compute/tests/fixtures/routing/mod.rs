@@ -22,32 +22,20 @@ impl Draws {
 /// Three sessions of 440 tokens.
 pub fn synthetic() -> Vec<Session> {
     let mut draws = Draws(49);
-    (0..3)
-        .map(|index| {
-            let mut experts = Vec::new();
-            for token in 0..440 {
-                for block in 0..BLOCKS {
-                    let start = experts.len();
-                    while experts.len() < start + USED {
-                        let u = draws.next() >> 48;
-                        let expert = (((u * u * u) >> 40) as usize
-                            + block * 37
-                            + index * 20
-                            + token / 64 * 3)
-                            % EXPERTS;
-                        if !experts[start..].contains(&(expert as u16)) {
-                            experts.push(expert as u16);
-                        }
+    (0..3).map(|index| {
+        let mut experts = Vec::new();
+        for token in 0..440 {
+            for block in 0..BLOCKS {
+                let start = experts.len();
+                while experts.len() < start + USED {
+                    let u = draws.next() >> 48;
+                    let expert = (((u * u * u) >> 40) as usize + block * 37 + index * 20 + token / 64 * 3) % EXPERTS;
+                    if !experts[start..].contains(&(expert as u16)) {
+                        experts.push(expert as u16);
                     }
                 }
             }
-            Session {
-                name: index.to_string(),
-                prompt: 120,
-                tokens: vec![0; 440],
-                experts,
-                predictions: None,
-            }
-        })
-        .collect()
+        }
+        Session { name: index.to_string(), prompt: 120, tokens: vec![0; 440], experts, predictions: None }
+    }).collect()
 }

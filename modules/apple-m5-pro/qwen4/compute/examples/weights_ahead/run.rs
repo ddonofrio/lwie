@@ -5,9 +5,7 @@ use std::{error::Error, io};
 
 const KIB: usize = 1 << 10;
 /// Lengths of the span that is read twice.
-const SPANS: [usize; 12] = [
-    256, 512, 1024, 2048, 4096, 8192, 12_288, 16_384, 24_576, 32_768, 49_152, 65_536,
-];
+const SPANS: [usize; 12] = [256, 512, 1024, 2048, 4096, 8192, 12_288, 16_384, 24_576, 32_768, 49_152, 65_536];
 /// Bytes that a command reads for the first time, at most.
 const COMMAND: usize = 256 << 20;
 const MOST_SPANS: usize = 32;
@@ -15,16 +13,8 @@ const MOST_SPANS: usize = 32;
 const SCRUB: usize = 64 << 20;
 /// The recurrent in-projection, and one of the output products of a block.
 const PRODUCTS: [Shape; 2] = [
-    Shape {
-        format: Format::Q5_K,
-        inputs: 2048,
-        outputs: 12_288,
-    },
-    Shape {
-        format: Format::Q8_0,
-        inputs: 4096,
-        outputs: 2048,
-    },
+    Shape { format: Format::Q5_K, inputs: 2048, outputs: 12_288 },
+    Shape { format: Format::Q8_0, inputs: 4096, outputs: 2048 },
 ];
 const MATRICES: usize = 30;
 /// Shares of a matrix that are read ahead, in quarters.
@@ -65,12 +55,7 @@ struct Bench {
 
 impl Bench {
     fn read(&self, command: &mut Command, span: &View) {
-        command.dispatch(
-            &self.read,
-            &[span, &self.sums],
-            &[(span.length() / 16) as u32],
-            span.length().div_ceil(READ_BYTES),
-        );
+        command.dispatch(&self.read, &[span, &self.sums], &[(span.length() / 16) as u32], span.length().div_ceil(READ_BYTES));
     }
 
     /// GPU milliseconds, the median of a few commands.
@@ -102,13 +87,7 @@ impl Bench {
                 times[arm].push(self.time(&*arms[arm].1)?);
             }
         }
-        Ok(times
-            .iter_mut()
-            .map(|times| {
-                let middle = median(times);
-                [middle, times[0], times[times.len() - 1]]
-            })
-            .collect())
+        Ok(times.iter_mut().map(|times| { let middle = median(times); [middle, times[0], times[times.len() - 1]] }).collect())
     }
 }
 
@@ -117,60 +96,36 @@ type Arm<'a> = (String, Box<dyn Fn(&mut Command) -> io::Result<()> + 'a>);
 fn median(times: &mut [f64]) -> f64 {
     times.sort_by(f64::total_cmp);
     let middle = times.len() / 2;
-    if times.len() % 2 == 1 {
-        times[middle]
-    } else {
-        (times[middle - 1] + times[middle]) / 2.0
-    }
+    if times.len() % 2 == 1 { times[middle] } else { (times[middle - 1] + times[middle]) / 2.0 }
 }
 
 /// Reads spans once, twice in a row, each followed by another span, and again after that one.
 fn cache(bench: &Bench, rounds: usize) -> io::Result<()> {
-    println!(
-        "KiB\tspans\tonce ms\tagain ms\tother ms\tlater ms\tagain GB/s\tother GB/s\tlater GB/s"
-    );
+    println!("KiB\tspans\tonce ms\tagain ms\tother ms\tlater ms\tagain GB/s\tother GB/s\tlater GB/s");
     let half = bench.weights.length() / 2;
     for span in SPANS.map(|span| span * KIB) {
         let spans = (COMMAND / span).min(MOST_SPANS);
         let stride = half / spans / READ_BYTES * READ_BYTES;
-        let arm = |more: &'static [usize]| {
-            move |command: &mut Command| {
-                for index in 0..spans {
-                    bench.read(command, &bench.weights.view(index * stride, span)?);
+        let arm = |more: &'static [usize]| move |command: &mut Command| {
+            for index in 0..spans {
+                bench.read(command, &bench.weights.view(index * stride, span)?);
+                command.barrier();
+                for from in more {
+                    bench.read(command, &bench.weights.view(from * half + index * stride, span)?);
                     command.barrier();
-                    for from in more {
-                        bench.read(
-                            command,
-                            &bench.weights.view(from * half + index * stride, span)?,
-                        );
-                        command.barrier();
-                    }
                 }
-                Ok(())
             }
+            Ok(())
         };
         let arms: [Arm<'_>; 4] = [
-            ("once".into(), Box::new(arm(&[]))),
-            ("again".into(), Box::new(arm(&[0]))),
-            ("other".into(), Box::new(arm(&[1]))),
-            ("later".into(), Box::new(arm(&[1, 0]))),
+            ("once".into(), Box::new(arm(&[]))), ("again".into(), Box::new(arm(&[0]))),
+            ("other".into(), Box::new(arm(&[1]))), ("later".into(), Box::new(arm(&[1, 0]))),
         ];
-        let times: Vec<_> = bench
-            .rounds(&arms, rounds)?
-            .into_iter()
-            .map(|[middle, ..]| middle)
-            .collect();
+        let times: Vec<_> = bench.rounds(&arms, rounds)?.into_iter().map(|[middle, ..]| middle).collect();
         let rate = |time: f64| (spans * span) as f64 / 1e6 / time;
         println!(
-            "{}\t{spans}\t{:.4}\t{:.4}\t{:.4}\t{:.4}\t{:.0}\t{:.0}\t{:.0}",
-            span / KIB,
-            times[0],
-            times[1],
-            times[2],
-            times[3],
-            rate(times[1] - times[0]),
-            rate(times[2] - times[0]),
-            rate(times[3] - times[2]),
+            "{}\t{spans}\t{:.4}\t{:.4}\t{:.4}\t{:.4}\t{:.0}\t{:.0}\t{:.0}", span / KIB, times[0], times[1], times[2], times[3],
+            rate(times[1] - times[0]), rate(times[2] - times[0]), rate(times[3] - times[2]),
         );
     }
     Ok(())
@@ -185,8 +140,7 @@ fn ahead(bench: &Bench, rounds: usize) -> io::Result<()> {
     for shape in PRODUCTS {
         let kernel = Kernel::new(&bench.device, shape, Choice::new(shape, 1), 1, false)?;
         let stride = shape.bytes().next_multiple_of(READ_BYTES);
-        let matrix =
-            |from: usize, index: usize| bench.weights.view(from + index * stride, shape.bytes());
+        let matrix = |from: usize, index: usize| bench.weights.view(from + index * stride, shape.bytes());
         for turns in TURNS {
             // What runs beside the small kernel, and whether the product waits for both.
             let arm = |small: bool, ahead: Option<(usize, usize)>, product: bool, wait: bool| {
@@ -205,15 +159,7 @@ fn ahead(bench: &Bench, rounds: usize) -> io::Result<()> {
                         }
                         if product {
                             let rows = |view, stride| Rows { view, stride };
-                            kernel.encode(
-                                command,
-                                shape,
-                                &matrix(0, index)?,
-                                rows(input, shape.inputs),
-                                rows(output, shape.outputs),
-                                None,
-                                1,
-                            );
+                            kernel.encode(command, shape, &matrix(0, index)?, rows(input, shape.inputs), rows(output, shape.outputs), None, 1);
                         }
                         command.barrier();
                     }
@@ -221,43 +167,18 @@ fn ahead(bench: &Bench, rounds: usize) -> io::Result<()> {
                 }
             };
             let mut arms: Vec<Arm<'_>> = vec![
-                (
-                    "small, then product".into(),
-                    Box::new(arm(true, None, true, true)),
-                ),
-                (
-                    "the same again".into(),
-                    Box::new(arm(true, None, true, true)),
-                ),
-                (
-                    "small alone".into(),
-                    Box::new(arm(true, None, false, false)),
-                ),
-                (
-                    "product alone".into(),
-                    Box::new(arm(false, None, true, false)),
-                ),
-                (
-                    "both at once".into(),
-                    Box::new(arm(true, None, true, false)),
-                ),
+                ("small, then product".into(), Box::new(arm(true, None, true, true))),
+                ("the same again".into(), Box::new(arm(true, None, true, true))),
+                ("small alone".into(), Box::new(arm(true, None, false, false))),
+                ("product alone".into(), Box::new(arm(false, None, true, false))),
+                ("both at once".into(), Box::new(arm(true, None, true, false))),
             ];
             for share in SHARES {
-                arms.push((
-                    format!("{share}/4 of the weights beside the small one"),
-                    Box::new(arm(true, Some((0, share)), true, true)),
-                ));
-                arms.push((
-                    format!("{share}/4 of other weights beside it"),
-                    Box::new(arm(true, Some((half, share)), true, true)),
-                ));
+                arms.push((format!("{share}/4 of the weights beside the small one"), Box::new(arm(true, Some((0, share)), true, true))));
+                arms.push((format!("{share}/4 of other weights beside it"), Box::new(arm(true, Some((half, share)), true, true))));
             }
-            for ((name, _), [middle, least, most]) in arms.iter().zip(bench.rounds(&arms, rounds)?)
-            {
-                println!(
-                    "{:?}-{}-{}\t{turns}\t{name}\t{middle:.4}\t{least:.4}\t{most:.4}",
-                    shape.format, shape.inputs, shape.outputs
-                );
+            for ((name, _), [middle, least, most]) in arms.iter().zip(bench.rounds(&arms, rounds)?) {
+                println!("{:?}-{}-{}\t{turns}\t{name}\t{middle:.4}\t{least:.4}\t{most:.4}", shape.format, shape.inputs, shape.outputs);
             }
         }
     }
@@ -265,26 +186,18 @@ fn ahead(bench: &Bench, rounds: usize) -> io::Result<()> {
 }
 
 pub fn main() -> Result<(), Box<dyn Error>> {
-    let rounds: usize = std::env::args()
-        .nth(1)
-        .map_or(Ok(8), |rounds| rounds.parse())?;
+    let rounds: usize = std::env::args().nth(1).map_or(Ok(8), |rounds| rounds.parse())?;
     if rounds == 0 {
         return Err("Give at least one round".into());
     }
     let device = Device::open()?;
-    let half = (MATRICES * PRODUCTS[0].bytes().next_multiple_of(READ_BYTES))
-        .max(COMMAND)
-        .next_multiple_of(READ_BYTES);
+    let half = (MATRICES * PRODUCTS[0].bytes().next_multiple_of(READ_BYTES)).max(COMMAND).next_multiple_of(READ_BYTES);
     // Any numbers without the exponent of infinity do as weights.
     let mut state = 99_u64;
-    let words: Vec<u64> = (0..2 * half / 8)
-        .map(|_| {
-            state = state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            (state ^ state >> 29) & 0xBBFF_BBFF_BBFF_BBFF
-        })
-        .collect();
+    let words: Vec<u64> = (0..2 * half / 8).map(|_| {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (state ^ state >> 29) & 0xBBFF_BBFF_BBFF_BBFF
+    }).collect();
     let library = device.library(SOURCE, &[])?;
     let bench = Bench {
         read: library.pipeline("read_span", 256)?,
@@ -295,10 +208,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         device,
     };
     drop(words);
-    println!(
-        "# {}, {rounds} rounds, GPU ms of a command",
-        bench.device.name()
-    );
+    println!("# {}, {rounds} rounds, GPU ms of a command", bench.device.name());
     cache(&bench, rounds)?;
     Ok(ahead(&bench, rounds)?)
 }

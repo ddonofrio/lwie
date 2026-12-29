@@ -6,8 +6,7 @@
 //! are distributed as those of a request that happened to give this text.
 
 use super::{
-    accept, Chances, Copied, Copier, Copies, Costs, Draws, Lattice, Node, Pace, Seeded, Shape,
-    Share, Start, Tree, CANDIDATES, LEVELS, ROWS,
+    accept, Chances, Copied, Copier, Copies, Costs, Draws, Lattice, Node, Pace, Seeded, Shape, Share, Start, Tree, CANDIDATES, LEVELS, ROWS,
 };
 use std::collections::VecDeque;
 use std::io;
@@ -23,10 +22,7 @@ pub struct Run {
 
 impl Run {
     pub fn lattice(&self) -> Lattice<'_> {
-        Lattice {
-            ids: &self.ids,
-            scores: &self.scores,
-        }
+        Lattice { ids: &self.ids, scores: &self.scores }
     }
 
     /// What the run guesses after `kept` more tokens, the last of which is `token`.
@@ -37,16 +33,10 @@ impl Run {
         }
         let before = self.ids[kept - 1].iter().position(|&id| id == token)?;
         const LEVEL: usize = CANDIDATES * CANDIDATES;
-        let mut rest = Self {
-            ids: self.ids,
-            scores: vec![f32::NEG_INFINITY; Lattice::SCORES],
-            levels: self.levels - kept,
-        };
+        let mut rest = Self { ids: self.ids, scores: vec![f32::NEG_INFINITY; Lattice::SCORES], levels: self.levels - kept };
         rest.ids.rotate_left(kept);
-        rest.scores[..rest.levels * LEVEL]
-            .copy_from_slice(&self.scores[kept * LEVEL..self.levels * LEVEL]);
-        rest.scores
-            .copy_within(before * CANDIDATES..(before + 1) * CANDIDATES, 0);
+        rest.scores[..rest.levels * LEVEL].copy_from_slice(&self.scores[kept * LEVEL..self.levels * LEVEL]);
+        rest.scores.copy_within(before * CANDIDATES..(before + 1) * CANDIDATES, 0);
         Some(rest)
     }
 }
@@ -174,16 +164,9 @@ struct Follow<'a, R> {
 /// guess was kept. It takes about as many tries as the token's share goes into one,
 /// so `possible` comes first.
 fn conditioned(
-    random: &mut Seeded,
-    (copied, odds, ids): (Option<u32>, &[f64], &[u32; CANDIDATES]),
-    children: usize,
-    target: &[Share],
-    token: u32,
+    random: &mut Seeded, (copied, odds, ids): (Option<u32>, &[f64], &[u32; CANDIDATES]), children: usize, target: &[Share], token: u32,
 ) -> (Vec<usize>, Vec<usize>, bool) {
-    let wanted = target
-        .iter()
-        .position(|share| share.0 == token)
-        .expect("the target can give the token");
+    let wanted = target.iter().position(|share| share.0 == token).expect("the target can give the token");
     let total: f64 = target.iter().map(|share| share.1).sum();
     loop {
         let (mut left, mut places) = (odds.to_vec(), Vec::with_capacity(children));
@@ -196,30 +179,16 @@ fn conditioned(
         let mut rest: Vec<f64> = target.iter().map(|share| share.1 / total).collect();
         let mut tests = Vec::with_capacity(children + 2);
         let mut kept = None;
-        for (guess, place) in copied
-            .map(|token| (token, None))
-            .into_iter()
-            .chain(places.iter().map(|&place| (ids[place], Some(place))))
-        {
+        for (guess, place) in copied.map(|token| (token, None)).into_iter().chain(places.iter().map(|&place| (ids[place], Some(place)))) {
             let sum: f64 = draft.iter().sum();
             let guessed = |id| match place {
                 None => f64::from(u8::from(id == guess)),
-                Some(_) => ids
-                    .iter()
-                    .position(|&other| other == id)
-                    .map_or(0.0, |place| draft[place] / sum),
+                Some(_) => ids.iter().position(|&other| other == id).map_or(0.0, |place| draft[place] / sum),
             };
-            let own = target
-                .iter()
-                .position(|share| share.0 == guess)
-                .map_or(0.0, |own| rest[own]);
+            let own = target.iter().position(|share| share.0 == guess).map_or(0.0, |own| rest[own]);
             let keep = (own / guessed(guess)).min(1.0);
             tests.push(random.pick(&[keep, 1.0 - keep]));
-            let next: Vec<f64> = rest
-                .iter()
-                .zip(target)
-                .map(|(&own, share)| (own - guessed(share.0)).max(0.0))
-                .collect();
+            let next: Vec<f64> = rest.iter().zip(target).map(|(&own, share)| (own - guessed(share.0)).max(0.0)).collect();
             let sum: f64 = next.iter().sum();
             if tests.last() == Some(&0) || sum <= 0.0 {
                 kept = Some(guess);
@@ -247,10 +216,7 @@ fn possible(text: &Text) -> io::Result<()> {
     for start in *text.starts.start()..text.tokens.len() {
         let (token, odds) = (text.tokens[start], &text.odds[start]);
         let total: f64 = odds.iter().map(|share| share.1).sum();
-        let own = odds
-            .iter()
-            .find(|share| share.0 == token)
-            .map_or(0.0, |share| share.1 / total);
+        let own = odds.iter().find(|share| share.0 == token).map_or(0.0, |share| share.1 / total);
         if own.is_nan() || own < LEAST {
             return Err(io::Error::new(io::ErrorKind::InvalidData, format!(
                 "{}: token {token} at {start} has a share of {own:e} in the recorded odds, so the text was not sampled from them", text.name
@@ -264,18 +230,12 @@ impl<R> Follow<'_, R> {
     /// Draws for the last row on the text, from the odds of its first draw. A row
     /// that draws nothing has none.
     fn settle(&mut self, odds: &[f64]) {
-        let Some((index, level, copied)) = self.pending.take() else {
-            return;
-        };
+        let Some((index, level, copied)) = self.pending.take() else { return };
         let known = self.start + level;
         let none = [0; CANDIDATES];
         let ids = self.run.ids.get(level).unwrap_or(&none);
         let (places, tests, kept) = conditioned(
-            self.random,
-            (copied, odds, ids),
-            self.shape.children,
-            &self.text.odds[known],
-            self.text.tokens[known],
+            self.random, (copied, odds, ids), self.shape.children, &self.text.odds[known], self.text.tokens[known],
         );
         self.draws.extend(places);
         self.tests.extend(tests);
@@ -288,30 +248,20 @@ impl<R: Fn(&[Node], &Node) -> bool> Draws for Follow<'_, R> {
         self.settle(&[]);
         self.closed = self.closed || !(self.row)(nodes, node);
         let known = self.start + node.level;
-        let on = node.parent.is_none()
-            || node.parent == self.tip && self.text.tokens[known - 1] == node.token;
+        let on = node.parent.is_none() || node.parent == self.tip && self.text.tokens[known - 1] == node.token;
         if self.closed || !on || self.shape.temperature == 0.0 {
             return;
         }
         self.tip = None;
-        self.pending = Some((
-            nodes.len(),
-            node.level,
-            node.children.first().map(|child| child.token),
-        ));
+        self.pending = Some((nodes.len(), node.level, node.children.first().map(|child| child.token)));
     }
 
     fn pick(&mut self, weights: &[f64]) -> usize {
         if self.testing {
-            return self
-                .tests
-                .pop_front()
-                .unwrap_or_else(|| self.random.pick(weights));
+            return self.tests.pop_front().unwrap_or_else(|| self.random.pick(weights));
         }
         self.settle(weights);
-        self.draws
-            .pop_front()
-            .unwrap_or_else(|| self.random.pick(weights))
+        self.draws.pop_front().unwrap_or_else(|| self.random.pick(weights))
     }
 }
 
@@ -321,24 +271,14 @@ const RECENT: f64 = 8.0;
 /// Runs the cycles of a request that gives the text. `draft` gives the run of the
 /// draft after a number of known tokens, and can look at the cycles so far. `copies` has
 /// what earlier replies showed about copied guesses, and learns from this one.
-pub fn replay(
-    text: &Text,
-    mut draft: impl FnMut(usize, &Tally) -> Run,
-    table: &Table,
-    arm: &Arm,
-    copies: &mut Copies,
-    seed: u64,
-) -> io::Result<Tally> {
+pub fn replay(text: &Text, mut draft: impl FnMut(usize, &Tally) -> Run, table: &Table, arm: &Arm, copies: &mut Copies, seed: u64) -> io::Result<Tally> {
     if arm.shape.temperature != 0.0 {
         possible(text)?;
     }
     let mut random = Seeded::new(seed);
     let mut pace = Pace::new(arm.costs, false);
     // Leftover guesses are kept less often than those of a new run.
-    let mut chances = [
-        Chances::new(arm.shape.temperature),
-        Chances::new(arm.shape.temperature),
-    ];
+    let mut chances = [Chances::new(arm.shape.temperature), Chances::new(arm.shape.temperature)];
     let mut tally = Tally::default();
     let mut copier = Copier::default();
     let (mut start, last) = (*text.starts.start(), *text.starts.end());
@@ -347,138 +287,53 @@ pub fn replay(
     while start <= last {
         let token = text.tokens[start - 1];
         let known = &text.tokens[..start];
-        let copied = arm.shape.lookup.map_or_else(Copied::default, |shortest| {
-            copier.read(known, (shortest, arm.shape.trust), copies)
-        });
+        let copied = arm.shape.lookup.map_or_else(Copied::default, |shortest| copier.read(known, (shortest, arm.shape.trust), copies));
         let plain = arm.saving.poor.is_some_and(|floor| recent < floor);
         let run = match old.take() {
             Some(run) if !plain => (run, 1),
             _ => (draft(start, &tally), 0),
         };
         let (run, age) = run;
-        let beside = if matches!(arm.rows, Rows::Floors(_)) {
-            arm.shape.beside
-        } else {
-            pace.less()
-        };
-        let shape = Shape {
-            levels: if plain {
-                0
-            } else {
-                arm.shape.levels.min(run.levels)
-            },
-            beside,
-            ..arm.shape
-        };
-        let size = if arm.rows == Rows::Sized {
-            pace.size(shape.rows, &copies.ahead(&copied))
-        } else {
-            shape.rows
-        };
+        let beside = if matches!(arm.rows, Rows::Floors(_)) { arm.shape.beside } else { pace.less() };
+        let shape = Shape { levels: if plain { 0 } else { arm.shape.levels.min(run.levels) }, beside, ..arm.shape };
+        let size = if arm.rows == Rows::Sized { pace.size(shape.rows, &copies.ahead(&copied)) } else { shape.rows };
         let cut = pace.cut();
         let row = |nodes: &[Node], node: &Node| {
-            let floors = if let Rows::Floors(floors) = &arm.rows {
-                floors
-            } else {
-                &cut
-            };
+            let floors = if let Rows::Floors(floors) = &arm.rows { floors } else { &cut };
             let place = nodes.len();
-            place == 0
-                || place < size
-                    && node.chance - floors[place]
-                        + if node.beside {
-                            shape.beside[place]
-                        } else {
-                            0.0
-                        }
-                        >= 0.0
+            place == 0 || place < size && node.chance - floors[place] + if node.beside { shape.beside[place] } else { 0.0 } >= 0.0
         };
         let mut follow = Follow {
-            random: &mut random,
-            text,
-            start,
-            run: &run,
-            shape,
-            row,
-            closed: false,
-            tip: None,
-            pending: None,
-            draws: VecDeque::new(),
-            tests: VecDeque::new(),
-            testing: false,
+            random: &mut random, text, start, run: &run, shape, row, closed: false, tip: None, pending: None,
+            draws: VecDeque::new(), tests: VecDeque::new(), testing: false,
         };
         let left = text.tokens.len() - start;
-        let from = Start {
-            token,
-            copied: &copied,
-            left,
-            stops: &[],
-        };
-        let mut tree = Tree::grow(
-            &from,
-            &run.lattice(),
-            &shape,
-            (&chances[age], copies),
-            &mut follow,
-        );
+        let from = Start { token, copied: &copied, left, stops: &[] };
+        let mut tree = Tree::grow(&from, &run.lattice(), &shape, (&chances[age], copies), &mut follow);
         follow.settle(&[]);
-        tree.rows = (0..tree.nodes.len())
-            .take_while(|&index| (follow.row)(&tree.nodes[..index], &tree.nodes[index]))
-            .count();
+        tree.rows = (0..tree.nodes.len()).take_while(|&index| (follow.row)(&tree.nodes[..index], &tree.nodes[index])).count();
         follow.testing = true;
-        let kept = accept(&tree, &mut follow, |row| {
-            Ok(text.odds[start + tree.nodes[row].level].clone())
-        })?;
+        let kept = accept(&tree, &mut follow, |row| Ok(text.odds[start + tree.nodes[row].level].clone()))?;
         if kept.tokens != text.tokens[start..start + kept.tokens.len()] {
-            return Err(io::Error::other(format!(
-                "{}: a cycle after {start} tokens left the text",
-                text.name
-            )));
+            return Err(io::Error::other(format!("{}: a cycle after {start} tokens left the text", text.name)));
         }
         let rows = tree.rows;
         let drafted = !plain && age == 0;
-        let places: f64 = tree.nodes[..rows]
-            .iter()
-            .enumerate()
-            .skip(1)
-            .map(|(row, node)| {
-                if node.beside {
-                    table.beside[row]
-                } else {
-                    table.alone[row]
-                }
-            })
-            .sum();
+        let places: f64 = tree.nodes[..rows].iter().enumerate().skip(1)
+            .map(|(row, node)| if node.beside { table.beside[row] } else { table.alone[row] }).sum();
         tally.beside += tree.nodes[..rows].iter().filter(|node| node.beside).count() as u64;
-        let time = places
-            + table.pass[if arm.whole { size } else { rows }]
-            + table.rest
-            + if drafted { table.draft } else { 0.0 };
+        let time = places + table.pass[if arm.whole { size } else { rows }] + table.rest + if drafted { table.draft } else { 0.0 };
         for (&row, &token) in kept.rows.iter().zip(&kept.tokens) {
             let node = &tree.nodes[row];
-            tally.guesses.extend(
-                node.children
-                    .iter()
-                    .enumerate()
-                    .map(|(order, child)| Guess {
-                        copied: child.copied.is_some(),
-                        level: node.level,
-                        order,
-                        odds: child.odds,
-                        cap: child.cap,
-                        chance: child.chance,
-                        taken: child.token == token,
-                    }),
-            );
+            tally.guesses.extend(node.children.iter().enumerate().map(|(order, child)| Guess {
+                copied: child.copied.is_some(), level: node.level, order, odds: child.odds, cap: child.cap, chance: child.chance,
+                taken: child.token == token,
+            }));
         }
         chances[age].learn(&tree, &kept);
         copies.learn(&tree, &kept);
         pace.observe(&tree, size, kept.tokens.len(), time);
-        recent = if plain {
-            f64::INFINITY
-        } else {
-            recent + (kept.guesses as f64 - recent) / RECENT
-        };
+        recent = if plain { f64::INFINITY } else { recent + (kept.guesses as f64 - recent) / RECENT };
         if recent.is_infinite() {
             // A plain step is followed by a cycle with guesses, which judges the text again.
             recent = arm.saving.poor.unwrap_or(0.0);
@@ -493,24 +348,13 @@ pub fn replay(
         tally.trace.push((start, kept.tokens.len() as u32, time));
         start += kept.tokens.len();
         if let Some(floor) = arm.saving.leftover {
-            old = run
-                .rest(kept.tokens.len(), text.tokens[start - 1])
-                .filter(|_| !plain)
-                .filter(|rest| {
-                    let scores = &rest.scores[..CANDIDATES];
-                    let best = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-                    1.0 / scores
-                        .iter()
-                        .map(|&score| f64::from(score - best).exp())
-                        .sum::<f64>()
-                        >= floor
-                });
+            old = run.rest(kept.tokens.len(), text.tokens[start - 1]).filter(|_| !plain).filter(|rest| {
+                let scores = &rest.scores[..CANDIDATES];
+                let best = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                1.0 / scores.iter().map(|&score| f64::from(score - best).exp()).sum::<f64>() >= floor
+            });
         }
     }
-    tally.copied = tally
-        .guesses
-        .iter()
-        .filter(|guess| guess.copied && guess.taken)
-        .count() as u64;
+    tally.copied = tally.guesses.iter().filter(|guess| guess.copied && guess.taken).count() as u64;
     Ok(tally)
 }

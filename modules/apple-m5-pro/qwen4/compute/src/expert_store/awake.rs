@@ -41,27 +41,19 @@ pub struct Held(Arc<Shared>);
 impl KeepAwake {
     /// `read` gets the count of the reads before it. A read that fails ends the
     /// thread, and the SSD then rests as without it.
-    pub(super) fn new(
-        every: Duration,
-        mut read: impl FnMut(u64) -> io::Result<()> + Send + 'static,
-    ) -> io::Result<Self> {
+    pub(super) fn new(every: Duration, mut read: impl FnMut(u64) -> io::Result<()> + Send + 'static) -> io::Result<Self> {
         let shared = Arc::new(Shared::default());
         let own = shared.clone();
-        let thread = std::thread::Builder::new()
-            .name("lwie-ssd-awake".into())
-            .spawn(move || {
-                while own.wait() {
-                    if read(own.reads.load(Ordering::Relaxed)).is_err() {
-                        return;
-                    }
-                    own.reads.fetch_add(1, Ordering::Relaxed);
-                    std::thread::sleep(every);
+        let thread = std::thread::Builder::new().name("lwie-ssd-awake".into()).spawn(move || {
+            while own.wait() {
+                if read(own.reads.load(Ordering::Relaxed)).is_err() {
+                    return;
                 }
-            })?;
-        Ok(Self {
-            shared,
-            thread: Some(thread),
-        })
+                own.reads.fetch_add(1, Ordering::Relaxed);
+                std::thread::sleep(every);
+            }
+        })?;
+        Ok(Self { shared, thread: Some(thread) })
     }
 
     pub fn hold(&self) -> Held {
@@ -96,9 +88,7 @@ impl Drop for Held {
 
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Returns when a read is due, or false when the thread has to end.
@@ -108,10 +98,7 @@ impl Shared {
             if state.held > 0 || state.left.is_some_and(|left| left.elapsed() < LINGER) {
                 return true;
             }
-            state = self
-                .changed
-                .wait(state)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state = self.changed.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
         }
         false
     }

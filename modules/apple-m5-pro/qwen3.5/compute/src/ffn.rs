@@ -1,11 +1,11 @@
 //! Dense Qwen3.5 feed-forward host sequence and paired-row reference.
 
+use std::io;
 use crate::{
     metal::{project_q8, Encoder, Kernel, Q8Dispatch, Slice},
     q8::Q8Row,
     qwen35::{FFN, WIDTH},
 };
-use std::io;
 
 #[cfg(feature = "ffn-down-tile")]
 pub(crate) const TILE_DOWN: bool = !cfg!(feature = "batch-verify");
@@ -38,38 +38,22 @@ impl FfnDispatch {
     /// The caller orders this after normalization and provides separate live
     /// ranges. The activation workspace can alias earlier mixer temporaries
     /// only after the mixer and its residual add have consumed them.
-    pub fn encode(
-        &self,
-        encoder: &mut impl Encoder,
-        weights: &Weights,
-        work: &Workspace,
-    ) -> io::Result<()> {
+    pub fn encode(&self, encoder: &mut impl Encoder, weights: &Weights, work: &Workspace)
+        -> io::Result<()>
+    {
         encoder.dispatch(
-            Kernel::FfnGateUp,
-            self.gate_up.threadgroups,
-            self.gate_up.threads_per_group,
+            Kernel::FfnGateUp, self.gate_up.threadgroups, self.gate_up.threads_per_group,
             &[weights.gate, weights.up, work.normalized, work.activated],
             Some((4, &self.gate_up.params_bytes())),
         )?;
         encoder.buffer_barrier()?;
         #[cfg(feature = "ffn-down-tile")]
         if TILE_DOWN {
-            encoder.dispatch(
-                Kernel::FfnDownTile,
-                self.down.threadgroups / 4,
-                self.down.threads_per_group,
-                &[weights.down, work.activated, work.projected],
-                None,
-            )?;
+            encoder.dispatch(Kernel::FfnDownTile, self.down.threadgroups / 4, self.down.threads_per_group,
+                &[weights.down, work.activated, work.projected], None)?;
             return encoder.buffer_barrier();
         }
-        project_q8(
-            encoder,
-            &self.down,
-            weights.down,
-            work.activated,
-            work.projected,
-        )?;
+        project_q8(encoder, &self.down, weights.down, work.activated, work.projected)?;
         encoder.buffer_barrier()
     }
 }

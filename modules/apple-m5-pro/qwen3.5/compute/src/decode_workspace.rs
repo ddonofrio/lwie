@@ -1,26 +1,19 @@
 //! Decode workspace layout for the exact Qwen3.5 text profile.
 //! This module plans buffer ranges without opening a device.
 
-use crate::{
-    attention_dispatch,
-    attention_inputs::{KvSlot, KV_SLOT_BYTES, ROTARY_PAIRS},
-    ffn,
-    metal::Slice,
-    output,
-    qwen35::{FFN, LAYERS, RECURRENT_HEAD, RECURRENT_QKV, RECURRENT_RANK, VOCABULARY, WIDTH},
-    recurrent_dispatch,
-};
 use std::{io, mem::size_of};
+use crate::{
+    attention_dispatch, recurrent_dispatch, ffn, output,
+    attention_inputs::{KvSlot, KV_SLOT_BYTES, ROTARY_PAIRS},
+    metal::Slice,
+    qwen35::{FFN, LAYERS, RECURRENT_HEAD, RECURRENT_QKV, RECURRENT_RANK, VOCABULARY, WIDTH},
+};
 
 const ALIGNMENT: usize = 256;
 /// Query rows the chunk partials hold: a speculative pass reads up to
 /// `ATTENTION_MAX_ROWS` positions at once, plain generation one.
 #[cfg(feature = "attention-chunked")]
-pub const PARTIAL_ROWS: usize = if cfg!(feature = "speculative") {
-    attention_dispatch::ATTENTION_MAX_ROWS
-} else {
-    1
-};
+pub const PARTIAL_ROWS: usize = if cfg!(feature = "speculative") { attention_dispatch::ATTENTION_MAX_ROWS } else { 1 };
 const FLOAT_BYTES: usize = size_of::<f32>();
 const WIDTH_BYTES: usize = WIDTH as usize * FLOAT_BYTES;
 const QKV_BYTES: usize = RECURRENT_QKV as usize * FLOAT_BYTES;
@@ -82,20 +75,14 @@ impl Arena {
             (end <= self.limit).then_some((start, end))
         });
         let byte_offset = if let Some((start, end)) = offset {
-            *self
-                .lengths
-                .last_mut()
-                .expect("an offset requires a buffer") = end;
+            *self.lengths.last_mut().expect("an offset requires a buffer") = end;
             start
         } else {
             self.lengths.push(byte_len);
             0
         };
         Ok(Range {
-            start: Slice {
-                buffer: self.lengths.len() - 1,
-                byte_offset,
-            },
+            start: Slice { buffer: self.lengths.len() - 1, byte_offset },
             byte_len,
         })
     }
@@ -112,25 +99,14 @@ impl DecodeWorkspace {
     /// own recurrent states, convolution rings and K/V caches of `capacity`
     /// positions; the scratch, the rotary table and the partials are shared.
     /// One sequence gives `new`'s layout byte for byte.
-    pub fn with_sequences(
-        capacity: usize,
-        device_limit: usize,
-        sequences: usize,
-    ) -> io::Result<Self> {
-        if sequences == 0 {
-            return Err(invalid());
-        }
+    pub fn with_sequences(capacity: usize, device_limit: usize, sequences: usize) -> io::Result<Self> {
+        if sequences == 0 { return Err(invalid()); }
         let last = capacity.checked_sub(1).ok_or_else(invalid)?;
         KvSlot::new(last, capacity).ok_or_else(invalid)?;
         let cache_bytes = capacity.checked_mul(KV_SLOT_BYTES).ok_or_else(invalid)?;
-        let rotation_bytes = capacity
-            .checked_mul(ROTARY_PAIRS * 2 * FLOAT_BYTES)
-            .ok_or_else(invalid)?;
+        let rotation_bytes = capacity.checked_mul(ROTARY_PAIRS * 2 * FLOAT_BYTES).ok_or_else(invalid)?;
 
-        let mut arena = Arena {
-            lengths: Vec::new(),
-            limit: device_limit,
-        };
+        let mut arena = Arena { lengths: Vec::new(), limit: device_limit };
         let hidden = arena.place(WIDTH_BYTES)?;
         let normalized = arena.place(WIDTH_BYTES)?;
         let query_or_qkv = arena.place(QKV_BYTES.max(2 * WIDTH_BYTES))?;
@@ -145,95 +121,49 @@ impl DecodeWorkspace {
         let tiles = arena.place(output::TILES * 2 * FLOAT_BYTES)?;
         let token = arena.place(size_of::<u32>())?;
         #[cfg(feature = "attention-chunked")]
-        let partials = arena.place(
-            attention_dispatch::attention_partials_bytes(capacity, PARTIAL_ROWS)
-                .ok_or_else(invalid)?,
-        )?;
+        let partials = arena.place(attention_dispatch::attention_partials_bytes(capacity, PARTIAL_ROWS)
+            .ok_or_else(invalid)?)?;
 
         let mut layers = vec![Vec::with_capacity(LAYERS); sequences];
         for layer in 0..LAYERS {
             for own in &mut layers {
                 own.push(if layer % 4 == 3 {
-                    Persistent::Attention {
-                        key: arena.place(cache_bytes)?,
-                        value: arena.place(cache_bytes)?,
-                    }
+                    Persistent::Attention { key: arena.place(cache_bytes)?, value: arena.place(cache_bytes)? }
                 } else {
-                    Persistent::Recurrent {
-                        history: arena.place(HISTORY_BYTES)?,
-                        state: arena.place(STATE_BYTES)?,
-                    }
+                    Persistent::Recurrent { history: arena.place(HISTORY_BYTES)?, state: arena.place(STATE_BYTES)? }
                 });
             }
         }
-        let persistent = layers
-            .into_iter()
-            .map(|own| own.try_into().map_err(|_| invalid()))
+        let persistent = layers.into_iter().map(|own| own.try_into().map_err(|_| invalid()))
             .collect::<io::Result<_>>()?;
         Ok(Self {
-            lengths: arena.lengths,
-            capacity,
-            hidden,
-            persistent,
-            selected: 0,
-            normalized,
-            query_or_qkv,
-            z,
-            alpha,
-            beta,
-            gates,
-            mixed,
-            projected,
-            rotation,
-            logits,
-            tiles,
-            token,
+            lengths: arena.lengths, capacity, hidden, persistent, selected: 0, normalized, query_or_qkv, z, alpha, beta,
+            gates, mixed, projected, rotation, logits, tiles, token,
             #[cfg(feature = "attention-chunked")]
             partials,
         })
     }
 
-    pub fn capacity(&self) -> usize {
-        self.capacity
-    }
-    pub fn hidden(&self) -> Range {
-        self.hidden
-    }
-    pub fn buffer_lengths(&self) -> &[usize] {
-        &self.lengths
-    }
-    pub fn rotation(&self) -> Range {
-        self.rotation
-    }
+    pub fn capacity(&self) -> usize { self.capacity }
+    pub fn hidden(&self) -> Range { self.hidden }
+    pub fn buffer_lengths(&self) -> &[usize] { &self.lengths }
+    pub fn rotation(&self) -> Range { self.rotation }
     /// Chunk partials of the chunked attention reader, shared by all attention layers.
     #[cfg(feature = "attention-chunked")]
-    pub fn partials(&self) -> Range {
-        self.partials
-    }
+    pub fn partials(&self) -> Range { self.partials }
     /// The selected sequence's persistent ranges.
-    pub fn persistent(&self) -> &[Persistent; LAYERS] {
-        &self.persistent[self.selected]
-    }
+    pub fn persistent(&self) -> &[Persistent; LAYERS] { &self.persistent[self.selected] }
     /// Sequence `s`'s persistent ranges.
-    pub fn persistent_of(&self, s: usize) -> Option<&[Persistent; LAYERS]> {
-        self.persistent.get(s)
-    }
+    pub fn persistent_of(&self, s: usize) -> Option<&[Persistent; LAYERS]> { self.persistent.get(s) }
     /// Sequences this workspace holds.
-    pub fn sequences(&self) -> usize {
-        self.persistent.len()
-    }
+    pub fn sequences(&self) -> usize { self.persistent.len() }
     /// The sequence the single-sequence accessors answer for.
-    pub fn selected(&self) -> usize {
-        self.selected
-    }
+    pub fn selected(&self) -> usize { self.selected }
 
     /// Make `s` the sequence the single-sequence accessors answer for.
     pub fn select(&mut self, s: usize) -> io::Result<()> {
         if s >= self.sequences() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "No such sequence",
-            ));
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "No such sequence"));
         }
         self.selected = s;
         Ok(())
@@ -276,17 +206,11 @@ impl DecodeWorkspace {
 
     /// Layer `layer`'s attention workspace on sequence `s`'s cache.
     pub fn attention_of(&self, layer: usize, s: usize) -> Option<attention_dispatch::Workspace> {
-        let Persistent::Attention { key, value } = *self.persistent_of(s)?.get(layer)? else {
-            return None;
-        };
+        let Persistent::Attention { key, value } = *self.persistent_of(s)?.get(layer)? else { return None };
         Some(attention_dispatch::Workspace {
-            input: self.normalized.start,
-            query_gate: self.query_or_qkv.start,
-            key_cache: key.start,
-            value_cache: value.start,
-            rotation_table: self.rotation.start,
-            mixed: self.mixed.start,
-            output: self.projected.start,
+            input: self.normalized.start, query_gate: self.query_or_qkv.start,
+            key_cache: key.start, value_cache: value.start, rotation_table: self.rotation.start,
+            mixed: self.mixed.start, output: self.projected.start,
             #[cfg(feature = "attention-chunked")]
             partials: self.partials.start,
         })
@@ -299,37 +223,23 @@ impl DecodeWorkspace {
 
     /// Layer `layer`'s recurrent workspace on sequence `s`'s state and ring.
     pub fn recurrent_of(&self, layer: usize, s: usize) -> Option<recurrent_dispatch::Workspace> {
-        let Persistent::Recurrent { history, state } = *self.persistent_of(s)?.get(layer)? else {
-            return None;
-        };
+        let Persistent::Recurrent { history, state } = *self.persistent_of(s)?.get(layer)? else { return None };
         Some(recurrent_dispatch::Workspace {
-            input: self.normalized.start,
-            qkv: self.query_or_qkv.start,
-            z: self.z.start,
-            alpha: self.alpha.start,
-            beta: self.beta.start,
-            gates: self.gates.start,
-            history: history.start,
-            state: state.start,
-            mixed: self.mixed.start,
-            output: self.projected.start,
+            input: self.normalized.start, qkv: self.query_or_qkv.start,
+            z: self.z.start, alpha: self.alpha.start, beta: self.beta.start, gates: self.gates.start,
+            history: history.start, state: state.start,
+            mixed: self.mixed.start, output: self.projected.start,
         })
     }
 }
 
 fn reset_ranges(layers: &[Persistent; LAYERS]) -> impl Iterator<Item = Range> + '_ {
-    layers
-        .iter()
-        .filter_map(|layer| match *layer {
-            Persistent::Recurrent { history, state } => Some([history, state]),
-            Persistent::Attention { .. } => None,
-        })
-        .flatten()
+    layers.iter().filter_map(|layer| match *layer {
+        Persistent::Recurrent { history, state } => Some([history, state]),
+        Persistent::Attention { .. } => None,
+    }).flatten()
 }
 
 fn invalid() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidInput,
-        "Decode workspace exceeds device limits",
-    )
+    io::Error::new(io::ErrorKind::InvalidInput, "Decode workspace exceeds device limits")
 }

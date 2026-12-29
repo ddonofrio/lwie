@@ -5,10 +5,7 @@
 #[path = "fixtures/qwen35.rs"]
 mod fixture;
 
-use lwie::gguf::{
-    Directory, Tensor,
-    TensorType::{F32, Q8_0},
-};
+use lwie::gguf::{Directory, Tensor, TensorType::{F32, Q8_0}};
 use lwie::mtp::{self, acceptance, bind_head, read_head, DraftVocab, HeadPlan, HEAD_BYTES};
 use std::io::Cursor;
 
@@ -30,39 +27,21 @@ fn head_tensors() -> Vec<(String, Vec<u64>, lwie::gguf::TensorType)> {
         ("ffn_gate.weight", vec![4096, 12288], Q8_0),
         ("ffn_up.weight", vec![4096, 12288], Q8_0),
         ("ffn_down.weight", vec![12288, 4096], Q8_0),
-    ]
-    .into_iter()
-    .map(|(n, d, k)| (format!("blk.32.{n}"), d, k))
-    .collect()
+    ].into_iter().map(|(n, d, k)| (format!("blk.32.{n}"), d, k)).collect()
 }
 
 fn bytes(dimensions: &[u64], kind: lwie::gguf::TensorType) -> u64 {
     let values = dimensions.iter().product::<u64>();
-    if kind == F32 {
-        values * 4
-    } else {
-        values / 32 * 34
-    }
+    if kind == F32 { values * 4 } else { values / 32 * 34 }
 }
 
 /// The trunk's 427 tensors followed by the head's 15, as the grafted file holds them.
 fn grafted() -> Directory {
     let mut directory = fixture::directory();
-    let mut offset = directory
-        .tensors
-        .iter()
-        .map(|t| t.offset + t.bytes)
-        .max()
-        .unwrap();
+    let mut offset = directory.tensors.iter().map(|t| t.offset + t.bytes).max().unwrap();
     for (name, dimensions, kind) in head_tensors() {
         let len = bytes(&dimensions, kind);
-        directory.tensors.push(Tensor {
-            name,
-            dimensions,
-            kind,
-            offset,
-            bytes: len,
-        });
+        directory.tensors.push(Tensor { name, dimensions, kind, offset, bytes: len });
         offset += len;
     }
     directory
@@ -75,19 +54,14 @@ fn the_head_is_found_by_name_among_the_trunk_tensors() {
     assert_eq!(head.eh_proj.name, "blk.32.nextn.eh_proj.weight");
     assert_eq!(head.ffn_down.name, "blk.32.ffn_down.weight");
     assert_eq!(head.tensors().len(), 15);
-    assert_eq!(
-        head.tensors().iter().map(|t| t.bytes).sum::<u64>(),
-        HEAD_BYTES
-    );
+    assert_eq!(head.tensors().iter().map(|t| t.bytes).sum::<u64>(), HEAD_BYTES);
     assert_eq!(HEAD_BYTES, 258_557_952, "the head's total tensor bytes");
 }
 
 #[test]
 fn a_missing_head_tensor_is_named() {
     let mut directory = grafted();
-    directory
-        .tensors
-        .retain(|t| t.name != "blk.32.nextn.hnorm.weight");
+    directory.tensors.retain(|t| t.name != "blk.32.nextn.hnorm.weight");
     let error = bind_head(&directory).err().unwrap().to_string();
     assert!(error.contains("blk.32.nextn.hnorm.weight"), "{error}");
     // A file holding only the trunk has no head at all.
@@ -98,21 +72,13 @@ fn a_missing_head_tensor_is_named() {
 #[test]
 fn a_head_tensor_with_the_wrong_shape_or_type_is_named() {
     let mut directory = grafted();
-    let k = directory
-        .tensors
-        .iter_mut()
-        .find(|t| t.name == "blk.32.attn_k.weight")
-        .unwrap();
+    let k = directory.tensors.iter_mut().find(|t| t.name == "blk.32.attn_k.weight").unwrap();
     k.dimensions = vec![4096, 2048];
     let error = bind_head(&directory).err().unwrap().to_string();
     assert!(error.contains("blk.32.attn_k.weight"), "{error}");
 
     let mut directory = grafted();
-    let norm = directory
-        .tensors
-        .iter_mut()
-        .find(|t| t.name == "blk.32.nextn.enorm.weight")
-        .unwrap();
+    let norm = directory.tensors.iter_mut().find(|t| t.name == "blk.32.nextn.enorm.weight").unwrap();
     norm.kind = Q8_0;
     let error = bind_head(&directory).err().unwrap().to_string();
     assert!(error.contains("blk.32.nextn.enorm.weight"), "{error}");
@@ -122,10 +88,7 @@ fn gguf_header(tensors: &[(String, Vec<u64>, lwie::gguf::TensorType)]) -> (Vec<u
     let mut out = b"GGUF".to_vec();
     let u32 = |out: &mut Vec<u8>, n: u32| out.extend(n.to_le_bytes());
     let u64 = |out: &mut Vec<u8>, n: u64| out.extend(n.to_le_bytes());
-    let string = |out: &mut Vec<u8>, text: &str| {
-        out.extend((text.len() as u64).to_le_bytes());
-        out.extend(text.as_bytes());
-    };
+    let string = |out: &mut Vec<u8>, text: &str| { out.extend((text.len() as u64).to_le_bytes()); out.extend(text.as_bytes()); };
     u32(&mut out, 3);
     u64(&mut out, tensors.len() as u64);
     u64(&mut out, 2);
@@ -139,9 +102,7 @@ fn gguf_header(tensors: &[(String, Vec<u64>, lwie::gguf::TensorType)]) -> (Vec<u
     for (name, dimensions, kind) in tensors {
         string(&mut out, name);
         u32(&mut out, dimensions.len() as u32);
-        for &d in dimensions {
-            u64(&mut out, d);
-        }
+        for &d in dimensions { u64(&mut out, d); }
         u32(&mut out, if *kind == F32 { 0 } else { 8 });
         u64(&mut out, offset);
         offset += (bytes(dimensions, *kind) + 31) & !31;
@@ -178,80 +139,34 @@ fn the_plan_places_every_head_tensor_once_with_the_trunk_layouts() {
     assert_eq!(plan.uploads().len(), 15);
     let lengths = plan.buffer_lengths();
     for upload in plan.uploads() {
-        assert!(
-            upload.destination.buffer >= 1,
-            "buffer 0 holds the head's work ranges"
-        );
+        assert!(upload.destination.buffer >= 1, "buffer 0 holds the head's work ranges");
         assert!(upload.destination.byte_offset % 256 == 0);
-        assert!(
-            upload.destination.byte_offset + upload.byte_len <= lengths[upload.destination.buffer]
-        );
+        assert!(upload.destination.byte_offset + upload.byte_len <= lengths[upload.destination.buffer]);
     }
-    let split: Vec<_> = plan
-        .uploads()
-        .iter()
-        .filter(|u| u.split_ffn)
-        .map(|u| u.source_offset)
-        .collect();
+    let split: Vec<_> = plan.uploads().iter().filter(|u| u.split_ffn).map(|u| u.source_offset).collect();
     let gate = head.ffn_gate.offset;
     let up = head.ffn_up.offset;
-    assert_eq!(
-        split,
-        if cfg!(feature = "split-ffn") {
-            vec![gate, up]
-        } else {
-            vec![]
-        }
-    );
+    assert_eq!(split, if cfg!(feature = "split-ffn") { vec![gate, up] } else { vec![] });
     let tiled = plan.uploads().iter().filter(|u| u.tile_down).count();
-    assert_eq!(
-        tiled,
-        usize::from(cfg!(all(
-            feature = "ffn-down-tile",
-            not(feature = "batch-verify")
-        )))
-    );
+    assert_eq!(tiled, usize::from(cfg!(all(feature = "ffn-down-tile", not(feature = "batch-verify")))));
 
     let work = plan.work();
     let slot = lwie::attention_inputs::KV_SLOT_BYTES;
     assert_eq!(work.key_cache.buffer, 0);
     assert!(work.value_cache.byte_offset >= work.key_cache.byte_offset + capacity * slot);
-    let ranges = [
-        work.key_cache,
-        work.value_cache,
-        work.embedding,
-        work.concat,
-        work.residual,
-        work.hidden_out,
-        work.pending,
-        work.tokens,
-        work.no_cutoff,
-        work.backlog,
-        work.vocab_rows,
-        work.vocab_ids,
-    ];
-    for pair in ranges.windows(2) {
-        assert!(pair[0].byte_offset < pair[1].byte_offset);
-    }
+    let ranges = [work.key_cache, work.value_cache, work.embedding, work.concat, work.residual,
+                  work.hidden_out, work.pending, work.tokens, work.no_cutoff, work.backlog, work.vocab_rows, work.vocab_ids];
+    for pair in ranges.windows(2) { assert!(pair[0].byte_offset < pair[1].byte_offset); }
     assert!(work.backlog.byte_offset + mtp::BACKLOG_ROWS * 4096 * 4 <= lengths[0]);
     // The concatenated input is twice the width; tokens hold every chain of every variant.
     assert!(work.residual.byte_offset - work.concat.byte_offset >= 8192 * 4);
-    assert!(
-        work.no_cutoff.byte_offset - work.tokens.byte_offset
-            >= mtp::MAX_VARIANTS * mtp::MAX_DRAFT * 4
-    );
-    assert_eq!(
-        plan.resident_bytes(),
-        lengths.iter().map(|&n| n as u64).sum::<u64>()
-    );
+    assert!(work.no_cutoff.byte_offset - work.tokens.byte_offset >= mtp::MAX_VARIANTS * mtp::MAX_DRAFT * 4);
+    assert_eq!(plan.resident_bytes(), lengths.iter().map(|&n| n as u64).sum::<u64>());
     assert!(plan.resident_bytes() >= HEAD_BYTES + 2 * (capacity * slot) as u64);
     // The backlog ring and the per-request draft vocabulary (rows and IDs).
-    let backlog =
-        (mtp::BACKLOG_ROWS * 4096 * 4 + mtp::CONTEXT_ROWS * (mtp::HIGH_ROW_BYTES + 4)) as u64;
+    let backlog = (mtp::BACKLOG_ROWS * 4096 * 4 + mtp::CONTEXT_ROWS * (mtp::HIGH_ROW_BYTES + 4)) as u64;
     assert!(plan.resident_bytes() >= HEAD_BYTES + 2 * (capacity * slot) as u64 + backlog);
-    assert!(
-        plan.resident_bytes() < HEAD_BYTES + 2 * (capacity * slot) as u64 + backlog + (1 << 20)
-    );
+    assert!(plan.resident_bytes() < HEAD_BYTES + 2 * (capacity * slot) as u64 + backlog + (1 << 20));
 }
 
 #[test]
@@ -264,45 +179,19 @@ fn each_sequence_has_its_own_head_cache_and_work_ranges_and_shares_the_weights()
     assert!(HeadPlan::with_sequences(&head, capacity, 1 << 30, 0).is_err());
     assert_eq!(two.sequences(), 2);
     // Sequence 0 is the single-sequence plan's work; the weights are shared.
-    let ranges = |w: &mtp::HeadWork| {
-        [
-            w.key_cache,
-            w.value_cache,
-            w.embedding,
-            w.concat,
-            w.residual,
-            w.hidden_out,
-            w.pending,
-            w.tokens,
-            w.no_cutoff,
-            w.backlog,
-            w.vocab_rows,
-            w.vocab_ids,
-        ]
-    };
+    let ranges = |w: &mtp::HeadWork| [w.key_cache, w.value_cache, w.embedding, w.concat, w.residual,
+        w.hidden_out, w.pending, w.tokens, w.no_cutoff, w.backlog, w.vocab_rows, w.vocab_ids];
     assert_eq!(ranges(two.work_of(0).unwrap()), ranges(one.work()));
     assert_eq!(two.uploads().len(), one.uploads().len());
-    for (a, b) in two.uploads().iter().zip(one.uploads()) {
-        assert_eq!(a.destination, b.destination);
-    }
+    for (a, b) in two.uploads().iter().zip(one.uploads()) { assert_eq!(a.destination, b.destination); }
     // Sequence 1's ranges come after every range of sequence 0, in buffer 0.
-    let last = ranges(two.work_of(0).unwrap())
-        .iter()
-        .map(|s| s.byte_offset)
-        .max()
-        .unwrap();
-    for r in ranges(two.work_of(1).unwrap()) {
-        assert!(r.buffer == 0 && r.byte_offset > last);
-    }
+    let last = ranges(two.work_of(0).unwrap()).iter().map(|s| s.byte_offset).max().unwrap();
+    for r in ranges(two.work_of(1).unwrap()) { assert!(r.buffer == 0 && r.byte_offset > last); }
     let extra = two.resident_bytes() - one.resident_bytes();
     // The backlog ring and the per-request draft vocabulary (rows and IDs).
-    let backlog =
-        (mtp::BACKLOG_ROWS * 4096 * 4 + mtp::CONTEXT_ROWS * (mtp::HIGH_ROW_BYTES + 4)) as u64;
+    let backlog = (mtp::BACKLOG_ROWS * 4096 * 4 + mtp::CONTEXT_ROWS * (mtp::HIGH_ROW_BYTES + 4)) as u64;
     let slot = lwie::attention_inputs::KV_SLOT_BYTES as u64;
-    assert!(
-        extra >= 2 * capacity as u64 * slot + backlog
-            && extra < 2 * capacity as u64 * slot + backlog + (1 << 20)
-    );
+    assert!(extra >= 2 * capacity as u64 * slot + backlog && extra < 2 * capacity as u64 * slot + backlog + (1 << 20));
     two.select(1).unwrap();
     assert_eq!(ranges(two.work()), ranges(two.work_of(1).unwrap()));
     assert!(two.select(2).is_err());
@@ -320,59 +209,28 @@ fn a_capacity_the_device_cannot_hold_is_refused() {
 fn draft_vocabulary_variants_parse_and_size_their_launches() {
     let rows = lwie::qwen35::VOCABULARY as u32;
     assert_eq!("exact".parse::<DraftVocab>().unwrap(), DraftVocab::Exact);
-    assert_eq!(
-        "rows:65536".parse::<DraftVocab>().unwrap(),
-        DraftVocab::Rows(65536)
-    );
-    assert_eq!(
-        "high".parse::<DraftVocab>().unwrap(),
-        DraftVocab::High(rows)
-    );
-    assert_eq!(
-        "high:131072".parse::<DraftVocab>().unwrap(),
-        DraftVocab::High(131072)
-    );
+    assert_eq!("rows:65536".parse::<DraftVocab>().unwrap(), DraftVocab::Rows(65536));
+    assert_eq!("high".parse::<DraftVocab>().unwrap(), DraftVocab::High(rows));
+    assert_eq!("high:131072".parse::<DraftVocab>().unwrap(), DraftVocab::High(131072));
     // A vocabulary per request: the first N rows plus the context, N at most half its rows.
-    assert_eq!(
-        "context:8192".parse::<DraftVocab>().unwrap(),
-        DraftVocab::Context(8192)
-    );
+    assert_eq!("context:8192".parse::<DraftVocab>().unwrap(), DraftVocab::Context(8192));
     assert!("context:8190".parse::<DraftVocab>().is_err());
-    assert!(format!("context:{}", mtp::CONTEXT_ROWS)
-        .parse::<DraftVocab>()
-        .is_err());
+    assert!(format!("context:{}", mtp::CONTEXT_ROWS).parse::<DraftVocab>().is_err());
     assert_eq!(DraftVocab::Context(8192).rows() as usize, mtp::CONTEXT_ROWS);
-    for bad in [
-        "",
-        "rows",
-        "rows:0",
-        "rows:6",
-        "rows:248324",
-        "high:3",
-        "fast",
-        "rows:-4",
-    ] {
+    for bad in ["", "rows", "rows:0", "rows:6", "rows:248324", "high:3", "fast", "rows:-4"] {
         assert!(bad.parse::<DraftVocab>().is_err(), "{bad}");
     }
     assert_eq!(DraftVocab::Exact.rows(), rows);
     assert_eq!(DraftVocab::Rows(65536).rows(), 65536);
     // Bytes of the vocabulary matrix each variant reads per drafted token.
     assert_eq!(DraftVocab::Rows(65536).weight_bytes(), 65536 * 4352);
-    assert_eq!(
-        DraftVocab::High(rows).weight_bytes(),
-        u64::from(rows) * 128 * 18
-    );
+    assert_eq!(DraftVocab::High(rows).weight_bytes(), u64::from(rows) * 128 * 18);
     assert_eq!(DraftVocab::Exact.weight_bytes(), u64::from(rows) * 4352);
     // Argmax tiles of 512 scores cover the scored rows.
     assert_eq!(DraftVocab::Rows(65536).argmax_tiles(), 128);
     assert_eq!(DraftVocab::Exact.argmax_tiles(), 485);
     assert_eq!(DraftVocab::Rows(1028).argmax_tiles(), 3);
-    assert_eq!(
-        DraftVocab::parse_list("exact,rows:65536,high")
-            .unwrap()
-            .len(),
-        3
-    );
+    assert_eq!(DraftVocab::parse_list("exact,rows:65536,high").unwrap().len(), 3);
     assert!(DraftVocab::parse_list("exact,exact,exact,exact,exact").is_err());
     assert!(DraftVocab::parse_list("").is_err());
 }

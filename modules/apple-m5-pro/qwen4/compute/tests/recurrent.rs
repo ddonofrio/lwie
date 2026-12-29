@@ -32,12 +32,10 @@ impl Random {
     fn tree(&mut self, rows: usize) -> Parents {
         // From one chain to rows that all follow the last token.
         let reach = 1 + self.below(rows);
-        (0..rows)
-            .map(|row| {
-                let back = 1 + self.below(reach);
-                row.checked_sub(back)
-            })
-            .collect()
+        (0..rows).map(|row| {
+            let back = 1 + self.below(reach);
+            row.checked_sub(back)
+        }).collect()
     }
 
     /// A path from the last kept token to any row of the tree, or no row.
@@ -59,21 +57,8 @@ fn chain(rows: usize) -> Parents {
 /// Chains and trees for both kernels, up to eight rows and more.
 fn for_each_kernel() -> [Parents; 4] {
     // Two branches of five rows: a row that two branches of two rows follow.
-    let branch = |first: usize| {
-        [
-            None,
-            Some(first),
-            Some(first + 1),
-            Some(first),
-            Some(first + 3),
-        ]
-    };
-    [
-        chain(8),
-        vec![None, Some(0), None, Some(2)],
-        chain(ROWS),
-        [branch(0), branch(5)].concat(),
-    ]
+    let branch = |first: usize| [None, Some(first), Some(first + 1), Some(first), Some(first + 3)];
+    [chain(8), vec![None, Some(0), None, Some(2)], chain(ROWS), [branch(0), branch(5)].concat()]
 }
 
 /// The plan without numbers: a state is the list of the tokens applied to it.
@@ -86,27 +71,21 @@ fn every_row_reads_its_own_ancestors() {
         let (mut text, mut token) = (Vec::new(), 100);
         for _ in 0..12 {
             let rows = 1 + random.below(ROWS);
-            let parents = if round % 4 == 0 {
-                chain(rows)
-            } else {
-                random.tree(rows)
-            };
+            let parents = if round % 4 == 0 { chain(rows) } else { random.tree(rows) };
             let step = tape.pass(&parents);
             let state = apply(&step, &places, &mut stored);
             assert_eq!(state, text, "the state with the waiting rows is the text");
             assert_eq!(usize::from(step.rows), rows);
 
-            let expected: Vec<Vec<i32>> = (0..rows)
-                .map(|row| {
-                    let mut line = vec![token + row as i32];
-                    let mut above = parents[row];
-                    while let Some(parent) = above {
-                        line.insert(0, token + parent as i32);
-                        above = parents[parent];
-                    }
-                    [text.clone(), line].concat()
-                })
-                .collect();
+            let expected: Vec<Vec<i32>> = (0..rows).map(|row| {
+                let mut line = vec![token + row as i32];
+                let mut above = parents[row];
+                while let Some(parent) = above {
+                    line.insert(0, token + parent as i32);
+                    above = parents[parent];
+                }
+                [text.clone(), line].concat()
+            }).collect();
             // The taps of a row read the three tokens before it.
             for (row, line) in expected.iter().enumerate() {
                 let found = step.before[row].map(|from| match usize::from(from) {
@@ -116,19 +95,14 @@ fn every_row_reads_its_own_ancestors() {
                 });
                 let before = &line[..line.len() - 1];
                 let wanted = std::array::from_fn::<_, BEFORE, _>(|tap| {
-                    (before.len() + tap)
-                        .checked_sub(BEFORE)
-                        .map(|at| before[at])
+                    (before.len() + tap).checked_sub(BEFORE).map(|at| before[at])
                 });
                 assert_eq!(found, wanted);
             }
             // The kernel goes back over a row's own rows by its last tap.
             for (row, line) in expected.iter().enumerate() {
                 let (mut own, mut at) = (vec![token + row as i32], row);
-                while let Some(parent) = usize::from(step.before[at][BEFORE - 1])
-                    .checked_sub(PLACES)
-                    .filter(|&row| row < ROWS)
-                {
+                while let Some(parent) = usize::from(step.before[at][BEFORE - 1]).checked_sub(PLACES).filter(|&row| row < ROWS) {
                     own.insert(0, token + parent as i32);
                     at = parent;
                 }
@@ -152,17 +126,9 @@ fn every_row_reads_its_own_ancestors() {
 }
 
 fn apply(step: &Step, places: &[Option<i32>; PLACES], stored: &mut Vec<i32>) -> Vec<i32> {
-    let mut state = if step.empty > 0 {
-        Vec::new()
-    } else {
-        stored.clone()
-    };
+    let mut state = if step.empty > 0 { Vec::new() } else { stored.clone() };
     let waiting = &step.waiting_places[..step.waiting.into()];
-    state.extend(
-        waiting
-            .iter()
-            .map(|&place| places[usize::from(place)].expect("the place holds a row")),
-    );
+    state.extend(waiting.iter().map(|&place| places[usize::from(place)].expect("the place holds a row")));
     if step.store > 0 {
         stored.clone_from(&state);
     }
@@ -173,13 +139,11 @@ fn apply(step: &Step, places: &[Option<i32>; PLACES], stored: &mut Vec<i32>) -> 
 fn patience_decides_when_the_state_is_stored() {
     let stores = |patience| {
         let mut tape = Tape::new(patience);
-        (0..12)
-            .map(|_| {
-                let step = tape.pass(&chain(2));
-                tape.keep(&[0, 1]);
-                step.store
-            })
-            .collect::<Vec<_>>()
+        (0..12).map(|_| {
+            let step = tape.pass(&chain(2));
+            tape.keep(&[0, 1]);
+            step.store
+        }).collect::<Vec<_>>()
     };
     assert_eq!(stores(0), [0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]);
     assert_eq!(stores(4), [0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0]);
@@ -231,16 +195,9 @@ impl Block {
 
     fn select(&self, inputs: &Inputs, tokens: &[usize]) -> Inputs {
         let pick = |rows: &[f32], width: usize| {
-            tokens
-                .iter()
-                .flat_map(|&token| &rows[token * width..][..width])
-                .copied()
-                .collect()
+            tokens.iter().flat_map(|&token| &rows[token * width..][..width]).copied().collect()
         };
-        Inputs {
-            projected: pick(&inputs.projected, self.projected()),
-            gates: pick(&inputs.gates, 2 * self.value_heads),
-        }
+        Inputs { projected: pick(&inputs.projected, self.projected()), gates: pick(&inputs.gates, 2 * self.value_heads) }
     }
 }
 
@@ -270,10 +227,7 @@ fn sigmoid(x: f32) -> f32 {
 }
 
 fn advance(state: &mut [f32], key: &[f32], decay: f32, delta: f32) {
-    state
-        .iter_mut()
-        .zip(key)
-        .for_each(|(state, key)| *state = state.mul_add(decay, delta * key));
+    state.iter_mut().zip(key).for_each(|(state, key)| *state = state.mul_add(decay, delta * key));
 }
 
 /// Runs passes over the rows of a step.
@@ -284,11 +238,7 @@ trait Machine {
 
 impl<'a> Emulation<'a> {
     fn new(block: &'a Block) -> Self {
-        Self {
-            block,
-            state: vec![f32::NAN; block.values() * block.size],
-            tape: vec![Taped::default(); PLACES],
-        }
+        Self { block, state: vec![f32::NAN; block.values() * block.size], tape: vec![Taped::default(); PLACES] }
     }
 }
 
@@ -298,50 +248,40 @@ impl Machine for Emulation<'_> {
         let (size, keys, raw) = (block.size, block.keys(), 2 * block.keys() + block.values());
         let own = |row: usize| &inputs.projected[row * block.projected()..][..block.projected()];
         let mut queries = Vec::new();
-        let rows: Vec<_> = (0..usize::from(step.rows))
-            .map(|row| {
-                let mut mixed = vec![0.0; raw];
-                for tap in 0..=BEFORE {
-                    let source = match step.before[row].get(tap).map(|&from| usize::from(from)) {
-                        None => own(row),
-                        Some(255) => continue,
-                        Some(from) if from >= PLACES => own(from - PLACES),
-                        Some(place) => &self.tape[place].raw,
-                    };
-                    for (channel, value) in mixed.iter_mut().enumerate() {
-                        *value += block.convolution[channel * (BEFORE + 1) + tap] * source[channel];
-                    }
+        let rows: Vec<_> = (0..usize::from(step.rows)).map(|row| {
+            let mut mixed = vec![0.0; raw];
+            for tap in 0..=BEFORE {
+                let source = match step.before[row].get(tap).map(|&from| usize::from(from)) {
+                    None => own(row),
+                    Some(255) => continue,
+                    Some(from) if from >= PLACES => own(from - PLACES),
+                    Some(place) => &self.tape[place].raw,
+                };
+                for (channel, value) in mixed.iter_mut().enumerate() {
+                    *value += block.convolution[channel * (BEFORE + 1) + tap] * source[channel];
                 }
-                mixed.iter_mut().for_each(|value| *value *= sigmoid(*value));
-                for head in mixed[..2 * keys].chunks_exact_mut(size) {
-                    let scale = 1.0 / (dot(head, head) + 1e-6).sqrt();
-                    head.iter_mut().for_each(|value| *value *= scale);
-                }
-                queries.push(mixed[..keys].to_vec());
-                let gates = &inputs.gates[row * 2 * block.value_heads..][..2 * block.value_heads];
-                let (beta, alpha) = gates.split_at(block.value_heads);
-                Taped {
-                    raw: own(row)[..raw].to_vec(),
-                    keys: mixed[keys..2 * keys].to_vec(),
-                    values: mixed[2 * keys..].to_vec(),
-                    betas: beta.iter().map(|&value| sigmoid(value)).collect(),
-                    decays: alpha
-                        .iter()
-                        .zip(&block.bias)
-                        .zip(&block.a)
-                        .map(|((alpha, bias), a)| {
-                            let x = alpha + bias;
-                            ((x.max(0.0) + (-x.abs()).exp().ln_1p()) * a).exp()
-                        })
-                        .collect(),
-                }
-            })
-            .collect();
+            }
+            mixed.iter_mut().for_each(|value| *value *= sigmoid(*value));
+            for head in mixed[..2 * keys].chunks_exact_mut(size) {
+                let scale = 1.0 / (dot(head, head) + 1e-6).sqrt();
+                head.iter_mut().for_each(|value| *value *= scale);
+            }
+            queries.push(mixed[..keys].to_vec());
+            let gates = &inputs.gates[row * 2 * block.value_heads..][..2 * block.value_heads];
+            let (beta, alpha) = gates.split_at(block.value_heads);
+            Taped {
+                raw: own(row)[..raw].to_vec(),
+                keys: mixed[keys..2 * keys].to_vec(),
+                values: mixed[2 * keys..].to_vec(),
+                betas: beta.iter().map(|&value| sigmoid(value)).collect(),
+                decays: alpha.iter().zip(&block.bias).zip(&block.a).map(|((alpha, bias), a)| {
+                    let x = alpha + bias;
+                    ((x.max(0.0) + (-x.abs()).exp().ln_1p()) * a).exp()
+                }).collect(),
+            }
+        }).collect();
 
-        let waiting: Vec<_> = step.waiting_places[..step.waiting.into()]
-            .iter()
-            .map(|&place| &self.tape[usize::from(place)])
-            .collect();
+        let waiting: Vec<_> = step.waiting_places[..step.waiting.into()].iter().map(|&place| &self.tape[usize::from(place)]).collect();
         // The state takes the rows that wait when it is stored. Otherwise the queries go back over them.
         let (applied, carried) = waiting.split_at(if step.store > 0 { waiting.len() } else { 0 });
         let mut output = vec![0.0; rows.len() * block.values()];
@@ -355,8 +295,7 @@ impl Machine for Emulation<'_> {
                 }
                 for row in applied {
                     let (key, decay) = (&row.keys[at..][..size], row.decays[head]);
-                    let delta = (-decay).mul_add(dot(state, key), row.values[head * size + line])
-                        * row.betas[head];
+                    let delta = (-decay).mul_add(dot(state, key), row.values[head * size + line]) * row.betas[head];
                     advance(state, key, decay, delta);
                 }
                 if step.store > 0 {
@@ -365,30 +304,20 @@ impl Machine for Emulation<'_> {
             }
             for (index, query) in queries.iter().enumerate() {
                 let above = std::iter::successors(Some(index), |&row| {
-                    usize::from(step.before[row][BEFORE - 1])
-                        .checked_sub(PLACES)
-                        .filter(|&row| row < ROWS)
+                    usize::from(step.before[row][BEFORE - 1]).checked_sub(PLACES).filter(|&row| row < ROWS)
                 });
                 let mut query = query[at..][..size].to_vec();
                 let mut takes = Vec::new();
-                for row in above
-                    .map(|row| &rows[row])
-                    .chain(carried.iter().rev().copied())
-                {
+                for row in above.map(|row| &rows[row]).chain(carried.iter().rev().copied()) {
                     let key = &row.keys[at..][..size];
                     let take = row.betas[head] * dot(key, &query);
-                    query.iter_mut().zip(key).for_each(|(query, key)| {
-                        *query = row.decays[head] * (-take).mul_add(*key, *query)
-                    });
+                    query.iter_mut().zip(key).for_each(|(query, key)| *query = row.decays[head] * (-take).mul_add(*key, *query));
                     takes.push((take, &row.values[head * size..][..size]));
                 }
                 let output = &mut output[index * block.values() + head * size..][..size];
                 for (line, output) in output.iter_mut().enumerate() {
                     let sum = dot(&state[line * size..][..size], &query);
-                    *output = takes
-                        .iter()
-                        .fold(sum, |sum, (take, values)| take.mul_add(values[line], sum))
-                        / (size as f32).sqrt();
+                    *output = takes.iter().fold(sum, |sum, (take, values)| take.mul_add(values[line], sum)) / (size as f32).sqrt();
                 }
             }
         }
@@ -417,21 +346,13 @@ fn bits(values: &[f32]) -> Vec<u32> {
 
 /// One row for each token, storing the state each time. Gives the outputs and the
 /// state at the end.
-fn plain(
-    block: &Block,
-    machine: &mut dyn Machine,
-    inputs: &Inputs,
-    tokens: &[usize],
-) -> (Vec<Vec<f32>>, Vec<f32>) {
+fn plain(block: &Block, machine: &mut dyn Machine, inputs: &Inputs, tokens: &[usize]) -> (Vec<Vec<f32>>, Vec<f32>) {
     let mut tape = Tape::new(0);
-    let outputs = tokens
-        .iter()
-        .map(|&token| {
-            let output = machine.run(&tape.pass(&[None]), &block.select(inputs, &[token]));
-            tape.keep(&[0]);
-            output
-        })
-        .collect();
+    let outputs = tokens.iter().map(|&token| {
+        let output = machine.run(&tape.pass(&[None]), &block.select(inputs, &[token]));
+        tape.keep(&[0]);
+        output
+    }).collect();
     if let Some(step) = tape.settle() {
         machine.run(&step, &Inputs::default());
     }
@@ -442,10 +363,7 @@ fn plain(
 /// at the end, with plain steps over that row's own text. The rows agree within the
 /// limit, and the state in every bit.
 fn trees_equal_plain_steps<'a>(
-    block: &Block,
-    inputs: &Inputs,
-    mut machine: impl FnMut() -> Box<dyn Machine + 'a>,
-    rounds: usize,
+    block: &Block, inputs: &Inputs, mut machine: impl FnMut() -> Box<dyn Machine + 'a>, rounds: usize,
 ) {
     let tokens = inputs.gates.len() / (2 * block.value_heads);
     let mut random = Random(7);
@@ -484,16 +402,11 @@ fn trees_equal_plain_steps<'a>(
         }
         if !text.is_empty() {
             let (_, state) = plain(block, &mut *machine(), inputs, &text);
-            assert!(
-                bits(&passes.state()) == bits(&state),
-                "the state after round {round}"
-            );
+            assert!(bits(&passes.state()) == bits(&state), "the state after round {round}");
             // Another last token leaves another state, so the comparison can fail.
             let gates = |token: usize| block.select(inputs, &[token]).gates;
             let last = *text.last().unwrap();
-            *text.last_mut().unwrap() = (0..tokens)
-                .find(|&token| gates(token) != gates(last))
-                .unwrap();
+            *text.last_mut().unwrap() = (0..tokens).find(|&token| gates(token) != gates(last)).unwrap();
             let (_, other) = plain(block, &mut *machine(), inputs, &text);
             assert!(bits(&state) != bits(&other));
         }
@@ -509,13 +422,8 @@ fn close(found: &[f32], expected: &[f32]) {
 /// A recurrent block of the tiny model, with what its products give for llama.cpp's rows.
 fn tiny_block(tiny: &Tiny, index: usize) -> (Block, Inputs, Vec<f32>) {
     let c = config();
-    let input = include_bytes!("fixtures/reference/mixer_in.f32")
-        .as_chunks::<4>()
-        .0;
-    let input: Vec<_> = input
-        .iter()
-        .map(|bytes| f32::from_le_bytes(*bytes))
-        .collect();
+    let input = include_bytes!("fixtures/reference/mixer_in.f32").as_chunks::<4>().0;
+    let input: Vec<_> = input.iter().map(|bytes| f32::from_le_bytes(*bytes)).collect();
     let input = &input[index * input.len() / BLOCKS..][..input.len() / BLOCKS];
     let result = tiny.reference().recurrent(index, input).unwrap().unwrap();
     let values = |name: &str| tiny.values(&format!("blk.{index}.{name}"));
@@ -528,24 +436,13 @@ fn tiny_block(tiny: &Tiny, index: usize) -> (Block, Inputs, Vec<f32>) {
         bias: values("ssm_dt.bias"),
         norm: values("ssm_norm.weight"),
     };
-    (
-        block,
-        Inputs {
-            projected: result.projected,
-            gates: result.beta_alpha,
-        },
-        result.gated,
-    )
+    (block, Inputs { projected: result.projected, gates: result.beta_alpha }, result.gated)
 }
 
 #[test]
 fn emulated_steps_equal_the_reference() {
     let tiny = Tiny::new();
-    assert!(tiny
-        .reference()
-        .recurrent(ATTENTION_BLOCK, &[0.0; 16])
-        .unwrap()
-        .is_none());
+    assert!(tiny.reference().recurrent(ATTENTION_BLOCK, &[0.0; 16]).unwrap().is_none());
     for index in (0..BLOCKS).filter(|&index| index != ATTENTION_BLOCK) {
         let (block, inputs, expected) = tiny_block(&tiny, index);
         let tokens: Vec<_> = (0..expected.len() / block.values()).collect();
@@ -583,10 +480,7 @@ mod device {
             bias: draw(32, -2.0, 1.0),
             norm: draw(128, 1.0, 0.25),
         };
-        let inputs = Inputs {
-            projected: draw(tokens * block.projected(), 0.0, 2.0),
-            gates: draw(tokens * 64, 0.0, 2.0),
-        };
+        let inputs = Inputs { projected: draw(tokens * block.projected(), 0.0, 2.0), gates: draw(tokens * 64, 0.0, 2.0) };
         (block, inputs)
     }
 
@@ -622,38 +516,17 @@ mod device {
         fn run(&mut self, step: &Step, inputs: &Inputs) -> Vec<f32> {
             let rows = usize::from(step.rows);
             // A pass without rows still binds the three buffers.
-            let of = |values: &[f32]| {
-                self.device
-                    .buffer_of(if values.is_empty() {
-                        &[0.0_f32]
-                    } else {
-                        values
-                    })
-                    .unwrap()
-            };
+            let of = |values: &[f32]| self.device.buffer_of(if values.is_empty() { &[0.0_f32] } else { values }).unwrap();
             let (projected, gates) = (of(&inputs.projected), of(&inputs.gates));
-            let output = self
-                .device
-                .buffer(rows.max(1) * Recurrent::OUTPUT_BYTES)
-                .unwrap();
+            let output = self.device.buffer(rows.max(1) * Recurrent::OUTPUT_BYTES).unwrap();
             let mut command = self.device.command().unwrap();
             self.kernel.encode(
-                &mut command,
-                step,
-                &self.memory,
-                0,
-                self.weights,
-                &projected.whole(),
-                &gates.whole(),
-                &output.whole(),
+                &mut command, step, &self.memory, 0, self.weights, &projected.whole(), &gates.whole(), &output.whole(),
             );
             command.commit().wait().unwrap();
             if self.rounded {
                 // SAFETY: the only command that uses the output has ended.
-                return unsafe { output.whole().read(0, rows * 4096) }
-                    .into_iter()
-                    .map(from_bf16)
-                    .collect();
+                return unsafe { output.whole().read(0, rows * 4096) }.into_iter().map(from_bf16).collect();
             }
             // SAFETY: as above.
             unsafe { output.whole().read(0, rows * 4096) }
@@ -668,10 +541,7 @@ mod device {
     fn weights(device: &Device, block: &Block) -> Weights {
         let view = |values: &[f32]| device.buffer_of(values).unwrap().whole();
         Weights {
-            convolution: view(&block.convolution),
-            a: view(&block.a),
-            bias: view(&block.bias),
-            norm: view(&block.norm),
+            convolution: view(&block.convolution), a: view(&block.a), bias: view(&block.bias), norm: view(&block.norm),
         }
     }
 
@@ -681,19 +551,12 @@ mod device {
         let (block, inputs) = synthetic(24);
         let weights = weights(&device, &block);
         let tokens: Vec<_> = (0..24).collect();
-        let (expected, expected_state) =
-            plain(&block, &mut Emulation::new(&block), &inputs, &tokens);
+        let (expected, expected_state) = plain(&block, &mut Emulation::new(&block), &inputs, &tokens);
         for simd_groups in [4, 8] {
             let kernel = Recurrent::compile(&device, simd_groups, &[]).unwrap();
             let machine = || {
                 let memory = Memory::new(&device, 1).unwrap();
-                Box::new(Kernel {
-                    device: &device,
-                    kernel: &kernel,
-                    weights: &weights,
-                    memory,
-                    rounded: false,
-                }) as Box<dyn Machine + '_>
+                Box::new(Kernel { device: &device, kernel: &kernel, weights: &weights, memory, rounded: false }) as Box<dyn Machine + '_>
             };
             let (outputs, state) = plain(&block, &mut *machine(), &inputs, &tokens);
             close(&outputs.concat(), &expected.concat());
@@ -709,26 +572,11 @@ mod device {
         let (weights, tokens) = (weights(&device, &block), (0..24).collect::<Vec<_>>());
         let run = |kernel: Recurrent, rounded| {
             let memory = Memory::new(&device, 1).unwrap();
-            plain(
-                &block,
-                &mut Kernel {
-                    device: &device,
-                    kernel: &kernel,
-                    weights: &weights,
-                    memory,
-                    rounded,
-                },
-                &inputs,
-                &tokens,
-            )
+            plain(&block, &mut Kernel { device: &device, kernel: &kernel, weights: &weights, memory, rounded }, &inputs, &tokens)
         };
         let (exact, state) = run(Recurrent::new(&device).unwrap(), false);
         let (stored, stored_state) = run(Recurrent::into_bf16(&device).unwrap(), true);
-        assert!(exact
-            .concat()
-            .into_iter()
-            .map(|value| from_bf16(to_bf16(value)))
-            .eq(stored.concat()));
+        assert!(exact.concat().into_iter().map(|value| from_bf16(to_bf16(value))).eq(stored.concat()));
         assert!(state == stored_state);
     }
 
@@ -743,29 +591,14 @@ mod device {
             let mut found: Vec<Vec<u32>> = Vec::new();
             for patience in [0, 4, ROWS] {
                 let memory = Memory::new(&device, 1).unwrap();
-                let (mut machine, mut tape) = (
-                    Kernel {
-                        device: &device,
-                        kernel,
-                        weights: &weights,
-                        memory,
-                        rounded,
-                    },
-                    Tape::new(patience),
-                );
+                let (mut machine, mut tape) = (Kernel { device: &device, kernel, weights: &weights, memory, rounded }, Tape::new(patience));
                 let mut random = Random(11);
                 for pass in 0..2 * ROWS {
                     // Every size comes as a chain and as a tree.
                     let rows = 1 + pass / 2;
-                    let parents = if pass % 2 == 0 {
-                        chain(rows)
-                    } else {
-                        random.tree(rows)
-                    };
+                    let parents = if pass % 2 == 0 { chain(rows) } else { random.tree(rows) };
                     let own: Vec<_> = (0..rows).map(|_| random.below(24)).collect();
-                    found.push(bits(
-                        &machine.run(&tape.pass(&parents), &block.select(&inputs, &own)),
-                    ));
+                    found.push(bits(&machine.run(&tape.pass(&parents), &block.select(&inputs, &own))));
                     tape.keep(&random.path(&parents));
                     found.push(bits(&machine.state()));
                 }
@@ -777,27 +610,12 @@ mod device {
             found
         };
         for rounded in [0, 1] {
-            let [usual, short] = [0, 1].map(|short| {
-                Recurrent::compile(&device, 8, &[("ROUNDED", rounded), ("SHORT_CODE", short)])
-                    .unwrap()
-            });
-            let default = if rounded == 1 {
-                Recurrent::into_bf16(&device)
-            } else {
-                Recurrent::new(&device)
-            }
-            .unwrap();
+            let [usual, short] = [0, 1].map(|short| Recurrent::compile(&device, 8, &[("ROUNDED", rounded), ("SHORT_CODE", short)]).unwrap());
+            let default = if rounded == 1 { Recurrent::into_bf16(&device) } else { Recurrent::new(&device) }.unwrap();
             let expected = run(&usual, rounded == 1);
             for other in [short, default] {
                 let found = run(&other, rounded == 1);
-                assert_eq!(
-                    expected
-                        .iter()
-                        .zip(&found)
-                        .position(|(expected, found)| expected != found),
-                    None,
-                    "rounded {rounded}"
-                );
+                assert_eq!(expected.iter().zip(&found).position(|(expected, found)| expected != found), None, "rounded {rounded}");
             }
         }
     }
@@ -810,13 +628,7 @@ mod device {
         let (block, inputs) = slow_decay();
         let (weights, kernel) = (weights(&device, &block), Recurrent::new(&device).unwrap());
         let memory = Memory::new(&device, 1).unwrap();
-        let mut machine = Kernel {
-            device: &device,
-            kernel: &kernel,
-            weights: &weights,
-            memory,
-            rounded: false,
-        };
+        let mut machine = Kernel { device: &device, kernel: &kernel, weights: &weights, memory, rounded: false };
         decays_like_the_emulation(&block, &inputs, &mut machine);
     }
 }

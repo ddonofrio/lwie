@@ -65,11 +65,7 @@ impl RecurrentDispatch {
     /// Enqueue a token using the already normalized input. The caller must
     /// enqueue positions in order and reset or discard a partial submission.
     pub fn encode(
-        &self,
-        encoder: &mut impl Encoder,
-        weights: &Weights,
-        work: &Workspace,
-        position: usize,
+        &self, encoder: &mut impl Encoder, weights: &Weights, work: &Workspace, position: usize,
     ) -> io::Result<()> {
         if position >= self.capacity {
             return Err(invalid_range());
@@ -78,17 +74,8 @@ impl RecurrentDispatch {
         project_q8(encoder, &self.square, weights.z, work.input, work.z)?;
         #[cfg(feature = "recurrent-gates-fused")]
         encoder.dispatch(
-            Kernel::RecurrentGatePair,
-            (RECURRENT_RANK / 2) as u32,
-            128,
-            &[
-                weights.alpha,
-                weights.beta,
-                work.input,
-                work.alpha,
-                work.beta,
-            ],
-            None,
+            Kernel::RecurrentGatePair, (RECURRENT_RANK / 2) as u32, 128,
+            &[weights.alpha, weights.beta, work.input, work.alpha, work.beta], None,
         )?;
         #[cfg(not(feature = "recurrent-gates-fused"))]
         {
@@ -97,73 +84,40 @@ impl RecurrentDispatch {
         }
         encoder.buffer_barrier()?;
         self.mix_projected(encoder, weights, work, position)?;
-        project_q8(
-            encoder,
-            &self.square,
-            weights.output,
-            work.mixed,
-            work.output,
-        )?;
+        project_q8(encoder, &self.square, weights.output, work.mixed, work.output)?;
         encoder.buffer_barrier()
     }
     /// Projected inputs are private per position; history and state are
     /// shared and must be mutated in ascending position order.
     pub(crate) fn mix_projected(
-        &self,
-        encoder: &mut impl Encoder,
-        weights: &Weights,
-        work: &Workspace,
-        position: usize,
+        &self, encoder: &mut impl Encoder, weights: &Weights, work: &Workspace, position: usize,
     ) -> io::Result<()> {
-        if position >= self.capacity {
-            return Err(invalid_range());
-        }
+        if position >= self.capacity { return Err(invalid_range()); }
         let oldest = ((position % 3) as u32).to_le_bytes();
         encoder.dispatch(
-            Kernel::Convolution,
-            64,
-            128,
-            &[work.qkv, work.history, weights.convolution],
+            Kernel::Convolution, 64, 128, &[work.qkv, work.history, weights.convolution],
             Some((3, &oldest)),
         )?;
         encoder.buffer_barrier()?;
         encoder.dispatch(
-            Kernel::DeltaInputs,
-            DELTA_INPUTS_THREADGROUPS,
-            DELTA_INPUTS_THREADS_PER_GROUP,
-            &[
-                work.qkv,
-                work.alpha,
-                work.beta,
-                weights.dt_bias,
-                weights.a,
-                work.gates,
-            ],
+            Kernel::DeltaInputs, DELTA_INPUTS_THREADGROUPS, DELTA_INPUTS_THREADS_PER_GROUP,
+            &[work.qkv, work.alpha, work.beta, weights.dt_bias, weights.a, work.gates],
             Some((6, &self.epsilon_bytes)),
         )?;
         encoder.buffer_barrier()?;
         encoder.dispatch(
-            Kernel::DeltaStep,
-            1024,
-            128,
-            &[work.qkv, work.gates, work.state, work.mixed],
-            None,
+            Kernel::DeltaStep, 1024, 128, &[work.qkv, work.gates, work.state, work.mixed], None,
         )?;
         encoder.buffer_barrier()?;
         encoder.dispatch(
-            Kernel::DeltaOutput,
-            DELTA_OUTPUT_THREADGROUPS,
-            DELTA_OUTPUT_THREADS_PER_GROUP,
-            &[work.mixed, work.z, weights.norm],
-            Some((3, &self.epsilon_bytes)),
+            Kernel::DeltaOutput, DELTA_OUTPUT_THREADGROUPS, DELTA_OUTPUT_THREADS_PER_GROUP,
+            &[work.mixed, work.z, weights.norm], Some((3, &self.epsilon_bytes)),
         )?;
         encoder.buffer_barrier()
     }
+
 }
 
 fn invalid_range() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidInput,
-        "Invalid recurrent token position or configuration",
-    )
+    io::Error::new(io::ErrorKind::InvalidInput, "Invalid recurrent token position or configuration")
 }

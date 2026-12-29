@@ -96,8 +96,7 @@ fn read_whole(file: &File, start: u64, bytes: u64, stop: &AtomicBool) -> io::Res
 impl Embeddings {
     pub fn open(directory: &Directory, matrix: &Tensor) -> io::Result<Self> {
         let path = &directory.parts[matrix.part].path;
-        File::open(path)
-            .and_then(|file| Self::of(file, matrix.offset, matrix.bytes as usize / ROW, HELD))
+        File::open(path).and_then(|file| Self::of(file, matrix.offset, matrix.bytes as usize / ROW, HELD))
             .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
     }
 }
@@ -118,36 +117,17 @@ impl<const ROW: usize> Rows<ROW> {
         for (place, own) in (0..count as u16).zip(&mut places) {
             *own = place;
         }
-        Ok(Self {
-            file: Arc::new(file),
-            start,
-            held,
-            tokens: (0..count as u32).collect(),
-            places,
-            used: vec![false; count],
-            hand: 0,
-            read: 0,
-            slow: AtomicUsize::new(0),
-            again: None,
-        })
+        Ok(Self { file: Arc::new(file), start, held, tokens: (0..count as u32).collect(), places, used: vec![false; count], hand: 0, read: 0, slow: AtomicUsize::new(0), again: None })
     }
 
     /// Writes the row of each token, one after another, and returns when all are there.
     pub fn copy(&mut self, tokens: &[u32], output: &mut [u8]) -> io::Result<()> {
-        assert_eq!(
-            output.len(),
-            tokens.len() * ROW,
-            "The output holds a row for each token"
-        );
+        assert_eq!(output.len(), tokens.len() * ROW, "The output holds a row for each token");
         let output = output.as_chunks_mut::<ROW>().0;
         let mut absent = Vec::new();
         for (index, &token) in tokens.iter().enumerate() {
-            let place = *self.places.get(token as usize).ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!("Token {token} is not in the vocabulary"),
-                )
-            })?;
+            let place = *self.places.get(token as usize)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("Token {token} is not in the vocabulary")))?;
             if place == ABSENT {
                 absent.push((token, index));
             } else {
@@ -172,12 +152,7 @@ impl<const ROW: usize> Rows<ROW> {
     /// Reads the whole matrix once and keeps nothing, so that the next reads find the pages in
     /// the system's file cache. These leave when another program needs their memory.
     pub fn warm(&self) -> io::Result<()> {
-        read_whole(
-            &self.file,
-            self.start,
-            self.whole(),
-            &AtomicBool::new(false),
-        )
+        read_whole(&self.file, self.start, self.whole(), &AtomicBool::new(false))
     }
 
     fn whole(&self) -> u64 {
@@ -187,34 +162,18 @@ impl<const ROW: usize> Rows<ROW> {
     /// Does the work of `warm` beside the next passes once the file cache has lost the matrix.
     /// An error is left to the read of a row that meets it.
     fn warm_again(&mut self) {
-        if *self.slow.get_mut() < LOST
-            || self
-                .again
-                .as_ref()
-                .is_some_and(|last| last.start.elapsed() < PAUSE)
-        {
+        if *self.slow.get_mut() < LOST || self.again.as_ref().is_some_and(|last| last.start.elapsed() < PAUSE) {
             return;
         }
         // The last read ended long ago, or it stops here.
         self.again = None;
         *self.slow.get_mut() = 0;
-        let (file, start, bytes, stop) = (
-            Arc::clone(&self.file),
-            self.start,
-            self.whole(),
-            Arc::new(AtomicBool::new(false)),
-        );
+        let (file, start, bytes, stop) = (Arc::clone(&self.file), self.start, self.whole(), Arc::new(AtomicBool::new(false)));
         let ends = Arc::clone(&stop);
-        let thread = std::thread::Builder::new()
-            .name("lwie-warm".into())
-            .spawn(move || {
-                let _ = read_whole(&file, start, bytes, &ends);
-            });
-        self.again = Some(Again {
-            start: Instant::now(),
-            stop,
-            thread: thread.ok(),
+        let thread = std::thread::Builder::new().name("lwie-warm".into()).spawn(move || {
+            let _ = read_whole(&file, start, bytes, &ends);
         });
+        self.again = Some(Again { start: Instant::now(), stop, thread: thread.ok() });
     }
 
     /// Rows read from the file since the start.
@@ -252,13 +211,9 @@ impl<const ROW: usize> Rows<ROW> {
         work(true)?;
         let left = runs.len().saturating_sub(next.load(Ordering::Relaxed));
         std::thread::scope(|scope| {
-            let helpers: Vec<_> = (1..left.min(READERS))
-                .map(|_| scope.spawn(|| work(false)))
-                .collect();
+            let helpers: Vec<_> = (1..left.min(READERS)).map(|_| scope.spawn(|| work(false))).collect();
             let own = work(false);
-            helpers.into_iter().fold(own, |all, helper| {
-                all.and(helper.join().expect("a reader does not panic"))
-            })
+            helpers.into_iter().fold(own, |all, helper| all.and(helper.join().expect("a reader does not panic")))
         })?;
         drop(runs);
         Ok(rows)

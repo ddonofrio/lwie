@@ -15,14 +15,7 @@ pub trait Replacement: Send {
     /// than the slots. Adds to `missed` those it did not hold, and to `evicted`
     /// those that left for them. A load that misses nothing evicts nothing.
     /// `index` counts the loads.
-    fn load(
-        &mut self,
-        index: usize,
-        load: &Load,
-        uses: &[Use],
-        missed: &mut Vec<u32>,
-        evicted: &mut Vec<u32>,
-    );
+    fn load(&mut self, index: usize, load: &Load, uses: &[Use], missed: &mut Vec<u32>, evicted: &mut Vec<u32>);
 
     /// Holds experts that nothing has used, in an empty store with room for
     /// them. They leave before any used one, the first of `keys` first if the
@@ -62,18 +55,7 @@ const END: u32 = KEYS as u32;
 
 impl Recent {
     pub fn new(slots: usize) -> Self {
-        Self {
-            slots,
-            count: 0,
-            held: vec![false; KEYS],
-            ring: vec![
-                Neighbors {
-                    older: END,
-                    newer: END
-                };
-                KEYS + 1
-            ],
-        }
+        Self { slots, count: 0, held: vec![false; KEYS], ring: vec![Neighbors { older: END, newer: END }; KEYS + 1] }
     }
 
     fn unlink(&mut self, key: u32) {
@@ -86,10 +68,7 @@ impl Recent {
     fn add_newest(&mut self, key: u32) {
         let newest = std::mem::replace(&mut self.ring[END as usize].older, key);
         self.ring[newest as usize].newer = key;
-        self.ring[key as usize] = Neighbors {
-            older: newest,
-            newer: END,
-        };
+        self.ring[key as usize] = Neighbors { older: newest, newer: END };
         self.held[key as usize] = true;
         self.count += 1;
     }
@@ -110,28 +89,12 @@ impl Replacement for Recent {
         self.held[key as usize]
     }
 
-    fn load(
-        &mut self,
-        _: usize,
-        _: &Load,
-        uses: &[Use],
-        missed: &mut Vec<u32>,
-        evicted: &mut Vec<u32>,
-    ) {
+    fn load(&mut self, _: usize, _: &Load, uses: &[Use], missed: &mut Vec<u32>, evicted: &mut Vec<u32>) {
         // The experts of the load are out of the ring while others leave.
         for one in uses {
-            if self.holds(one.key) {
-                self.unlink(one.key)
-            } else {
-                missed.push(one.key)
-            }
+            if self.holds(one.key) { self.unlink(one.key) } else { missed.push(one.key) }
         }
-        self.shorten(
-            self.slots
-                .checked_sub(uses.len())
-                .expect("a load fits in the slots"),
-            evicted,
-        );
+        self.shorten(self.slots.checked_sub(uses.len()).expect("a load fits in the slots"), evicted);
         for one in uses {
             self.add_newest(one.key);
         }

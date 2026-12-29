@@ -56,20 +56,13 @@ impl Replay {
     /// The first `earlier` sessions fill the store and are not counted.
     pub fn new(sessions: &[Session], earlier: usize, rows: usize, chunk: usize) -> Self {
         assert!(rows > 0 && chunk > 0, "a pass needs rows");
-        let mut replay = Self {
-            uses: Vec::new(),
-            loads: Vec::new(),
-        };
+        let mut replay = Self { uses: Vec::new(), loads: Vec::new() };
         let mut clock = 0;
         for (index, session) in sessions.iter().enumerate() {
             let mut token = 0;
             while token < session.tokens.len() {
                 let reply = token >= session.prompt;
-                let (end, most) = if reply {
-                    (session.tokens.len(), rows)
-                } else {
-                    (session.prompt, chunk)
-                };
+                let (end, most) = if reply { (session.tokens.len(), rows) } else { (session.prompt, chunk) };
                 let rows = most.min(end - token);
                 for block in 0..BLOCKS {
                     let mut counts = [0; EXPERTS];
@@ -79,24 +72,11 @@ impl Replay {
                         }
                     }
                     let start = replay.uses.len();
-                    replay.uses.extend(
-                        counts
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, rows)| **rows > 0)
-                            .map(|(expert, &rows)| Use {
-                                key: (block * EXPERTS + expert) as u32,
-                                rows,
-                            }),
-                    );
+                    replay.uses.extend(counts.iter().enumerate().filter(|(_, rows)| **rows > 0)
+                        .map(|(expert, &rows)| Use { key: (block * EXPERTS + expert) as u32, rows }));
                     replay.loads.push(Load {
-                        uses: start..replay.uses.len(),
-                        session: index,
-                        token,
-                        rows,
-                        block,
-                        counted: reply && index >= earlier,
-                        clock,
+                        uses: start..replay.uses.len(), session: index, token, rows, block,
+                        counted: reply && index >= earlier, clock,
                     });
                 }
                 token += rows;
@@ -108,11 +88,7 @@ impl Replay {
 
     /// The most experts that one load needs at once.
     pub fn widest(&self) -> usize {
-        self.loads
-            .iter()
-            .map(|load| load.uses.len())
-            .max()
-            .unwrap_or(0)
+        self.loads.iter().map(|load| load.uses.len()).max().unwrap_or(0)
     }
 
     /// For each use, the next load of the same expert, or `NEVER` when missing
@@ -123,8 +99,7 @@ impl Replay {
         for (index, load) in self.loads.iter().enumerate().rev() {
             for at in load.uses.clone() {
                 let coming = &mut coming[self.uses[at].key as usize];
-                next[at] =
-                    std::mem::replace(coming, if load.counted { index as u64 } else { NEVER });
+                next[at] = std::mem::replace(coming, if load.counted { index as u64 } else { NEVER });
             }
         }
         next
@@ -198,17 +173,8 @@ impl Outcome {
 /// reads the future from `replay`, which the others do not use.
 pub fn replacement(policy: &Policy, slots: usize, replay: &Replay) -> Box<dyn Replacement> {
     let frequent = |half_life: f64| {
-        assert!(
-            half_life > 0.0,
-            "a half-life is a positive number of tokens"
-        );
-        Ordered::new(
-            slots,
-            Rank::Frequent {
-                half_life,
-                scores: vec![None; KEYS],
-            },
-        )
+        assert!(half_life > 0.0, "a half-life is a positive number of tokens");
+        Ordered::new(slots, Rank::Frequent { half_life, scores: vec![None; KEYS] })
     };
     match policy {
         Policy::Adaptive => Box::new(Adaptive::new(slots)),
@@ -231,11 +197,7 @@ pub fn replacement(policy: &Policy, slots: usize, replay: &Replay) -> Box<dyn Re
 
 /// Runs a policy over a replay. A load may need no more experts than `slots`.
 pub fn run(replay: &Replay, sessions: &[Session], policy: &Policy, slots: usize) -> Outcome {
-    assert!(
-        slots >= replay.widest(),
-        "{slots} slots cannot hold a load of {} experts",
-        replay.widest()
-    );
+    assert!(slots >= replay.widest(), "{slots} slots cannot hold a load of {} experts", replay.widest());
     let mut store = replacement(policy, slots, replay);
     let predicted = sessions.iter().all(|session| session.predictions.is_some());
     let mut outcome = Outcome {
@@ -255,13 +217,7 @@ pub fn run(replay: &Replay, sessions: &[Session], policy: &Policy, slots: usize)
         }
         missed.clear();
         evicted.clear();
-        store.load(
-            index,
-            load,
-            &replay.uses[load.uses.clone()],
-            &mut missed,
-            &mut evicted,
-        );
+        store.load(index, load, &replay.uses[load.uses.clone()], &mut missed, &mut evicted);
         if !load.counted {
             outcome.other_reads += missed.len() as u64;
             continue;
@@ -277,10 +233,7 @@ pub fn run(replay: &Replay, sessions: &[Session], policy: &Policy, slots: usize)
         outcome.misses += missed.len() as u64;
         outcome.waits += u64::from(!missed.is_empty());
         let read = |ahead: &mut Ahead, guesses: &[(u32, f32)]| {
-            let right = guesses
-                .iter()
-                .filter(|(key, _)| missed.contains(key))
-                .count();
+            let right = guesses.iter().filter(|(key, _)| missed.contains(key)).count();
             ahead.reads += guesses.len() as u64;
             ahead.right += right as u64;
             ahead.waits += u64::from(right < missed.len());
@@ -303,13 +256,8 @@ pub fn run(replay: &Replay, sessions: &[Session], policy: &Policy, slots: usize)
 fn ranking(session: &Session, load: &Load) -> Vec<(u32, f32)> {
     let mut sums = Vec::<(u32, f32, f32)>::new();
     for token in load.token..load.token + load.rows {
-        let Some((experts, scores)) = session.predicted(token, load.block - 1) else {
-            continue;
-        };
-        let weights: Vec<_> = scores[..USED]
-            .iter()
-            .map(|score| (score - scores[0]).exp())
-            .collect();
+        let Some((experts, scores)) = session.predicted(token, load.block - 1) else { continue };
+        let weights: Vec<_> = scores[..USED].iter().map(|score| (score - scores[0]).exp()).collect();
         let total: f32 = weights.iter().sum();
         for ((&expert, weight), score) in experts.iter().zip(&weights).zip(scores) {
             let lead = score - scores[USED];
@@ -334,11 +282,7 @@ impl Replacement for Fixed {
     }
 
     fn load(&mut self, _: usize, _: &Load, uses: &[Use], missed: &mut Vec<u32>, _: &mut Vec<u32>) {
-        missed.extend(
-            uses.iter()
-                .map(|one| one.key)
-                .filter(|&key| !self.holds(key)),
-        );
+        missed.extend(uses.iter().map(|one| one.key).filter(|&key| !self.holds(key)));
     }
 
     fn fill(&mut self, _: &[u32]) {}
@@ -352,10 +296,7 @@ impl Replacement for Fixed {
 enum Rank {
     Recent,
     /// Scores are logarithms, so that old uses fade without touching them.
-    Frequent {
-        half_life: f64,
-        scores: Vec<Option<f64>>,
-    },
+    Frequent { half_life: f64, scores: Vec<Option<f64>> },
     /// The next load of each use of the replay.
     Future(Vec<u64>),
 }
@@ -369,12 +310,7 @@ struct Ordered {
 
 impl Ordered {
     fn new(slots: usize, rank: Rank) -> Self {
-        Self {
-            slots,
-            rank,
-            held: vec![None; KEYS],
-            order: BTreeSet::new(),
-        }
+        Self { slots, rank, held: vec![None; KEYS], order: BTreeSet::new() }
     }
 }
 
@@ -398,9 +334,7 @@ impl Ordered {
                 Rank::Frequent { half_life, scores } => {
                     let new = load.clock as f64 / *half_life + f64::from(one.rows).log2();
                     let score = &mut scores[one.key as usize];
-                    let sum = score.map_or(new, |old| {
-                        old.max(new) + (-(old - new).abs()).exp2().ln_1p() / std::f64::consts::LN_2
-                    });
+                    let sum = score.map_or(new, |old| old.max(new) + (-(old - new).abs()).exp2().ln_1p() / std::f64::consts::LN_2);
                     *score = Some(sum);
                     // Scores are never negative, so their bits sort as they do.
                     // Zero is for the experts that nothing has used.
@@ -427,21 +361,9 @@ impl Replacement for Ordered {
         self.held[key as usize].is_some()
     }
 
-    fn load(
-        &mut self,
-        index: usize,
-        load: &Load,
-        uses: &[Use],
-        missed: &mut Vec<u32>,
-        evicted: &mut Vec<u32>,
-    ) {
+    fn load(&mut self, index: usize, load: &Load, uses: &[Use], missed: &mut Vec<u32>, evicted: &mut Vec<u32>) {
         self.detach(uses, missed);
-        self.shorten(
-            self.slots
-                .checked_sub(uses.len())
-                .expect("the load fits in the slots"),
-            evicted,
-        );
+        self.shorten(self.slots.checked_sub(uses.len()).expect("the load fits in the slots"), evicted);
         self.attach(index, load, uses);
     }
 
@@ -487,9 +409,7 @@ impl Switching {
 
     fn evict(&mut self, entry: (u64, u32), evicted: &mut Vec<u32>) {
         self.store.order.remove(&entry);
-        self.outside.iter_mut().for_each(|outside| {
-            outside.remove(&entry);
-        });
+        self.outside.iter_mut().for_each(|outside| { outside.remove(&entry); });
         self.store.held[entry.1 as usize] = None;
         evicted.push(entry.1);
     }
@@ -500,14 +420,7 @@ impl Replacement for Switching {
         self.store.holds(key)
     }
 
-    fn load(
-        &mut self,
-        index: usize,
-        load: &Load,
-        uses: &[Use],
-        missed: &mut Vec<u32>,
-        evicted: &mut Vec<u32>,
-    ) {
+    fn load(&mut self, index: usize, load: &Load, uses: &[Use], missed: &mut Vec<u32>, evicted: &mut Vec<u32>) {
         let fade = (-(load.rows as f64) / BLOCKS as f64 / WINDOW).exp2();
         for side in 0..self.sides.len() {
             let (mut taken, mut left) = (Vec::new(), Vec::new());
@@ -519,9 +432,7 @@ impl Replacement for Switching {
         self.store.detach(uses, missed);
         let better = usize::from(self.misses[1] < self.misses[0]);
         while self.store.order.len() + uses.len() > self.store.slots {
-            let entry = *self.outside[better]
-                .first()
-                .expect("the load fits in the slots");
+            let entry = *self.outside[better].first().expect("the load fits in the slots");
             self.evict(entry, evicted);
         }
         self.store.attach(index, load, uses);
@@ -589,25 +500,9 @@ struct Adaptive {
 
 impl Adaptive {
     fn new(slots: usize) -> Self {
-        let entry = Entry {
-            list: NOWHERE,
-            before: NONE,
-            after: NONE,
-            load: usize::MAX,
-            scan: false,
-        };
-        let list = List {
-            oldest: NONE,
-            newest: NONE,
-            count: 0,
-        };
-        Self {
-            slots,
-            target: 0,
-            entries: vec![entry; KEYS],
-            lists: [list; 4],
-            evicted: Vec::new(),
-        }
+        let entry = Entry { list: NOWHERE, before: NONE, after: NONE, load: usize::MAX, scan: false };
+        let list = List { oldest: NONE, newest: NONE, count: 0 };
+        Self { slots, target: 0, entries: vec![entry; KEYS], lists: [list; 4], evicted: Vec::new() }
     }
 
     fn count(&self, list: usize) -> usize {
@@ -615,12 +510,7 @@ impl Adaptive {
     }
 
     fn remove(&mut self, key: u32) {
-        let Entry {
-            list,
-            before,
-            after,
-            ..
-        } = self.entries[key as usize];
+        let Entry { list, before, after, .. } = self.entries[key as usize];
         match before {
             NONE => self.lists[list].oldest = after,
             before => self.entries[before as usize].after = after,
@@ -635,11 +525,7 @@ impl Adaptive {
 
     fn insert(&mut self, key: u32, list: usize, oldest: bool) {
         let ends = self.lists[list];
-        let (before, after) = if oldest {
-            (NONE, ends.oldest)
-        } else {
-            (ends.newest, NONE)
-        };
+        let (before, after) = if oldest { (NONE, ends.oldest) } else { (ends.newest, NONE) };
         match before {
             NONE => self.lists[list].oldest = key,
             before => self.entries[before as usize].after = key,
@@ -667,11 +553,7 @@ impl Adaptive {
         self.remove(key);
         self.evicted.push(key);
         if trace && !scan {
-            self.insert(
-                key,
-                if list == ONCE { ONCE_GONE } else { AGAIN_GONE },
-                false,
-            );
+            self.insert(key, if list == ONCE { ONCE_GONE } else { AGAIN_GONE }, false);
         }
     }
 
@@ -679,15 +561,8 @@ impl Adaptive {
     fn replace(&mut self, load: usize, for_again: bool) {
         let once = self.count(ONCE);
         let from_once = once > 0 && (once > self.target || (for_again && once == self.target));
-        let (first, second) = if from_once {
-            (ONCE, AGAIN)
-        } else {
-            (AGAIN, ONCE)
-        };
-        let key = self
-            .oldest(first, load)
-            .or_else(|| self.oldest(second, load))
-            .expect("the load fits in the slots");
+        let (first, second) = if from_once { (ONCE, AGAIN) } else { (AGAIN, ONCE) };
+        let key = self.oldest(first, load).or_else(|| self.oldest(second, load)).expect("the load fits in the slots");
         self.evict(key, true);
     }
 
@@ -700,11 +575,7 @@ impl Adaptive {
         let full = self.count(ONCE) + self.count(AGAIN) == self.slots;
         let known = gone != NOWHERE;
         if known && !scan {
-            let other = if gone == ONCE_GONE {
-                AGAIN_GONE
-            } else {
-                ONCE_GONE
-            };
+            let other = if gone == ONCE_GONE { AGAIN_GONE } else { ONCE_GONE };
             let step = (self.count(other) / self.count(gone)).max(1);
             self.target = if gone == ONCE_GONE {
                 (self.target + step).min(self.slots)
@@ -749,14 +620,7 @@ impl Replacement for Adaptive {
         self.entries[key as usize].list <= AGAIN
     }
 
-    fn load(
-        &mut self,
-        index: usize,
-        load: &Load,
-        uses: &[Use],
-        missed: &mut Vec<u32>,
-        evicted: &mut Vec<u32>,
-    ) {
+    fn load(&mut self, index: usize, load: &Load, uses: &[Use], missed: &mut Vec<u32>, evicted: &mut Vec<u32>) {
         let scan = load.scan();
         for one in uses {
             if !self.holds(one.key) {
@@ -795,9 +659,7 @@ impl Replacement for Adaptive {
         while self.count(ONCE) + self.count(ONCE_GONE) > slots && self.count(ONCE_GONE) > 0 {
             self.drop_oldest(ONCE_GONE);
         }
-        while self.lists.iter().map(|list| list.count).sum::<usize>() > 2 * slots
-            && self.count(AGAIN_GONE) > 0
-        {
+        while self.lists.iter().map(|list| list.count).sum::<usize>() > 2 * slots && self.count(AGAIN_GONE) > 0 {
             self.drop_oldest(AGAIN_GONE);
         }
         evicted.append(&mut self.evicted);

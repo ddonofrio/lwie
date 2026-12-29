@@ -81,10 +81,7 @@ struct Kernels {
 
 impl Kernels {
     fn new(device: &Device, shape: Shape, alike: bool, rounded: bool) -> io::Result<Self> {
-        let library = device.safe_library(
-            SOURCE,
-            &[("SIMDS", SIMDS as i64), ("ROUNDED", rounded.into())],
-        )?;
+        let library = device.safe_library(SOURCE, &[("SIMDS", SIMDS as i64), ("ROUNDED", rounded.into())])?;
         Ok(Self {
             estimates: DenseProducts::of_parts(device, shape, Bits::High, alike, rounded)?,
             whole: DenseProducts::of_parts(device, shape, Bits::Apart, alike, rounded)?,
@@ -127,29 +124,13 @@ impl Head {
     ///
     /// # Safety
     /// No command and no other thread uses the matrix during the call.
-    pub unsafe fn new(
-        device: &Device,
-        matrix: &View,
-        shape: Shape,
-        rows: usize,
-        alike: bool,
-    ) -> io::Result<Self> {
-        if shape.format != Format::Q6_K
-            || shape.inputs > MOST_INPUTS
-            || matrix.length() != shape.bytes()
-            || !(1..=MOST_ROWS).contains(&rows)
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("No head of {rows} rows of {shape:?}"),
-            ));
+    pub unsafe fn new(device: &Device, matrix: &View, shape: Shape, rows: usize, alike: bool) -> io::Result<Self> {
+        if shape.format != Format::Q6_K || shape.inputs > MOST_INPUTS || matrix.length() != shape.bytes() || !(1..=MOST_ROWS).contains(&rows) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("No head of {rows} rows of {shape:?}")));
         }
         // In another order the bounds would be wrong, and tokens would be lost unseen.
         if matches!(matrix.order(), Some(ByteOrder::File | ByteOrder::Tiles)) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "The head is not in two parts: is `parts::prepare` missing?",
-            ));
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "The head is not in two parts: is `parts::prepare` missing?"));
         }
         let threads = std::thread::available_parallelism().map_or(1, usize::from);
         // SAFETY: the caller leaves the matrix alone.
@@ -162,9 +143,7 @@ impl Head {
             token_norms: device.buffer_of(&norms.tokens)?.whole(),
             block_norms: device.buffer_of(&norms.blocks)?.whole(),
             exact: Kernels::new(device, shape, alike, false)?,
-            rounded: rounded
-                .then(|| Kernels::new(device, shape, false, true))
-                .transpose()?,
+            rounded: rounded.then(|| Kernels::new(device, shape, false, true)).transpose()?,
             by_size: !alike,
             selection: Selection::new(device, shape.outputs, rows)?,
             penalize: Penalize::new(device)?,
@@ -184,91 +163,43 @@ impl Head {
     /// and none before or after.
     #[allow(clippy::too_many_arguments)] // The operands of one step.
     pub fn encode(
-        &self,
-        command: &mut Command,
-        hidden: Rows<'_>,
-        rounded: bool,
-        admitted: Option<&View>,
-        keep: usize,
-        best: &View,
-        rows: usize,
+        &self, command: &mut Command, hidden: Rows<'_>, rounded: bool, admitted: Option<&View>, keep: usize, best: &View, rows: usize,
         scored: Scored,
     ) {
         if self.by_size && (rows > MOST_SKIPPING || rows * keep > MOST_SOUGHT) {
             self.encode_scores(command, hidden, rounded, rows);
             command.barrier();
-            return self
-                .selection
-                .encode(command, self.stored(), admitted, keep, best, rows);
+            return self.selection.encode(command, self.stored(), admitted, keep, best, rows);
         }
-        assert!(
-            (1..=self.rows).contains(&rows) && (1..=MOST_KEPT).contains(&keep),
-            "No selection of {keep} tokens in {rows} rows"
-        );
+        assert!((1..=self.rows).contains(&rows) && (1..=MOST_KEPT).contains(&keep), "No selection of {keep} tokens in {rows} rows");
         let blocks = self.shape.outputs.div_ceil(BLOCK);
         assert!(admitted.is_none_or(|words| rows * blocks * WORD <= words.length()));
         let (kernels, scores) = (self.kernels(rounded), self.stored());
         let constants = [
-            self.shape.outputs,
-            blocks,
-            rows,
-            self.shape.inputs,
-            scores.stride,
-            hidden.stride,
-            keep,
-            admitted.is_some().into(),
-            (scored == Scored::Reachable).into(),
-        ]
-        .map(|value| value as u32);
+            self.shape.outputs, blocks, rows, self.shape.inputs, scores.stride, hidden.stride, keep,
+            admitted.is_some().into(), (scored == Scored::Reachable).into(),
+        ].map(|value| value as u32);
 
         // The product checks the rows of the pass too.
-        kernels
-            .estimates
-            .encode(command, self.shape, &self.matrix, hidden, scores, rows);
-        command.dispatch(
-            &kernels.norms,
-            &[hidden.view, &self.row_norms],
-            &constants,
-            rows,
-        );
+        kernels.estimates.encode(command, self.shape, &self.matrix, hidden, scores, rows);
+        command.dispatch(&kernels.norms, &[hidden.view, &self.row_norms], &constants, rows);
         command.barrier();
-        self.selection
-            .encode(command, scores, admitted, keep, &self.seeds, rows);
+        self.selection.encode(command, scores, admitted, keep, &self.seeds, rows);
         command.barrier();
         command.dispatch(
-            &kernels.cutoff,
-            &[
-                &self.matrix,
-                &self.low,
-                hidden.view,
-                &self.scores,
-                &self.seeds,
-                &self.cutoffs,
-            ],
-            &constants,
-            rows,
+            &kernels.cutoff, &[&self.matrix, &self.low, hidden.view, &self.scores, &self.seeds, &self.cutoffs], &constants, rows,
         );
         command.barrier();
         command.dispatch(
             &kernels.exact,
             &[
-                &self.matrix,
-                &self.low,
-                hidden.view,
-                &self.scores,
-                admitted.unwrap_or(&self.scores),
-                self.selection.keys(),
-                &self.token_norms,
-                &self.block_norms,
-                &self.row_norms,
-                &self.cutoffs,
+                &self.matrix, &self.low, hidden.view, &self.scores, admitted.unwrap_or(&self.scores), self.selection.keys(),
+                &self.token_norms, &self.block_norms, &self.row_norms, &self.cutoffs,
             ],
-            &constants,
-            blocks.div_ceil(SIMDS),
+            &constants, blocks.div_ceil(SIMDS),
         );
         command.barrier();
-        self.selection
-            .encode_tokens(command, scores, admitted, keep, best, rows);
+        self.selection.encode_tokens(command, scores, admitted, keep, best, rows);
     }
 
     /// The same for a request that needs the score of every token: one with `penalties`,
@@ -277,15 +208,8 @@ impl Head {
     /// which `whole` then reads.
     #[allow(clippy::too_many_arguments)] // The operands of one step.
     pub fn encode_all(
-        &self,
-        command: &mut Command,
-        hidden: Rows<'_>,
-        rounded: bool,
-        penalties: Option<&Stored>,
-        temperature: Option<f32>,
-        keep: usize,
-        best: &View,
-        rows: usize,
+        &self, command: &mut Command, hidden: Rows<'_>, rounded: bool, penalties: Option<&Stored>, temperature: Option<f32>, keep: usize,
+        best: &View, rows: usize,
     ) {
         self.encode_scores(command, hidden, rounded, rows);
         command.barrier();
@@ -293,18 +217,10 @@ impl Head {
             self.penalize.encode(command, self.stored(), stored, rows);
             command.barrier();
         }
-        self.selection
-            .encode(command, self.stored(), None, keep, best, rows);
+        self.selection.encode(command, self.stored(), None, keep, best, rows);
         if let Some(temperature) = temperature {
             // Beside the last kernel of the selection.
-            self.selection.encode_whole(
-                command,
-                self.stored(),
-                None,
-                temperature,
-                &self.weights,
-                rows,
-            );
+            self.selection.encode_whole(command, self.stored(), None, temperature, &self.weights, rows);
         }
     }
 
@@ -318,38 +234,16 @@ impl Head {
     }
 
     /// Only the scores, for a request that the device does not select for.
-    pub fn encode_scores(
-        &self,
-        command: &mut Command,
-        hidden: Rows<'_>,
-        rounded: bool,
-        rows: usize,
-    ) {
-        self.kernels(rounded).whole.encode(
-            command,
-            self.shape,
-            &self.matrix,
-            hidden,
-            self.stored(),
-            rows,
-        );
+    pub fn encode_scores(&self, command: &mut Command, hidden: Rows<'_>, rounded: bool, rows: usize) {
+        self.kernels(rounded).whole.encode(command, self.shape, &self.matrix, hidden, self.stored(), rows);
     }
 
     fn kernels(&self, rounded: bool) -> &Kernels {
-        if rounded {
-            self.rounded
-                .as_ref()
-                .expect("the device takes rows of BF16")
-        } else {
-            &self.exact
-        }
+        if rounded { self.rounded.as_ref().expect("the device takes rows of BF16") } else { &self.exact }
     }
 
     fn stored(&self) -> Rows<'_> {
-        Rows {
-            view: &self.scores,
-            stride: self.shape.outputs,
-        }
+        Rows { view: &self.scores, stride: self.shape.outputs }
     }
 
     /// The scores of one row of the last pass. After `Scored::Reachable`, a token that
@@ -359,9 +253,6 @@ impl Head {
     /// No command uses the head during the call.
     pub unsafe fn scores(&self, row: usize) -> Vec<f32> {
         // SAFETY: the caller leaves the scores alone.
-        unsafe {
-            self.scores
-                .read(row * self.shape.outputs, self.shape.outputs)
-        }
+        unsafe { self.scores.read(row * self.shape.outputs, self.shape.outputs) }
     }
 }

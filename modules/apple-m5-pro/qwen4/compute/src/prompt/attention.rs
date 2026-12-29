@@ -8,9 +8,7 @@
 
 use super::{ATTENTION_BATCH, ATTENTION_SOURCE, ATTENTION_TILE_SOURCE, ROWS_SOURCE, SHARED_SOURCE};
 use crate::attention::choice::{Choice, Seen, LIST};
-use crate::attention::{
-    self, Cache, ATTENDED, BLOCKS, INDEX_QUERY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH,
-};
+use crate::attention::{self, Cache, ATTENDED, BLOCKS, INDEX_QUERY_WIDTH, OUTPUT_WIDTH, QUERY_WIDTH};
 use crate::memory::EXTENT_TOKENS;
 use crate::metal::{Buffer, Command, Device, Pipeline, View};
 use crate::qwen4::{HEADS, KV_HEADS};
@@ -118,15 +116,9 @@ impl Attention {
         };
         let ring = ring(width);
         Ok(Self {
-            store: device
-                .safe_library(attention::SOURCE, &[("CHAIN", 1), ("RING", ring as i64)])?
-                .pipeline("lwie_attention_store", 32)?,
-            open: device
-                .library(ATTENTION_SOURCE, &[])?
-                .pipeline("lwie_prompt_open", 64)?,
-            round: device
-                .library(ROWS_SOURCE, &[])?
-                .pipeline("lwie_prompt_round", 256)?,
+            store: device.safe_library(attention::SOURCE, &[("CHAIN", 1), ("RING", ring as i64)])?.pipeline("lwie_attention_store", 32)?,
+            open: device.library(ATTENTION_SOURCE, &[])?.pipeline("lwie_prompt_open", 64)?,
+            round: device.library(ROWS_SOURCE, &[])?.pipeline("lwie_prompt_round", 256)?,
             attend: [attend(0)?, attend(1)?],
             tiles: None,
             ring,
@@ -141,12 +133,7 @@ impl Attention {
     }
 
     /// `with_tiles` whose kernels take other macros than the usual ones, for tests and timing.
-    pub fn with_tiles_of(
-        mut self,
-        device: &Device,
-        rows: usize,
-        macros: &[(&str, i64)],
-    ) -> io::Result<Self> {
+    pub fn with_tiles_of(mut self, device: &Device, rows: usize, macros: &[(&str, i64)]) -> io::Result<Self> {
         assert!([1, 2, 4].contains(&rows));
         let source = format!("{ATTENTION_SOURCE}\n{SHARED_SOURCE}\n{ATTENTION_TILE_SOURCE}");
         let kernels = |chosen, rows: usize| {
@@ -176,28 +163,18 @@ impl Attention {
     /// No command of this attention runs during the call.
     pub unsafe fn joined(&self) -> [u32; 2] {
         // SAFETY: the caller keeps writers away.
-        unsafe { self.joined.whole().read(0, 2) }
-            .try_into()
-            .expect("two counts")
+        unsafe { self.joined.whole().read(0, 2) }.try_into().expect("two counts")
     }
 
     /// Stores the keys and values of the rows. With `attends` each row then reads
     /// what it sees.
-    pub fn encode(
-        &self,
-        command: &mut Command,
-        chunk: &Chunk<'_>,
-        attends: bool,
-        ends: &Ends<'_>,
-    ) -> io::Result<()> {
+    pub fn encode(&self, command: &mut Command, chunk: &Chunk<'_>, attends: bool, ends: &Ends<'_>) -> io::Result<()> {
         self.store(command, chunk)?;
         if !attends {
             return Ok(());
         }
         command.barrier();
-        let own = (ATTENDED as usize)
-            .saturating_sub(chunk.position)
-            .min(chunk.rows);
+        let own = (ATTENDED as usize).saturating_sub(chunk.position).min(chunk.rows);
         if let Some(tiles) = &self.tiles {
             ends(command, "attention store")?;
             return self.attend_tiles(tiles, command, chunk, own, 0, ends);
@@ -211,24 +188,10 @@ impl Attention {
 
     /// Lets the last row of a chunk read what it sees, after `encode` has stored the rows
     /// without that. It needs tiles, and leaves the bits that it has among the other rows.
-    pub fn attend_last(
-        &self,
-        command: &mut Command,
-        chunk: &Chunk<'_>,
-        ends: &Ends<'_>,
-    ) -> io::Result<()> {
+    pub fn attend_last(&self, command: &mut Command, chunk: &Chunk<'_>, ends: &Ends<'_>) -> io::Result<()> {
         let tiles = self.tiles.as_ref().expect("the caller has asked for tiles");
-        let own = (ATTENDED as usize)
-            .saturating_sub(chunk.position)
-            .min(chunk.rows);
-        self.attend_tiles(
-            tiles,
-            command,
-            chunk,
-            own,
-            self.with_last(chunk.position, chunk.rows),
-            ends,
-        )
+        let own = (ATTENDED as usize).saturating_sub(chunk.position).min(chunk.rows);
+        self.attend_tiles(tiles, command, chunk, own, self.with_last(chunk.position, chunk.rows), ends)
     }
 
     /// The first of the rows that share a list with the last one.
@@ -239,84 +202,31 @@ impl Attention {
 
     /// Stores the keys and values of the rows.
     pub fn store(&self, command: &mut Command, chunk: &Chunk<'_>) -> io::Result<()> {
-        let Chunk {
-            cache,
-            extents,
-            rotations,
-            block,
-            position,
-            rows,
-            norms,
-            ..
-        } = *chunk;
-        let Memory {
-            queries,
-            keys,
-            values,
-            index_keys,
-            rotated,
-            ..
-        } = chunk.memory;
+        let Chunk { cache, extents, rotations, block, position, rows, norms, .. } = *chunk;
+        let Memory { queries, keys, values, index_keys, rotated, .. } = chunk.memory;
         assert!(block < BLOCKS);
         let extent = position / EXTENT_TOKENS as usize;
         let next = (extent + 1).min(extents.len() - 1);
         let open = cache.open(block)?;
-        command.dispatch(
-            &self.store,
-            &[
-                queries,
-                keys,
-                values,
-                &norms[0],
-                &norms[1],
-                &norms[2],
-                rotations,
-                index_keys,
-                &open,
-                rotated,
-                index_keys,
-                &extents[extent],
-                &extents[next],
-            ],
-            &[block as u32, position as u32],
-            rows * (HEADS + 2 * KV_HEADS + 1) as usize,
-        );
+        command.dispatch(&self.store, &[
+            queries, keys, values, &norms[0], &norms[1], &norms[2], rotations, index_keys, &open,
+            rotated, index_keys, &extents[extent], &extents[next],
+        ], &[block as u32, position as u32], rows * (HEADS + 2 * KV_HEADS + 1) as usize);
         command.barrier();
-        command.dispatch(
-            &self.open,
-            &[index_keys, &open],
-            &[position as u32, rows as u32],
-            8,
-        );
+        command.dispatch(&self.open, &[index_keys, &open], &[position as u32, rows as u32], 8);
         Ok(())
     }
 
     /// Rounds the queries of some rows to BF16.
-    fn round(
-        &self,
-        command: &mut Command,
-        chunk: &Chunk<'_>,
-        rows: Range<usize>,
-    ) -> io::Result<()> {
+    fn round(&self, command: &mut Command, chunk: &Chunk<'_>, rows: Range<usize>) -> io::Result<()> {
         let from = part(chunk.memory.rotated, &rows, OUTPUT_WIDTH * FLOAT)?;
         let to = part(chunk.memory.rounded, &rows, OUTPUT_WIDTH * ROUNDED)?;
-        command.dispatch::<u32>(
-            &self.round,
-            &[&from, &to],
-            &[],
-            (rows.len() * OUTPUT_WIDTH).div_ceil(4 * 256),
-        );
+        command.dispatch::<u32>(&self.round, &[&from, &to], &[], (rows.len() * OUTPUT_WIDTH).div_ceil(4 * 256));
         Ok(())
     }
 
     /// Attends from rows to the whole history before them.
-    fn attend_whole(
-        &self,
-        command: &mut Command,
-        chunk: &Chunk<'_>,
-        rows: Range<usize>,
-        ends: &Ends<'_>,
-    ) -> io::Result<()> {
+    fn attend_whole(&self, command: &mut Command, chunk: &Chunk<'_>, rows: Range<usize>, ends: &Ends<'_>) -> io::Result<()> {
         let mut first = rows.start;
         while first < rows.end {
             let batch = first..first + fitting(chunk.position + first, rows.end - first);
@@ -327,24 +237,12 @@ impl Attention {
     }
 
     /// Chooses the blocks of rows and attends to them, each row over its own list.
-    fn attend_apart(
-        &self,
-        command: &mut Command,
-        chunk: &Chunk<'_>,
-        rows: Range<usize>,
-        ends: &Ends<'_>,
-    ) -> io::Result<()> {
+    fn attend_apart(&self, command: &mut Command, chunk: &Chunk<'_>, rows: Range<usize>, ends: &Ends<'_>) -> io::Result<()> {
         let mut first = rows.start;
         while first < rows.end {
             let start = chunk.position + first;
             let count = fitting(start, self.chosen(chunk, first..rows.end));
-            self.choose_batch(
-                command,
-                chunk,
-                first..first + count,
-                chunk.choice.lists(),
-                ends,
-            )?;
+            self.choose_batch(command, chunk, first..first + count, chunk.choice.lists(), ends)?;
             self.attend_batch(command, chunk, first..first + count, true, ends)?;
             first += count;
         }
@@ -353,65 +251,26 @@ impl Attention {
 
     /// How many of the first rows can choose together. Their rotations lie in one piece.
     fn chosen(&self, chunk: &Chunk<'_>, rows: Range<usize>) -> usize {
-        rows.len()
-            .min(chunk.choice.prompt_rows(chunk.position + rows.end))
-            .min(self.ring - (chunk.position + rows.start) % self.ring)
+        rows.len().min(chunk.choice.prompt_rows(chunk.position + rows.end)).min(self.ring - (chunk.position + rows.start) % self.ring)
     }
 
-    fn choose_batch(
-        &self,
-        command: &mut Command,
-        chunk: &Chunk<'_>,
-        rows: Range<usize>,
-        lists: &View,
-        ends: &Ends<'_>,
-    ) -> io::Result<()> {
+    fn choose_batch(&self, command: &mut Command, chunk: &Chunk<'_>, rows: Range<usize>, lists: &View, ends: &Ends<'_>) -> io::Result<()> {
         let start = chunk.position + rows.start;
-        let rotations = chunk.rotations.part(
-            start % self.ring * ROTATION * FLOAT,
-            rows.len() * ROTATION * FLOAT,
-        )?;
-        let seen = Seen::Prompt {
-            first: start as u32,
-            rows: rows.len(),
-            rotations: &rotations,
-        };
+        let rotations = chunk.rotations.part(start % self.ring * ROTATION * FLOAT, rows.len() * ROTATION * FLOAT)?;
+        let seen = Seen::Prompt { first: start as u32, rows: rows.len(), rotations: &rotations };
         let index_queries = part(chunk.memory.index_queries, &rows, INDEX_QUERY_WIDTH * FLOAT)?;
-        chunk.choice.score(
-            command,
-            chunk.cache,
-            chunk.block,
-            seen,
-            &index_queries,
-            [chunk.index_query_norm, &chunk.norms[2]],
-        )?;
+        chunk.choice.score(command, chunk.cache, chunk.block, seen, &index_queries, [chunk.index_query_norm, &chunk.norms[2]])?;
         command.barrier();
         ends(command, "attention scores of blocks")?;
-        chunk
-            .choice
-            .select_into(command, chunk.cache, chunk.block, seen, lists);
+        chunk.choice.select_into(command, chunk.cache, chunk.block, seen, lists);
         command.barrier();
         ends(command, "attention choice of blocks")?;
         Ok(())
     }
 
     /// Attends from rows to the whole history, or to the blocks of the lists of `Choice`.
-    fn attend_batch(
-        &self,
-        command: &mut Command,
-        chunk: &Chunk<'_>,
-        rows: Range<usize>,
-        chosen: bool,
-        ends: &Ends<'_>,
-    ) -> io::Result<()> {
-        let Memory {
-            queries,
-            rounded,
-            scores,
-            entry_weights,
-            attended,
-            ..
-        } = chunk.memory;
+    fn attend_batch(&self, command: &mut Command, chunk: &Chunk<'_>, rows: Range<usize>, chosen: bool, ends: &Ends<'_>) -> io::Result<()> {
+        let Memory { queries, rounded, scores, entry_weights, attended, .. } = chunk.memory;
         let (addresses, start, count) = (chunk.addresses, chunk.position + rows.start, rows.len());
         let pages = entries(start + count) / PAGE;
         let constants = [chunk.block, start, count, pages].map(|value| value as u32);
@@ -422,28 +281,13 @@ impl Attention {
         // The lists come after the other views.
         let listed = |views: usize| views + usize::from(chosen);
         let lists = chunk.choice.lists();
-        command.dispatch(
-            score,
-            &[addresses, &own, scores, lists][..listed(3)],
-            &constants,
-            (count * 2 * pages).div_ceil(8),
-        );
+        command.dispatch(score, &[addresses, &own, scores, lists][..listed(3)], &constants, (count * 2 * pages).div_ceil(8));
         command.barrier();
         ends(command, "attention, scores")?;
-        command.dispatch(
-            weigh,
-            &[addresses, scores, entry_weights, lists][..listed(3)],
-            &constants,
-            count * HEADS as usize,
-        );
+        command.dispatch(weigh, &[addresses, scores, entry_weights, lists][..listed(3)], &constants, count * HEADS as usize);
         command.barrier();
         ends(command, "attention, weights")?;
-        command.dispatch(
-            add,
-            &[addresses, entry_weights, &gated, &output, lists][..listed(4)],
-            &constants,
-            count * 2,
-        );
+        command.dispatch(add, &[addresses, entry_weights, &gated, &output, lists][..listed(4)], &constants, count * 2);
         command.barrier();
         ends(command, "attention, values")?;
         Ok(())
@@ -451,21 +295,11 @@ impl Attention {
 
     /// Lists the blocks of rows that all see more than `ATTENDED` tokens. The lists
     /// lie where rows with their own entries have weights.
-    pub fn choose(
-        &self,
-        command: &mut Command,
-        chunk: &Chunk<'_>,
-        rows: Range<usize>,
-        ends: &Ends<'_>,
-    ) -> io::Result<()> {
+    pub fn choose(&self, command: &mut Command, chunk: &Chunk<'_>, rows: Range<usize>, ends: &Ends<'_>) -> io::Result<()> {
         let mut first = rows.start;
         while first < rows.end {
             let count = self.chosen(chunk, first..rows.end);
-            let lists = part(
-                chunk.memory.entry_weights,
-                &(first..first + count),
-                LIST * ROUNDED,
-            )?;
+            let lists = part(chunk.memory.entry_weights, &(first..first + count), LIST * ROUNDED)?;
             self.choose_batch(command, chunk, first..first + count, &lists, ends)?;
             first += count;
         }
@@ -473,60 +307,27 @@ impl Attention {
     }
 
     /// Joins the lists that `choose` made for each set of rows. Gives the joined ones.
-    fn join(
-        &self,
-        tiles: &Tiles,
-        command: &mut Command,
-        chunk: &Chunk<'_>,
-        rows: &Range<usize>,
-    ) -> io::Result<View> {
+    fn join(&self, tiles: &Tiles, command: &mut Command, chunk: &Chunk<'_>, rows: &Range<usize>) -> io::Result<View> {
         let sets = rows.len().div_ceil(tiles.listed_rows);
-        let constants =
-            [chunk.block, chunk.position + rows.start, rows.len()].map(|value| value as u32);
+        let constants = [chunk.block, chunk.position + rows.start, rows.len()].map(|value| value as u32);
         // One place of 32 bits for each place of the lists.
-        let joined = chunk
-            .memory
-            .scores
-            .part(0, sets * tiles.listed_rows * LIST * size_of::<u32>())?;
+        let joined = chunk.memory.scores.part(0, sets * tiles.listed_rows * LIST * size_of::<u32>())?;
         let lists = part(chunk.memory.entry_weights, rows, LIST * ROUNDED)?;
-        command.dispatch(
-            &tiles.join,
-            &[&lists, &joined, &self.joined.whole()],
-            &constants,
-            sets,
-        );
+        command.dispatch(&tiles.join, &[&lists, &joined, &self.joined.whole()], &constants, sets);
         Ok(joined)
     }
 
     /// Attends from the first `own` rows to the whole history, and from the others to
     /// the blocks that they choose. Those before `from` read nothing.
-    fn attend_tiles(
-        &self,
-        tiles: &Tiles,
-        command: &mut Command,
-        chunk: &Chunk<'_>,
-        own: usize,
-        from: usize,
-        ends: &Ends<'_>,
-    ) -> io::Result<()> {
-        let Memory {
-            queries,
-            rotated,
-            rounded,
-            entry_weights,
-            attended,
-            ..
-        } = chunk.memory;
+    fn attend_tiles(&self, tiles: &Tiles, command: &mut Command, chunk: &Chunk<'_>, own: usize, from: usize, ends: &Ends<'_>) -> io::Result<()> {
+        let Memory { queries, rotated, rounded, entry_weights, attended, .. } = chunk.memory;
         // The rows that share a list are the same ones wherever the chunk starts, because
         // the order of a list changes how the sums of a row round.
         // A chunk that starts at an odd position leaves its first row without its pair. Prompts
         // whose bits have to repeat start at 0 or at a copy, at a multiple of 4.
         let set = tiles.listed_rows;
-        let whole_sets =
-            ((chunk.position + own).next_multiple_of(set) - chunk.position).min(chunk.rows);
-        for rows in [0..own, own..whole_sets, whole_sets..chunk.rows]
-            .map(|rows| rows.start.max(from)..rows.end)
-        {
+        let whole_sets = ((chunk.position + own).next_multiple_of(set) - chunk.position).min(chunk.rows);
+        for rows in [0..own, own..whole_sets, whole_sets..chunk.rows].map(|rows| rows.start.max(from)..rows.end) {
             if rows.is_empty() {
                 continue;
             }
@@ -538,11 +339,8 @@ impl Attention {
             };
             // The rows before these have read their queries. A tile that is not whole
             // reads what lies after its own, and gives it no weight.
-            assert!(
-                rounded.length() >= rows.len().next_multiple_of(height) * OUTPUT_WIDTH * ROUNDED
-            );
-            let constants =
-                [chunk.block, chunk.position + rows.start, rows.len()].map(|value| value as u32);
+            assert!(rounded.length() >= rows.len().next_multiple_of(height) * OUTPUT_WIDTH * ROUNDED);
+            let constants = [chunk.block, chunk.position + rows.start, rows.len()].map(|value| value as u32);
             if chosen {
                 self.choose(command, chunk, rows.clone(), ends)?;
             }
@@ -551,34 +349,14 @@ impl Attention {
             } else {
                 part(entry_weights, &rows, LIST * ROUNDED)?
             };
-            command.dispatch(
-                sides,
-                &[&part(rotated, &rows, OUTPUT_WIDTH * FLOAT)?, rounded],
-                &constants,
-                rows.len() * HEADS as usize / 4,
-            );
+            command.dispatch(sides, &[&part(rotated, &rows, OUTPUT_WIDTH * FLOAT)?, rounded], &constants, rows.len() * HEADS as usize / 4);
             command.barrier();
             ends(command, "attention, queries of tiles")?;
-            let (gated, output) = (
-                part(queries, &rows, QUERY_WIDTH * FLOAT)?,
-                part(attended, &rows, OUTPUT_WIDTH * ROUNDED)?,
-            );
+            let (gated, output) = (part(queries, &rows, QUERY_WIDTH * FLOAT)?, part(attended, &rows, OUTPUT_WIDTH * ROUNDED)?);
             let views = [chunk.addresses, rounded, &gated, &output, &lists];
-            command.dispatch(
-                tile,
-                &views[..4 + usize::from(chosen)],
-                &constants,
-                rows.len().div_ceil(height) * KV_HEADS as usize,
-            );
+            command.dispatch(tile, &views[..4 + usize::from(chosen)], &constants, rows.len().div_ceil(height) * KV_HEADS as usize);
             command.barrier();
-            ends(
-                command,
-                if chosen {
-                    "attention over lists, in tiles"
-                } else {
-                    "attention over the history, in tiles"
-                },
-            )?;
+            ends(command, if chosen { "attention over lists, in tiles" } else { "attention over the history, in tiles" })?;
         }
         Ok(())
     }
@@ -598,10 +376,6 @@ fn entries(seen: usize) -> usize {
 /// `ATTENTION_BATCH`.
 fn fitting(first: usize, rows: usize) -> usize {
     // The score and the weight of an entry take six bytes for each head.
-    let fits =
-        |count: usize| count * entries(first + count) <= ATTENTION_BATCH / 6 / HEADS as usize;
-    (1..=rows)
-        .rev()
-        .find(|&count| fits(count))
-        .expect("the scores of a row fit")
+    let fits = |count: usize| count * entries(first + count) <= ATTENTION_BATCH / 6 / HEADS as usize;
+    (1..=rows).rev().find(|&count| fits(count)).expect("the scores of a row fit")
 }

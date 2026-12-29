@@ -36,12 +36,12 @@
 //! does. `time`, `waits` and `handoffs` print a table. `../../DEVELOPMENT.md` explains
 //! its columns.
 
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+mod replay;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod handoffs;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod prompt;
-#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
-mod replay;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod score;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -76,20 +76,11 @@ mod run {
 
     /// What follows an option, if it is there.
     pub fn option<'a>(arguments: &'a [String], name: &str) -> Result<Option<&'a str>, String> {
-        let Some(at) = arguments.iter().position(|argument| argument == name) else {
-            return Ok(None);
-        };
-        arguments
-            .get(at + 1)
-            .map(|value| Some(value.as_str()))
-            .ok_or_else(|| format!("{name} needs a value"))
+        let Some(at) = arguments.iter().position(|argument| argument == name) else { return Ok(None) };
+        arguments.get(at + 1).map(|value| Some(value.as_str())).ok_or_else(|| format!("{name} needs a value"))
     }
 
-    pub fn number(
-        arguments: &[String],
-        name: &str,
-        default: usize,
-    ) -> Result<usize, Box<dyn Error>> {
+    pub fn number(arguments: &[String], name: &str, default: usize) -> Result<usize, Box<dyn Error>> {
         Ok(option(arguments, name)?.map_or(Ok(default), str::parse)?)
     }
 
@@ -98,8 +89,7 @@ mod run {
         let [path, mode, sequences, rest @ ..] = arguments.as_slice() else {
             return Err("Pass the first file of the model, `score`, `generate`, `prompt`, `compare`, `trace`, `prime`, `repeat`, `resume`, `time`, `waits` or `handoffs`, and a file of sequences".into());
         };
-        let texts = fs::read_to_string(sequences)?
-            .lines()
+        let texts = fs::read_to_string(sequences)?.lines()
             .map(|line| line.split_whitespace().map(str::parse).collect())
             .collect::<Result<Vec<Vec<u32>>, _>>()?;
         if texts.is_empty() || texts.iter().any(Vec::is_empty) {
@@ -109,24 +99,12 @@ mod run {
         let start = Instant::now();
         let directory = gguf::open(Path::new(path))?;
         let dense = Layout::new(&qwen4::bind(&directory)?.trunk).total();
-        let most_slots =
-            option(rest, "--slots")?.map_or(Ok(Limits::default().most_slots), str::parse)?;
-        let plan = Plan::new(
-            Limits {
-                most_slots,
-                ..Limits::default()
-            },
-            Parts::planned(dense),
-        )?;
+        let most_slots = option(rest, "--slots")?.map_or(Ok(Limits::default().most_slots), str::parse)?;
+        let plan = Plan::new(Limits { most_slots, ..Limits::default() }, Parts::planned(dense))?;
         let context = number(rest, "--context", CONTEXT)? as u64;
-        let rounded_from = option(rest, "--bf16")?
-            .map(str::parse::<usize>)
-            .transpose()?;
+        let rounded_from = option(rest, "--bf16")?.map(str::parse::<usize>).transpose()?;
         let register_stages = option(rest, "--registers")?.map_or(Ok(Vec::new()), Stage::list)?;
-        let mut settings = Settings {
-            register_stages,
-            ..Settings::default()
-        };
+        let mut settings = Settings { register_stages, ..Settings::default() };
         settings.experts.form.rounded = !rest.iter().any(|argument| argument == "--unrounded");
         if mode == "trace" {
             settings.captures = (0..LAYERS - 1).collect();
@@ -137,14 +115,8 @@ mod run {
         let mut engine = Engine::load(Model::load(directory, plan)?, context, settings)?;
         engine.form.rounded = rounded_from.map_or(Rounded::FASTEST, Rounded::from);
         eprintln!(
-            "Loaded in {:.1} s: {} expert slots, {:?}{}",
-            start.elapsed().as_secs_f64(),
-            engine.slots(),
-            engine.experts().mechanism(),
-            engine
-                .experts()
-                .reason()
-                .map_or(String::new(), |reason| format!(" ({reason})")),
+            "Loaded in {:.1} s: {} expert slots, {:?}{}", start.elapsed().as_secs_f64(), engine.slots(), engine.experts().mechanism(),
+            engine.experts().reason().map_or(String::new(), |reason| format!(" ({reason})")),
         );
         match mode.as_str() {
             "score" => score::run(&mut engine, &texts, rest)?,
@@ -164,18 +136,9 @@ mod run {
         Ok(())
     }
 
-    fn generate(
-        engine: &mut Engine,
-        texts: &[Vec<u32>],
-        arguments: &[String],
-    ) -> Result<(), Box<dyn Error>> {
-        let count: usize = arguments
-            .first()
-            .ok_or("Pass how many tokens to generate")?
-            .parse()?;
-        let seed = option(arguments, "--seed")?
-            .map(str::parse::<u64>)
-            .transpose()?;
+    fn generate(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
+        let count: usize = arguments.first().ok_or("Pass how many tokens to generate")?.parse()?;
+        let seed = option(arguments, "--seed")?.map(str::parse::<u64>).transpose()?;
         let uniforms = seed.map(Uniforms::new);
         for text in texts {
             let mut session = engine.session()?;
@@ -187,10 +150,7 @@ mod run {
             while generated.len() < count {
                 let token = match &uniforms {
                     None => best[0].id,
-                    Some(uniforms) => draw(
-                        &Sampler::LAUNCH.odds(&best)?,
-                        uniforms.at(session.tokens(), 0),
-                    ),
+                    Some(uniforms) => draw(&Sampler::LAUNCH.odds(&best)?, uniforms.at(session.tokens(), 0)),
                 };
                 generated.push(token);
                 if generated.len() < count {
@@ -198,18 +158,8 @@ mod run {
                 }
             }
             let steps = generated.len().saturating_sub(1);
-            eprintln!(
-                "{steps} steps, {:.1} tokens/s",
-                steps as f64 / start.elapsed().as_secs_f64()
-            );
-            println!(
-                "{}",
-                generated
-                    .iter()
-                    .map(u32::to_string)
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            );
+            eprintln!("{steps} steps, {:.1} tokens/s", steps as f64 / start.elapsed().as_secs_f64());
+            println!("{}", generated.iter().map(u32::to_string).collect::<Vec<_>>().join(" "));
         }
         Ok(())
     }

@@ -38,22 +38,11 @@ pub struct Candidate {
 /// selected on the device do not decide.
 pub fn best_of(scores: &[f32], admitted: Option<&[u32]>, keep: usize) -> Vec<Candidate> {
     let order = |a: &Candidate, b: &Candidate| {
-        b.score
-            .partial_cmp(&a.score)
-            .unwrap_or(Ordering::Equal)
-            .then(a.id.cmp(&b.id))
+        b.score.partial_cmp(&a.score).unwrap_or(Ordering::Equal).then(a.id.cmp(&b.id))
     };
-    let mut all: Vec<_> = scores
-        .iter()
-        .enumerate()
-        .filter(|(id, score)| {
-            !score.is_nan()
-                && admitted.is_none_or(|words| words[id / BLOCK] >> (id % BLOCK) & 1 == 1)
-        })
-        .map(|(id, &score)| Candidate {
-            id: id as u32,
-            score,
-        })
+    let mut all: Vec<_> = scores.iter().enumerate()
+        .filter(|(id, score)| !score.is_nan() && admitted.is_none_or(|words| words[id / BLOCK] >> (id % BLOCK) & 1 == 1))
+        .map(|(id, &score)| Candidate { id: id as u32, score })
         .collect();
     if keep == 0 {
         return Vec::new();
@@ -67,10 +56,7 @@ pub fn best_of(scores: &[f32], admitted: Option<&[u32]>, keep: usize) -> Vec<Can
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub use {
-    device::Selection,
-    head::{Head, Scored, MOST_SKIPPING, MOST_SOUGHT},
-};
+pub use {device::Selection, head::{Head, Scored, MOST_SKIPPING, MOST_SOUGHT}};
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
@@ -107,23 +93,13 @@ mod device {
         }
 
         /// With `simds` SIMD groups in a threadgroup of the first kernel.
-        pub fn compile(
-            device: &Device,
-            vocabulary: usize,
-            rows: usize,
-            simds: usize,
-        ) -> io::Result<Self> {
+        pub fn compile(device: &Device, vocabulary: usize, rows: usize, simds: usize) -> io::Result<Self> {
             // The first level of the kernel for 32 tokens holds that many groups of blocks.
             if vocabulary == 0 || rows == 0 || vocabulary > BLOCK.pow(4) {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!("No selection of {rows} rows over {vocabulary} tokens"),
-                ));
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("No selection of {rows} rows over {vocabulary} tokens")));
             }
             let compile = |most: usize, name: &str, threads| {
-                device
-                    .library(SOURCE, &[("SIMDS", simds as i64), ("MOST", most as i64)])?
-                    .pipeline(name, threads)
+                device.library(SOURCE, &[("SIMDS", simds as i64), ("MOST", most as i64)])?.pipeline(name, threads)
             };
             Ok(Self {
                 blocks: compile(32, "lwie_best_blocks", simds * 32)?,
@@ -133,9 +109,7 @@ mod device {
                     compile(MOST_KEPT, "lwie_best_tokens", SELECT_THREADS)?,
                 ],
                 whole: compile(32, "lwie_whole_weight", SELECT_THREADS)?,
-                keys: device
-                    .buffer(rows * vocabulary.div_ceil(BLOCK) * WORD)?
-                    .whole(),
+                keys: device.buffer(rows * vocabulary.div_ceil(BLOCK) * WORD)?.whole(),
                 vocabulary,
                 rows,
                 span: simds * 32,
@@ -154,13 +128,7 @@ mod device {
         /// Has a barrier inside, and none before or after. Two selections of one
         /// command need a barrier between them, because they share their keys.
         pub fn encode(
-            &self,
-            command: &mut Command,
-            scores: Rows<'_>,
-            admitted: Option<&View>,
-            keep: usize,
-            best: &View,
-            rows: usize,
+            &self, command: &mut Command, scores: Rows<'_>, admitted: Option<&View>, keep: usize, best: &View, rows: usize,
         ) {
             self.encode_blocks(command, scores, admitted, rows);
             command.barrier();
@@ -169,46 +137,21 @@ mod device {
 
         /// The first kernel of `encode`: the best key of each block. The timing runs
         /// the two apart.
-        pub fn encode_blocks(
-            &self,
-            command: &mut Command,
-            scores: Rows<'_>,
-            admitted: Option<&View>,
-            rows: usize,
-        ) {
+        pub fn encode_blocks(&self, command: &mut Command, scores: Rows<'_>, admitted: Option<&View>, rows: usize) {
             let constants = self.constants(scores, admitted, 1, rows);
             let groups = rows * self.vocabulary.div_ceil(BLOCK).div_ceil(self.span);
             // The place of the mask is never empty.
-            command.dispatch(
-                &self.blocks,
-                &[scores.view, admitted.unwrap_or(scores.view), &self.keys],
-                &constants,
-                groups,
-            );
+            command.dispatch(&self.blocks, &[scores.view, admitted.unwrap_or(scores.view), &self.keys], &constants, groups);
         }
 
         /// The second kernel, which reads the keys of the first.
         pub fn encode_tokens(
-            &self,
-            command: &mut Command,
-            scores: Rows<'_>,
-            admitted: Option<&View>,
-            keep: usize,
-            best: &View,
-            rows: usize,
+            &self, command: &mut Command, scores: Rows<'_>, admitted: Option<&View>, keep: usize, best: &View, rows: usize,
         ) {
-            assert!(
-                Self::bytes(keep, rows) <= best.length(),
-                "No room for {keep} tokens in {rows} rows"
-            );
+            assert!(Self::bytes(keep, rows) <= best.length(), "No room for {keep} tokens in {rows} rows");
             let constants = self.constants(scores, admitted, keep, rows);
             let mask = admitted.unwrap_or(scores.view);
-            command.dispatch(
-                &self.tokens[usize::from(keep > 32) + usize::from(keep > 64)],
-                &[scores.view, mask, &self.keys, best],
-                &constants,
-                rows,
-            );
+            command.dispatch(&self.tokens[usize::from(keep > 32) + usize::from(keep > 64)], &[scores.view, mask, &self.keys, best], &constants, rows);
         }
 
         /// Adds the weights of every token of each row, relative to its best one, as
@@ -216,40 +159,12 @@ mod device {
         /// in `weights`. Needs the keys of `encode_blocks` behind a barrier, so it can
         /// run beside `encode_tokens`.
         pub fn encode_whole(
-            &self,
-            command: &mut Command,
-            scores: Rows<'_>,
-            admitted: Option<&View>,
-            temperature: f32,
-            weights: &View,
-            rows: usize,
+            &self, command: &mut Command, scores: Rows<'_>, admitted: Option<&View>, temperature: f32, weights: &View, rows: usize,
         ) {
-            assert!(
-                rows * WORD <= weights.length(),
-                "No room for {rows} weights"
-            );
-            let [vocabulary, blocks, count, stride, keep, masked] =
-                self.constants(scores, admitted, 1, rows);
-            let constants = [
-                vocabulary,
-                blocks,
-                count,
-                stride,
-                keep,
-                masked,
-                temperature.to_bits(),
-            ];
-            command.dispatch(
-                &self.whole,
-                &[
-                    scores.view,
-                    admitted.unwrap_or(scores.view),
-                    &self.keys,
-                    weights,
-                ],
-                &constants,
-                rows,
-            );
+            assert!(rows * WORD <= weights.length(), "No room for {rows} weights");
+            let [vocabulary, blocks, count, stride, keep, masked] = self.constants(scores, admitted, 1, rows);
+            let constants = [vocabulary, blocks, count, stride, keep, masked, temperature.to_bits()];
+            command.dispatch(&self.whole, &[scores.view, admitted.unwrap_or(scores.view), &self.keys, weights], &constants, rows);
         }
 
         /// The best key of each block, which `encode_blocks` writes and `encode_tokens` reads.
@@ -258,33 +173,12 @@ mod device {
         }
 
         /// Panics when an operand is too small.
-        fn constants(
-            &self,
-            scores: Rows<'_>,
-            admitted: Option<&View>,
-            keep: usize,
-            rows: usize,
-        ) -> [u32; 6] {
+        fn constants(&self, scores: Rows<'_>, admitted: Option<&View>, keep: usize, rows: usize) -> [u32; 6] {
             let blocks = self.vocabulary.div_ceil(BLOCK);
-            assert!(
-                (1..=MOST_KEPT).contains(&keep) && (1..=self.rows).contains(&rows),
-                "No selection of {keep} tokens in {rows} rows"
-            );
-            assert!(
-                scores.stride >= self.vocabulary
-                    && ((rows - 1) * scores.stride + self.vocabulary) * WORD
-                        <= scores.view.length()
-            );
+            assert!((1..=MOST_KEPT).contains(&keep) && (1..=self.rows).contains(&rows), "No selection of {keep} tokens in {rows} rows");
+            assert!(scores.stride >= self.vocabulary && ((rows - 1) * scores.stride + self.vocabulary) * WORD <= scores.view.length());
             assert!(admitted.is_none_or(|words| rows * blocks * WORD <= words.length()));
-            [
-                self.vocabulary,
-                blocks,
-                rows,
-                scores.stride,
-                keep,
-                admitted.is_some().into(),
-            ]
-            .map(|value| value as u32)
+            [self.vocabulary, blocks, rows, scores.stride, keep, admitted.is_some().into()].map(|value| value as u32)
         }
 
         /// The tokens of one row, best first. There are fewer than `keep` when the
@@ -295,15 +189,9 @@ mod device {
         pub unsafe fn read(best: &View, keep: usize, row: usize) -> Vec<Candidate> {
             // SAFETY: the caller leaves the bytes alone.
             let words: Vec<u32> = unsafe { best.read(row * keep * 2, keep * 2) };
-            words
-                .as_chunks::<2>()
-                .0
-                .iter()
+            words.as_chunks::<2>().0.iter()
                 .take_while(|[id, _]| *id != NO_TOKEN)
-                .map(|&[id, score]| Candidate {
-                    id,
-                    score: f32::from_bits(score),
-                })
+                .map(|&[id, score]| Candidate { id, score: f32::from_bits(score) })
                 .collect()
         }
     }

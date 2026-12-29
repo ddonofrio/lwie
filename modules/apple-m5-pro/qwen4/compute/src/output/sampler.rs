@@ -27,25 +27,15 @@ fn invalid(message: impl Into<String>) -> io::Error {
 
 impl Settings {
     /// The [fixed launch](https://github.com/ddonofrio/lwie/issues/41).
-    pub const LAUNCH: Self = Self {
-        temperature: 1.0,
-        top_k: 20,
-        top_p: 0.95,
-        min_p: 0.0,
-    };
+    pub const LAUNCH: Self = Self { temperature: 1.0, top_k: 20, top_p: 0.95, min_p: 0.0 };
 
     pub fn validate(&self) -> io::Result<()> {
         if !self.temperature.is_finite() || self.temperature < 0.0 {
-            return Err(invalid(format!(
-                "temperature is {}, and has to be 0 or more",
-                self.temperature
-            )));
+            return Err(invalid(format!("temperature is {}, and has to be 0 or more", self.temperature)));
         }
         for (name, value) in [("top_p", self.top_p), ("min_p", self.min_p)] {
             if !(0.0..=1.0).contains(&value) {
-                return Err(invalid(format!(
-                    "{name} is {value}, and has to be from 0 to 1"
-                )));
+                return Err(invalid(format!("{name} is {value}, and has to be from 0 to 1")));
             }
         }
         Ok(())
@@ -74,16 +64,10 @@ impl Settings {
     /// rest, and top_p the fewest of those whose part of their sum passes it.
     pub fn odds(&self, best: &[Candidate]) -> io::Result<Vec<Share>> {
         let Some(first) = best.first().filter(|first| first.score.is_finite()) else {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "A row has no admitted token with a finite score",
-            ));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "A row has no admitted token with a finite score"));
         };
         if self.temperature == 0.0 {
-            return Ok(vec![Share {
-                id: first.id,
-                odds: 1.0,
-            }]);
+            return Ok(vec![Share { id: first.id, odds: 1.0 }]);
         }
         let mut shares = self.weights(best, first.score);
         // Rounding can leave a limit near the sum unreached, and then all stay.
@@ -94,17 +78,9 @@ impl Settings {
 
     /// Weights relative to the first token, before top_p.
     fn weights(&self, best: &[Candidate], first: f32) -> Vec<Share> {
-        let most = if self.top_k == 0 {
-            best.len()
-        } else {
-            self.top_k
-        };
-        best.iter()
-            .take(most)
-            .map(|one| Share {
-                id: one.id,
-                odds: ((f64::from(one.score) - f64::from(first)) / self.temperature).exp(),
-            })
+        let most = if self.top_k == 0 { best.len() } else { self.top_k };
+        best.iter().take(most)
+            .map(|one| Share { id: one.id, odds: ((f64::from(one.score) - f64::from(first)) / self.temperature).exp() })
             .take_while(|share| share.odds > 0.0 && share.odds >= self.min_p)
             .collect()
     }
@@ -115,12 +91,7 @@ impl Settings {
     ///
     /// The weights that count for top_p add up to no less than those of `best` and
     /// to no more than `whole`. The result stands when both ends cut at one token.
-    pub fn odds_within(
-        &self,
-        best: &[Candidate],
-        whole: f64,
-        error: f64,
-    ) -> io::Result<Option<Vec<Share>>> {
+    pub fn odds_within(&self, best: &[Candidate], whole: f64, error: f64) -> io::Result<Option<Vec<Share>>> {
         let Some(first) = best.first().filter(|first| first.score.is_finite()) else {
             return self.odds(best).map(Some);
         };
@@ -134,16 +105,9 @@ impl Settings {
             return Ok(None);
         }
         // Without another cut the whole sum counts, so both ends are near it.
-        let least = if self.top_k == 0 && self.min_p == 0.0 {
-            own.max(whole * (1.0 - error))
-        } else {
-            own
-        };
-        let ends =
-            [least, whole.max(own) * (1.0 + error)].map(|end| passing(&shares, self.top_p * end));
-        let [Some(count), Some(last)] = ends else {
-            return Ok(None);
-        };
+        let least = if self.top_k == 0 && self.min_p == 0.0 { own.max(whole * (1.0 - error)) } else { own };
+        let ends = [least, whole.max(own) * (1.0 + error)].map(|end| passing(&shares, self.top_p * end));
+        let [Some(count), Some(last)] = ends else { return Ok(None) };
         if count != last {
             return Ok(None);
         }
@@ -164,12 +128,7 @@ impl Settings {
     /// Whoever draws from the result, or tests guesses against it, gives each token
     /// its odds on average over `uniform`, within 1e-5 by the rounding of the sum. So
     /// nothing has to sort or list the vocabulary.
-    pub fn odds_with_one_other(
-        &self,
-        best: &[Candidate],
-        scores: &[f32],
-        uniform: f64,
-    ) -> io::Result<Vec<Share>> {
+    pub fn odds_with_one_other(&self, best: &[Candidate], scores: &[f32], uniform: f64) -> io::Result<Vec<Share>> {
         /// Tokens whose weights add up before the search looks at them one by one.
         const PART: usize = 1024;
         let Some(first) = best.first().filter(|first| first.score.is_finite()) else {
@@ -180,22 +139,12 @@ impl Settings {
             return Ok(normal(shares));
         }
         let (scale, least) = (1.0 / self.temperature as f32, self.min_p as f32);
-        let mut weights: Vec<f32> = scores
-            .iter()
-            .map(|score| {
-                let weight = small_exp((score - first.score) * scale);
-                if weight >= least {
-                    weight
-                } else {
-                    0.0
-                }
-            })
-            .collect();
+        let mut weights: Vec<f32> = scores.iter().map(|score| {
+            let weight = small_exp((score - first.score) * scale);
+            if weight >= least { weight } else { 0.0 }
+        }).collect();
         best.iter().for_each(|one| weights[one.id as usize] = 0.0);
-        let parts: Vec<f64> = weights
-            .chunks(PART)
-            .map(|part| f64::from(part.iter().sum::<f32>()))
-            .collect();
+        let parts: Vec<f64> = weights.chunks(PART).map(|part| f64::from(part.iter().sum::<f32>())).collect();
         let others: f64 = parts.iter().sum();
         let mut left = uniform * others;
         let part = parts.iter().position(|&part| {
@@ -206,13 +155,7 @@ impl Settings {
         // Rounding can pass the end of a part, and its last token with a weight stays.
         let mut found = None;
         if let Some(part) = part {
-            for (id, &weight) in weights
-                .iter()
-                .enumerate()
-                .skip(part * PART)
-                .take(PART)
-                .filter(|(_, weight)| **weight > 0.0)
-            {
+            for (id, &weight) in weights.iter().enumerate().skip(part * PART).take(PART).filter(|(_, weight)| **weight > 0.0) {
                 found = Some(id as u32);
                 left -= f64::from(weight);
                 if left < 0.0 {
@@ -229,23 +172,12 @@ impl Settings {
     pub fn odds_of(&self, scores: &[f32]) -> io::Result<Vec<Share>> {
         /// Rounding of a sum of a whole vocabulary in doubles.
         const ERROR: f64 = 1e-10;
-        let most = if self.top_k == 0 {
-            scores.len()
-        } else {
-            self.top_k.min(scores.len())
-        };
+        let most = if self.top_k == 0 { scores.len() } else { self.top_k.min(scores.len()) };
         // Few tokens are cheap to sort. With top_p 1 no part of them is enough.
         if self.top_p < 1.0 {
-            let first = scores
-                .iter()
-                .copied()
-                .filter(|score| !score.is_nan())
-                .fold(f32::NEG_INFINITY, f32::max);
-            let whole = scores
-                .iter()
-                .filter(|score| !score.is_nan())
-                .map(|&score| ((f64::from(score) - f64::from(first)) / self.temperature).exp())
-                .sum();
+            let first = scores.iter().copied().filter(|score| !score.is_nan()).fold(f32::NEG_INFINITY, f32::max);
+            let whole = scores.iter().filter(|score| !score.is_nan())
+                .map(|&score| ((f64::from(score) - f64::from(first)) / self.temperature).exp()).sum();
             let mut keep = MOST_KEPT * 8;
             while keep < most {
                 if let Some(odds) = self.odds_within(&best_of(scores, None, keep), whole, ERROR)? {
@@ -270,35 +202,20 @@ fn small_exp(value: f32) -> f32 {
     let whole = (kept * LOG2_E - 0.5) as i32;
     let rest = kept - whole as f32 * HIGH - whole as f32 * LOW;
     let mut sum = 1.0 / 5040.0;
-    for factor in [
-        1.0 / 720.0,
-        1.0 / 120.0,
-        1.0 / 24.0,
-        1.0 / 6.0,
-        0.5,
-        1.0,
-        1.0,
-    ] {
+    for factor in [1.0 / 720.0, 1.0 / 120.0, 1.0 / 24.0, 1.0 / 6.0, 0.5, 1.0, 1.0] {
         sum = sum * rest + factor;
     }
     let power = f32::from_bits(((whole + 127) as u32) << 23);
-    if value >= -87.0 {
-        sum * power
-    } else {
-        0.0
-    }
+    if value >= -87.0 { sum * power } else { 0.0 }
 }
 
 /// How many shares it takes for their sum to pass a limit.
 fn passing(shares: &[Share], limit: f64) -> Option<usize> {
     let mut sum = 0.0;
-    shares
-        .iter()
-        .position(|share| {
-            sum += share.odds;
-            sum > limit
-        })
-        .map(|last| last + 1)
+    shares.iter().position(|share| {
+        sum += share.odds;
+        sum > limit
+    }).map(|last| last + 1)
 }
 
 fn normal(mut shares: Vec<Share>) -> Vec<Share> {
@@ -315,15 +232,13 @@ fn total(shares: &[Share]) -> f64 {
 pub fn draw(shares: &[Share], uniform: f64) -> u32 {
     let target = uniform * total(shares);
     let mut sum = 0.0;
-    shares
-        .iter()
+    shares.iter()
         .find(|share| {
             sum += share.odds;
             sum > target
         })
         .or(shares.last())
-        .expect("a row keeps at least one token")
-        .id
+        .expect("a row keeps at least one token").id
 }
 
 /// The random numbers of a request. Each is a function of the seed, the position

@@ -10,13 +10,9 @@ const SIZE: usize = 2 + LEVELS + ORDERS - 1;
 /// At temperature 0, Splash's fit over two other models (4250b866,
 /// `runtime/model/VerifyBudget.hpp`): the slope of the draft's log odds, then a
 /// constant for each level. The place of a child changes nothing.
-const GREEDY: [f64; SIZE] = [
-    0.7, 0.0, 0.0, -0.35, -0.8, -0.75, -0.75, -0.85, -0.45, 0.0, 0.0, 0.0,
-];
+const GREEDY: [f64; SIZE] = [0.7, 0.0, 0.0, -0.35, -0.8, -0.75, -0.75, -0.85, -0.45, 0.0, 0.0, 0.0];
 /// When sampling, a fit over the guesses of four recorded replies of this model.
-const SAMPLED: [f64; SIZE] = [
-    0.42, 0.13, 0.30, -0.02, -0.01, -0.10, 0.04, -0.14, 0.01, -0.99, -1.56, -1.96,
-];
+const SAMPLED: [f64; SIZE] = [0.42, 0.13, 0.30, -0.02, -0.01, -0.10, 0.04, -0.14, 0.01, -0.99, -1.56, -1.96];
 /// How sure the start is, as variances. Splash's precisions, about 20 guesses each.
 const SLOPE: f64 = 1.0 / 50.0;
 const CONSTANT: f64 = 1.0 / 4.0;
@@ -64,11 +60,7 @@ impl Chances {
         for (term, row) in spread.iter_mut().enumerate() {
             row[term] = if term < 2 { SLOPE } else { CONSTANT };
         }
-        Self {
-            sampled,
-            terms: if sampled { SAMPLED } else { GREEDY },
-            spread,
-        }
+        Self { sampled, terms: if sampled { SAMPLED } else { GREEDY }, spread }
     }
 
     /// Whether a guess has the chance of its own test, given its place.
@@ -78,11 +70,7 @@ impl Chances {
 
     /// The terms of a guess, with their factors.
     fn factors(&self, level: usize, order: usize, odds: f64) -> [f64; SIZE] {
-        let order = if self.sampled {
-            order.min(ORDERS - 1)
-        } else {
-            0
-        };
+        let order = if self.sampled { order.min(ORDERS - 1) } else { 0 };
         let mut factors = [0.0; SIZE];
         factors[order.min(1)] = logit(odds);
         factors[2 + level] = 1.0;
@@ -93,25 +81,14 @@ impl Chances {
     }
 
     fn free(&self, factors: &[f64; SIZE]) -> f64 {
-        1.0 / (1.0
-            + (-self
-                .terms
-                .iter()
-                .zip(factors)
-                .map(|(term, factor)| term * factor)
-                .sum::<f64>())
-            .exp())
+        1.0 / (1.0 + (-self.terms.iter().zip(factors).map(|(term, factor)| term * factor).sum::<f64>()).exp())
     }
 
     /// The chance that the token after a kept row is this guess, the `order`-th drawn.
     /// The target chooses one token, and `cap` is what the guesses before it left.
     pub fn of(&self, level: usize, order: usize, odds: f64, cap: f64) -> f64 {
         let free = self.free(&self.factors(level, order, odds));
-        if self.sampled {
-            cap * free
-        } else {
-            free.min(cap)
-        }
+        if self.sampled { cap * free } else { free.min(cap) }
     }
 
     /// Learns from every drawn child of the rows that the text went through.
@@ -119,28 +96,12 @@ impl Chances {
         for (&row, &token) in kept.rows.iter().zip(&kept.tokens) {
             let node = &tree.nodes[row];
             // A copied guess that stays leaves no test to the drawn ones.
-            if self.sampled
-                && node
-                    .children
-                    .first()
-                    .is_some_and(|child| child.copied.is_some() && child.token == token)
-            {
+            if self.sampled && node.children.first().is_some_and(|child| child.copied.is_some() && child.token == token) {
                 continue;
             }
-            for (order, child) in node
-                .children
-                .iter()
-                .filter(|child| child.copied.is_none())
-                .enumerate()
-            {
+            for (order, child) in node.children.iter().filter(|child| child.copied.is_none()).enumerate() {
                 let chosen = child.token == token;
-                self.observe(Label {
-                    level: node.level,
-                    order,
-                    odds: child.odds,
-                    cap: child.cap,
-                    chosen,
-                });
+                self.observe(Label { level: node.level, order, odds: child.odds, cap: child.cap, chosen });
                 if self.sampled && chosen {
                     break;
                 }
@@ -155,24 +116,10 @@ impl Chances {
         if !self.sampled && chance > label.cap {
             return;
         }
-        (0..SIZE)
-            .filter(|&term| factors[term] != 0.0)
-            .for_each(|term| self.spread[term][term] += DRIFT);
-        let reach: [f64; SIZE] = std::array::from_fn(|term| {
-            self.spread[term]
-                .iter()
-                .zip(factors)
-                .map(|(own, factor)| own * factor)
-                .sum()
-        });
+        (0..SIZE).filter(|&term| factors[term] != 0.0).for_each(|term| self.spread[term][term] += DRIFT);
+        let reach: [f64; SIZE] = std::array::from_fn(|term| self.spread[term].iter().zip(factors).map(|(own, factor)| own * factor).sum());
         let weight = chance * (1.0 - chance);
-        let scale = 1.0
-            + weight
-                * reach
-                    .iter()
-                    .zip(factors)
-                    .map(|(reach, factor)| reach * factor)
-                    .sum::<f64>();
+        let scale = 1.0 + weight * reach.iter().zip(factors).map(|(reach, factor)| reach * factor).sum::<f64>();
         let miss = f64::from(u8::from(label.chosen)) - chance;
         for term in 0..SIZE {
             self.terms[term] += reach[term] * miss / scale;

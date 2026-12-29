@@ -8,12 +8,12 @@
 //! odds under any choice of rows made here.
 
 mod chances;
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub mod conversation;
 mod copies;
 mod cycle;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub mod conversation;
 mod lookup;
 mod pace;
 mod record;
@@ -24,9 +24,7 @@ pub use chances::{Chances, Label};
 pub use copies::{Agreement, Copied, Copier, Copies};
 pub use cycle::{Engine, Generation, Guesses, Reply};
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub use device::{
-    read_prompt, start_prompt, Begun, DFlash, Guesser, Joined, Nothing, Spent, Unread,
-};
+pub use device::{read_prompt, start_prompt, Begun, DFlash, Guesser, Joined, Nothing, Spent, Unread};
 pub use lookup::{Lookup, Match, LONGEST, SHORTEST};
 pub use pace::{Costs, Pace, SIZES};
 pub use record::{Cycle, Doing, Recorder, Span};
@@ -90,9 +88,7 @@ impl Draws for Seeded {
             sum > place
         });
         // Rounding can leave a place near the sum unreached.
-        found
-            .or_else(|| weights.iter().rposition(|&weight| weight > 0.0))
-            .expect("a choice needs a weight above zero")
+        found.or_else(|| weights.iter().rposition(|&weight| weight > 0.0)).expect("a choice needs a weight above zero")
     }
 }
 
@@ -134,26 +130,12 @@ pub struct Speculation<D> {
 impl<D: Draws> Speculation<D> {
     /// With `repeatable` no choice reads a clock, so a seed gives the same rows.
     pub fn new(shape: Shape, costs: Costs, repeatable: bool, draws: D) -> Self {
-        let chances = Chances::new(if shape.by_place {
-            shape.temperature
-        } else {
-            0.0
-        });
+        let chances = Chances::new(if shape.by_place { shape.temperature } else { 0.0 });
         // Splash's chances fit the texts that turn copies on, also when sampling.
-        let copies = Copies::new(if shape.trust > 0.0 {
-            0.0
-        } else {
-            shape.temperature
-        });
+        let copies = Copies::new(if shape.trust > 0.0 { 0.0 } else { shape.temperature });
         Self {
-            shape,
-            chances,
-            copier: Copier::default(),
-            copied: Copied::default(),
-            copies,
-            pace: Pace::new(costs, repeatable),
-            draws,
-            counts: Counts::default(),
+            shape, chances, copier: Copier::default(), copied: Copied::default(), copies,
+            pace: Pace::new(costs, repeatable), draws, counts: Counts::default(),
         }
     }
 
@@ -175,47 +157,27 @@ impl<D: Draws> Speculation<D> {
     /// Finds the copied guesses of the next cycle. `text` is the prompt and the
     /// reply so far.
     pub fn read(&mut self, text: &[u32]) {
-        let Some(shortest) = self.shape.lookup else {
-            return;
-        };
-        self.copied = self
-            .copier
-            .read(text, (shortest, self.shape.trust), &mut self.copies);
+        let Some(shortest) = self.shape.lookup else { return };
+        self.copied = self.copier.read(text, (shortest, self.shape.trust), &mut self.copies);
     }
 
     /// The rows of the next pass, used or not. It reads finished cycles and the text.
     pub fn size(&self) -> usize {
-        self.pace
-            .size(self.shape.rows, &self.copies.ahead(&self.copied))
+        self.pace.size(self.shape.rows, &self.copies.ahead(&self.copied))
     }
 
     /// The tree after `token`, the last one of the text. At most `left` tokens are
     /// still wanted, and none after one of `stops`.
     pub fn grow(&mut self, token: u32, guesses: &Lattice, left: usize, stops: &[u32]) -> Tree {
         self.shape.beside = self.pace.less();
-        let start = Start {
-            token,
-            copied: &self.copied,
-            left,
-            stops,
-        };
-        let mut tree = Tree::grow(
-            &start,
-            guesses,
-            &self.shape,
-            (&self.chances, &self.copies),
-            &mut self.draws,
-        );
+        let start = Start { token, copied: &self.copied, left, stops };
+        let mut tree = Tree::grow(&start, guesses, &self.shape, (&self.chances, &self.copies), &mut self.draws);
         tree.cut(self.size(), &self.pace.cut());
         tree
     }
 
     /// `target` gives the odds of the token after a row of the pass.
-    pub fn accept(
-        &mut self,
-        tree: &Tree,
-        target: impl FnMut(usize) -> io::Result<Vec<Share>>,
-    ) -> io::Result<Kept> {
+    pub fn accept(&mut self, tree: &Tree, target: impl FnMut(usize) -> io::Result<Vec<Share>>) -> io::Result<Kept> {
         accept(tree, &mut self.draws, target)
     }
 
@@ -225,27 +187,17 @@ impl<D: Draws> Speculation<D> {
         let size = self.size();
         self.chances.learn(tree, kept);
         self.copies.learn(tree, kept);
-        self.pace
-            .observe(tree, size, kept.tokens.len(), milliseconds);
+        self.pace.observe(tree, size, kept.tokens.len(), milliseconds);
         let counts = &mut self.counts;
         counts.cycles += 1;
         counts.tokens += kept.tokens.len() as u64;
         counts.rows += tree.rows as u64;
         counts.pass_rows += size as u64;
-        counts.kept[..kept.guesses]
-            .iter_mut()
-            .for_each(|count| *count += 1);
+        counts.kept[..kept.guesses].iter_mut().for_each(|count| *count += 1);
         counts.matches += u64::from(!self.copied.tokens.is_empty());
         for (level, (&row, &token)) in kept.rows.iter().zip(&kept.tokens).enumerate() {
-            let own = tree.nodes[row]
-                .children
-                .first()
-                .is_some_and(|child| child.copied.is_some() && child.token == token);
-            counts
-                .copied
-                .get_mut(level)
-                .into_iter()
-                .for_each(|count| *count += u64::from(own));
+            let own = tree.nodes[row].children.first().is_some_and(|child| child.copied.is_some() && child.token == token);
+            counts.copied.get_mut(level).into_iter().for_each(|count| *count += u64::from(own));
         }
         counts.missing_experts += missing_experts;
         counts.milliseconds += milliseconds;

@@ -11,17 +11,10 @@ pub fn gate_delta_output(
     epsilon: f32,
 ) -> io::Result<()> {
     let width = weights.len();
-    if width == 0
-        || output.is_empty()
-        || z.len() != output.len()
-        || output.len() % width != 0
-        || !epsilon.is_finite()
-        || epsilon <= 0.0
+    if width == 0 || output.is_empty() || z.len() != output.len()
+        || output.len() % width != 0 || !epsilon.is_finite() || epsilon <= 0.0
     {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Invalid recurrent output layout",
-        ));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid recurrent output layout"));
     }
     for (head, gate_head) in output.chunks_exact_mut(width).zip(z.chunks_exact(width)) {
         let squares: f32 = head.iter().map(|x| x * x).sum();

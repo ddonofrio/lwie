@@ -3,8 +3,7 @@ use std::io;
 
 use crate::metal::{Encoder, Kernel, Slice};
 
-const ROW_FLOATS: usize = (crate::qwen35::RECURRENT_QKV
-    + crate::qwen35::WIDTH
+const ROW_FLOATS: usize = (crate::qwen35::RECURRENT_QKV + crate::qwen35::WIDTH
     + 2 * crate::qwen35::RECURRENT_RANK) as usize;
 const THREADS: u32 = 128;
 const GROUPS: u32 = 2 * (ROW_FLOATS as u32 / 4).div_ceil(THREADS);
@@ -44,13 +43,7 @@ impl Pair {
         bytes[..4].copy_from_slice(&a);
         bytes[4..].copy_from_slice(&b);
         let [qkv, z, alpha, beta] = planes;
-        encoder.dispatch(
-            kernel,
-            GROUPS,
-            THREADS,
-            &[self.storage, qkv, z, alpha, beta],
-            Some((5, &bytes)),
-        )?;
+        encoder.dispatch(kernel, GROUPS, THREADS, &[self.storage, qkv, z, alpha, beta], Some((5, &bytes)))?;
         encoder.buffer_barrier()
     }
 }
@@ -65,10 +58,7 @@ mod paired {
     pub(crate) const CACHE_BYTES: usize = SLOTS * ROW_FLOATS * size_of::<f32>();
 
     #[derive(Clone, Copy)]
-    struct Entry {
-        used: u64,
-        id: u32,
-    }
+    struct Entry { used: u64, id: u32 }
 
     /// Inactive blocked-prefill scratch holds the GPU rows. The metadata is
     /// cleared before any blocked-prefill command reuses those bytes.
@@ -79,13 +69,7 @@ mod paired {
 
     impl Default for Cache {
         fn default() -> Self {
-            Self {
-                entries: [Entry {
-                    used: 0,
-                    id: ABSENT,
-                }; SLOTS],
-                clock: 0,
-            }
+            Self { entries: [Entry { used: 0, id: ABSENT }; SLOTS], clock: 0 }
         }
     }
 
@@ -96,32 +80,24 @@ mod paired {
         }
 
         fn lookup(&self, id: u32) -> Option<u32> {
-            Self::set(id)
-                .find(|&slot| self.entries[slot].id == id)
-                .map(|slot| slot as u32)
+            Self::set(id).find(|&slot| self.entries[slot].id == id).map(|slot| slot as u32)
         }
 
         #[cfg(test)]
-        pub(crate) fn contains(&self, id: u32) -> bool {
-            self.lookup(id).is_some()
-        }
+        pub(crate) fn contains(&self, id: u32) -> bool { self.lookup(id).is_some() }
 
         pub(crate) fn plan(&self, storage: Slice, ids: [u32; 2]) -> Pair {
             let mut slots = ids.map(|id| self.lookup(id).unwrap_or(ABSENT));
             let mut save = [ABSENT; 2];
             let transfer = if slots.contains(&ABSENT) {
                 for i in 0..2 {
-                    if slots[i] != ABSENT {
-                        continue;
-                    }
+                    if slots[i] != ABSENT { continue; }
                     if i == 1 && ids[1] == ids[0] {
                         slots[1] = slots[0];
                         continue;
                     }
-                    let slot = Self::set(ids[i])
-                        .filter(|&j| j as u32 != slots[1 - i])
-                        .min_by_key(|&j| self.entries[j].used)
-                        .unwrap() as u32;
+                    let slot = Self::set(ids[i]).filter(|&j| j as u32 != slots[1 - i])
+                        .min_by_key(|&j| self.entries[j].used).unwrap() as u32;
                     slots[i] = slot;
                     save[i] = slot;
                 }
@@ -129,21 +105,13 @@ mod paired {
             } else {
                 Transfer::Restore(slots)
             };
-            Pair {
-                storage,
-                ids,
-                slots,
-                transfer,
-            }
+            Pair { storage, ids, slots, transfer }
         }
 
         pub(crate) fn complete(&mut self, pass: Pair) {
             self.clock += 1;
             for (id, slot) in pass.ids.into_iter().zip(pass.slots) {
-                self.entries[slot as usize] = Entry {
-                    used: self.clock,
-                    id,
-                };
+                self.entries[slot as usize] = Entry { used: self.clock, id };
             }
         }
     }
@@ -154,15 +122,9 @@ mod paired {
 
         #[test]
         fn cache_keeps_both_columns_in_one_set_and_saves_duplicate_ids_once() {
-            let storage = Slice {
-                buffer: 0,
-                byte_offset: 0,
-            };
+            let storage = Slice { buffer: 0, byte_offset: 0 };
             let mut cache = Cache::default();
-            let ids: Vec<_> = (0..1000)
-                .filter(|&id| Cache::set(id) == Cache::set(0))
-                .take(5)
-                .collect();
+            let ids: Vec<_> = (0..1000).filter(|&id| Cache::set(id) == Cache::set(0)).take(5).collect();
             let pass = cache.plan(storage, [ids[0]; 2]);
             assert!(matches!(pass.transfer, Transfer::Save([0, ABSENT])));
             assert!(!cache.contains(ids[0]));

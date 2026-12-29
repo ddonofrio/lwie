@@ -52,17 +52,12 @@ fn letters(text: &str) -> usize {
 fn contraction(text: &str) -> Option<usize> {
     let mut chars = text.strip_prefix('\'')?.chars();
     let first = chars.next()?;
-    Some(
-        match (
-            first.to_ascii_lowercase(),
-            chars.next().map(|c| c.to_ascii_lowercase()),
-        ) {
-            // The long s is an s when case is ignored.
-            ('s' | 't' | 'm' | 'd' | 'ſ', _) => 1 + first.len_utf8(),
-            ('r' | 'v', Some('e')) | ('l', Some('l')) => 3,
-            _ => return None,
-        },
-    )
+    Some(match (first.to_ascii_lowercase(), chars.next().map(|c| c.to_ascii_lowercase())) {
+        // The long s is an s when case is ignored.
+        ('s' | 't' | 'm' | 'd' | 'ſ', _) => 1 + first.len_utf8(),
+        ('r' | 'v', Some('e')) | ('l', Some('l')) => 3,
+        _ => return None,
+    })
 }
 
 /// Bytes of the first piece of `text`, which is not empty.

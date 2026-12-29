@@ -29,16 +29,10 @@ impl Text {
         let mut line = |scale: f32, unit: bool| {
             let mut values: Vec<f32> = Vec::with_capacity(rows * HEAD);
             for row in 0..rows {
-                let mut next: Vec<f32> = (0..HEAD)
-                    .map(|at| {
-                        let before = if row == 0 {
-                            0.0
-                        } else {
-                            values[(row - 1) * HEAD + at]
-                        };
-                        near * before + scale * random.value()
-                    })
-                    .collect();
+                let mut next: Vec<f32> = (0..HEAD).map(|at| {
+                    let before = if row == 0 { 0.0 } else { values[(row - 1) * HEAD + at] };
+                    near * before + scale * random.value()
+                }).collect();
                 if unit {
                     let size = next.iter().map(|value| value * value).sum::<f32>().sqrt();
                     next.iter_mut().for_each(|value| *value /= size);
@@ -48,27 +42,16 @@ impl Text {
             values
         };
         let (keys, queries, values) = (line(0.1, true), line(0.1, true), line(1.0, false));
-        let decays = (0..rows)
-            .map(|_| 1.0 - (1.0 - slow) * random.value().abs())
-            .collect();
+        let decays = (0..rows).map(|_| 1.0 - (1.0 - slow) * random.value().abs()).collect();
         let betas = (0..rows).map(|_| random.value().abs()).collect();
-        Self {
-            keys,
-            queries,
-            values,
-            decays,
-            betas,
-        }
+        Self { keys, queries, values, decays, betas }
     }
 
     fn part(&self, from: usize, to: usize) -> Rows<'_> {
         let rows = |values| &<Vec<f32> as AsRef<[f32]>>::as_ref(values)[from * HEAD..to * HEAD];
         Rows {
-            keys: rows(&self.keys),
-            queries: rows(&self.queries),
-            values: rows(&self.values),
-            decays: &self.decays[from..to],
-            betas: &self.betas[from..to],
+            keys: rows(&self.keys), queries: rows(&self.queries), values: rows(&self.values),
+            decays: &self.decays[from..to], betas: &self.betas[from..to],
         }
     }
 }
@@ -76,9 +59,7 @@ impl Text {
 /// The distance of the state and of what the rows read, for each form.
 fn distances(title: &str, text: &Text, chunks: &[usize]) -> Vec<(&'static str, f64, f64)> {
     let forms: [(&str, Option<Keys>); 4] = [
-        ("by rows", None),
-        ("blocks, whole keys", Some(Keys::Whole)),
-        ("blocks, keys in halves", Some(Keys::Halves)),
+        ("by rows", None), ("blocks, whole keys", Some(Keys::Whole)), ("blocks, keys in halves", Some(Keys::Halves)),
         ("blocks, BF16 keys", Some(Keys::Rounded)),
     ];
     let through = |advance: &mut dyn FnMut(&Rows<'_>)| {
@@ -90,37 +71,25 @@ fn distances(title: &str, text: &Text, chunks: &[usize]) -> Vec<(&'static str, f
     };
     let (mut state, mut lines) = (vec![0.0; HEAD * HEAD], Vec::new());
     through(&mut |rows| lines.extend(exact(rows, &mut state)));
-    forms
-        .into_iter()
-        .map(|(name, form)| {
-            let (mut own, mut read) = (vec![0.0; HEAD * HEAD], Vec::new());
-            through(&mut |rows| {
-                read.extend(match form {
-                    None => by_rows(rows, &mut own),
-                    Some(keys) => by_blocks(rows, &mut own, keys),
-                })
-            });
-            let found = (name, distance(&state, &own), distance(&lines, &read));
-            println!("{title}; {name}: state {:.1}, rows {:.1}", found.1, found.2);
-            found
-        })
-        .collect()
+    forms.into_iter().map(|(name, form)| {
+        let (mut own, mut read) = (vec![0.0; HEAD * HEAD], Vec::new());
+        through(&mut |rows| read.extend(match form {
+            None => by_rows(rows, &mut own),
+            Some(keys) => by_blocks(rows, &mut own, keys),
+        }));
+        let found = (name, distance(&state, &own), distance(&lines, &read));
+        println!("{title}; {name}: state {:.1}, rows {:.1}", found.1, found.2);
+        found
+    }).collect()
 }
 
 #[test]
 fn blocks_are_as_near_to_f64_as_rows() {
-    for (name, near, slow) in [
-        ("near keys, slow decay", 0.9, 0.999),
-        ("other keys, fast decay", 0.0, 0.5),
-        ("equal keys", 1.0, 0.9999),
-    ] {
+    for (name, near, slow) in [("near keys, slow decay", 0.9, 0.999), ("other keys, fast decay", 0.0, 0.5), ("equal keys", 1.0, 0.9999)] {
         let text = Text::new(700, near, slow);
         let found = distances(name, &text, &[512, 187, 1]);
         for (form, state, rows) in &found[1..3] {
-            assert!(
-                *state <= found[0].1.max(24.0) && *rows <= found[0].2.max(24.0),
-                "{form}"
-            );
+            assert!(*state <= found[0].1.max(24.0) && *rows <= found[0].2.max(24.0), "{form}");
         }
     }
 }

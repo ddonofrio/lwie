@@ -37,54 +37,18 @@ const HEAD_LIMIT: f64 = 3e-3;
 /// no error goes from one block into the next. `streams` has those before each block and
 /// after the last one, and `experts` the choices of each block, both for every token from
 /// the start of the text on.
-pub fn blocks_agree(
-    reference: &Reference<'_>,
-    text: &[u32],
-    streams: &[Vec<f32>],
-    experts: &[Vec<u32>],
-    hidden: &[f32],
-) -> bool {
+pub fn blocks_agree(reference: &Reference<'_>, text: &[u32], streams: &[Vec<f32>], experts: &[Vec<u32>], hidden: &[f32]) -> bool {
     let mut report = Report::default();
-    report.compare(
-        "streams of the embedding",
-        0.0,
-        &reference.embed(text).unwrap(),
-        &streams[0],
-    );
+    report.compare("streams of the embedding", 0.0, &reference.embed(text).unwrap(), &streams[0]);
     for (block, (pair, experts)) in streams.windows(2).zip(experts).enumerate() {
         let mut expected = pair[0].clone();
-        reference
-            .block(
-                block,
-                text,
-                &mut expected,
-                KeyValues::Int8,
-                Some(experts),
-                |_| Ok(()),
-            )
-            .unwrap();
+        reference.block(block, text, &mut expected, KeyValues::Int8, Some(experts), |_| Ok(())).unwrap();
         // What the block adds, because the streams that it only passes on hide an error.
-        let added = |after: &[f32]| {
-            after
-                .iter()
-                .zip(&pair[0])
-                .map(|(after, before)| after - before)
-                .collect::<Vec<_>>()
-        };
-        report.compare_rounded(
-            format!("what block {block} adds"),
-            BLOCK_LIMIT,
-            &added(&expected),
-            &added(&pair[1]),
-        );
+        let added = |after: &[f32]| after.iter().zip(&pair[0]).map(|(after, before)| after - before).collect::<Vec<_>>();
+        report.compare_rounded(format!("what block {block} adds"), BLOCK_LIMIT, &added(&expected), &added(&pair[1]));
     }
     let last = streams.last().expect("there are blocks");
-    report.compare_rounded(
-        "rows of the head",
-        HEAD_LIMIT,
-        &reference.output_mix(last).unwrap(),
-        hidden,
-    );
+    report.compare_rounded("rows of the head", HEAD_LIMIT, &reference.output_mix(last).unwrap(), hidden);
     println!("{report}");
     report.passed()
 }
@@ -104,13 +68,7 @@ pub struct Found<'a> {
 impl<'a> Expected<'a> {
     pub fn new(reference: Reference<'a>, text: &[u32], captures: &[usize]) -> Self {
         let run = reference.run(text, KeyValues::Int8, captures).unwrap();
-        Self {
-            reference,
-            run,
-            limit: LIMIT,
-            text: text.to_vec(),
-            captures: captures.to_vec(),
-        }
+        Self { reference, run, limit: LIMIT, text: text.to_vec(), captures: captures.to_vec() }
     }
 
     /// Whether the rows are those of the reference. Rounding can swap two experts with
@@ -121,71 +79,32 @@ impl<'a> Expected<'a> {
     pub fn agrees(&self, found: Found<'_>) -> bool {
         let (mut report, mut exact, mut swaps) = (Report::default(), true, Vec::new());
         let see = |stage: Stage<'_>| {
-            let Stage::ExpertMix { block, mixed, .. } = stage else {
-                return Ok(());
-            };
+            let Stage::ExpertMix { block, mixed, .. } = stage else { return Ok(()) };
             let (order, sorted) = self.reference.best_experts(block, &mixed.output, EXPERTS)?;
             let mut expected = vec![0.0; sorted.len()];
             for (at, (expert, score)) in order.iter().zip(&sorted).enumerate() {
                 expected[at / EXPERTS * EXPERTS + *expert as usize] = *score;
             }
-            report.compare_rounded(
-                format!("scores of the experts in block {block}"),
-                self.limit,
-                &expected,
-                &found.routed[block],
-            );
+            report.compare_rounded(format!("scores of the experts in block {block}"), self.limit, &expected, &found.routed[block]);
 
             let taken = &found.experts[block];
             let used = taken.len() / self.text.len();
-            for (token, (taken, scores)) in taken
-                .chunks(used)
-                .zip(found.routed[block].chunks(EXPERTS))
-                .enumerate()
-            {
+            for (token, (taken, scores)) in taken.chunks(used).zip(found.routed[block].chunks(EXPERTS)).enumerate() {
                 let mut best: Vec<_> = (0..EXPERTS as u32).collect();
-                best.sort_by(|&one, &other| {
-                    scores[other as usize]
-                        .total_cmp(&scores[one as usize])
-                        .then(one.cmp(&other))
-                });
+                best.sort_by(|&one, &other| scores[other as usize].total_cmp(&scores[one as usize]).then(one.cmp(&other)));
                 exact &= best[..used] == *taken;
-                if taken
-                    .iter()
-                    .any(|expert| !order[token * EXPERTS..][..used].contains(expert))
-                {
+                if taken.iter().any(|expert| !order[token * EXPERTS..][..used].contains(expert)) {
                     swaps.push((block, token));
                 }
             }
             Ok(())
         };
-        let run = self
-            .reference
-            .run_through(
-                &self.text,
-                KeyValues::Int8,
-                &self.captures,
-                found.experts,
-                see,
-            )
-            .unwrap();
-        for ((block, expected), found) in
-            self.captures.iter().zip(&run.captures).zip(found.captures)
-        {
-            report.compare_rounded(
-                format!("rows after block {block}"),
-                self.limit,
-                expected,
-                found,
-            );
+        let run = self.reference.run_through(&self.text, KeyValues::Int8, &self.captures, found.experts, see).unwrap();
+        for ((block, expected), found) in self.captures.iter().zip(&run.captures).zip(found.captures) {
+            report.compare_rounded(format!("rows after block {block}"), self.limit, expected, found);
         }
         report.compare_rounded("rows of the head", self.limit, &run.hidden, found.hidden);
-        report.compare_rounded(
-            "scores",
-            self.limit,
-            &self.reference.logits(&run.hidden).unwrap(),
-            found.scores,
-        );
+        report.compare_rounded("scores", self.limit, &self.reference.logits(&run.hidden).unwrap(), found.scores);
         println!("{report}");
         println!("Swaps as block and token: {swaps:?}. The experts are the best of their scores: {exact}");
         report.passed() && exact

@@ -4,15 +4,15 @@
 //! All buffer ranges must be large enough, and the query, mixed and result
 //! ranges must not overlap. The embedding/FFN and residual path are separate.
 
+use std::{io, mem::size_of};
 use crate::{
-    attention_inputs::{KvSlot, KV_FP16_ENABLED, ROTARY_PAIRS},
+    attention_inputs::{KV_FP16_ENABLED, KvSlot, ROTARY_PAIRS},
     metal::{
         project_q8, Q8Dispatch, ATTENTION_CHUNK, ATTENTION_INPUTS_THREADGROUPS,
         ATTENTION_INPUTS_THREADS_PER_GROUP, ATTENTION_RECORD_FLOATS,
     },
     qwen35::{KV_WIDTH, WIDTH},
 };
-use std::{io, mem::size_of};
 
 pub use crate::metal::{Encoder, Kernel, Slice};
 
@@ -44,11 +44,7 @@ impl KvSharing {
 
 impl Default for KvSharing {
     fn default() -> Self {
-        if cfg!(feature = "kv-shared") {
-            Self::auto()
-        } else {
-            Self::Off
-        }
+        if cfg!(feature = "kv-shared") { Self::auto() } else { Self::Off }
     }
 }
 
@@ -60,16 +56,9 @@ impl std::str::FromStr for KvSharing {
             "off" => Ok(Self::Off),
             "always" => Ok(Self::Always),
             "auto" => Ok(Self::auto()),
-            _ => {
-                value
-                    .strip_prefix("auto:")
-                    .and_then(|n| n.parse().ok())
-                    .map(Self::Auto)
-                    .ok_or_else(|| {
-                        io::Error::new(io::ErrorKind::InvalidInput,
-                    "LWIE_KV_SHARING must be off, always, auto, or auto:<positive threshold>")
-                    })
-            }
+            _ => value.strip_prefix("auto:").and_then(|n| n.parse().ok()).map(Self::Auto)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput,
+                    "LWIE_KV_SHARING must be off, always, auto, or auto:<positive threshold>")),
         }
     }
 }
@@ -86,11 +75,7 @@ pub enum AttentionPath {
 
 impl Default for AttentionPath {
     fn default() -> Self {
-        if cfg!(feature = "attention-chunked") {
-            Self::Chunked
-        } else {
-            Self::Legacy
-        }
+        if cfg!(feature = "attention-chunked") { Self::Chunked } else { Self::Legacy }
     }
 }
 
@@ -101,10 +86,7 @@ impl std::str::FromStr for AttentionPath {
         match value {
             "chunked" => Ok(Self::Chunked),
             "legacy" => Ok(Self::Legacy),
-            _ => Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "LWIE_ATTENTION must be chunked or legacy",
-            )),
+            _ => Err(io::Error::new(io::ErrorKind::InvalidInput, "LWIE_ATTENTION must be chunked or legacy")),
         }
     }
 }
@@ -138,20 +120,14 @@ impl MatrixReader {
         match self {
             Self::Off => rows,
             Self::Lanes(_) if rows < 2 => rows,
-            Self::Lanes(from) | Self::From(from) => {
-                (from.get() as usize).saturating_sub(start + 1).min(rows)
-            }
+            Self::Lanes(from) | Self::From(from) => (from.get() as usize).saturating_sub(start + 1).min(rows),
         }
     }
 }
 
 impl Default for MatrixReader {
     fn default() -> Self {
-        if cfg!(feature = "attention-matrix") && KV_FP16_ENABLED {
-            Self::auto()
-        } else {
-            Self::Off
-        }
+        if cfg!(feature = "attention-matrix") && KV_FP16_ENABLED { Self::auto() } else { Self::Off }
     }
 }
 
@@ -222,9 +198,7 @@ impl PrefillAttention {
 }
 
 impl Default for PrefillAttention {
-    fn default() -> Self {
-        Self::auto()
-    }
+    fn default() -> Self { Self::auto() }
 }
 
 impl std::str::FromStr for PrefillAttention {
@@ -287,8 +261,7 @@ pub const ATTENTION_MAX_ROWS: usize = 8;
 /// Bytes of chunk partials for `rows` query rows at this context capacity:
 /// per row, 16 query heads per chunk, one record each.
 pub fn attention_partials_bytes(capacity: usize, rows: usize) -> Option<usize> {
-    capacity
-        .div_ceil(ATTENTION_CHUNK as usize)
+    capacity.div_ceil(ATTENTION_CHUNK as usize)
         .checked_mul(16 * ATTENTION_RECORD_FLOATS * size_of::<f32>())?
         .checked_mul(rows)
 }
@@ -322,11 +295,7 @@ struct Launch<'a> {
 impl Launch<'_> {
     /// Whether the last row spans more than one partial.
     fn merges(&self) -> bool {
-        if self.matrix {
-            attention_spans(self.end) > 1
-        } else {
-            attention_merges(self.end)
-        }
+        if self.matrix { attention_spans(self.end) > 1 } else { attention_merges(self.end) }
     }
 
     fn params(&self) -> [u8; 8] {
@@ -339,22 +308,13 @@ impl Launch<'_> {
 
 impl Slice {
     fn at(self, bytes: usize) -> io::Result<Self> {
-        let byte_offset = self
-            .byte_offset
-            .checked_add(bytes)
-            .ok_or_else(invalid_range)?;
-        Ok(Self {
-            byte_offset,
-            ..self
-        })
+        let byte_offset = self.byte_offset.checked_add(bytes).ok_or_else(invalid_range)?;
+        Ok(Self { byte_offset, ..self })
     }
 }
 
 fn invalid_range() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidInput,
-        "Invalid full-attention buffer range or token position",
-    )
+    io::Error::new(io::ErrorKind::InvalidInput, "Invalid full-attention buffer range or token position")
 }
 
 pub struct Weights {
@@ -383,25 +343,12 @@ pub struct Workspace {
 
 /// Two one-token lanes can share the split reader's dispatch in this range.
 /// Longer contexts retain separate launches and the existing reader routing.
-#[cfg(all(
-    feature = "sequences",
-    feature = "attention-chunked",
-    feature = "kv-fp16"
-))]
+#[cfg(all(feature = "sequences", feature = "attention-chunked", feature = "kv-fp16"))]
 const SHORT_PAIR_FIRST_TOKEN: usize = 64;
-#[cfg(all(
-    feature = "sequences",
-    feature = "attention-chunked",
-    feature = "kv-fp16"
-))]
+#[cfg(all(feature = "sequences", feature = "attention-chunked", feature = "kv-fp16"))]
 const SHORT_PAIR_LAST_TOKEN: usize = 384;
 
-#[cfg(all(
-    test,
-    feature = "sequences",
-    feature = "attention-chunked",
-    feature = "kv-fp16"
-))]
+#[cfg(all(test, feature = "sequences", feature = "attention-chunked", feature = "kv-fp16"))]
 thread_local! {
     pub(crate) static SHORT_PAIR_TEST: std::cell::Cell<(bool, usize)> = const { std::cell::Cell::new((true, 0)) };
 }
@@ -444,10 +391,7 @@ impl AttentionDispatch {
 
     pub(crate) fn set_kv_sharing(&mut self, policy: KvSharing) -> io::Result<()> {
         if !cfg!(feature = "kv-shared") && policy != KvSharing::Off {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "Shared attention requires the kv-shared Cargo feature",
-            ));
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "Shared attention requires the kv-shared Cargo feature"));
         }
         self.kv_sharing = policy;
         Ok(())
@@ -455,10 +399,7 @@ impl AttentionDispatch {
 
     pub fn set_attention_path(&mut self, path: AttentionPath) -> io::Result<()> {
         if !cfg!(feature = "attention-chunked") && path == AttentionPath::Chunked {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "Chunked attention requires the attention-chunked Cargo feature",
-            ));
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "Chunked attention requires the attention-chunked Cargo feature"));
         }
         self.path = path;
         Ok(())
@@ -468,16 +409,13 @@ impl AttentionDispatch {
     /// chunked arithmetic, and so do the same positions in plain steps.
     #[cfg(feature = "speculative")]
     pub(crate) fn plain_rows(&self, start: usize, rows: usize) -> bool {
-        cfg!(feature = "attention-chunked")
-            && self.path == AttentionPath::Chunked
+        cfg!(feature = "attention-chunked") && self.path == AttentionPath::Chunked
             && self.matrix.chunked_rows(start, rows) == rows
             && (start..start + rows).all(|at| self.matrix.chunked_rows(at, 1) == 1)
     }
 
     #[cfg(feature = "speculative")]
-    pub(crate) fn path(&self) -> AttentionPath {
-        self.path
-    }
+    pub(crate) fn path(&self) -> AttentionPath { self.path }
 
     /// Choose where the matrix reader replaces the chunked one, for
     /// subsequent launches. Anything but `Off` needs the attention-matrix
@@ -495,22 +433,12 @@ impl AttentionDispatch {
     /// normalized. The caller must enqueue positions in order and reset or
     /// discard the session if submission fails after a partial encode.
     pub fn encode(
-        &self,
-        encoder: &mut impl Encoder,
-        weights: &Weights,
-        work: &Workspace,
-        position: usize,
+        &self, encoder: &mut impl Encoder, weights: &Weights, work: &Workspace, position: usize,
     ) -> io::Result<()> {
         let slot = KvSlot::new(position, self.capacity).ok_or_else(invalid_range)?;
         let key = work.key_cache.at(slot.byte_offset)?;
         let value = work.value_cache.at(slot.byte_offset)?;
-        project_q8(
-            encoder,
-            &self.query,
-            weights.query_gate,
-            work.input,
-            work.query_gate,
-        )?;
+        project_q8(encoder, &self.query, weights.query_gate, work.input, work.query_gate)?;
         // Half slots cannot be destinations of the FP32 matvec. Stage
         // K and V in the existing output and mixed ranges before they
         // take their normal roles in the same attention schedule.
@@ -520,52 +448,26 @@ impl AttentionDispatch {
             (key, value)
         };
         project_q8(encoder, &self.kv, weights.key, work.input, key_projection)?;
-        project_q8(
-            encoder,
-            &self.kv,
-            weights.value,
-            work.input,
-            value_projection,
-        )?;
+        project_q8(encoder, &self.kv, weights.value, work.input, value_projection)?;
         encoder.buffer_barrier()?;
         self.mix_projected(encoder, weights, work, position)?;
-        project_q8(
-            encoder,
-            &self.output,
-            weights.output,
-            work.mixed,
-            work.output,
-        )?;
+        project_q8(encoder, &self.output, weights.output, work.mixed, work.output)?;
         encoder.buffer_barrier()
     }
     /// Q/G, K and V are already projected. Normalize the current Q/K and
     /// read exactly the causal prefix, even if later slots are populated.
     pub(crate) fn mix_projected(
-        &self,
-        encoder: &mut impl Encoder,
-        weights: &Weights,
-        work: &Workspace,
-        position: usize,
+        &self, encoder: &mut impl Encoder, weights: &Weights, work: &Workspace, position: usize,
     ) -> io::Result<()> {
         let slot = KvSlot::new(position, self.capacity).ok_or_else(invalid_range)?;
         let key = work.key_cache.at(slot.byte_offset)?;
         let row_bytes = ROTARY_PAIRS * 2 * size_of::<f32>();
-        let rotation = work
-            .rotation_table
-            .at(position.checked_mul(row_bytes).ok_or_else(invalid_range)?)?;
+        let rotation = work.rotation_table.at(position.checked_mul(row_bytes).ok_or_else(invalid_range)?)?;
         let prefix = slot.prefix_tokens.to_le_bytes();
         let key_projection = if KV_FP16_ENABLED { work.output } else { key };
         encoder.dispatch(
-            Kernel::PrepareHeads,
-            ATTENTION_INPUTS_THREADGROUPS,
-            ATTENTION_INPUTS_THREADS_PER_GROUP,
-            &[
-                work.query_gate,
-                key_projection,
-                weights.query_norm,
-                weights.key_norm,
-                rotation,
-            ],
+            Kernel::PrepareHeads, ATTENTION_INPUTS_THREADGROUPS, ATTENTION_INPUTS_THREADS_PER_GROUP,
+            &[work.query_gate, key_projection, weights.query_norm, weights.key_norm, rotation],
             Some((5, &self.epsilon_bytes)),
         )?;
         encoder.buffer_barrier()?;
@@ -574,41 +476,16 @@ impl AttentionDispatch {
         #[cfg(feature = "kv-fp16")]
         if KV_FP16_ENABLED {
             let value = work.value_cache.at(slot.byte_offset)?;
-            encoder.dispatch(
-                Kernel::PackKvF16,
-                2,
-                128,
-                &[work.output, work.mixed, key, value],
-                None,
-            )?;
+            encoder.dispatch(Kernel::PackKvF16, 2, 128, &[work.output, work.mixed, key, value], None)?;
             encoder.buffer_barrier()?;
-            kernel = if kernel == Kernel::Attention {
-                Kernel::AttentionF16
-            } else {
-                Kernel::AttentionSharedF16
-            };
+            kernel = if kernel == Kernel::Attention { Kernel::AttentionF16 } else { Kernel::AttentionSharedF16 };
         }
         #[cfg(feature = "attention-chunked")]
         if self.path == AttentionPath::Chunked {
-            return self.encode_chunked_rows(
-                encoder,
-                work,
-                work.query_gate,
-                work.mixed,
-                position,
-                1,
-            );
+            return self.encode_chunked_rows(encoder, work, work.query_gate, work.mixed, position, 1);
         }
         encoder.dispatch(
-            kernel,
-            4,
-            128,
-            &[
-                work.query_gate,
-                work.key_cache,
-                work.value_cache,
-                work.mixed,
-            ],
+            kernel, 4, 128, &[work.query_gate, work.key_cache, work.value_cache, work.mixed],
             Some((4, &prefix)),
         )?;
         encoder.buffer_barrier()
@@ -647,32 +524,14 @@ impl AttentionDispatch {
     /// launched there, the others on the chunked reader, one launch each.
     #[cfg(feature = "attention-chunked")]
     pub fn encode_chunked_rows(
-        &self,
-        encoder: &mut impl Encoder,
-        work: &Workspace,
-        queries: Slice,
-        outputs: Slice,
-        start: usize,
-        rows: usize,
+        &self, encoder: &mut impl Encoder, work: &Workspace, queries: Slice, outputs: Slice,
+        start: usize, rows: usize,
     ) -> io::Result<()> {
         if rows == 0 || rows > ATTENTION_MAX_ROWS {
             return Err(invalid_range());
         }
-        start
-            .checked_add(rows)
-            .filter(|&end| end <= self.capacity)
-            .ok_or_else(invalid_range)?;
-        for launch in self
-            .launches(&LaneRows {
-                work,
-                queries,
-                outputs,
-                start,
-                rows,
-            })?
-            .into_iter()
-            .flatten()
-        {
+        start.checked_add(rows).filter(|&end| end <= self.capacity).ok_or_else(invalid_range)?;
+        for launch in self.launches(&LaneRows { work, queries, outputs, start, rows })?.into_iter().flatten() {
             self.encode_reads(encoder, &launch, work.partials)?;
             if launch.merges() {
                 encoder.buffer_barrier()?;
@@ -687,29 +546,15 @@ impl AttentionDispatch {
     /// As many as the partials hold read their caches with no barrier between
     /// them, so that a concurrent encoder runs them together, and then merge.
     #[cfg(all(feature = "attention-chunked", feature = "speculative"))]
-    pub(crate) fn encode_lane_rows(
-        &self,
-        encoder: &mut impl Encoder,
-        lanes: &[LaneRows<'_>],
-    ) -> io::Result<()> {
+    pub(crate) fn encode_lane_rows(&self, encoder: &mut impl Encoder, lanes: &[LaneRows<'_>]) -> io::Result<()> {
         let mut waiting: Vec<Launch<'_>> = Vec::new();
         for lane in lanes {
             for row in (0..lane.rows).step_by(ATTENTION_MAX_ROWS) {
-                let part = LaneRows {
-                    queries: lane.queries.at(row * 8192 * 4)?,
-                    outputs: lane.outputs.at(row * 4096 * 4)?,
-                    start: lane.start + row,
-                    rows: (lane.rows - row).min(ATTENTION_MAX_ROWS),
-                    ..*lane
-                };
-                part.start
-                    .checked_add(part.rows)
-                    .filter(|&end| end <= self.capacity)
-                    .ok_or_else(invalid_range)?;
+                let part = LaneRows { queries: lane.queries.at(row * 8192 * 4)?, outputs: lane.outputs.at(row * 4096 * 4)?,
+                    start: lane.start + row, rows: (lane.rows - row).min(ATTENTION_MAX_ROWS), ..*lane };
+                part.start.checked_add(part.rows).filter(|&end| end <= self.capacity).ok_or_else(invalid_range)?;
                 for launch in self.launches(&part)?.into_iter().flatten() {
-                    if waiting.iter().map(|l| l.rows).sum::<usize>() + launch.rows
-                        > crate::decode_workspace::PARTIAL_ROWS
-                    {
+                    if waiting.iter().map(|l| l.rows).sum::<usize>() + launch.rows > crate::decode_workspace::PARTIAL_ROWS {
                         self.encode_together(encoder, &waiting)?;
                         waiting.clear();
                     }
@@ -722,28 +567,15 @@ impl AttentionDispatch {
 
     /// Launches whose rows fit the partials together, each with its own share of them.
     #[cfg(all(feature = "attention-chunked", feature = "speculative"))]
-    fn encode_together(
-        &self,
-        encoder: &mut impl Encoder,
-        launches: &[Launch<'_>],
-    ) -> io::Result<()> {
-        if launches.is_empty() {
-            return Ok(());
-        }
+    fn encode_together(&self, encoder: &mut impl Encoder, launches: &[Launch<'_>]) -> io::Result<()> {
+        if launches.is_empty() { return Ok(()); }
         let mut shares = Vec::with_capacity(launches.len());
         let mut rows = 0;
         for launch in launches {
-            shares.push(
-                launch
-                    .work
-                    .partials
-                    .at(attention_partials_bytes(self.capacity, rows).ok_or_else(invalid_range)?)?,
-            );
+            shares.push(launch.work.partials.at(attention_partials_bytes(self.capacity, rows).ok_or_else(invalid_range)?)?);
             rows += launch.rows;
         }
-        for (launch, &partials) in launches.iter().zip(&shares) {
-            self.encode_reads(encoder, launch, partials)?;
-        }
+        for (launch, &partials) in launches.iter().zip(&shares) { self.encode_reads(encoder, launch, partials)?; }
         encoder.buffer_barrier()?;
         if launches.iter().any(Launch::merges) {
             for (launch, &partials) in launches.iter().zip(&shares).filter(|(l, _)| l.merges()) {
@@ -759,47 +591,22 @@ impl AttentionDispatch {
     fn launches<'a>(&self, lane: &LaneRows<'a>) -> io::Result<[Option<Launch<'a>>; 2]> {
         let chunked = self.matrix.chunked_rows(lane.start, lane.rows);
         let part = |matrix, from: usize, rows| -> io::Result<Option<Launch<'a>>> {
-            if rows == 0 {
-                return Ok(None);
-            }
-            Ok(Some(Launch {
-                matrix,
-                work: lane.work,
-                queries: lane.queries.at(from * 8192 * 4)?,
-                outputs: lane.outputs.at(from * 4096 * 4)?,
-                tokens: u32::try_from(lane.start + from + 1).map_err(|_| invalid_range())?,
-                end: u32::try_from(lane.start + from + rows).map_err(|_| invalid_range())?,
-                rows,
-            }))
+            if rows == 0 { return Ok(None); }
+            Ok(Some(Launch { matrix, work: lane.work, queries: lane.queries.at(from * 8192 * 4)?,
+                outputs: lane.outputs.at(from * 4096 * 4)?, tokens: u32::try_from(lane.start + from + 1).map_err(|_| invalid_range())?,
+                end: u32::try_from(lane.start + from + rows).map_err(|_| invalid_range())?, rows }))
         };
-        Ok([
-            part(false, 0, chunked)?,
-            part(true, chunked, lane.rows - chunked)?,
-        ])
+        Ok([part(false, 0, chunked)?, part(true, chunked, lane.rows - chunked)?])
     }
 
     /// Kernel A of a launch, with the preconditions of `encode_chunked_rows`: every
     /// chunk or span of the last row's table and every K/V head.
     #[cfg(feature = "attention-chunked")]
-    fn encode_reads(
-        &self,
-        encoder: &mut impl Encoder,
-        launch: &Launch<'_>,
-        partials: Slice,
-    ) -> io::Result<()> {
-        let Launch {
-            work,
-            queries,
-            outputs,
-            end,
-            rows,
-            ..
-        } = *launch;
+    fn encode_reads(&self, encoder: &mut impl Encoder, launch: &Launch<'_>, partials: Slice) -> io::Result<()> {
+        let Launch { work, queries, outputs, end, rows, .. } = *launch;
         let (kernel, groups) = if launch.matrix {
             #[cfg(feature = "attention-matrix")]
-            {
-                (matrix_kernel(rows), attention_spans(end) * 4)
-            }
+            { (matrix_kernel(rows), attention_spans(end) * 4) }
             #[cfg(not(feature = "attention-matrix"))]
             unreachable!("MatrixReader is Off without attention-matrix")
         } else {
@@ -811,29 +618,17 @@ impl AttentionDispatch {
             };
             (kernel, rows as u32 * attention_chunks(end) * 4)
         };
-        encoder.dispatch(
-            kernel,
-            groups,
-            128,
-            &[queries, work.key_cache, work.value_cache, outputs, partials],
-            Some((5, &launch.params())),
-        )
+        encoder.dispatch(kernel, groups, 128, &[queries, work.key_cache, work.value_cache, outputs, partials],
+            Some((5, &launch.params())))
     }
 
     /// Kernel B of a launch that `merges`, behind a barrier after its reads.
     #[cfg(feature = "attention-chunked")]
-    fn encode_merge(
-        &self,
-        encoder: &mut impl Encoder,
-        launch: &Launch<'_>,
-        partials: Slice,
-    ) -> io::Result<()> {
+    fn encode_merge(&self, encoder: &mut impl Encoder, launch: &Launch<'_>, partials: Slice) -> io::Result<()> {
         let rows = launch.rows as u32;
         let (kernel, groups) = if launch.matrix {
             #[cfg(feature = "attention-matrix")]
-            {
-                (Kernel::AttentionMatrixMerge, rows * 16)
-            }
+            { (Kernel::AttentionMatrixMerge, rows * 16) }
             #[cfg(not(feature = "attention-matrix"))]
             unreachable!("MatrixReader is Off without attention-matrix")
         } else if self.reader.split(launch.end).1 {
@@ -841,56 +636,30 @@ impl AttentionDispatch {
         } else {
             (Kernel::AttentionMerge, rows * 16)
         };
-        encoder.dispatch(
-            kernel,
-            groups,
-            64,
-            &[launch.queries, partials, launch.outputs],
-            Some((3, &launch.params())),
-        )
+        encoder.dispatch(kernel, groups, 64, &[launch.queries, partials, launch.outputs], Some((3, &launch.params())))
     }
 
     /// Identify the ordinary split-reader shapes whose short paired launch saves time.
-    #[cfg(all(
-        feature = "sequences",
-        feature = "attention-chunked",
-        feature = "kv-fp16"
-    ))]
+    #[cfg(all(feature = "sequences", feature = "attention-chunked", feature = "kv-fp16"))]
     pub(crate) fn short_pair_lengths(&self, starts: [usize; 2]) -> Option<[u32; 2]> {
-        if !KV_FP16_ENABLED
-            || self.path != AttentionPath::Chunked
-            || self.reader == ChunkedReader::Serial
-        {
+        if !KV_FP16_ENABLED || self.path != AttentionPath::Chunked || self.reader == ChunkedReader::Serial {
             return None;
         }
         let positions = SHORT_PAIR_FIRST_TOKEN - 1..SHORT_PAIR_LAST_TOKEN.min(self.capacity);
-        if !starts
-            .into_iter()
-            .all(|start| positions.contains(&start) && self.matrix.chunked_rows(start, 1) == 1)
-        {
+        if !starts.into_iter().all(|start| positions.contains(&start) && self.matrix.chunked_rows(start, 1) == 1) {
             return None;
         }
         #[cfg(test)]
-        if !SHORT_PAIR_TEST.get().0 {
-            return None;
-        }
+        if !SHORT_PAIR_TEST.get().0 { return None; }
         Some(starts.map(|start| start as u32 + 1))
     }
 
     /// Encode two adjacent one-token columns in the existing partial region.
     /// The caller obtained the lengths from short_pair_lengths and owns
     /// adjacent query (8192-float) and result (4096-float) rows.
-    #[cfg(all(
-        feature = "sequences",
-        feature = "attention-chunked",
-        feature = "kv-fp16"
-    ))]
+    #[cfg(all(feature = "sequences", feature = "attention-chunked", feature = "kv-fp16"))]
     pub(crate) fn encode_short_pair(
-        encoder: &mut impl Encoder,
-        work: [&Workspace; 2],
-        query: Slice,
-        output: Slice,
-        lengths: [u32; 2],
+        encoder: &mut impl Encoder, work: [&Workspace; 2], query: Slice, output: Slice, lengths: [u32; 2],
     ) -> io::Result<()> {
         debug_assert!(crate::decode_workspace::PARTIAL_ROWS >= 2);
         debug_assert_eq!(work[0].partials, work[1].partials);
@@ -902,29 +671,14 @@ impl AttentionDispatch {
         }
         let partials = work[0].partials;
         encoder.dispatch(
-            Kernel::AttentionChunksSplitF16Pair,
-            (chunks[0] + chunks[1]) * 4,
-            128,
-            &[
-                query,
-                work[0].key_cache,
-                work[0].value_cache,
-                work[1].key_cache,
-                work[1].value_cache,
-                output,
-                partials,
-            ],
+            Kernel::AttentionChunksSplitF16Pair, (chunks[0] + chunks[1]) * 4, 128,
+            &[query, work[0].key_cache, work[0].value_cache, work[1].key_cache, work[1].value_cache, output, partials],
             Some((7, &params)),
         )?;
         if chunks.iter().any(|&count| count > 1) {
             encoder.buffer_barrier()?;
-            encoder.dispatch(
-                Kernel::AttentionMergeSplitPair,
-                2 * 16 * SPLIT_MERGE_GROUPS,
-                64,
-                &[query, partials, output],
-                Some((3, &params)),
-            )?;
+            encoder.dispatch(Kernel::AttentionMergeSplitPair, 2 * 16 * SPLIT_MERGE_GROUPS, 64,
+                &[query, partials, output], Some((3, &params)))?;
         }
         encoder.buffer_barrier()?;
         #[cfg(test)]
@@ -955,30 +709,16 @@ mod tests {
         let c = ATTENTION_CHUNK;
         assert_eq!(ChunkedReader::Serial.split(50_000), (false, false));
         assert_eq!(ChunkedReader::Split.split(1), (true, true));
-        assert_eq!(
-            ChunkedReader::Split.split(SPLIT_MERGE_MAX_CHUNKS * c),
-            (true, true)
-        );
+        assert_eq!(ChunkedReader::Split.split(SPLIT_MERGE_MAX_CHUNKS * c), (true, true));
         // Past what its merge stages, kernel A' still runs; the serial merge reads the same records.
-        assert_eq!(
-            ChunkedReader::Split.split(SPLIT_MERGE_MAX_CHUNKS * c + 1),
-            (true, false)
-        );
+        assert_eq!(ChunkedReader::Split.split(SPLIT_MERGE_MAX_CHUNKS * c + 1), (true, false));
         assert_eq!(ChunkedReader::Auto.split(3_000), (true, true));
     }
 
     #[test]
     fn chunks_start_at_fixed_positions_and_merge_only_past_one_chunk() {
         let c = ATTENTION_CHUNK;
-        for (tokens, chunks) in [
-            (1, 1),
-            (c - 1, 1),
-            (c, 1),
-            (c + 1, 2),
-            (2 * c, 2),
-            (2 * c + 1, 3),
-            (3000, 3000_u32.div_ceil(c)),
-        ] {
+        for (tokens, chunks) in [(1, 1), (c - 1, 1), (c, 1), (c + 1, 2), (2 * c, 2), (2 * c + 1, 3), (3000, 3000_u32.div_ceil(c))] {
             assert_eq!(attention_chunks(tokens), chunks, "{tokens}");
             assert_eq!(attention_merges(tokens), chunks > 1, "{tokens}");
         }
@@ -988,24 +728,14 @@ mod tests {
     #[test]
     fn partials_hold_one_record_per_head_and_chunk_of_the_capacity() {
         let record = ATTENTION_RECORD_FLOATS * 4;
-        assert_eq!(
-            ATTENTION_RECORD_FLOATS % 4,
-            0,
-            "records stay float4-aligned"
-        );
+        assert_eq!(ATTENTION_RECORD_FLOATS % 4, 0, "records stay float4-aligned");
         let c = ATTENTION_CHUNK as usize;
         assert_eq!(attention_partials_bytes(1, 1), Some(16 * record));
         assert_eq!(attention_partials_bytes(c, 1), Some(16 * record));
         assert_eq!(attention_partials_bytes(c + 1, 1), Some(32 * record));
-        assert_eq!(
-            attention_partials_bytes(3099, 1),
-            Some(3099_usize.div_ceil(c) * 16 * record)
-        );
+        assert_eq!(attention_partials_bytes(3099, 1), Some(3099_usize.div_ceil(c) * 16 * record));
         for rows in [2, 4, ATTENTION_MAX_ROWS] {
-            assert_eq!(
-                attention_partials_bytes(3099, rows),
-                Some(rows * 3099_usize.div_ceil(c) * 16 * record)
-            );
+            assert_eq!(attention_partials_bytes(3099, rows), Some(rows * 3099_usize.div_ceil(c) * 16 * record));
         }
         assert_eq!(attention_partials_bytes(usize::MAX, 1), None);
         assert_eq!(attention_partials_bytes(1 << 40, usize::MAX), None);
@@ -1013,36 +743,23 @@ mod tests {
 
     #[test]
     fn paths_parse_and_default_to_the_built_feature() {
-        assert_eq!(
-            "chunked".parse::<AttentionPath>().unwrap(),
-            AttentionPath::Chunked
-        );
-        assert_eq!(
-            "legacy".parse::<AttentionPath>().unwrap(),
-            AttentionPath::Legacy
-        );
+        assert_eq!("chunked".parse::<AttentionPath>().unwrap(), AttentionPath::Chunked);
+        assert_eq!("legacy".parse::<AttentionPath>().unwrap(), AttentionPath::Legacy);
         assert!("auto".parse::<AttentionPath>().is_err());
-        let expected = if cfg!(feature = "attention-chunked") {
-            AttentionPath::Chunked
-        } else {
-            AttentionPath::Legacy
-        };
+        let expected = if cfg!(feature = "attention-chunked") { AttentionPath::Chunked } else { AttentionPath::Legacy };
         assert_eq!(AttentionPath::default(), expected);
         let mut plan = AttentionDispatch::new(8, 1e-6).unwrap();
-        assert_eq!(
-            plan.set_attention_path(AttentionPath::Chunked).is_ok(),
-            cfg!(feature = "attention-chunked")
-        );
+        assert_eq!(plan.set_attention_path(AttentionPath::Chunked).is_ok(), cfg!(feature = "attention-chunked"));
         assert!(plan.set_attention_path(AttentionPath::Legacy).is_ok());
     }
 
     #[cfg(feature = "kv-shared")]
     #[test]
     fn modes_use_the_visible_prefix_including_the_current_token() {
-        let auto = KvSharing::auto();
+        let auto=KvSharing::auto();
         assert_eq!(auto.kernel(2047), Kernel::Attention);
         assert_eq!(auto.kernel(2048), Kernel::AttentionShared);
-        let custom = "auto:1900".parse::<KvSharing>().unwrap();
+        let custom="auto:1900".parse::<KvSharing>().unwrap();
         assert_eq!(custom.kernel(1899), Kernel::Attention);
         assert_eq!(custom.kernel(1900), Kernel::AttentionShared);
         assert_eq!(KvSharing::Always.kernel(1), Kernel::AttentionShared);

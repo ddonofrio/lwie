@@ -21,9 +21,7 @@ const ROWS: usize = 16;
 const MOST: usize = SLOTS + 2 * CHUNK;
 
 fn text(count: usize) -> Vec<u32> {
-    (0..count as u32)
-        .map(|index| index.wrapping_mul(2_654_435_761) >> 20)
-        .collect()
+    (0..count as u32).map(|index| index.wrapping_mul(2_654_435_761) >> 20).collect()
 }
 
 fn chain(rows: usize) -> Vec<Option<usize>> {
@@ -34,9 +32,7 @@ fn chain(rows: usize) -> Vec<Option<usize>> {
 fn read(engine: &mut Engine, session: &mut Session, tokens: &[u32]) -> Vec<f32> {
     let mut hidden = Vec::with_capacity(tokens.len() * WIDTH);
     for tokens in tokens.chunks(ROWS) {
-        engine
-            .verify(session, tokens, &chain(tokens.len()))
-            .unwrap();
+        engine.verify(session, tokens, &chain(tokens.len())).unwrap();
         (0..tokens.len()).for_each(|row| hidden.extend(engine.hidden_after(row)));
         keep(engine, session, &(0..tokens.len()).collect::<Vec<_>>());
     }
@@ -52,27 +48,9 @@ fn keep(engine: &Engine, session: &mut Session, kept: &[usize]) {
 
 /// A context of two extents, where the second takes the room of 26 or 27 experts.
 fn plan() -> Plan {
-    let parts = Parts {
-        dense: 0,
-        draft: 0,
-        state: 0,
-        ngram_cache: 0,
-        head: 0,
-        choice: 0,
-        process: 0,
-    };
+    let parts = Parts { dense: 0, draft: 0, state: 0, ngram_cache: 0, head: 0, choice: 0, process: 0 };
     let ceiling = MOST as u64 * EXPERT_BYTES + extent_bytes();
-    Plan::new(
-        Limits {
-            ceiling,
-            image_reserve: 0,
-            context: 8192,
-            most_slots: MOST as u64,
-            ..Limits::default()
-        },
-        parts,
-    )
-    .unwrap()
+    Plan::new(Limits { ceiling, image_reserve: 0, context: 8192, most_slots: MOST as u64, ..Limits::default() }, parts).unwrap()
 }
 
 /// One test, because the model takes a while to write.
@@ -85,14 +63,7 @@ fn a_long_text_chooses_its_blocks_and_takes_memory_from_the_experts() {
     // Without the matrix units, a wrong guess beside a path does not change a bit of
     // it. The first trees reach the 513th and the 514th block. The others go on in the
     // second extent, where the commit moves the last rows of a path with a gap.
-    let mut exact = engine(
-        &device,
-        &small,
-        Settings {
-            registers: true,
-            ..Settings::default()
-        },
-    );
+    let mut exact = engine(&device, &small, Settings { registers: true, ..Settings::default() });
     // More rows make a pass write the state sooner, so here every pass writes it.
     exact.form.patience = 0;
     for before in [2050, 4093] {
@@ -110,11 +81,7 @@ fn a_long_text_chooses_its_blocks_and_takes_memory_from_the_experts() {
     let mut session = engine.session().unwrap();
     let expected = read(&mut engine, &mut session, &text);
     drop(session);
-    assert_eq!(
-        engine.slots(),
-        SLOTS,
-        "without a plan the store keeps its size"
-    );
+    assert_eq!(engine.slots(), SLOTS, "without a plan the store keeps its size");
 
     // The same text from a store that grows, shrinks and grows again.
     let mut engine = engine.with_plan(plan());
@@ -138,21 +105,13 @@ fn a_long_text_chooses_its_blocks_and_takes_memory_from_the_experts() {
 
 /// Compares a path of six rows alone with the same path in a tree, whose wrong guess
 /// has the place `wrong`, and then the steps after both.
-fn a_tree_gives_what_its_path_gives(
-    engine: &mut Engine,
-    text: &[u32],
-    before: usize,
-    wrong: usize,
-    limit: f64,
-) {
+fn a_tree_gives_what_its_path_gives(engine: &mut Engine, text: &[u32], before: usize, wrong: usize, limit: f64) {
     const PATH: usize = 6;
     let path = &text[before..before + PATH];
     let mut tokens = path.to_vec();
     tokens.insert(wrong, 5);
     let kept: Vec<_> = (0..=PATH).filter(|&row| row != wrong).collect();
-    let mut parents: Vec<_> = (0..=PATH)
-        .map(|row| kept.iter().copied().rfind(|&other| other < row))
-        .collect();
+    let mut parents: Vec<_> = (0..=PATH).map(|row| kept.iter().copied().rfind(|&other| other < row)).collect();
     // The wrong guess stands beside the second row.
     parents[wrong] = Some(0);
 
@@ -172,16 +131,10 @@ fn a_tree_gives_what_its_path_gives(
     let (found, left) = read_path(&tokens, &parents, &kept);
     let mut report = Report::default();
     for (row, (expected, found)) in expected.iter().zip(&found).enumerate() {
-        report.compare_rounded(
-            format!("token {} after {before}", row + 1),
-            limit,
-            expected,
-            found,
-        );
+        report.compare_rounded(format!("token {} after {before}", row + 1), limit, expected, found);
     }
     for (part, expected, left) in [
-        ("keys", alone.keys, left.keys),
-        ("values", alone.values, left.values),
+        ("keys", alone.keys, left.keys), ("values", alone.values, left.values),
         ("block keys", alone.block_keys, left.block_keys),
     ] {
         report.compare_rounded(format!("{part} after {before}"), limit, &expected, &left);
@@ -196,9 +149,7 @@ fn a_choice_adds_four_dispatches_and_one_wait(engine: &mut Engine, text: &[u32])
     // The commands of a step together, because the first one can hold a block alone.
     let [short, long] = [0, 1].map(|_| {
         let times = engine.step(&mut session, 5).unwrap().times;
-        times.iter().fold((0, 0), |sums, one| {
-            (sums.0 + one.dispatches, sums.1 + one.barriers)
-        })
+        times.iter().fold((0, 0), |sums, one| (sums.0 + one.dispatches, sums.1 + one.barriers))
     });
     if engine.experts().mechanism() == Mechanism::Spin {
         // The product of the index queries, the scores of the stored blocks and of the
@@ -217,11 +168,7 @@ const EXPERTS: usize = 256;
 /// The best experts of a row of scores, from the best on.
 fn best(scores: &[f32]) -> Vec<u32> {
     let mut order: Vec<_> = (0..EXPERTS as u32).collect();
-    order.sort_by(|&one, &other| {
-        scores[other as usize]
-            .total_cmp(&scores[one as usize])
-            .then(one.cmp(&other))
-    });
+    order.sort_by(|&one, &other| scores[other as usize].total_cmp(&scores[one as usize]).then(one.cmp(&other)));
     order.truncate(USED);
     order
 }
@@ -243,9 +190,7 @@ fn reference(small: &Small, text: &[u32], used: &[Vec<u32>]) -> Expected {
     let see = |stage: Stage<'_>| {
         match stage {
             Stage::MixerMix { block, mixed, .. } => {
-                if let Some(attention) =
-                    reference.attention(block, &mixed.output, KeyValues::Int8Bf16)?
-                {
+                if let Some(attention) = reference.attention(block, &mixed.output, KeyValues::Int8Bf16)? {
                     selected = attention.selected;
                 }
             }
@@ -261,14 +206,8 @@ fn reference(small: &Small, text: &[u32], used: &[Vec<u32>]) -> Expected {
         }
         Ok(())
     };
-    let run = reference
-        .run_through(text, KeyValues::Int8Bf16, &[], used, see)
-        .unwrap();
-    Expected {
-        hidden: run.hidden,
-        selected,
-        routed,
-    }
+    let run = reference.run_through(text, KeyValues::Int8Bf16, &[], used, see).unwrap();
+    Expected { hidden: run.hidden, selected, routed }
 }
 
 /// The scalar reference takes some minutes in a release build and far longer without.
@@ -278,38 +217,20 @@ fn a_long_text_gives_the_choices_and_the_rows_of_the_reference() {
     let text = text(3000);
     let small = Small::new(&text);
     // The routes of every block stay readable after a pass.
-    let experts = Options {
-        scratches: BLOCKS,
-        ..Options::default()
-    };
-    let mut engine = engine(
-        &Device::open().unwrap(),
-        &small,
-        Settings {
-            experts,
-            ..Settings::default()
-        },
-    );
+    let experts = Options { scratches: BLOCKS, ..Options::default() };
+    let mut engine = engine(&Device::open().unwrap(), &small, Settings { experts, ..Settings::default() });
     let mut session = engine.session().unwrap();
     let (mut found, mut choices) = (Vec::new(), Vec::new());
     let (mut used, mut routed) = (vec![Vec::new(); BLOCKS], vec![Vec::new(); BLOCKS]);
     for tokens in text.chunks(ROWS) {
-        engine
-            .verify(&mut session, tokens, &chain(tokens.len()))
-            .unwrap();
+        engine.verify(&mut session, tokens, &chain(tokens.len())).unwrap();
         for (block, (used, routed)) in used.iter_mut().zip(&mut routed).enumerate() {
             // SAFETY: the pass has ended.
             let (chosen, scores) = unsafe {
-                (
-                    engine.experts().routes(block, tokens.len()).0,
-                    engine.experts().scores(block, tokens.len()),
-                )
+                (engine.experts().routes(block, tokens.len()).0, engine.experts().scores(block, tokens.len()))
             };
             // Whatever the rounding did to the scores, the choice is exact.
-            assert!(chosen
-                .chunks(USED)
-                .zip(scores.chunks(EXPERTS))
-                .all(|(chosen, scores)| best(scores) == chosen));
+            assert!(chosen.chunks(USED).zip(scores.chunks(EXPERTS)).all(|(chosen, scores)| best(scores) == chosen));
             used.extend(chosen);
             routed.extend(scores);
         }
@@ -317,11 +238,7 @@ fn a_long_text_gives_the_choices_and_the_rows_of_the_reference() {
             found.extend(engine.hidden_after(row));
             choices.push(engine.chosen(&session, row));
         }
-        keep(
-            &engine,
-            &mut session,
-            &(0..tokens.len()).collect::<Vec<_>>(),
-        );
+        keep(&engine, &mut session, &(0..tokens.len()).collect::<Vec<_>>());
     }
 
     let expected = reference(&small, &text, &used);
@@ -339,21 +256,11 @@ fn a_long_text_gives_the_choices_and_the_rows_of_the_reference() {
         }
     }
     let share = |count: usize| count as f64 / left as f64;
-    println!(
-        "The reference leaves out {left} blocks, the engine {:.4} of them, the latest 512 {:.4}",
-        share(same),
-        share(latest)
-    );
+    println!("The reference leaves out {left} blocks, the engine {:.4} of them, the latest 512 {:.4}", share(same), share(latest));
     let compare = |routed: &[Vec<f32>], hidden: &[f32]| {
         let mut report = Report::default();
         for (block, (expected, found)) in expected.routed.iter().zip(routed).enumerate() {
-            report.compare_tokens(
-                format!("scores of the experts in block {block}"),
-                LIMIT,
-                EXPERTS,
-                expected,
-                found,
-            );
+            report.compare_tokens(format!("scores of the experts in block {block}"), LIMIT, EXPERTS, expected, found);
         }
         report.compare_tokens("rows of the head", LIMIT, WIDTH, &expected.hidden, hidden);
         report

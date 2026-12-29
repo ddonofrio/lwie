@@ -76,11 +76,7 @@ pub(crate) struct Header<R> {
 impl<R: Read + Seek> Header<R> {
     /// Reads from `position`, where `reader` stands.
     pub(crate) fn new(reader: R, position: u64, file_bytes: u64) -> Self {
-        Self {
-            reader,
-            position,
-            limit: file_bytes.min(MAX_DIRECTORY),
-        }
+        Self { reader, position, limit: file_bytes.min(MAX_DIRECTORY) }
     }
 
     pub(crate) fn position(&self) -> u64 {
@@ -88,9 +84,7 @@ impl<R: Read + Seek> Header<R> {
     }
 
     fn advance(&mut self, count: u64) -> io::Result<()> {
-        self.position = self
-            .position
-            .checked_add(count)
+        self.position = self.position.checked_add(count)
             .filter(|&end| end <= self.limit)
             .ok_or_else(|| invalid("GGUF directory exceeds its bound or file length"))?;
         Ok(())
@@ -177,16 +171,12 @@ impl<R: Read + Seek> Header<R> {
             return Ok(Value::Skipped);
         }
         // Read every item before deciding, so the position stays right.
-        let items = (0..count)
-            .map(|_| self.value(kind))
-            .collect::<io::Result<Vec<_>>>()?;
+        let items = (0..count).map(|_| self.value(kind)).collect::<io::Result<Vec<_>>>()?;
         let integers = items.iter().map(|item| match item {
             Value::Integer(value) => Some(*value),
             _ => None,
         });
-        Ok(integers
-            .collect::<Option<_>>()
-            .map_or(Value::Skipped, Value::Integers))
+        Ok(integers.collect::<Option<_>>().map_or(Value::Skipped, Value::Integers))
     }
 }
 
@@ -220,9 +210,7 @@ fn text(metadata: &Metadata, key: &str) -> String {
 fn integer(metadata: &Metadata, key: &str) -> io::Result<u64> {
     match metadata.get(key) {
         Some(Value::Integer(value)) => Ok(*value),
-        Some(_) => Err(invalid(format!(
-            "Metadata {key} is not a non-negative integer"
-        ))),
+        Some(_) => Err(invalid(format!("Metadata {key} is not a non-negative integer"))),
         None => Err(invalid(format!("Missing metadata {key}"))),
     }
 }
@@ -243,14 +231,8 @@ fn identify(metadata: &Metadata, index: usize) -> io::Result<()> {
         let found = integer(metadata, key)
             .map_err(|error| invalid(format!("{error}; expected {expected}")))?;
         if found != expected {
-            let hint = if key == "split.no" && index == 0 {
-                ". Open the first file of the model"
-            } else {
-                ""
-            };
-            return Err(invalid(format!(
-                "{key} is {found}; expected {expected}{hint}"
-            )));
+            let hint = if key == "split.no" && index == 0 { ". Open the first file of the model" } else { "" };
+            return Err(invalid(format!("{key} is {found}; expected {expected}{hint}")));
         }
     }
     Ok(())
@@ -286,9 +268,7 @@ fn read_part<R: Read + Seek>(
 
     let alignment = match metadata.get("general.alignment") {
         None => 32,
-        Some(Value::Integer(value)) if (8..=4096).contains(value) && value.is_power_of_two() => {
-            *value
-        }
+        Some(Value::Integer(value)) if (8..=4096).contains(value) && value.is_power_of_two() => *value,
         Some(_) => return Err(invalid("Unsupported general.alignment")),
     };
 
@@ -300,58 +280,31 @@ fn read_part<R: Read + Seek>(
         if !(1..=4).contains(&rank) {
             return Err(bad(format!("has an unsupported rank of {rank}")));
         }
-        let dimensions = (0..rank)
-            .map(|_| header.u64())
-            .collect::<io::Result<Vec<_>>>()?;
+        let dimensions = (0..rank).map(|_| header.u64()).collect::<io::Result<Vec<_>>>()?;
         let code = header.u32()?;
-        let format =
-            format(code).ok_or_else(|| bad(format!("has the unsupported GGUF type {code}")))?;
+        let format = format(code).ok_or_else(|| bad(format!("has the unsupported GGUF type {code}")))?;
         let offset = header.u64()?;
         if !offset.is_multiple_of(alignment) {
             return Err(bad("has a misaligned offset".into()));
         }
-        let bytes = dimensions[1..]
-            .iter()
-            .try_fold(1_u64, |rows, &size| rows.checked_mul(size))
+        let bytes = dimensions[1..].iter().try_fold(1_u64, |rows, &size| rows.checked_mul(size))
             .filter(|&rows| rows > 0)
             .and_then(|rows| format.row_bytes(dimensions[0], 0..rows).ok())
-            .ok_or_else(|| {
-                bad(format!(
-                    "has unsupported dimensions {dimensions:?} for {format:?}"
-                ))
-            })?
+            .ok_or_else(|| bad(format!("has unsupported dimensions {dimensions:?} for {format:?}")))?
             .end;
-        tensors.push(Tensor {
-            name,
-            dimensions,
-            format,
-            part: index,
-            offset,
-            bytes,
-        });
+        tensors.push(Tensor { name, dimensions, format, part: index, offset, bytes });
     }
 
     let data_offset = header.position.next_multiple_of(alignment);
     for tensor in &mut tensors {
-        tensor.offset = data_offset
-            .checked_add(tensor.offset)
-            .filter(|start| {
-                start
-                    .checked_add(tensor.bytes)
-                    .is_some_and(|end| end <= file_bytes)
-            })
+        tensor.offset = data_offset.checked_add(tensor.offset)
+            .filter(|start| start.checked_add(tensor.bytes).is_some_and(|end| end <= file_bytes))
             .ok_or_else(|| invalid(format!("Tensor {} extends past the file", tensor.name)))?;
     }
     let mut spans: Vec<_> = tensors.iter().collect();
     spans.sort_unstable_by_key(|tensor| tensor.offset);
-    if let Some(pair) = spans
-        .windows(2)
-        .find(|pair| pair[0].offset + pair[0].bytes > pair[1].offset)
-    {
-        return Err(invalid(format!(
-            "Tensors {} and {} overlap",
-            pair[0].name, pair[1].name
-        )));
+    if let Some(pair) = spans.windows(2).find(|pair| pair[0].offset + pair[0].bytes > pair[1].offset) {
+        return Err(invalid(format!("Tensors {} and {} overlap", pair[0].name, pair[1].name)));
     }
     Ok((metadata, data_offset, tensors))
 }
@@ -363,10 +316,7 @@ fn second_path(first: &Path) -> io::Result<PathBuf> {
         Some(path.with_file_name(format!("{stem}{SECOND_SUFFIX}")))
     };
     let candidates: Vec<_> = [Some(first.to_owned()), first.canonicalize().ok()]
-        .into_iter()
-        .flatten()
-        .filter_map(|path| beside(&path))
-        .collect();
+        .into_iter().flatten().filter_map(|path| beside(&path)).collect();
     if let Some(found) = candidates.iter().find(|path| path.is_file()) {
         return Ok(found.clone());
     }
@@ -390,18 +340,9 @@ pub fn open(path: &Path) -> io::Result<Directory> {
             let bytes = file.metadata()?.len();
             Ok((bytes, read_part(BufReader::new(file), bytes, index)?))
         };
-        let (bytes, (metadata, data_offset, tensors)) = read().map_err(|error: io::Error| {
-            io::Error::new(error.kind(), format!("{}: {error}", path.display()))
-        })?;
-        io::Result::Ok((
-            Part {
-                path,
-                bytes,
-                data_offset,
-            },
-            metadata,
-            tensors,
-        ))
+        let (bytes, (metadata, data_offset, tensors)) = read()
+            .map_err(|error: io::Error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))?;
+        io::Result::Ok((Part { path, bytes, data_offset }, metadata, tensors))
     };
     let (first, metadata, mut tensors) = read(path.to_owned(), 0)?;
     let (second, second_metadata, more) = read(second_path(path)?, 1)?;
@@ -413,22 +354,13 @@ pub fn open(path: &Path) -> io::Result<Directory> {
         .map_err(|error| invalid(format!("{}: {error}", second.path.display())))?;
     if declared_tensors != other {
         return Err(invalid(format!(
-            "{}: {COUNT} is {other}; the first file has {declared_tensors}",
-            second.path.display()
+            "{}: {COUNT} is {other}; the first file has {declared_tensors}", second.path.display()
         )));
     }
     tensors.extend(more);
     let mut names = HashSet::with_capacity(tensors.len());
-    if let Some(tensor) = tensors
-        .iter()
-        .find(|tensor| !names.insert(tensor.name.as_str()))
-    {
+    if let Some(tensor) = tensors.iter().find(|tensor| !names.insert(tensor.name.as_str())) {
         return Err(invalid(format!("Duplicate tensor {}", tensor.name)));
     }
-    Ok(Directory {
-        parts: vec![first, second],
-        metadata,
-        declared_tensors,
-        tensors,
-    })
+    Ok(Directory { parts: vec![first, second], metadata, declared_tensors, tensors })
 }

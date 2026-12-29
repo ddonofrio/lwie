@@ -40,18 +40,10 @@ mod timing {
     }
 
     pub fn main() -> Result<(), Box<dyn Error>> {
-        let rounds = std::env::args()
-            .nth(1)
-            .map(|rounds| rounds.parse())
-            .transpose()?
-            .unwrap_or(20_usize)
-            .max(1);
+        let rounds = std::env::args().nth(1).map(|rounds| rounds.parse()).transpose()?.unwrap_or(20_usize).max(1);
         let device = Device::open()?;
         let output = device.buffer(16)?.whole();
-        println!(
-            "steps\tthreads\t{}",
-            GROUPS.map(|groups| groups.to_string()).join("\t")
-        );
+        println!("steps\tthreads\t{}", GROUPS.map(|groups| groups.to_string()).join("\t"));
         for steps in [500, 4000] {
             let library = device.library(SOURCE, &[("STEPS", steps)])?;
             for threads in THREADS {
@@ -60,11 +52,7 @@ mod timing {
                 for round in 0..rounds {
                     for turn in 0..GROUPS.len() {
                         // Odd rounds go the other way.
-                        let place = if round % 2 == 0 {
-                            turn
-                        } else {
-                            GROUPS.len() - 1 - turn
-                        };
+                        let place = if round % 2 == 0 { turn } else { GROUPS.len() - 1 - turn };
                         times[place].push(time(&device, &pipeline, &output, GROUPS[place])?);
                     }
                 }
@@ -72,10 +60,7 @@ mod timing {
                     times.sort_unstable_by(f64::total_cmp);
                     format!("{:.2}", times[times.len() / 2])
                 });
-                println!(
-                    "{steps}\t{threads}\t{}",
-                    medians.collect::<Vec<_>>().join("\t")
-                );
+                println!("{steps}\t{threads}\t{}", medians.collect::<Vec<_>>().join("\t"));
             }
         }
         Ok(())

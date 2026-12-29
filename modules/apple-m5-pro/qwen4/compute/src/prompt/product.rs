@@ -40,15 +40,7 @@ pub struct Held {
 
 impl Held {
     pub const fn new(sets: usize) -> Self {
-        Self {
-            sets,
-            simds: 1,
-            inputs: 32,
-            once: false,
-            direct: false,
-            walk: 2,
-            decode: Decode::Centred,
-        }
+        Self { sets, simds: 1, inputs: 32, once: false, direct: false, walk: 2, decode: Decode::Centred }
     }
 }
 
@@ -78,26 +70,10 @@ pub struct Staged {
 
 impl Staged {
     /// The one that won on whole prompts.
-    pub const BEST: Self = Self {
-        simds: 1,
-        batch: 32,
-        gather: true,
-        decode: Decode::Subnormal,
-        ..Self::new(48)
-    };
+    pub const BEST: Self = Self { simds: 1, batch: 32, gather: true, decode: Decode::Subnormal, ..Self::new(48) };
 
     pub const fn new(height: usize) -> Self {
-        Self {
-            height,
-            simds: 2,
-            parts: 1,
-            batch: 64,
-            step: 32,
-            gather: false,
-            walk: 2,
-            decode: Decode::Centred,
-            peak: 0,
-        }
+        Self { height, simds: 2, parts: 1, batch: 64, step: 32, gather: false, walk: 2, decode: Decode::Centred, peak: 0 }
     }
 }
 
@@ -151,49 +127,29 @@ impl Form {
     pub const BEST: Self = Self::Staged(Staged::BEST);
 
     /// The one for the output matrices of the mixers.
-    pub const OUTPUTS: Self = Self::Staged(Staged {
-        simds: 4,
-        ..Staged::BEST
-    });
+    pub const OUTPUTS: Self = Self::Staged(Staged { simds: 4, ..Staged::BEST });
 
     /// The one for BF16 weights and for few outputs.
-    pub const NARROW: Self = Self::Held(Held {
-        decode: Decode::Subnormal,
-        ..Held::new(2)
-    });
+    pub const NARROW: Self = Self::Held(Held { decode: Decode::Subnormal, ..Held::new(2) });
 
     /// Why no kernel has this form, if none has.
     pub fn problem(&self) -> Option<&'static str> {
         match *self {
             Self::Sets(1 | 2 | 4 | 8) => None,
-            Self::Sets(_) => {
-                Some("A prompt product shares a decode among 1, 2, 4 or 8 sets of rows")
-            }
+            Self::Sets(_) => Some("A prompt product shares a decode among 1, 2, 4 or 8 sets of rows"),
             Self::Staged(own) => {
-                let whole = matches!(own.height, 16 | 32 | 48 | 64)
-                    && matches!(own.simds, 1 | 2 | 4)
+                let whole = matches!(own.height, 16 | 32 | 48 | 64) && matches!(own.simds, 1 | 2 | 4)
                     && matches!((own.batch, own.step), (64, 32 | 64) | (32, 32));
-                let decodes = matches!(
-                    own.decode,
-                    Decode::Centred | Decode::Mantissa | Decode::Subnormal
-                );
-                if !matches!(
-                    (own.parts, own.simds, own.batch, own.gather),
-                    (1, ..) | (2 | 4, 1, 32, true)
-                ) {
+                let decodes = matches!(own.decode, Decode::Centred | Decode::Mantissa | Decode::Subnormal);
+                if !matches!((own.parts, own.simds, own.batch, own.gather), (1, ..) | (2 | 4, 1, 32, true)) {
                     return Some("A staged product in 2 or 4 parts has one SIMD group for each, and gathers what batches of 32 inputs give");
                 }
                 (!whole || !decodes || own.peak > 2)
                     .then_some("A staged product has 16 to 64 rows, 1, 2 or 4 SIMD groups, and steps of 32 or 64 inputs, no more than it decodes")
             }
             Self::Held(own) => {
-                let whole = matches!(own.sets, 1..=4)
-                    && matches!(own.simds, 1 | 2 | 4)
-                    && matches!(own.inputs, 32 | 64);
-                let decodes = matches!(
-                    own.decode,
-                    Decode::Centred | Decode::Mantissa | Decode::Subnormal
-                );
+                let whole = matches!(own.sets, 1..=4) && matches!(own.simds, 1 | 2 | 4) && matches!(own.inputs, 32 | 64);
+                let decodes = matches!(own.decode, Decode::Centred | Decode::Mantissa | Decode::Subnormal);
                 (!whole || !decodes).then_some("A held product has 1 to 4 sets of rows, 1, 2 or 4 SIMD groups, and 32 or 64 inputs in its operands")
             }
         }
@@ -211,22 +167,14 @@ impl Form {
     /// Why the form cannot multiply a matrix, if it cannot.
     pub fn problem_with(&self, shape: Shape) -> Option<&'static str> {
         self.problem().or_else(|| match self {
-            Self::Staged(own)
-                if own.parts > 1 && !shape.inputs.is_multiple_of(own.batch * own.parts) =>
-            {
-                Some("The parts of a product take equal numbers of batches")
-            }
+            Self::Staged(own) if own.parts > 1 && !shape.inputs.is_multiple_of(own.batch * own.parts) => Some("The parts of a product take equal numbers of batches"),
             _ => None,
         })
     }
 
     /// Threads of a threadgroup for a matrix.
     pub fn threads(&self, shape: Shape) -> usize {
-        let parts = if let Self::Staged(own) = self {
-            own.parts
-        } else {
-            1
-        };
+        let parts = if let Self::Staged(own) = self { own.parts } else { 1 };
         self.simds(shape) * parts * 32
     }
 
@@ -243,70 +191,33 @@ impl Form {
 
     /// The source of the kernel `lwie_prompt_product` and its macros. `result` is the
     /// number of the stored format in the sources.
-    pub fn source(
-        &self,
-        format: Format,
-        arranged: bool,
-        simds: usize,
-        result: i64,
-    ) -> (String, Vec<(&'static str, i64)>) {
+    pub fn source(&self, format: Format, arranged: bool, simds: usize, result: i64) -> (String, Vec<(&'static str, i64)>) {
         // The registers of a SIMD group always hold 32 outputs.
-        let choice = Choice {
-            matrix: true,
-            tiles: arranged,
-            rounded: true,
-            ..Choice::lanes(simds, 1)
-        };
+        let choice = Choice { matrix: true, tiles: arranged, rounded: true, ..Choice::lanes(simds, 1) };
         match *self {
             Self::Sets(sets) => {
                 let mut macros = choice.macros(format, MOST_ROWS, false).to_vec();
                 macros.extend([("SETS", sets as i64), ("RESULT", result)]);
-                (
-                    format!("{}\n{}", dense_product::SOURCE, super::PRODUCT_SOURCE),
-                    macros,
-                )
+                (format!("{}\n{}", dense_product::SOURCE, super::PRODUCT_SOURCE), macros)
             }
             Self::Staged(own) => {
                 let codes = arranged && !matches!(format, Format::F32 | Format::BF16);
-                let choice = Choice {
-                    decode: if codes { own.decode } else { Decode::Centred },
-                    ..choice
-                };
+                let choice = Choice { decode: if codes { own.decode } else { Decode::Centred }, ..choice };
                 let mut macros = choice.macros(format, MOST_ROWS, false).to_vec();
                 macros.extend([
-                    ("HEIGHT", own.height as i64),
-                    ("SHARES", own.parts as i64),
-                    ("BATCH", own.batch as i64),
-                    ("STEP_INPUTS", own.step as i64),
-                    ("WALK", own.walk as i64),
-                    ("GATHER", own.gather.into()),
-                    ("PEAK", own.peak as i64),
-                    ("RESULT", result),
+                    ("HEIGHT", own.height as i64), ("SHARES", own.parts as i64), ("BATCH", own.batch as i64), ("STEP_INPUTS", own.step as i64),
+                    ("WALK", own.walk as i64), ("GATHER", own.gather.into()), ("PEAK", own.peak as i64), ("RESULT", result),
                 ]);
-                (
-                    format!("{}\n{}", dense_product::SOURCE, super::STAGED_SOURCE),
-                    macros,
-                )
+                (format!("{}\n{}", dense_product::SOURCE, super::STAGED_SOURCE), macros)
             }
             Self::Held(own) => {
                 let codes = arranged && !matches!(format, Format::F32 | Format::BF16);
-                let choice = Choice {
-                    decode: if codes { own.decode } else { Decode::Centred },
-                    direct: own.direct,
-                    ..choice
-                };
+                let choice = Choice { decode: if codes { own.decode } else { Decode::Centred }, direct: own.direct, ..choice };
                 let mut macros = choice.macros(format, MOST_ROWS, false).to_vec();
                 macros.extend([
-                    ("SETS", own.sets as i64),
-                    ("HELD_INPUTS", own.inputs as i64),
-                    ("SCALES_ONCE", own.once.into()),
-                    ("WALK", own.walk as i64),
-                    ("RESULT", result),
+                    ("SETS", own.sets as i64), ("HELD_INPUTS", own.inputs as i64), ("SCALES_ONCE", own.once.into()), ("WALK", own.walk as i64), ("RESULT", result),
                 ]);
-                (
-                    format!("{}\n{}", dense_product::SOURCE, super::HELD_SOURCE),
-                    macros,
-                )
+                (format!("{}\n{}", dense_product::SOURCE, super::HELD_SOURCE), macros)
             }
         }
     }
@@ -317,11 +228,7 @@ impl Form {
             Self::Sets(sets) => format!("sets-{sets}"),
             Self::Staged(own) => {
                 let mut name = format!("staged-{}-{}", own.height, own.simds);
-                name += &if own.parts > 1 {
-                    format!("-parts-{}", own.parts)
-                } else {
-                    String::new()
-                };
+                name += &if own.parts > 1 { format!("-parts-{}", own.parts) } else { String::new() };
                 name += if own.batch == 32 { "-batch-32" } else { "" };
                 name += if own.step == 64 { "-step-64" } else { "" };
                 name += if own.gather { "-gather" } else { "" };
@@ -338,11 +245,7 @@ impl Form {
                 name += if own.inputs == 64 { "-inputs-64" } else { "" };
                 name += if own.once { "-once" } else { "" };
                 name += if own.direct { "-direct" } else { "" };
-                name += &if own.walk == 2 {
-                    String::new()
-                } else {
-                    format!("-walk-{}", own.walk)
-                };
+                name += &if own.walk == 2 { String::new() } else { format!("-walk-{}", own.walk) };
                 name + own.decode.suffix()
             }
         }
@@ -401,11 +304,7 @@ mod device {
 
     impl Products {
         /// Compiles a kernel for each matrix, given with its order and its result.
-        pub fn new(
-            device: &Device,
-            forms: impl Into<Selection>,
-            matrices: impl IntoIterator<Item = (Shape, bool, Stored)>,
-        ) -> io::Result<Self> {
+        pub fn new(device: &Device, forms: impl Into<Selection>, matrices: impl IntoIterator<Item = (Shape, bool, Stored)>) -> io::Result<Self> {
             let (forms, mut kernels) = (forms.into(), HashMap::new());
             for (shape, arranged, stored) in matrices {
                 let form = forms.of(shape);
@@ -414,19 +313,13 @@ mod device {
                 }
                 let key = (form, shape.format, arranged, form.simds(shape), stored);
                 if let Entry::Vacant(place) = kernels.entry(key) {
-                    place.insert(
-                        Self::library(device, key)?
-                            .pipeline("lwie_prompt_product", form.threads(shape))?,
-                    );
+                    place.insert(Self::library(device, key)?.pipeline("lwie_prompt_product", form.threads(shape))?);
                 }
             }
             Ok(Self { kernels, forms })
         }
 
-        fn library(
-            device: &Device,
-            (form, format, arranged, simds, stored): Key,
-        ) -> io::Result<Library> {
+        fn library(device: &Device, (form, format, arranged, simds, stored): Key) -> io::Result<Library> {
             if let Some(problem) = form.problem() {
                 return Err(io::Error::new(io::ErrorKind::InvalidInput, problem));
             }
@@ -440,48 +333,15 @@ mod device {
 
         /// Multiplies `rows` consecutive rows in BF16. Past them, a staged or held product reads up
         /// to the next multiple of `ROOM_ROWS`, and the values there do not matter.
-        pub fn encode(
-            &self,
-            command: &mut Command,
-            matrix: Operand<'_>,
-            input: &View,
-            output: &View,
-            stored: Stored,
-            rows: usize,
-        ) {
+        pub fn encode(&self, command: &mut Command, matrix: Operand<'_>, input: &View, output: &View, stored: Stored, rows: usize) {
             let shape = matrix.shape;
             let form = self.forms.of(shape);
-            let read = if !matches!(form, Form::Sets(_)) {
-                rows.next_multiple_of(ROOM_ROWS)
-            } else {
-                rows
-            };
-            assert!(
-                read * shape.inputs * ROUNDED <= input.length()
-                    && rows * shape.outputs * stored.bytes() <= output.length()
-            );
+            let read = if !matches!(form, Form::Sets(_)) { rows.next_multiple_of(ROOM_ROWS) } else { rows };
+            assert!(read * shape.inputs * ROUNDED <= input.length() && rows * shape.outputs * stored.bytes() <= output.length());
             assert_eq!(matrix.view.length(), shape.bytes());
-            let key = (
-                form,
-                shape.format,
-                matrix.arranged,
-                form.simds(shape),
-                stored,
-            );
-            let constants = [
-                shape.inputs,
-                shape.outputs,
-                rows,
-                shape.inputs,
-                shape.outputs,
-            ]
-            .map(|value| value as u32);
-            command.dispatch(
-                &self.kernels[&key],
-                &[matrix.view, input, output],
-                &constants,
-                form.groups(shape, rows),
-            );
+            let key = (form, shape.format, matrix.arranged, form.simds(shape), stored);
+            let constants = [shape.inputs, shape.outputs, rows, shape.inputs, shape.outputs].map(|value| value as u32);
+            command.dispatch(&self.kernels[&key], &[matrix.view, input, output], &constants, form.groups(shape, rows));
         }
     }
 }

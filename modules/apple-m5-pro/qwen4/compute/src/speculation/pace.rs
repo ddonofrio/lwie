@@ -30,17 +30,9 @@ impl Costs {
     /// better rows than the times of passes alone. It also models the first rate, and
     /// what a row takes beside a sibling (`.agents/investigations/qwen4-40.md`).
     pub const MEASURED: Self = Self {
-        pass: [
-            13.67, 15.12, 16.22, 17.04, 18.00, 18.68, 19.45, 20.64, 22.4, 22.9, 23.5, 23.6, 23.9,
-            24.5, 24.9, 25.4,
-        ],
-        alone: [
-            0.0, 0.0, 0.0, 0.186, 0.186, 0.0, 0.223, 0.224, 0.224, 0.224, 0.224, 0.224, 0.224,
-            0.224, 0.224, 0.224,
-        ],
-        beside: [
-            0.0, 0.0, -0.151, 0.0, 0.0, -0.22, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-        ],
+        pass: [13.67, 15.12, 16.22, 17.04, 18.00, 18.68, 19.45, 20.64, 22.4, 22.9, 23.5, 23.6, 23.9, 24.5, 24.9, 25.4],
+        alone: [0.0, 0.0, 0.0, 0.186, 0.186, 0.0, 0.223, 0.224, 0.224, 0.224, 0.224, 0.224, 0.224, 0.224, 0.224, 0.224],
+        beside: [0.0, 0.0, -0.151, 0.0, 0.0, -0.22, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         rate: 0.14,
         sizes: [0.0; SIZES.len()],
     };
@@ -48,27 +40,15 @@ impl Costs {
     /// Every row takes the same time.
     pub fn line(row: f64, rate: f64) -> Self {
         Self {
-            pass: std::array::from_fn(|index| row * index as f64),
-            alone: [0.0; ROWS],
-            beside: [0.0; ROWS],
-            rate,
+            pass: std::array::from_fn(|index| row * index as f64), alone: [0.0; ROWS], beside: [0.0; ROWS], rate,
             sizes: [0.0; SIZES.len()],
         }
     }
 
     /// Milliseconds of the pass of a tree.
     pub fn of(&self, tree: &Tree) -> f64 {
-        let own = tree.nodes[..tree.rows]
-            .iter()
-            .enumerate()
-            .skip(1)
-            .map(|(row, node)| {
-                if node.beside {
-                    self.beside[row]
-                } else {
-                    self.alone[row]
-                }
-            });
+        let own = tree.nodes[..tree.rows].iter().enumerate().skip(1)
+            .map(|(row, node)| if node.beside { self.beside[row] } else { self.alone[row] });
         self.pass[tree.rows - 1] + own.sum::<f64>()
     }
 }
@@ -115,13 +95,7 @@ pub struct Pace {
 
 impl Pace {
     pub fn new(costs: Costs, repeatable: bool) -> Self {
-        Self {
-            costs,
-            repeatable,
-            sums: Sums::default(),
-            cycles: 0,
-            gains: [0.0; SIZES.len()],
-        }
+        Self { costs, repeatable, sums: Sums::default(), cycles: 0, gains: [0.0; SIZES.len()] }
     }
 
     pub fn repeatable(&self) -> bool {
@@ -139,24 +113,15 @@ impl Pace {
         if self.repeatable || sums.cycles == 0.0 {
             return 1.0;
         }
-        let shared =
-            sums.products / sums.cycles - sums.pass / sums.cycles * sums.time / sums.cycles;
+        let shared = sums.products / sums.cycles - sums.pass / sums.cycles * sums.time / sums.cycles;
         let slope = (sums.cycles * shared + START) / (sums.cycles * self.spread() + START);
         // A cycle without rows takes no less than no time.
-        if sums.pass > 0.0 {
-            slope.clamp(0.0, sums.time / sums.pass)
-        } else {
-            slope.max(0.0)
-        }
+        if sums.pass > 0.0 { slope.clamp(0.0, sums.time / sums.pass) } else { slope.max(0.0) }
     }
 
     /// Tokens per millisecond.
     pub fn rate(&self) -> f64 {
-        if self.repeatable || self.sums.time == 0.0 {
-            self.costs.rate
-        } else {
-            RATE_SHARE * self.sums.tokens / self.sums.time
-        }
+        if self.repeatable || self.sums.time == 0.0 { self.costs.rate } else { RATE_SHARE * self.sums.tokens / self.sums.time }
     }
 
     /// The tokens that a millisecond of a row has to give.
@@ -168,13 +133,7 @@ impl Pace {
     /// is always there.
     pub fn floors(&self) -> [f64; ROWS] {
         let (Costs { pass, alone, .. }, value) = (&self.costs, self.value());
-        std::array::from_fn(|row| {
-            if row == 0 {
-                0.0
-            } else {
-                value * (pass[row] - pass[row - 1] + alone[row])
-            }
-        })
+        std::array::from_fn(|row| if row == 0 { 0.0 } else { value * (pass[row] - pass[row - 1] + alone[row]) })
     }
 
     /// How much lower the floor of each row lies if a sibling stands before it.
@@ -190,11 +149,7 @@ impl Pace {
 
     /// The floors of the next cycle.
     pub fn cut(&self) -> [f64; ROWS] {
-        if self.explores() {
-            [0.0; ROWS]
-        } else {
-            self.floors()
-        }
+        if self.explores() { [0.0; ROWS] } else { self.floors() }
     }
 
     /// The size of the next pass, up to `most` rows: the one whose rows gave the
@@ -203,35 +158,17 @@ impl Pace {
     pub fn size(&self, most: usize, ahead: &[f64]) -> usize {
         let holds = |size: &usize| *size <= most.max(1);
         if self.cycles == 0 || self.explores() {
-            let other = if self.cycles > 0 && self.sums.pass / self.sums.cycles > self.costs.pass[5]
-            {
-                4
-            } else {
-                8
-            };
-            return SIZES
-                .into_iter()
-                .filter(holds)
-                .rfind(|&size| size <= other)
-                .unwrap_or(1);
+            let other = if self.cycles > 0 && self.sums.pass / self.sums.cycles > self.costs.pass[5] { 4 } else { 8 };
+            return SIZES.into_iter().filter(holds).rfind(|&size| size <= other).unwrap_or(1);
         }
         // Copied tokens follow each other, so none stands beside another.
         let floors = self.floors();
         let known = |size: usize| -> f64 {
-            ahead
-                .iter()
-                .zip(&floors[1..size])
-                .map(|(chance, floor)| chance - floor)
-                .take_while(|&gain| gain >= 0.0)
-                .sum()
+            ahead.iter().zip(&floors[1..size]).map(|(chance, floor)| chance - floor).take_while(|&gain| gain >= 0.0).sum()
         };
-        let worth = |index: usize| {
-            self.gains[index].max(known(SIZES[index])) - self.costs.sizes[index] * self.rate()
-        };
+        let worth = |index: usize| self.gains[index].max(known(SIZES[index])) - self.costs.sizes[index] * self.rate();
         let allowed = SIZES.iter().filter(|size| holds(size)).count();
-        let best = (0..allowed)
-            .rev()
-            .max_by(|&a, &b| worth(a).total_cmp(&worth(b)));
+        let best = (0..allowed).rev().max_by(|&a, &b| worth(a).total_cmp(&worth(b)));
         best.map_or(1, |index| SIZES[index])
     }
 
@@ -240,12 +177,7 @@ impl Pace {
         let floors = self.floors();
         let old = if self.cycles == 0 { 0.0 } else { DECAY };
         for (gain, size) in self.gains.iter_mut().zip(SIZES) {
-            let found: f64 = tree
-                .gains(&floors)
-                .take(size)
-                .skip(1)
-                .take_while(|&gain| gain >= 0.0)
-                .sum();
+            let found: f64 = tree.gains(&floors).take(size).skip(1).take_while(|&gain| gain >= 0.0).sum();
             *gain = old * *gain + (1.0 - old) * found;
         }
         self.cycles += 1;
@@ -253,10 +185,7 @@ impl Pace {
             return;
         }
         let pass = self.costs.of(tree);
-        let own = SIZES
-            .iter()
-            .position(|&own| own == size)
-            .map_or(0.0, |index| self.costs.sizes[index]);
+        let own = SIZES.iter().position(|&own| own == size).map_or(0.0, |index| self.costs.sizes[index]);
         let mut time = (milliseconds - own).max(0.0);
         if self.sums.cycles > 0.0 {
             let mean = self.sums.time / self.sums.cycles;
@@ -265,12 +194,8 @@ impl Pace {
         }
         let sums = &mut self.sums;
         let terms = [
-            (&mut sums.cycles, 1.0),
-            (&mut sums.pass, pass),
-            (&mut sums.squares, pass * pass),
-            (&mut sums.time, time),
-            (&mut sums.products, pass * time),
-            (&mut sums.tokens, tokens as f64),
+            (&mut sums.cycles, 1.0), (&mut sums.pass, pass), (&mut sums.squares, pass * pass),
+            (&mut sums.time, time), (&mut sums.products, pass * time), (&mut sums.tokens, tokens as f64),
         ];
         for (sum, term) in terms {
             *sum = DECAY * *sum + term;

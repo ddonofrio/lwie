@@ -44,17 +44,9 @@ impl Rounded {
         let (step, edge) = if below { (step, low) } else { (-step, high) };
         // `round` takes halves away from zero.
         let code = (edge / step).round();
-        let (step, offset) = if code == 0.0 {
-            (step, 0.0)
-        } else {
-            (edge / code, edge)
-        };
+        let (step, offset) = if code == 0.0 { (step, 0.0) } else { (edge / code, edge) };
         let codes = weights.map(|weight| ((weight - offset) / step).round().clamp(0.0, 15.0) as u8);
-        Self {
-            codes,
-            factor: round_bf16(step),
-            offset: round_bf16(offset),
-        }
+        Self { codes, factor: round_bf16(step), offset: round_bf16(offset) }
     }
 
     pub fn value(&self, index: usize) -> f32 {
@@ -65,23 +57,12 @@ impl Rounded {
 /// Writes one tile. `rows` are its outputs in BF16 bytes, `inputs` values each.
 pub fn pack_tile(rows: &[&[u8]; TILE], inputs: usize, output: &mut [u8]) {
     assert!(inputs.is_multiple_of(GROUP) && output.len() == packed_bytes(TILE, inputs));
-    for (group, output) in output
-        .as_chunks_mut::<GROUP_BYTES>()
-        .0
-        .iter_mut()
-        .enumerate()
-    {
+    for (group, output) in output.as_chunks_mut::<GROUP_BYTES>().0.iter_mut().enumerate() {
         let (codes, scales) = output.split_at_mut(CODES);
-        let places = codes
-            .as_chunks_mut::<{ GROUP / 2 }>()
-            .0
-            .iter_mut()
-            .zip(scales.as_chunks_mut::<4>().0);
+        let places = codes.as_chunks_mut::<{ GROUP / 2 }>().0.iter_mut().zip(scales.as_chunks_mut::<4>().0);
         for (row, (codes, scales)) in rows.iter().zip(places) {
             let stored = &row[group * GROUP * 2..][..GROUP * 2];
-            let weights = std::array::from_fn(|i| {
-                widen(u16::from_le_bytes([stored[2 * i], stored[2 * i + 1]]))
-            });
+            let weights = std::array::from_fn(|i| widen(u16::from_le_bytes([stored[2 * i], stored[2 * i + 1]])));
             let rounded = Rounded::new(&weights);
             for (byte, pair) in codes.iter_mut().zip(rounded.codes.as_chunks::<2>().0) {
                 *byte = pair[0] | pair[1] << 4;

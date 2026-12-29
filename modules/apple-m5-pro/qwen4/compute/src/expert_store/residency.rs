@@ -76,20 +76,17 @@ pub struct Residency {
 /// block, or one more in the first blocks.
 pub fn first_fill(slots: usize) -> Vec<Placed> {
     assert!(slots <= KEYS, "there are {KEYS} experts");
-    (0..slots)
-        .map(|slot| Placed {
-            key: (slot % LAYERS * EXPERTS as usize + slot / LAYERS) as u32,
-            slot: slot as u32,
-        })
-        .collect()
+    (0..slots).map(|slot| Placed {
+        key: (slot % LAYERS * EXPERTS as usize + slot / LAYERS) as u32,
+        slot: slot as u32,
+    }).collect()
 }
 
 impl Residency {
     /// An empty store. `policy` holds nothing and has as many slots.
     pub fn new(slots: usize, policy: Box<dyn Replacement>) -> Self {
         Self {
-            policy,
-            slots,
+            policy, slots,
             lent: 0,
             slot_of: vec![ABSENT; KEYS],
             ready: vec![false; KEYS],
@@ -123,31 +120,19 @@ impl Residency {
     /// [first fill](first_fill). The best ones leave last. The caller reads the
     /// experts and publishes them.
     pub fn fill(&mut self, best: &[u32]) -> Vec<Placed> {
-        assert!(
-            self.loads == 0 && self.free.len() == self.slots,
-            "only an empty store is filled"
-        );
+        assert!(self.loads == 0 && self.free.len() == self.slots, "only an empty store is filled");
         let best = &best[..best.len().min(self.slots)];
         let mut chosen = [false; KEYS];
         best.iter().for_each(|&key| chosen[key as usize] = true);
-        let others = first_fill(KEYS)
-            .into_iter()
-            .map(|one| one.key)
-            .filter(|&key| !chosen[key as usize]);
-        let keys: Vec<_> = others
-            .take(self.slots - best.len())
-            .chain(best.iter().rev().copied())
-            .collect();
+        let others = first_fill(KEYS).into_iter().map(|one| one.key).filter(|&key| !chosen[key as usize]);
+        let keys: Vec<_> = others.take(self.slots - best.len()).chain(best.iter().rev().copied()).collect();
         assert_eq!(keys.len(), self.slots, "the best experts differ");
         self.policy.fill(&keys);
         self.free.clear();
-        keys.into_iter()
-            .zip(0..)
-            .map(|(key, slot)| {
-                self.slot_of[key as usize] = slot;
-                Placed { key, slot }
-            })
-            .collect()
+        keys.into_iter().zip(0..).map(|(key, slot)| {
+            self.slot_of[key as usize] = slot;
+            Placed { key, slot }
+        }).collect()
     }
 
     /// What the counted loads used since the last call.
@@ -160,35 +145,21 @@ impl Residency {
     /// the order of replacement.
     pub fn admit(&mut self, load: &Load, uses: &[Use]) -> Admission {
         let slots = self.slots - self.lent;
-        assert!(
-            uses.len() <= slots,
-            "{slots} slots cannot hold a load of {} experts",
-            uses.len()
-        );
+        assert!(uses.len() <= slots, "{slots} slots cannot hold a load of {} experts", uses.len());
         if load.counted {
             self.uses.add(load, uses);
         }
         let mut change = Admission::default();
         let mut missed = Vec::new();
-        self.policy
-            .load(self.loads, load, uses, &mut missed, &mut change.evicted);
+        self.policy.load(self.loads, load, uses, &mut missed, &mut change.evicted);
         self.loads += 1;
         self.leave(&change.evicted);
         for key in missed {
-            self.slot_of[key as usize] = self
-                .free
-                .pop()
-                .expect("the policy holds no more experts than slots");
+            self.slot_of[key as usize] = self.free.pop().expect("the policy holds no more experts than slots");
         }
         // This also takes the experts whose earlier read failed.
-        change.reads = uses
-            .iter()
-            .filter(|one| !self.ready[one.key as usize])
-            .map(|one| Placed {
-                key: one.key,
-                slot: self.slot_of[one.key as usize],
-            })
-            .collect();
+        change.reads = uses.iter().filter(|one| !self.ready[one.key as usize])
+            .map(|one| Placed { key: one.key, slot: self.slot_of[one.key as usize] }).collect();
         self.counters.routed += uses.len() as u64;
         self.counters.read += change.reads.len() as u64;
         self.counters.replaced += change.evicted.len() as u64;
@@ -198,35 +169,19 @@ impl Residency {
 
     /// As `admit`, but only experts for which `may_leave` holds leave. If they are
     /// too few, some of `uses` get no slot and are not in the result.
-    pub fn admit_among(
-        &mut self,
-        load: &Load,
-        uses: &[Use],
-        may_leave: &dyn Fn(u32) -> bool,
-    ) -> Admission {
-        let absent = uses
-            .iter()
-            .filter(|one| !self.policy.holds(one.key))
-            .count();
+    pub fn admit_among(&mut self, load: &Load, uses: &[Use], may_leave: &dyn Fn(u32) -> bool) -> Admission {
+        let absent = uses.iter().filter(|one| !self.policy.holds(one.key)).count();
         let mut evicted = Vec::new();
         let may_leave = |key| may_leave(key) && uses.iter().all(|one| one.key != key);
-        self.policy.let_go(
-            absent.saturating_sub(self.free.len()),
-            &may_leave,
-            &mut evicted,
-        );
+        self.policy.let_go(absent.saturating_sub(self.free.len()), &may_leave, &mut evicted);
         self.leave(&evicted);
         self.counters.replaced += evicted.len() as u64;
         let mut free = self.free.len();
-        let fits: Vec<_> = uses
-            .iter()
-            .filter(|one| {
-                let fits = self.policy.holds(one.key) || free > 0;
-                free -= usize::from(fits && !self.policy.holds(one.key));
-                fits
-            })
-            .copied()
-            .collect();
+        let fits: Vec<_> = uses.iter().filter(|one| {
+            let fits = self.policy.holds(one.key) || free > 0;
+            free -= usize::from(fits && !self.policy.holds(one.key));
+            fits
+        }).copied().collect();
         let mut change = self.admit(load, &fits);
         debug_assert!(change.evicted.is_empty());
         change.evicted = evicted;
@@ -242,11 +197,7 @@ impl Residency {
     /// The bytes of these experts are in their slots.
     pub fn publish(&mut self, placed: &[Placed]) {
         for one in placed {
-            assert_eq!(
-                self.slot_of[one.key as usize], one.slot,
-                "expert {} has another slot",
-                one.key
-            );
+            assert_eq!(self.slot_of[one.key as usize], one.slot, "expert {} has another slot", one.key);
             self.ready[one.key as usize] = true;
         }
     }
@@ -254,20 +205,14 @@ impl Residency {
     /// Gives the last `count` slots back. The experts that replacement would
     /// take first leave, and the others that are there move to their slots.
     pub fn release(&mut self, count: usize) -> Release {
-        self.slots = self
-            .slots
-            .checked_sub(count)
-            .expect("a store gives back slots that it has");
+        self.slots = self.slots.checked_sub(count).expect("a store gives back slots that it has");
         self.keep_only(self.lent as u32..self.slots as u32)
     }
 
     /// Gives the first `count` slots away until `take_back`, as `release` does with
     /// the last ones. The others keep their numbers.
     pub fn lend(&mut self, count: usize) -> Release {
-        assert!(
-            self.lent == 0 && count <= self.slots,
-            "a store lends slots that it has, once"
-        );
+        assert!(self.lent == 0 && count <= self.slots, "a store lends slots that it has, once");
         self.lent = count;
         self.keep_only(count as u32..self.slots as u32)
     }
@@ -293,17 +238,10 @@ impl Residency {
             if from == ABSENT || slots.contains(&from) {
                 continue;
             }
-            let to = self
-                .free
-                .pop()
-                .expect("the policy holds no more experts than slots");
+            let to = self.free.pop().expect("the policy holds no more experts than slots");
             self.slot_of[key] = to;
             if self.ready[key] {
-                change.moves.push(Move {
-                    key: key as u32,
-                    from,
-                    to,
-                });
+                change.moves.push(Move { key: key as u32, from, to });
             }
         }
         change
@@ -323,8 +261,7 @@ impl Residency {
 
     fn leave(&mut self, keys: &[u32]) {
         for &key in keys {
-            self.free
-                .push(std::mem::replace(&mut self.slot_of[key as usize], ABSENT));
+            self.free.push(std::mem::replace(&mut self.slot_of[key as usize], ABSENT));
             self.ready[key as usize] = false;
         }
     }

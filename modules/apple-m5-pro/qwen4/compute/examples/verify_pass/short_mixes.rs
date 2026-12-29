@@ -20,24 +20,15 @@ fn longer(half: Half, rows: usize) -> Choice {
 }
 
 /// Mixes with the second half in another split for 3 rows and more, or all in longer code.
-fn mixes(
-    device: &Device,
-    long: bool,
-    up: Option<(usize, usize)>,
-) -> io::Result<Option<[StreamMixes; 2]>> {
+fn mixes(device: &Device, long: bool, up: Option<(usize, usize)>) -> io::Result<Option<[StreamMixes; 2]>> {
     let build = |rounded| {
         let choose = |half: Half, norm: Norm, rows: usize| {
             let choice = match up {
                 _ if long => longer(half, rows),
-                Some((simds, parts)) if half == Half::Up && (3..=8).contains(&rows) => {
-                    half.slim(simds, parts, norm, rows)
-                }
+                Some((simds, parts)) if half == Half::Up && (3..=8).contains(&rows) => half.slim(simds, parts, norm, rows),
                 _ => half.choice(norm, row_class(rows)),
             };
-            Choice {
-                rounded: rounded && half == Half::Up,
-                ..choice
-            }
+            Choice { rounded: rounded && half == Half::Up, ..choice }
         };
         StreamMixes::with(device, choose, |_| Norm::DEFAULT)
     };
@@ -48,24 +39,13 @@ fn mixes(
 pub fn run(engine: &mut Engine, text: &Text, arguments: &[String]) -> Result<(), Box<dyn Error>> {
     let device = engine.device();
     let mut arms = [
-        ("long", mixes(device, true, None)?),
-        ("long again", mixes(device, true, None)?),
-        ("usual", None),
-        ("up 8", mixes(device, false, Some((8, 2)))?),
-        ("up 16", mixes(device, false, Some((16, 4)))?),
+        ("long", mixes(device, true, None)?), ("long again", mixes(device, true, None)?), ("usual", None),
+        ("up 8", mixes(device, false, Some((8, 2)))?), ("up 16", mixes(device, false, Some((16, 4)))?),
     ];
-    compare(
-        engine,
-        text,
-        &sizes(arguments)?,
-        &mut arms,
-        |engine, mixes, _| {
-            if mixes.is_some() {
-                let own = mixes
-                    .take()
-                    .expect("an arm keeps the mixes that it replaced");
-                *mixes = Some(engine.replace_mixes(own));
-            }
-        },
-    )
+    compare(engine, text, &sizes(arguments)?, &mut arms, |engine, mixes, _| {
+        if mixes.is_some() {
+            let own = mixes.take().expect("an arm keeps the mixes that it replaced");
+            *mixes = Some(engine.replace_mixes(own));
+        }
+    })
 }

@@ -17,23 +17,11 @@ pub struct Penalties {
 }
 
 impl Penalties {
-    pub const NONE: Self = Self {
-        presence: 0.0,
-        frequency: 0.0,
-        repetition: 1.0,
-    };
+    pub const NONE: Self = Self { presence: 0.0, frequency: 0.0, repetition: 1.0 };
 
     pub fn validate(&self) -> io::Result<()> {
-        let wrong = |name, value, range| {
-            Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("{name} is {value}, and has to be {range}"),
-            ))
-        };
-        for (name, value) in [
-            ("presence_penalty", self.presence),
-            ("frequency_penalty", self.frequency),
-        ] {
+        let wrong = |name, value, range| Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{name} is {value}, and has to be {range}")));
+        for (name, value) in [("presence_penalty", self.presence), ("frequency_penalty", self.frequency)] {
             if !(-2.0..=2.0).contains(&value) {
                 return wrong(name, value, "from -2 to 2");
             }
@@ -46,16 +34,8 @@ impl Penalties {
 
     /// The score of a token that the text has, `count` times in the reply.
     pub fn apply(&self, score: f32, count: u32) -> f32 {
-        let factor = if score > 0.0 {
-            1.0 / self.repetition as f32
-        } else {
-            self.repetition as f32
-        };
-        let left = if count > 0 {
-            self.frequency as f32 * count as f32 + self.presence as f32
-        } else {
-            0.0
-        };
+        let factor = if score > 0.0 { 1.0 / self.repetition as f32 } else { self.repetition as f32 };
+        let left = if count > 0 { self.frequency as f32 * count as f32 + self.presence as f32 } else { 0.0 };
         score * factor - left
     }
 }
@@ -77,13 +57,7 @@ pub struct History {
 
 impl History {
     pub fn new(penalties: Penalties, prompt: &[u32]) -> Self {
-        let mut history = Self {
-            penalties,
-            prompt: prompt.len() as u32,
-            listed: Vec::new(),
-            places: HashMap::new(),
-            changed: Vec::new(),
-        };
+        let mut history = Self { penalties, prompt: prompt.len() as u32, listed: Vec::new(), places: HashMap::new(), changed: Vec::new() };
         // Only the repetition penalty looks at the prompt.
         if penalties.repetition != 1.0 {
             prompt.iter().for_each(|&token| history.count(token, 0));
@@ -116,19 +90,10 @@ impl History {
     /// position and the token of each row, which the text does not have yet.
     pub fn along(&self, path: impl IntoIterator<Item = (u32, u32)>) -> Vec<Entry> {
         let mut entries: Vec<Entry> = Vec::new();
-        for (_, token) in path
-            .into_iter()
-            .filter(|(position, _)| *position >= self.prompt)
-        {
+        for (_, token) in path.into_iter().filter(|(position, _)| *position >= self.prompt) {
             match entries.iter_mut().find(|entry| entry[0] == token) {
                 Some(entry) => entry[1] += 1,
-                None => entries.push([
-                    token,
-                    1 + self
-                        .places
-                        .get(&token)
-                        .map_or(0, |&place| self.listed[place][1]),
-                ]),
+                None => entries.push([token, 1 + self.places.get(&token).map_or(0, |&place| self.listed[place][1])]),
             }
         }
         entries
@@ -136,10 +101,7 @@ impl History {
 
     /// Changes the scores of a row whose path gave `along`. This is the scalar form.
     pub fn penalize(&self, scores: &mut [f32], along: &[Entry]) {
-        let kept = self
-            .listed
-            .iter()
-            .filter(|entry| along.iter().all(|other| other[0] != entry[0]));
+        let kept = self.listed.iter().filter(|entry| along.iter().all(|other| other[0] != entry[0]));
         for &[token, count] in kept.chain(along) {
             let score = &mut scores[token as usize];
             *score = self.penalties.apply(*score, count);
@@ -170,42 +132,17 @@ mod device {
     impl Penalize {
         pub fn new(device: &Device) -> io::Result<Self> {
             let defines = [("PATH", PATH as i64), ("THREADS", THREADS as i64)];
-            Ok(Self(
-                device
-                    .library(SOURCE, &defines)?
-                    .pipeline("lwie_penalize", THREADS)?,
-            ))
+            Ok(Self(device.library(SOURCE, &defines)?.pipeline("lwie_penalize", THREADS)?))
         }
 
         /// Changes the scores of `rows` rows in place, after `Stored::place`. Needs a
         /// barrier before and after.
-        pub fn encode(
-            &self,
-            command: &mut Command,
-            scores: Rows<'_>,
-            stored: &Stored,
-            rows: usize,
-        ) {
-            let Penalties {
-                presence,
-                frequency,
-                repetition,
-            } = stored.history.penalties;
+        pub fn encode(&self, command: &mut Command, scores: Rows<'_>, stored: &Stored, rows: usize) {
+            let Penalties { presence, frequency, repetition } = stored.history.penalties;
             let entries = stored.history.listed.len() + PATH;
             let numbers = [presence, frequency, repetition].map(|value| (value as f32).to_bits());
-            let constants = [
-                entries as u32,
-                scores.stride as u32,
-                numbers[0],
-                numbers[1],
-                numbers[2],
-            ];
-            command.dispatch(
-                &self.0,
-                &[scores.view, &stored.list, &stored.paths],
-                &constants,
-                rows * entries.div_ceil(THREADS),
-            );
+            let constants = [entries as u32, scores.stride as u32, numbers[0], numbers[1], numbers[2]];
+            command.dispatch(&self.0, &[scores.view, &stored.list, &stored.paths], &constants, rows * entries.div_ceil(THREADS));
         }
     }
 
@@ -222,11 +159,7 @@ mod device {
         pub fn new(device: &Device, history: History, vocabulary: usize) -> io::Result<Self> {
             let list = device.buffer(vocabulary * size_of::<Entry>())?.whole();
             let paths = device.buffer(PATH * PATH * size_of::<Entry>())?.whole();
-            Ok(Self {
-                history,
-                list,
-                paths,
-            })
+            Ok(Self { history, list, paths })
         }
 
         /// Starts the text of another request in the same buffers. The new history

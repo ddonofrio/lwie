@@ -196,12 +196,8 @@ fn check_metadata(directory: &Directory) -> Result<()> {
         let found = directory.metadata.get(&format!("qwen4exp.{key}"));
         let shown = match found {
             Some(Value::Integer(value)) if *value == expected => continue,
-            Some(Value::Float(value)) if key == "rope.freq_base" && *value == expected as f64 => {
-                continue
-            }
-            Some(Value::Integers(values)) if key == "ple.layers" && *values == [expected] => {
-                continue
-            }
+            Some(Value::Float(value)) if key == "rope.freq_base" && *value == expected as f64 => continue,
+            Some(Value::Integers(values)) if key == "ple.layers" && *values == [expected] => continue,
             Some(Value::Integer(value)) => value.to_string(),
             Some(Value::Float(value)) => value.to_string(),
             Some(Value::Integers(values)) => format!("{values:?}"),
@@ -213,9 +209,7 @@ fn check_metadata(directory: &Directory) -> Result<()> {
             "block_count" | "nextn_predict_layers" => format!(". {PREDICTION_REQUIRED}"),
             _ => String::new(),
         };
-        return Err(LayoutError(format!(
-            "Metadata qwen4exp.{key} is {shown}; expected {expected}{reason}"
-        )));
+        return Err(LayoutError(format!("Metadata qwen4exp.{key} is {shown}; expected {expected}{reason}")));
     }
     Ok(())
 }
@@ -229,9 +223,7 @@ fn array<'a>(directory: &'a Directory, key: &str, length: usize) -> Result<&'a [
                 Some(_) => "is not a short array of non-negative integers".into(),
                 None => "is missing".into(),
             };
-            Err(LayoutError(format!(
-                "Metadata qwen4exp.{key} {shown}; expected {length} integers"
-            )))
+            Err(LayoutError(format!("Metadata qwen4exp.{key} {shown}; expected {length} integers")))
         }
     }
 }
@@ -241,9 +233,7 @@ struct Inputs<'a>(HashMap<&'a str, &'a Tensor>);
 impl<'a> Inputs<'a> {
     fn take(&mut self, name: &str, dimensions: &[u64], format: Format) -> Result<&'a Tensor> {
         let tensor = self.0.remove(name).ok_or_else(|| {
-            LayoutError(format!(
-                "Missing tensor {name}; expected {dimensions:?} {format:?}"
-            ))
+            LayoutError(format!("Missing tensor {name}; expected {dimensions:?} {format:?}"))
         })?;
         if tensor.dimensions != dimensions || tensor.format != format {
             return Err(LayoutError(format!(
@@ -255,10 +245,7 @@ impl<'a> Inputs<'a> {
     }
 
     fn block(&mut self, index: usize) -> Block<'a, '_> {
-        Block {
-            inputs: self,
-            index,
-        }
+        Block { inputs: self, index }
     }
 }
 
@@ -270,56 +257,27 @@ struct Block<'a, 'b> {
 impl<'a> Block<'a, '_> {
     /// The prediction block stores in Q5_K every matrix that the trunk quantizes.
     fn matrix(&mut self, suffix: &str, dimensions: &[u64], trunk: Format) -> Result<&'a Tensor> {
-        self.get(
-            suffix,
-            dimensions,
-            if self.index == PREDICTION_BLOCK {
-                Q5_K
-            } else {
-                trunk
-            },
-        )
+        self.get(suffix, dimensions, if self.index == PREDICTION_BLOCK { Q5_K } else { trunk })
     }
 
     fn get(&mut self, suffix: &str, dimensions: &[u64], format: Format) -> Result<&'a Tensor> {
-        self.inputs
-            .take(&format!("blk.{}.{suffix}", self.index), dimensions, format)
+        self.inputs.take(&format!("blk.{}.{suffix}", self.index), dimensions, format)
     }
 
     fn mix(&mut self, part: &str) -> Result<Mix<'a>> {
         Ok(Mix {
             norm: self.get(&format!("hc_{part}_norm.weight"), &[STREAM_WIDTH], F32)?,
-            down: self.matrix(
-                &format!("hc_{part}_down_inject.weight"),
-                &[STREAM_WIDTH, MIX_RANK + STREAMS],
-                Q8_0,
-            )?,
-            up: self.matrix(
-                &format!("hc_{part}_up.weight"),
-                &[MIX_RANK, STREAM_WIDTH],
-                Q6_K,
-            )?,
+            down: self.matrix(&format!("hc_{part}_down_inject.weight"), &[STREAM_WIDTH, MIX_RANK + STREAMS], Q8_0)?,
+            up: self.matrix(&format!("hc_{part}_up.weight"), &[MIX_RANK, STREAM_WIDTH], Q6_K)?,
         })
     }
 
     fn experts(&mut self) -> Result<Experts<'a>> {
         Ok(Experts {
             router: self.get("ffn_gate_inp.weight", &[WIDTH, EXPERTS], F32)?,
-            gate: self.matrix(
-                "ffn_gate_exps.weight",
-                &[WIDTH, EXPERT_WIDTH, EXPERTS],
-                IQ4_XS,
-            )?,
-            up: self.matrix(
-                "ffn_up_exps.weight",
-                &[WIDTH, EXPERT_WIDTH, EXPERTS],
-                IQ4_XS,
-            )?,
-            down: self.matrix(
-                "ffn_down_exps.weight",
-                &[EXPERT_WIDTH, WIDTH, EXPERTS],
-                Q4_K,
-            )?,
+            gate: self.matrix("ffn_gate_exps.weight", &[WIDTH, EXPERT_WIDTH, EXPERTS], IQ4_XS)?,
+            up: self.matrix("ffn_up_exps.weight", &[WIDTH, EXPERT_WIDTH, EXPERTS], IQ4_XS)?,
+            down: self.matrix("ffn_down_exps.weight", &[EXPERT_WIDTH, WIDTH, EXPERTS], Q4_K)?,
             shared_router: self.get("ffn_gate_inp_shexp.weight", &[WIDTH], F32)?,
             shared_gate: self.matrix("ffn_gate_shexp.weight", &[WIDTH, EXPERT_WIDTH], Q8_0)?,
             shared_up: self.matrix("ffn_up_shexp.weight", &[WIDTH, EXPERT_WIDTH], Q8_0)?,
@@ -336,11 +294,7 @@ impl<'a> Block<'a, '_> {
             output: self.matrix("attn_output.weight", &[HEADS * HEAD, WIDTH], Q8_0)?,
             q_norm: self.get("attn_q_norm.weight", &[HEAD], F32)?,
             k_norm: self.get("attn_k_norm.weight", &[HEAD], F32)?,
-            indexer_q: self.get(
-                "indexer.q_proj.weight",
-                &[WIDTH, INDEXER_HEADS * INDEXER_HEAD],
-                BF16,
-            )?,
+            indexer_q: self.get("indexer.q_proj.weight", &[WIDTH, INDEXER_HEADS * INDEXER_HEAD], BF16)?,
             indexer_k: self.get("indexer.k_proj.weight", &[WIDTH, INDEXER_HEAD], BF16)?,
             indexer_q_norm: self.get("indexer.q_norm.weight", &[INDEXER_HEAD], F32)?,
             indexer_k_norm: self.get("indexer.k_norm.weight", &[INDEXER_HEAD], F32)?,
@@ -349,11 +303,7 @@ impl<'a> Block<'a, '_> {
 
     fn recurrent(&mut self) -> Result<Recurrent<'a>> {
         Ok(Recurrent {
-            qkv_gate: self.get(
-                "attn_qkv_gate.weight",
-                &[WIDTH, RECURRENT_QKV + RECURRENT_VALUES],
-                Q5_K,
-            )?,
+            qkv_gate: self.get("attn_qkv_gate.weight", &[WIDTH, RECURRENT_QKV + RECURRENT_VALUES], Q5_K)?,
             convolution: self.get("ssm_conv1d.weight", &[CONVOLUTION, RECURRENT_QKV], F32)?,
             beta_alpha: self.get("ssm_beta_alpha.weight", &[WIDTH, 2 * RECURRENT_RANK], Q8_0)?,
             a: self.get("ssm_a", &[RECURRENT_RANK], F32)?,
@@ -372,27 +322,21 @@ fn bind_trunk<'a>(directory: &'a Directory, inputs: &mut Inputs<'a>) -> Result<T
         down: inputs.take("output_hc_down.weight", &[STREAM_WIDTH, MIX_RANK], Q8_0)?,
         up: inputs.take("output_hc_up.weight", &[MIX_RANK, STREAM_WIDTH], Q8_0)?,
     };
-    let layers = (0..LAYERS)
-        .map(|index| {
-            let mut block = inputs.block(index);
-            Ok(Layer {
-                mixer_mix: block.mix("attn")?,
-                mixer: if index % ATTENTION_INTERVAL == ATTENTION_INTERVAL - 1 {
-                    Mixer::Attention(block.attention()?)
-                } else {
-                    Mixer::Recurrent(block.recurrent()?)
-                },
-                expert_mix: block.mix("ffn")?,
-                experts: block.experts()?,
-            })
+    let layers = (0..LAYERS).map(|index| {
+        let mut block = inputs.block(index);
+        Ok(Layer {
+            mixer_mix: block.mix("attn")?,
+            mixer: if index % ATTENTION_INTERVAL == ATTENTION_INTERVAL - 1 {
+                Mixer::Attention(block.attention()?)
+            } else {
+                Mixer::Recurrent(block.recurrent()?)
+            },
+            expert_mix: block.mix("ffn")?,
+            experts: block.experts()?,
         })
-        .collect::<Result<_>>()?;
+    }).collect::<Result<_>>()?;
 
-    let table = inputs.take(
-        "per_layer_token_embd.weight",
-        &[NGRAM_WIDTH, NGRAM_ROWS],
-        IQ4_NL,
-    )?;
+    let table = inputs.take("per_layer_token_embd.weight", &[NGRAM_WIDTH, NGRAM_ROWS], IQ4_NL)?;
     let mut block = inputs.block(NGRAM_BLOCK);
     let ngram = Ngram {
         table,
@@ -406,13 +350,7 @@ fn bind_trunk<'a>(directory: &'a Directory, inputs: &mut Inputs<'a>) -> Result<T
         head_offsets: array(directory, "ple.head_offsets", NGRAM_HEADS)?,
         head_vocab_sizes: array(directory, "ple.head_vocab_sizes", NGRAM_HEADS)?,
     };
-    Ok(Trunk {
-        embedding,
-        layers,
-        ngram,
-        output_mix,
-        output,
-    })
+    Ok(Trunk { embedding, layers, ngram, output_mix, output })
 }
 
 fn bind_prediction<'a>(inputs: &mut Inputs<'a>) -> Result<Prediction<'a>> {
@@ -452,21 +390,15 @@ pub fn bind(directory: &Directory) -> Result<ModelLayout<'_>> {
     if let Some(name) = inputs.0.keys().min() {
         return Err(LayoutError(format!("Unexpected tensor {name}")));
     }
-    if let Some(tensor) = directory
-        .tensors
-        .iter()
+    if let Some(tensor) = directory.tensors.iter()
         .find(|tensor| tensor.part != usize::from(std::ptr::eq(*tensor, trunk.ngram.table)))
     {
-        return Err(LayoutError(format!(
-            "Tensor {} is in the wrong file of the model",
-            tensor.name
-        )));
+        return Err(LayoutError(format!("Tensor {} is in the wrong file of the model", tensor.name)));
     }
     let bound = directory.tensors.len() as u64;
     if directory.declared_tensors != bound {
         return Err(LayoutError(format!(
-            "Metadata split.tensors.count is {}; expected {bound}",
-            directory.declared_tensors
+            "Metadata split.tensors.count is {}; expected {bound}", directory.declared_tensors
         )));
     }
     Ok(ModelLayout {

@@ -73,10 +73,7 @@ impl<E: Engine, D: Draws> Generation<E, D> {
     /// `text` ends with the first token of the reply, which no pass has read.
     pub fn start(mut engine: E, text: Vec<u32>, reply: Reply, draws: D) -> io::Result<Self> {
         let Some(last) = text.last() else {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "a reply needs a known token",
-            ));
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "a reply needs a known token"));
         };
         let ends = reply.tokens == 0 || reply.stops.contains(last);
         let mut choices = Speculation::new(reply.shape, reply.costs, reply.repeatable, draws);
@@ -87,16 +84,7 @@ impl<E: Engine, D: Draws> Generation<E, D> {
             choices.read(&text);
             engine.prepare(choices.size())?;
         }
-        Ok(Self {
-            engine,
-            choices,
-            text,
-            left: reply.tokens,
-            stops: reply.stops,
-            began: (!ends).then_some(began),
-            last: Vec::new(),
-            given: Instant::now(),
-        })
+        Ok(Self { engine, choices, text, left: reply.tokens, stops: reply.stops, began: (!ends).then_some(began), last: Vec::new(), given: Instant::now() })
     }
 
     /// As `Speculation::learned`, before the first tokens.
@@ -114,16 +102,11 @@ impl<E: Engine, D: Draws> Generation<E, D> {
     /// reply, and the state of the engine is then unknown.
     pub fn next_tokens(&mut self) -> io::Result<Option<Vec<u32>>> {
         // A failure below leaves no cycle running.
-        let Some(began) = self.began.take() else {
-            return Ok(None);
-        };
+        let Some(began) = self.began.take() else { return Ok(None) };
         // The draft can run in that time, so a slow caller hides a part of it.
         let held = self.given.elapsed();
         let guesses = self.engine.guesses()?;
-        let lattice = Lattice {
-            ids: &guesses.ids,
-            scores: &guesses.scores,
-        };
+        let lattice = Lattice { ids: &guesses.ids, scores: &guesses.scores };
         let last = *self.text.last().expect("a reply has a known token");
         let tree = self.choices.grow(last, &lattice, self.left, &self.stops);
         self.engine.verify(&tree.tokens(), &tree.parents())?;
@@ -131,23 +114,14 @@ impl<E: Engine, D: Draws> Generation<E, D> {
         let kept = self.choices.accept(&tree, |row| self.engine.odds(row))?;
         self.text.extend(&kept.tokens);
         self.left -= kept.tokens.len();
-        let ends = self.left == 0
-            || kept
-                .tokens
-                .last()
-                .is_some_and(|token| self.stops.contains(token));
+        let ends = self.left == 0 || kept.tokens.last().is_some_and(|token| self.stops.contains(token));
         let now = Instant::now();
         if ends {
             self.last.clone_from(&kept.rows);
         } else {
             self.engine.draft(&self.text, &kept.rows)?;
         }
-        self.choices.finish(
-            &tree,
-            &kept,
-            missing,
-            (now - began).saturating_sub(held).as_secs_f64() * 1e3,
-        );
+        self.choices.finish(&tree, &kept, missing, (now - began).saturating_sub(held).as_secs_f64() * 1e3);
         if !ends {
             self.choices.read(&self.text);
             self.engine.prepare(self.choices.size())?;
@@ -171,10 +145,7 @@ impl<E: Engine, D: Draws> Generation<E, D> {
     /// repeats. A state cannot go back, and the rows of the last cycle are not in it yet,
     /// so those past the first `lasts` tokens stay out. If an earlier cycle has read such
     /// a token, or the caller left before the end, all of them count.
-    pub fn end_at(
-        mut self,
-        lasts: impl FnOnce(&[u32]) -> usize,
-    ) -> io::Result<(E, Vec<u32>, Counts)> {
+    pub fn end_at(mut self, lasts: impl FnOnce(&[u32]) -> usize) -> io::Result<(E, Vec<u32>, Counts)> {
         if self.began.take().is_some() {
             self.engine.guesses()?;
         }

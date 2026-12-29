@@ -12,10 +12,7 @@
 //! `--scaled yes`, which scales the weights that stay to one, and `--blocks 3,17`, the
 //! blocks that leave experts out (all).
 
-use lwie_qwen4_metal::reference::{
-    record::{Options, Recorder},
-    Config, KeyValues, Reference, Rule, Weakest, DRAFT_BLOCKS,
-};
+use lwie_qwen4_metal::reference::{record::{Options, Recorder}, Config, KeyValues, Reference, Rule, Weakest, DRAFT_BLOCKS};
 use lwie_qwen4_metal::{gguf, qwen4};
 use std::{error::Error, fs, path::Path, time::Instant};
 
@@ -23,9 +20,7 @@ const USAGE: &str = "Pass the first file of the model, a file of sequences and a
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut arguments = std::env::args().skip(1);
-    let (Some(model), Some(sequences), Some(folder)) =
-        (arguments.next(), arguments.next(), arguments.next())
-    else {
+    let (Some(model), Some(sequences), Some(folder)) = (arguments.next(), arguments.next(), arguments.next()) else {
         return Err(USAGE.into());
     };
     let mut options = Options {
@@ -37,9 +32,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     let mut weakest: Option<Weakest> = None;
     while let Some(option) = arguments.next() {
-        let value = arguments
-            .next()
-            .ok_or_else(|| format!("{option} needs a value"))?;
+        let value = arguments.next().ok_or_else(|| format!("{option} needs a value"))?;
         match (option.as_str(), value.as_str()) {
             ("--key-values", "f32") => options.key_values = KeyValues::F32,
             ("--key-values", "int8") => options.key_values = KeyValues::Int8,
@@ -55,52 +48,30 @@ fn main() -> Result<(), Box<dyn Error>> {
                     Some(("share", share)) => Rule::Share(share.parse()?),
                     _ => return Err(format!("Unknown rule {value}").into()),
                 };
-                weakest = Some(Weakest {
-                    rule,
-                    scaled: false,
-                    blocks: None,
-                });
+                weakest = Some(Weakest { rule, scaled: false, blocks: None });
             }
-            ("--scaled", "yes") => {
-                weakest
-                    .as_mut()
-                    .ok_or("--scaled goes after --leave-out")?
-                    .scaled = true
-            }
+            ("--scaled", "yes") => weakest.as_mut().ok_or("--scaled goes after --leave-out")?.scaled = true,
             ("--blocks", value) => {
                 let blocks = value.split(',').map(str::parse).collect::<Result<_, _>>()?;
-                weakest
-                    .as_mut()
-                    .ok_or("--blocks goes after --leave-out")?
-                    .blocks = Some(blocks);
+                weakest.as_mut().ok_or("--blocks goes after --leave-out")?.blocks = Some(blocks);
             }
             _ => return Err(format!("Unknown option {option} {value}").into()),
         }
     }
-    let sequences = fs::read_to_string(sequences)?
-        .lines()
+    let sequences = fs::read_to_string(sequences)?.lines()
         .map(|line| line.split_whitespace().map(str::parse).collect())
         .collect::<Result<Vec<Vec<u32>>, _>>()?;
 
     let directory = gguf::open(Path::new(&model))?;
     let layout = qwen4::bind(&directory)?;
     let files: Vec<_> = directory.parts.iter().map(|part| &part.path).collect();
-    let mut reference = Reference::new(
-        Config::supported(&directory)?,
-        layout.trunk,
-        layout.prediction,
-        &files,
-    )?;
+    let mut reference = Reference::new(Config::supported(&directory)?, layout.trunk, layout.prediction, &files)?;
     reference.leave_out(weakest);
     let mut recorder = Recorder::create(Path::new(&folder), &reference, options)?;
     for (index, tokens) in sequences.iter().enumerate() {
         let start = Instant::now();
         recorder.add(tokens)?;
-        eprintln!(
-            "Sequence {index}: {} tokens in {:.1} s",
-            tokens.len(),
-            start.elapsed().as_secs_f64()
-        );
+        eprintln!("Sequence {index}: {} tokens in {:.1} s", tokens.len(), start.elapsed().as_secs_f64());
     }
     recorder.finish()?;
     Ok(())

@@ -85,47 +85,26 @@ impl Tape {
     /// pass that some wait for.
     pub fn new(patience: usize) -> Self {
         assert!(patience <= ROWS, "At most {ROWS} rows wait");
-        Self {
-            waiting: Vec::with_capacity(ROWS),
-            last: [NOTHING; BEFORE],
-            empty: true,
-            pass: Vec::new(),
-            patience,
-        }
+        Self { waiting: Vec::with_capacity(ROWS), last: [NOTHING; BEFORE], empty: true, pass: Vec::new(), patience }
     }
 
     /// Plans a pass. `parents` gives for each row the row before it in its own
     /// branch, or none after the last kept token. A parent has a lower index.
     pub fn pass(&mut self, parents: &[Option<usize>]) -> Step {
-        assert!(
-            self.pass.is_empty(),
-            "The pass before has to say which rows it keeps"
-        );
-        assert!(
-            (1..=ROWS).contains(&parents.len()),
-            "A pass has 1 to {ROWS} rows"
-        );
-        assert!(parents
-            .iter()
-            .enumerate()
-            .all(|(row, parent)| parent.is_none_or(|parent| parent < row)));
-        let mut free = (0..PLACES as u8)
-            .filter(|place| !self.waiting.contains(place) && !self.last.contains(place));
-        self.pass = parents
-            .iter()
-            .map(|&parent| Row {
-                parent,
-                place: free.next().expect("the waiting rows leave enough places"),
-            })
-            .collect();
+        assert!(self.pass.is_empty(), "The pass before has to say which rows it keeps");
+        assert!((1..=ROWS).contains(&parents.len()), "A pass has 1 to {ROWS} rows");
+        assert!(parents.iter().enumerate().all(|(row, parent)| parent.is_none_or(|parent| parent < row)));
+        let mut free = (0..PLACES as u8).filter(|place| !self.waiting.contains(place) && !self.last.contains(place));
+        self.pass = parents.iter().map(|&parent| Row {
+            parent, place: free.next().expect("the waiting rows leave enough places"),
+        }).collect();
 
         let mut depths = [0; ROWS];
         for (row, parent) in parents.iter().enumerate() {
             depths[row] = 1 + parent.map_or(0, |parent| depths[parent]);
         }
         let longest = depths.into_iter().max().unwrap_or(0);
-        let mut step =
-            self.step(self.waiting.len() > self.patience || self.waiting.len() + longest > ROWS);
+        let mut step = self.step(self.waiting.len() > self.patience || self.waiting.len() + longest > ROWS);
         step.rows = parents.len() as u8;
         for (row, own) in self.pass.iter().enumerate() {
             step.places[row] = own.place;
@@ -138,9 +117,7 @@ impl Tape {
                         above = parents[parent];
                         OWN + parent as u8
                     }
-                    None => *outside
-                        .next()
-                        .expect("there are as many last tokens as taps"),
+                    None => *outside.next().expect("there are as many last tokens as taps"),
                 };
             }
             step.before[row] = before;
@@ -164,33 +141,21 @@ impl Tape {
 
     /// Plans a pass without rows, which brings the state up to date. None if it is.
     pub fn settle(&mut self) -> Option<Step> {
-        assert!(
-            self.pass.is_empty(),
-            "The pass before has to say which rows it keeps"
-        );
+        assert!(self.pass.is_empty(), "The pass before has to say which rows it keeps");
         (!self.waiting.is_empty()).then(|| self.step(true))
     }
 
     /// Where the raw inputs of the last three tokens are, the oldest first, 255 for
     /// none, and whether the state is still the empty one. The state is up to date.
-    #[cfg_attr(
-        not(all(target_os = "macos", target_arch = "aarch64")),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
     pub(crate) fn last(&self) -> ([u8; BEFORE], bool) {
-        assert!(
-            self.pass.is_empty() && self.waiting.is_empty(),
-            "Kept rows still wait for the state"
-        );
+        assert!(self.pass.is_empty() && self.waiting.is_empty(), "Kept rows still wait for the state");
         (self.last, self.empty)
     }
 
     /// A prompt has brought the state up to date, and left the raw inputs of the
     /// last three tokens in the first places.
-    #[cfg_attr(
-        not(all(target_os = "macos", target_arch = "aarch64")),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
     pub(crate) fn restart(&mut self) {
         self.last();
         (self.last, self.empty) = ([0, 1, 2], false);
@@ -198,23 +163,13 @@ impl Tape {
 
     /// The state and the raw inputs of the last three tokens, in the first places,
     /// are those of a copy.
-    #[cfg_attr(
-        not(all(target_os = "macos", target_arch = "aarch64")),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
     pub(crate) fn resume(&mut self) {
-        *self = Self {
-            last: [0, 1, 2],
-            empty: false,
-            ..Self::new(self.patience)
-        };
+        *self = Self { last: [0, 1, 2], empty: false, ..Self::new(self.patience) };
     }
 
     /// Forgets the text.
-    #[cfg_attr(
-        not(all(target_os = "macos", target_arch = "aarch64")),
-        allow(dead_code)
-    )]
+    #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
     pub(crate) fn clear(&mut self) {
         *self = Self::new(self.patience);
     }
@@ -242,16 +197,16 @@ impl Tape {
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub(crate) use device::COPY;
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub use device::{Memory, Recurrent, Weights, SOURCE};
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(crate) use device::COPY;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
     use super::{Step, BEFORE, PLACES, ROWS};
-    use crate::dense;
     use crate::metal::{Buffer, Command, Device, Pipeline, View};
     use crate::qwen4::{self, RECURRENT_HEAD, RECURRENT_QKV, RECURRENT_RANK, RECURRENT_VALUES};
+    use crate::dense;
     use std::io;
 
     pub const SOURCE: &str = include_str!("recurrent.metal");
@@ -279,10 +234,7 @@ mod device {
 
     impl Memory {
         pub fn new(device: &Device, blocks: usize) -> io::Result<Self> {
-            (0..blocks)
-                .map(|_| device.buffer(STATE + TAPE))
-                .collect::<io::Result<_>>()
-                .map(Self)
+            (0..blocks).map(|_| device.buffer(STATE + TAPE)).collect::<io::Result<_>>().map(Self)
         }
 
         pub fn bytes(&self) -> usize {
@@ -292,15 +244,11 @@ mod device {
         /// The state of the recurrent block with this index among the recurrent
         /// ones: 32 heads, a row of 128 for each value.
         pub fn state(&self, index: usize) -> View {
-            self.0[index]
-                .view(0, STATE)
-                .expect("the buffer starts with the state")
+            self.0[index].view(0, STATE).expect("the buffer starts with the state")
         }
 
         pub(crate) fn tape(&self, index: usize) -> View {
-            self.0[index]
-                .view(STATE, TAPE)
-                .expect("the tape follows the state")
+            self.0[index].view(STATE, TAPE).expect("the tape follows the state")
         }
     }
 
@@ -352,25 +300,12 @@ mod device {
 
         /// With `simd_groups` in each group, 4 or 8, and the macros that the source lists.
         /// `SHORT_CODE` sets the code for every number of rows.
-        pub fn compile(
-            device: &Device,
-            simd_groups: usize,
-            macros: &[(&str, i64)],
-        ) -> io::Result<Self> {
+        pub fn compile(device: &Device, simd_groups: usize, macros: &[(&str, i64)]) -> io::Result<Self> {
             let build = |rows: usize, short: i64| {
-                let short = macros
-                    .iter()
-                    .find(|(name, _)| *name == "SHORT_CODE")
-                    .map_or(short, |(_, value)| *value);
-                let mut all = vec![
-                    ("SHORT_CODE", short),
-                    ("ROWS", rows as i64),
-                    ("SIMD_GROUPS", simd_groups as i64),
-                ];
+                let short = macros.iter().find(|(name, _)| *name == "SHORT_CODE").map_or(short, |(_, value)| *value);
+                let mut all = vec![("SHORT_CODE", short), ("ROWS", rows as i64), ("SIMD_GROUPS", simd_groups as i64)];
                 all.extend(macros.iter().filter(|(name, _)| *name != "SHORT_CODE"));
-                device
-                    .safe_library(super::SOURCE, &all)?
-                    .pipeline("lwie_recurrent_step", 32 * simd_groups)
+                device.safe_library(super::SOURCE, &all)?.pipeline("lwie_recurrent_step", 32 * simd_groups)
             };
             Ok(Self([build(FEW, 0)?, build(ROWS, 0)?, build(FEW, 1)?]))
         }
@@ -380,38 +315,18 @@ mod device {
         /// with room for f32 in either form.
         #[allow(clippy::too_many_arguments)]
         pub fn encode(
-            &self,
-            command: &mut Command,
-            step: &Step,
-            memory: &Memory,
-            index: usize,
-            weights: &Weights,
-            projected: &View,
-            gates: &View,
-            output: &View,
+            &self, command: &mut Command, step: &Step, memory: &Memory, index: usize, weights: &Weights,
+            projected: &View, gates: &View, output: &View,
         ) {
             let rows = usize::from(step.rows);
             assert!(
-                rows * Self::PROJECTED_BYTES <= projected.length()
-                    && rows * Self::GATE_BYTES <= gates.length()
+                rows * Self::PROJECTED_BYTES <= projected.length() && rows * Self::GATE_BYTES <= gates.length()
                     && rows * Self::OUTPUT_BYTES <= output.length()
             );
-            let pipeline = &self.0[if rows == SHORT {
-                2
-            } else {
-                usize::from(rows > FEW)
-            }];
+            let pipeline = &self.0[if rows == SHORT { 2 } else { usize::from(rows > FEW) }];
             let (state, tape) = (memory.state(index), memory.tape(index));
             let views = [
-                &state,
-                &tape,
-                projected,
-                gates,
-                &weights.convolution,
-                &weights.a,
-                &weights.bias,
-                &weights.norm,
-                output,
+                &state, &tape, projected, gates, &weights.convolution, &weights.a, &weights.bias, &weights.norm, output,
             ];
             command.dispatch(pipeline, &views, step.bytes(), RECURRENT_RANK as usize);
         }

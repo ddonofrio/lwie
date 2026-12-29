@@ -16,43 +16,25 @@ const COMMANDS: usize = 40;
 pub fn times(directory: &Directory, trunk: &Trunk<'_>) -> Result<(), Box<dyn Error>> {
     let device = Device::open()?;
     let weights = Weights::load(&device, &ModelFiles::open(directory)?, &Layout::new(trunk))?;
-    let (kernels, tensors) = (
-        Kernels::new(&device)?,
-        Tensors::new(&weights, &trunk.ngram)?,
-    );
+    let (kernels, tensors) = (Kernels::new(&device)?, Tensors::new(&weights, &trunk.ngram)?);
     let mut store = RowStore::open(directory, &trunk.ngram, 1 << 20, Reads::default())?;
     println!("{}. Microseconds of one stage: median, 95th percentile and largest of {COMMANDS} commands of {REPEATS}.\n", device.name());
     println!("{:>5} {:<20} {:<29}", "rows", "part", "time");
     for rows in [1, 2, 4, 8, 16] {
         let mut state = State::new(&device, rows)?;
-        let windows: Vec<_> = (0..rows as u32)
-            .map(|row| Window::START.then(1000 + row).then(2000 + row))
-            .collect();
+        let windows: Vec<_> = (0..rows as u32).map(|row| Window::START.then(1000 + row).then(2000 + row)).collect();
         let parents: Vec<_> = (0..rows).map(|row| row.checked_sub(1)).collect();
         // SAFETY: no command of this state has started.
         unsafe {
             state.place(&parents);
-            store.fetch(
-                &windows,
-                state.packed.part(0, rows * TOKEN_BYTES)?.bytes_mut(),
-            )?;
+            store.fetch(&windows, state.packed.part(0, rows * TOKEN_BYTES)?.bytes_mut())?;
         }
-        let streams = device
-            .buffer_of(&vec![1.0_f32; rows * STREAM_WIDTH as usize])?
-            .whole();
-        let parts = [
-            ("whole stage", true, true),
-            ("decode, products", true, false),
-            ("gate, add", false, true),
-        ];
+        let streams = device.buffer_of(&vec![1.0_f32; rows * STREAM_WIDTH as usize])?.whole();
+        let parts = [("whole stage", true, true), ("decode, products", true, false), ("gate, add", false, true)];
         let mut times = [const { Vec::new() }; 3];
         for round in 0..COMMANDS {
             for turn in 0..parts.len() {
-                let part = if round % 2 == 0 {
-                    turn
-                } else {
-                    parts.len() - 1 - turn
-                };
+                let part = if round % 2 == 0 { turn } else { parts.len() - 1 - turn };
                 let (_, first, second) = parts[part];
                 let mut command = device.command()?;
                 for _ in 0..REPEATS {

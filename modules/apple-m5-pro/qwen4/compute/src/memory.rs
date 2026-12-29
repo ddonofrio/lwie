@@ -53,15 +53,7 @@ pub struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        Self {
-            ceiling: CEILING,
-            image_reserve: IMAGE_RESERVE,
-            context: CONTEXT,
-            most_slots: ALL_EXPERTS,
-            short_saving: 0,
-            stream_embedding: false,
-            stream_draft: false,
-        }
+        Self { ceiling: CEILING, image_reserve: IMAGE_RESERVE, context: CONTEXT, most_slots: ALL_EXPERTS, short_saving: 0, stream_embedding: false, stream_draft: false }
     }
 }
 
@@ -112,9 +104,7 @@ impl Parts {
     }
 
     fn total(&self) -> Option<u64> {
-        self.named()
-            .iter()
-            .try_fold(0_u64, |sum, (_, bytes)| sum.checked_add(*bytes))
+        self.named().iter().try_fold(0_u64, |sum, (_, bytes)| sum.checked_add(*bytes))
     }
 }
 
@@ -129,24 +119,12 @@ pub struct Plan {
 impl Plan {
     /// Fails when a context leaves too few slots.
     pub fn new(limits: Limits, parts: Parts) -> io::Result<Self> {
-        let taken = parts
-            .total()
-            .and_then(|bytes| bytes.checked_add(limits.image_reserve));
-        let shared = taken
-            .and_then(|bytes| limits.ceiling.checked_sub(bytes))
-            .ok_or_else(|| {
-                invalid(format!(
-                    "A memory ceiling of {} bytes does not hold the fixed parts of the model",
-                    limits.ceiling
-                ))
-            })?;
-        let plan = Self {
-            limits,
-            parts,
-            shared,
-        };
-        let needed = key_value_bytes(limits.context)
-            .and_then(|bytes| bytes.checked_add(FEWEST_SLOTS * EXPERT_BYTES));
+        let taken = parts.total().and_then(|bytes| bytes.checked_add(limits.image_reserve));
+        let shared = taken.and_then(|bytes| limits.ceiling.checked_sub(bytes)).ok_or_else(|| invalid(format!(
+            "A memory ceiling of {} bytes does not hold the fixed parts of the model", limits.ceiling
+        )))?;
+        let plan = Self { limits, parts, shared };
+        let needed = key_value_bytes(limits.context).and_then(|bytes| bytes.checked_add(FEWEST_SLOTS * EXPERT_BYTES));
         if needed.is_none_or(|bytes| bytes > shared) {
             return Err(invalid(format!(
                 "A context of {} tokens leaves fewer than {FEWEST_SLOTS} expert slots under a memory ceiling of {} bytes",
@@ -155,8 +133,7 @@ impl Plan {
         }
         if limits.most_slots >= FEWEST_SLOTS && plan.slots(SHORT_TOKENS) < FEWEST_SLOTS {
             return Err(invalid(format!(
-                "A short saving of {} bytes leaves fewer than {FEWEST_SLOTS} expert slots",
-                limits.short_saving
+                "A short saving of {} bytes leaves fewer than {FEWEST_SLOTS} expert slots", limits.short_saving
             )));
         }
         Ok(plan)
@@ -169,17 +146,11 @@ impl Plan {
 
     /// Expert slots when `bytes` more are taken for something else.
     pub fn slots_beside(&self, tokens: u64, bytes: u64) -> u64 {
-        let held = key_value_bytes(tokens.min(self.limits.context))
-            .expect("`new` checked the whole context");
+        let held = key_value_bytes(tokens.min(self.limits.context)).expect("`new` checked the whole context");
         // What a context of this size leaves unused under the ceiling.
         let grown = held.saturating_sub(key_value_bytes(SHORT_TOKENS).expect("three extents"));
         let unused = self.limits.short_saving.saturating_sub(grown);
-        ((self.shared - held)
-            .saturating_sub(bytes)
-            .saturating_sub(unused)
-            / EXPERT_BYTES)
-            .min(self.limits.most_slots)
-            .min(ALL_EXPERTS)
+        ((self.shared - held).saturating_sub(bytes).saturating_sub(unused) / EXPERT_BYTES).min(self.limits.most_slots).min(ALL_EXPERTS)
     }
 }
 
@@ -201,11 +172,7 @@ impl fmt::Display for Plan {
         for (name, bytes) in self.parts.named() {
             writeln!(out, "{name:<16} {bytes:>14}")?;
         }
-        writeln!(
-            out,
-            "{:<16} {:>14}",
-            "image_reserve", self.limits.image_reserve
-        )?;
+        writeln!(out, "{:<16} {:>14}", "image_reserve", self.limits.image_reserve)?;
         writeln!(out, "{:<16} {:>14}", "ceiling", self.limits.ceiling)?;
         for tokens in [0, self.limits.context] {
             writeln!(out, "slots at {tokens} tokens: {}", self.slots(tokens))?;

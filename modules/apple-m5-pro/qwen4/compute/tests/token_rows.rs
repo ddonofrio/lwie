@@ -4,14 +4,7 @@ use std::fs::{self, File};
 const START: usize = 100;
 
 fn row(token: u32) -> Vec<u8> {
-    (0..ROW)
-        .map(|byte| {
-            (token
-                .wrapping_mul(2_654_435_761)
-                .wrapping_add(byte as u32 * 97)
-                >> 13) as u8
-        })
-        .collect()
+    (0..ROW).map(|byte| (token.wrapping_mul(2_654_435_761).wrapping_add(byte as u32 * 97) >> 13) as u8).collect()
 }
 
 fn rows(name: &str, count: usize) -> Rows<ROW> {
@@ -32,12 +25,10 @@ fn every_token_gets_its_own_row() {
     let mut token = 1_u32;
     // More tokens than places, so rows leave and come back.
     for pass in 0..40 {
-        let tokens: Vec<u32> = (0..[1, 8, 2048][pass % 3])
-            .map(|_| {
-                token = token.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                (token >> 8) % count as u32
-            })
-            .collect();
+        let tokens: Vec<u32> = (0..[1, 8, 2048][pass % 3]).map(|_| {
+            token = token.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (token >> 8) % count as u32
+        }).collect();
         let mut output = vec![0; tokens.len() * ROW];
         rows.copy(&tokens, &mut output).unwrap();
         for (token, found) in tokens.iter().zip(output.as_chunks::<ROW>().0) {

@@ -8,14 +8,7 @@ fn residual_is_added_before_weighted_normalization_and_persisted() {
     let mut normalized = vec![f32::NAN; 4096];
     residual[4095] = 63.0;
     weights[4095] = 0.5;
-    reference(
-        &mut hidden,
-        Some(&residual),
-        &weights,
-        &mut normalized,
-        1e-6,
-    )
-    .unwrap();
+    reference(&mut hidden, Some(&residual), &weights, &mut normalized, 1e-6).unwrap();
     // Exactly one nonzero lane contributes 64 squared / 4096 = 1 to RMS.
     assert!(hidden[..4095].iter().all(|&x| x == 0.0));
     assert!(normalized[..4095].iter().all(|&x| x == 0.0));

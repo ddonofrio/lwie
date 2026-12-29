@@ -52,10 +52,7 @@ fn sigmoid(x: f64) -> f64 {
 /// A normed query or key and the length of its error.
 fn unit(values: &[f64], errors: &[f64]) -> (Vec<f64>, f64) {
     let scale = 1.0 / (dot(values, values) + EPSILON).sqrt();
-    (
-        values.iter().map(|value| value * scale).collect(),
-        2.0 * length(errors) * scale + SUM,
-    )
+    (values.iter().map(|value| value * scale).collect(), 2.0 * length(errors) * scale + SUM)
 }
 
 /// The bounds are of first order. An update multiplies a row of the state by
@@ -65,25 +62,19 @@ fn unit(values: &[f64], errors: &[f64]) -> (Vec<f64>, f64) {
 pub fn exact(weights: &Weights, projected: &[f32], gates: &[f32]) -> Rows {
     let rows = projected.len() / WIDTH;
     // The values after the taps and silu, whose slope is at most 1.1, and their errors.
-    let (mixed, errors): (Vec<_>, Vec<_>) = (0..rows * RAW)
-        .map(|at| {
-            let (row, channel) = (at / RAW, at % RAW);
-            let (mut sum, mut size) = (0.0, 0.0);
-            for tap in (0..4).filter(|tap| row + tap >= 3) {
-                let term = f64::from(weights.taps[channel * 4 + tap])
-                    * f64::from(projected[(row + tap - 3) * WIDTH + channel]);
-                sum += term;
-                size += term.abs();
-            }
-            let value = sum * sigmoid(sum);
-            (value, 1.1 * 4.0 * UNIT * size + FEW * value.abs())
-        })
-        .unzip();
+    let (mixed, errors): (Vec<_>, Vec<_>) = (0..rows * RAW).map(|at| {
+        let (row, channel) = (at / RAW, at % RAW);
+        let (mut sum, mut size) = (0.0, 0.0);
+        for tap in (0..4).filter(|tap| row + tap >= 3) {
+            let term = f64::from(weights.taps[channel * 4 + tap]) * f64::from(projected[(row + tap - 3) * WIDTH + channel]);
+            sum += term;
+            size += term.abs();
+        }
+        let value = sum * sigmoid(sum);
+        (value, 1.1 * 4.0 * UNIT * size + FEW * value.abs())
+    }).unzip();
 
-    let mut output = Rows {
-        values: vec![0.0; rows * HEADS * HEAD],
-        bounds: vec![0.0; rows * HEADS * HEAD],
-    };
+    let mut output = Rows { values: vec![0.0; rows * HEADS * HEAD], bounds: vec![0.0; rows * HEADS * HEAD] };
     for head in 0..HEADS {
         let mut state = vec![0.0; HEAD * HEAD];
         let mut state_errors = [0.0; HEAD];
@@ -96,14 +87,10 @@ pub fn exact(weights: &Weights, projected: &[f32], gates: &[f32]) -> Rows {
             let ((query, query_error), (key, key_error)) = (part(0), part(KEYS));
             let gates = &gates[row * 2 * HEADS..][..2 * HEADS];
             let beta = sigmoid(gates[head].into());
-            let (x, a) = (
-                f64::from(gates[HEADS + head]) + f64::from(weights.bias[head]),
-                f64::from(weights.a[head]),
-            );
+            let (x, a) = (f64::from(gates[HEADS + head]) + f64::from(weights.bias[head]), f64::from(weights.a[head]));
             let softplus = x.exp().ln_1p();
             let decay = (softplus * a).exp();
-            let decay_error =
-                UNIT * (a.abs() * (x.abs() + 4.0 * softplus + 2.0) + (softplus * a).abs()) + FEW;
+            let decay_error = UNIT * (a.abs() * (x.abs() + 4.0 * softplus + 2.0) + (softplus * a).abs()) + FEW;
 
             let (mut lines, mut line_errors) = ([0.0; HEAD], [0.0; HEAD]);
             for (line, state) in state.as_chunks_mut::<HEAD>().0.iter_mut().enumerate() {
@@ -113,18 +100,11 @@ pub fn exact(weights: &Weights, projected: &[f32], gates: &[f32]) -> Rows {
                 let change = (value - decay * state_key) * beta;
                 // `S' q = S z + c v`, as the kernel computes it.
                 let take = beta * dot(&key, &query);
-                let turned: Vec<_> = query
-                    .iter()
-                    .zip(&key)
-                    .map(|(query, key)| decay * (query - take * key))
-                    .collect();
+                let turned: Vec<_> = query.iter().zip(&key).map(|(query, key)| decay * (query - take * key)).collect();
                 let read = SUM * (sizes(state, &turned) + (take * value).abs())
                     + (before + value.abs()) * (query_error + 2.0 * key_error + SUM);
 
-                state
-                    .iter_mut()
-                    .zip(&key)
-                    .for_each(|(state, key)| *state = *state * decay + change * key);
+                state.iter_mut().zip(&key).for_each(|(state, key)| *state = *state * decay + change * key);
                 state_errors[line] = decay * state_errors[line]
                     + (decay_error + 2.0 * UNIT) * decay * before
                     + beta * (input_errors[at] + decay * (SUM * key_size + before * key_error))
@@ -142,8 +122,7 @@ pub fn exact(weights: &Weights, projected: &[f32], gates: &[f32]) -> Rows {
                 let factor = scale * f64::from(weights.norm[line]) * gate;
                 let at = (row * HEADS + head) * HEAD + line;
                 output.values[at] = lines[line] * factor;
-                output.bounds[at] =
-                    (line_errors[line] + lines[line].abs() * moved) * factor.abs() + SMALLEST;
+                output.bounds[at] = (line_errors[line] + lines[line].abs() * moved) * factor.abs() + SMALLEST;
             }
         }
     }
@@ -153,21 +132,13 @@ pub fn exact(weights: &Weights, projected: &[f32], gates: &[f32]) -> Rows {
 /// A sum of 128 products as the kernel adds them for a query or a key: four in a
 /// lane, then the lanes. The device may add the lanes in another order.
 fn across_group(a: &[f32], b: &[f32]) -> f32 {
-    a.chunks(4)
-        .zip(b.chunks(4))
-        .map(|(a, b)| a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>())
-        .sum()
+    a.chunks(4).zip(b.chunks(4)).map(|(a, b)| a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>()).sum()
 }
 
 /// A state row by a row, as the kernel adds it: 16 sums of eight fused products.
 fn across_row(state: &[f32], row: &[f32]) -> f32 {
     let mut sums = [0.0_f32; 16];
-    for (state, row) in state
-        .as_chunks::<16>()
-        .0
-        .iter()
-        .zip(row.as_chunks::<16>().0)
-    {
+    for (state, row) in state.as_chunks::<16>().0.iter().zip(row.as_chunks::<16>().0) {
         for ((sum, state), row) in sums.iter_mut().zip(state).zip(row) {
             *sum = state.mul_add(*row, *sum);
         }
@@ -181,18 +152,12 @@ fn across_row(state: &[f32], row: &[f32]) -> f32 {
 pub fn rounded(weights: &Weights, projected: &[f32], gates: &[f32]) -> Vec<f32> {
     let sigmoid = |x: f32| 1.0 / (1.0 + (-x).exp());
     let rows = projected.len() / WIDTH;
-    let mixed: Vec<f32> = (0..rows * RAW)
-        .map(|at| {
-            let (row, channel) = (at / RAW, at % RAW);
-            let sum: f32 = (0..4)
-                .filter(|tap| row + tap >= 3)
-                .map(|tap| {
-                    weights.taps[channel * 4 + tap] * projected[(row + tap - 3) * WIDTH + channel]
-                })
-                .sum();
-            sum * sigmoid(sum)
-        })
-        .collect();
+    let mixed: Vec<f32> = (0..rows * RAW).map(|at| {
+        let (row, channel) = (at / RAW, at % RAW);
+        let sum: f32 = (0..4).filter(|tap| row + tap >= 3)
+            .map(|tap| weights.taps[channel * 4 + tap] * projected[(row + tap - 3) * WIDTH + channel]).sum();
+        sum * sigmoid(sum)
+    }).collect();
     let root = 1.0 / (HEAD as f32).sqrt();
     let mut output = vec![0.0; rows * HEADS * HEAD];
     for head in 0..HEADS {
@@ -210,26 +175,18 @@ pub fn rounded(weights: &Weights, projected: &[f32], gates: &[f32]) -> Vec<f32> 
             let x = gates[HEADS + head] + weights.bias[head];
             let decay = ((x.max(0.0) + (-x.abs()).exp().ln_1p()) * weights.a[head]).exp();
             let take = beta * across_group(&key, &query);
-            let turned: Vec<_> = query
-                .iter()
-                .zip(&key)
-                .map(|(query, key)| decay * (-take).mul_add(*key, *query))
-                .collect();
+            let turned: Vec<_> = query.iter().zip(&key).map(|(query, key)| decay * (-take).mul_add(*key, *query)).collect();
             let mut lines = [0.0; HEAD];
             for (line, state) in state.as_chunks_mut::<HEAD>().0.iter_mut().enumerate() {
                 let value = inputs[2 * KEYS + head * HEAD + line];
                 lines[line] = take.mul_add(value, across_row(state, &turned)) * root;
                 let change = (-decay).mul_add(across_row(state, &key), value) * beta;
-                state
-                    .iter_mut()
-                    .zip(&key)
-                    .for_each(|(state, key)| *state = state.mul_add(decay, change * key));
+                state.iter_mut().zip(&key).for_each(|(state, key)| *state = state.mul_add(decay, change * key));
             }
             let scale = 1.0 / (across_group(&lines, &lines) / HEAD as f32 + EPSILON as f32).sqrt();
             for line in 0..HEAD {
                 let gate = sigmoid(projected[row * WIDTH + RAW + head * HEAD + line]);
-                output[(row * HEADS + head) * HEAD + line] =
-                    lines[line] * scale * weights.norm[line] * gate;
+                output[(row * HEADS + head) * HEAD + line] = lines[line] * scale * weights.norm[line] * gate;
             }
         }
     }

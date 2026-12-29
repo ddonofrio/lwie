@@ -19,10 +19,7 @@
 //! with the mixes in short code and in the longer code before it.
 //! `../../DEVELOPMENT.md` explains them.
 
-#[cfg_attr(
-    not(all(target_os = "macos", target_arch = "aarch64")),
-    allow(dead_code)
-)]
+#[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
 mod trees;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]

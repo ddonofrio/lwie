@@ -1,10 +1,4 @@
-use lwie::{
-    gguf::{
-        Directory, Tensor,
-        TensorType::{F32, Q8_0},
-    },
-    qwen35::{bind, Mixer},
-};
+use lwie::{gguf::{Directory, Tensor, TensorType::{F32, Q8_0}}, qwen35::{bind, Mixer}};
 
 #[path = "fixtures/qwen35.rs"]
 mod fixture;
@@ -35,13 +29,7 @@ fn missing_and_unexpected_tensors_are_rejected() {
     dir.tensors[0].name = "unexpected".into();
     rejected(&dir, "Missing tensor token_embd.weight");
     let mut dir = directory();
-    dir.tensors.push(Tensor {
-        name: "extra".into(),
-        dimensions: vec![1],
-        kind: F32,
-        offset: 0,
-        bytes: 0,
-    });
+    dir.tensors.push(Tensor { name: "extra".into(), dimensions: vec![1], kind: F32, offset: 0, bytes: 0 });
     rejected(&dir, "Unexpected tensor extra");
 }
 

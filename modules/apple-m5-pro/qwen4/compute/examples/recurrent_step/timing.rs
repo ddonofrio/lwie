@@ -26,26 +26,14 @@ struct Arm {
 }
 
 const fn arm(name: &'static str, patience: usize) -> Arm {
-    Arm {
-        name,
-        patience,
-        rounded: false,
-    }
+    Arm { name, patience, rounded: false }
 }
 
 /// The first arm is the control of the others: it stores the state in every pass.
 const ARMS: &[Arm] = &[
     arm("store", 0),
-    Arm {
-        name: "bf16 rows",
-        patience: 0,
-        rounded: true,
-    },
-    Arm {
-        name: "bf16 rows, wait-4",
-        patience: 4,
-        rounded: true,
-    },
+    Arm { name: "bf16 rows", patience: 0, rounded: true },
+    Arm { name: "bf16 rows, wait-4", patience: 4, rounded: true },
     arm("wait-2", 2),
     arm("wait-3", 3),
     arm("wait-4", 4),
@@ -64,51 +52,19 @@ struct Shape {
 fn shapes() -> Vec<Shape> {
     let chain = |rows: usize| (0..rows).map(|row| row.checked_sub(1)).collect::<Vec<_>>();
     // A chain of half the rows, and from each of its rows a branch of up to two.
-    let tree = |rows: usize| {
-        (0..rows)
-            .map(|row| match row.checked_sub(rows / 2) {
-                None => row.checked_sub(1),
-                Some(beside) if beside % 2 == 0 => Some(beside / 2),
-                Some(_) => Some(row - 1),
-            })
-            .collect::<Vec<_>>()
-    };
+    let tree = |rows: usize| (0..rows).map(|row| match row.checked_sub(rows / 2) {
+        None => row.checked_sub(1),
+        Some(beside) if beside % 2 == 0 => Some(beside / 2),
+        Some(_) => Some(row - 1),
+    }).collect::<Vec<_>>();
     vec![
-        Shape {
-            name: "1",
-            parents: chain(1),
-            kept: 1,
-        },
-        Shape {
-            name: "2",
-            parents: chain(2),
-            kept: 2,
-        },
-        Shape {
-            name: "4",
-            parents: chain(4),
-            kept: 2,
-        },
-        Shape {
-            name: "8",
-            parents: chain(8),
-            kept: 3,
-        },
-        Shape {
-            name: "8 tree",
-            parents: tree(8),
-            kept: 3,
-        },
-        Shape {
-            name: "16",
-            parents: chain(16),
-            kept: 4,
-        },
-        Shape {
-            name: "16 tree",
-            parents: tree(16),
-            kept: 4,
-        },
+        Shape { name: "1", parents: chain(1), kept: 1 },
+        Shape { name: "2", parents: chain(2), kept: 2 },
+        Shape { name: "4", parents: chain(4), kept: 2 },
+        Shape { name: "8", parents: chain(8), kept: 3 },
+        Shape { name: "8 tree", parents: tree(8), kept: 3 },
+        Shape { name: "16", parents: chain(16), kept: 4 },
+        Shape { name: "16 tree", parents: tree(16), kept: 4 },
     ]
 }
 
@@ -129,28 +85,19 @@ impl Bench {
         println!("{}", device.name());
         let mut seed = 1_u32;
         let mut fill = |bytes: usize, base: f32, scale: f32| {
-            let values: Vec<f32> = (0..bytes / 4)
-                .map(|_| {
-                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                    base + scale * ((seed >> 8) as f32 / (1 << 23) as f32 - 1.0)
-                })
-                .collect();
+            let values: Vec<f32> = (0..bytes / 4).map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                base + scale * ((seed >> 8) as f32 / (1 << 23) as f32 - 1.0)
+            }).collect();
             device.buffer_of(&values)
         };
-        let weights = (0..BLOCKS)
-            .map(|_| {
-                Ok(Weights {
-                    convolution: fill(4 * 4 * 8192, 0.2, 0.5)?.whole(),
-                    a: fill(4 * 32, -0.5, 0.4)?.whole(),
-                    bias: fill(4 * 32, -2.0, 1.0)?.whole(),
-                    norm: fill(4 * 128, 1.0, 0.25)?.whole(),
-                })
-            })
-            .collect::<io::Result<_>>()?;
-        let (projected, gates) = (
-            fill(ROWS * Recurrent::PROJECTED_BYTES, 0.0, 2.0)?,
-            fill(ROWS * Recurrent::GATE_BYTES, 0.0, 2.0)?,
-        );
+        let weights = (0..BLOCKS).map(|_| Ok(Weights {
+            convolution: fill(4 * 4 * 8192, 0.2, 0.5)?.whole(),
+            a: fill(4 * 32, -0.5, 0.4)?.whole(),
+            bias: fill(4 * 32, -2.0, 1.0)?.whole(),
+            norm: fill(4 * 128, 1.0, 0.25)?.whole(),
+        })).collect::<io::Result<_>>()?;
+        let (projected, gates) = (fill(ROWS * Recurrent::PROJECTED_BYTES, 0.0, 2.0)?, fill(ROWS * Recurrent::GATE_BYTES, 0.0, 2.0)?);
         let library = device.library(SOURCE, &[])?;
         Ok(Self {
             memory: Memory::new(&device, BLOCKS)?,
@@ -165,17 +112,9 @@ impl Bench {
     }
 
     /// Milliseconds of one command that `encode` fills, a block at a time, after the sweep.
-    fn time(
-        &self,
-        mut encode: impl FnMut(&mut lwie_qwen4_metal::metal::Command, usize),
-    ) -> io::Result<f64> {
+    fn time(&self, mut encode: impl FnMut(&mut lwie_qwen4_metal::metal::Command, usize)) -> io::Result<f64> {
         let mut command = self.device.command()?;
-        command.dispatch::<u32>(
-            &self.sweep,
-            &[&self.swept.whole(), &self.output.whole()],
-            &[],
-            SWEEP / (256 * 256 * 16),
-        );
+        command.dispatch::<u32>(&self.sweep, &[&self.swept.whole(), &self.output.whole()], &[], SWEEP / (256 * 256 * 16));
         command.commit();
         let mut command = self.device.command()?;
         for block in 0..BLOCKS {
@@ -190,43 +129,22 @@ impl Bench {
 fn median(values: &mut [f64]) -> f64 {
     values.sort_by(f64::total_cmp);
     let middle = values.len() / 2;
-    if values.len().is_multiple_of(2) {
-        (values[middle - 1] + values[middle]) / 2.0
-    } else {
-        values[middle]
-    }
+    if values.len().is_multiple_of(2) { (values[middle - 1] + values[middle]) / 2.0 } else { values[middle] }
 }
 
 pub fn main() -> Result<(), Box<dyn Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
-    let rounds = arguments
-        .first()
-        .map_or(Ok(DEFAULT_ROUNDS), |text| text.parse())?;
+    let rounds = arguments.first().map_or(Ok(DEFAULT_ROUNDS), |text| text.parse())?;
     let named = arguments.get(1..).unwrap_or_default();
-    if let Some(name) = named
-        .iter()
-        .find(|name| ARMS.iter().all(|arm| arm.name != **name))
-    {
+    if let Some(name) = named.iter().find(|name| ARMS.iter().all(|arm| arm.name != **name)) {
         return Err(format!("No arm is called {name}").into());
     }
-    let arms: Vec<_> = ARMS
-        .iter()
-        .filter(|arm| named.is_empty() || named.iter().any(|name| name == arm.name))
-        .collect();
+    let arms: Vec<_> = ARMS.iter().filter(|arm| named.is_empty() || named.iter().any(|name| name == arm.name)).collect();
     let bench = Bench::new()?;
-    println!(
-        "state and tape of {BLOCKS} blocks: {} bytes",
-        bench.memory.bytes()
-    );
-    let kernels = [
-        Recurrent::new(&bench.device)?,
-        Recurrent::into_bf16(&bench.device)?,
-    ];
+    println!("state and tape of {BLOCKS} blocks: {} bytes", bench.memory.bytes());
+    let kernels = [Recurrent::new(&bench.device)?, Recurrent::into_bf16(&bench.device)?];
 
-    println!(
-        "{:<8} {:<14} {:>8} {:>8} {:>8} {:>10} {:>8}",
-        "rows", "arm", "median", "lowest", "mean", "- first", "spread"
-    );
+    println!("{:<8} {:<14} {:>8} {:>8} {:>8} {:>10} {:>8}", "rows", "arm", "median", "lowest", "mean", "- first", "spread");
     for shape in shapes() {
         let mut tapes: Vec<_> = arms.iter().map(|arm| Tape::new(arm.patience)).collect();
         let kept: Vec<_> = (0..shape.kept).collect();
@@ -238,18 +156,10 @@ pub fn main() -> Result<(), Box<dyn Error>> {
                 let index = if forward { turn } else { arms.len() - 1 - turn };
                 let step = tapes[index].pass(&shape.parents);
                 let kernel = &kernels[usize::from(arms[index].rounded)];
-                let time = bench.time(|command, block| {
-                    kernel.encode(
-                        command,
-                        &step,
-                        &bench.memory,
-                        block,
-                        &bench.weights[block],
-                        &bench.projected.whole(),
-                        &bench.gates.whole(),
-                        &bench.output.whole(),
-                    )
-                })?;
+                let time = bench.time(|command, block| kernel.encode(
+                    command, &step, &bench.memory, block, &bench.weights[block],
+                    &bench.projected.whole(), &bench.gates.whole(), &bench.output.whole(),
+                ))?;
                 tapes[index].keep(&kept);
                 if round >= 4 {
                     times[index].push(time);
@@ -260,26 +170,13 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         // arms that wait are compared by their means too.
         let mean = |values: &[f64]| values.iter().sum::<f64>() / values.len() as f64;
         for (arm, own) in arms.iter().zip(&times) {
-            let mut differences: Vec<_> = own
-                .iter()
-                .zip(&times[0])
-                .map(|(own, first)| own - first)
-                .collect();
+            let mut differences: Vec<_> = own.iter().zip(&times[0]).map(|(own, first)| own - first).collect();
             let difference = median(&mut differences);
-            let mut from: Vec<_> = differences
-                .iter()
-                .map(|value| (value - difference).abs())
-                .collect();
+            let mut from: Vec<_> = differences.iter().map(|value| (value - difference).abs()).collect();
             let mut sorted = own.clone();
             println!(
                 "{:<8} {:<14} {:>8.3} {:>8.3} {:>8.3} {:>+10.3} {:>8.3}",
-                shape.name,
-                arm.name,
-                median(&mut sorted),
-                sorted[0],
-                mean(own),
-                mean(own) - mean(&times[0]),
-                median(&mut from),
+                shape.name, arm.name, median(&mut sorted), sorted[0], mean(own), mean(own) - mean(&times[0]), median(&mut from),
             );
         }
     }

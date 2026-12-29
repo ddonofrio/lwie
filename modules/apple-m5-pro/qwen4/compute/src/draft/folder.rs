@@ -37,68 +37,47 @@ pub struct Folder {
 
 impl Folder {
     pub fn open(path: &Path) -> io::Result<Self> {
-        Self::read(path).map_err(|error| {
-            io::Error::new(error.kind(), format!("Draft {}: {error}", path.display()))
-        })
+        Self::read(path).map_err(|error| io::Error::new(error.kind(), format!("Draft {}: {error}", path.display())))
     }
 
     fn read(path: &Path) -> io::Result<Self> {
         let config: Value = serde_json::from_slice(&fs::read(path.join("config.json"))?)?;
         check(&config)?;
         if path.join("mask_embedding.safetensors").exists() {
-            return Err(invalid(
-                "this module reads the mask row from the target, not from the draft",
-            ));
+            return Err(invalid("this module reads the mask row from the target, not from the draft"));
         }
         let own = &config["dflash_config"];
         let layers = integer(&config, "num_hidden_layers")?;
-        let targets: Vec<_> = own["target_layer_ids"]
-            .as_array()
+        let targets: Vec<_> = own["target_layer_ids"].as_array()
             .and_then(|ids| ids.iter().map(Value::as_u64).collect())
             .ok_or_else(|| invalid("target_layer_ids is not a list of blocks"))?;
-        if !(1..=MOST_LAYERS).contains(&layers)
-            || !(1..=MOST_LAYERS).contains(&(targets.len() as u64))
-        {
-            return Err(invalid(format!(
-                "this module runs 1 to {MOST_LAYERS} layers over 1 to {MOST_LAYERS} target blocks"
-            )));
+        if !(1..=MOST_LAYERS).contains(&layers) || !(1..=MOST_LAYERS).contains(&(targets.len() as u64)) {
+            return Err(invalid(format!("this module runs 1 to {MOST_LAYERS} layers over 1 to {MOST_LAYERS} target blocks")));
         }
         let mask = integer(own, "mask_token_id")?;
         if mask >= VOCABULARY {
-            return Err(invalid(format!(
-                "mask_token_id is {mask}, outside the vocabulary"
-            )));
+            return Err(invalid(format!("mask_token_id is {mask}, outside the vocabulary")));
         }
         let mut folder = Self {
             layers: layers as usize,
             targets,
             mask: mask as u32,
-            causal: config["is_causal"]
-                .as_bool()
-                .ok_or_else(|| invalid("is_causal is missing"))?,
+            causal: config["is_causal"].as_bool().ok_or_else(|| invalid("is_causal is missing"))?,
             theta: positive(&config["rope_parameters"], "rope_theta")?,
             epsilon: positive(&config, "rms_norm_eps")?,
             files: Vec::new(),
             tensors: HashMap::new(),
         };
-        let mut paths: Vec<_> = fs::read_dir(path)?
-            .map(|entry| Ok(entry?.path()))
-            .collect::<io::Result<_>>()?;
+        let mut paths: Vec<_> = fs::read_dir(path)?.map(|entry| Ok(entry?.path())).collect::<io::Result<_>>()?;
         paths.retain(|path| path.extension().is_some_and(|name| name == "safetensors"));
         paths.sort();
         for path in paths {
             folder.add(&path)?;
         }
         for (name, shape) in folder.expected() {
-            let found = folder
-                .tensors
-                .get(&name)
-                .ok_or_else(|| invalid(format!("tensor {name} is missing")))?;
+            let found = folder.tensors.get(&name).ok_or_else(|| invalid(format!("tensor {name} is missing")))?;
             if found.shape != shape {
-                return Err(invalid(format!(
-                    "tensor {name} is {:?} and this module runs {shape:?}",
-                    found.shape
-                )));
+                return Err(invalid(format!("tensor {name} is {:?} and this module runs {shape:?}", found.shape)));
             }
         }
         Ok(folder)
@@ -111,31 +90,21 @@ impl Folder {
         file.read_exact(&mut length)?;
         let length = u64::from_le_bytes(length);
         if length > LONGEST_HEADER {
-            return Err(invalid(format!(
-                "{}: the header has {length} bytes",
-                path.display()
-            )));
+            return Err(invalid(format!("{}: the header has {length} bytes", path.display())));
         }
         let mut header = vec![0; length as usize];
         file.read_exact(&mut header)?;
         let header: serde_json::Map<String, Value> = serde_json::from_slice(&header)?;
         for (name, entry) in header.iter().filter(|(name, _)| *name != "__metadata__") {
             if entry["dtype"] != "BF16" {
-                return Err(invalid(format!(
-                    "tensor {name} is {}, expected BF16",
-                    entry["dtype"]
-                )));
+                return Err(invalid(format!("tensor {name} is {}, expected BF16", entry["dtype"])));
             }
             let numbers = |key: &str| -> io::Result<Vec<u64>> {
-                entry[key]
-                    .as_array()
-                    .and_then(|list| list.iter().map(Value::as_u64).collect())
+                entry[key].as_array().and_then(|list| list.iter().map(Value::as_u64).collect())
                     .ok_or_else(|| invalid(format!("tensor {name} has no {key}")))
             };
             let (shape, span) = (numbers("shape")?, numbers("data_offsets")?);
-            let bytes = shape
-                .iter()
-                .try_fold(2_u64, |bytes, &side| bytes.checked_mul(side));
+            let bytes = shape.iter().try_fold(2_u64, |bytes, &side| bytes.checked_mul(side));
             let inside = match span[..] {
                 [start, end] => bytes == end.checked_sub(start) && end <= size - 8 - length,
                 _ => false,
@@ -143,11 +112,7 @@ impl Folder {
             if !inside {
                 return Err(invalid(format!("tensor {name} does not fit its file")));
             }
-            let stored = Stored {
-                file: self.files.len(),
-                offset: 8 + length + span[0],
-                shape,
-            };
+            let stored = Stored { file: self.files.len(), offset: 8 + length + span[0], shape };
             if self.tensors.insert(name.clone(), stored).is_some() {
                 return Err(invalid(format!("tensor {name} is in two files")));
             }
@@ -162,18 +127,9 @@ impl Folder {
             ("fc.weight".into(), vec![WIDTH, WIDTH * self.targets.len()]),
             ("hidden_norm.weight".into(), vec![WIDTH]),
             ("norm.weight".into(), vec![WIDTH]),
-            (
-                "candidate_selector.hidden_projection.weight".into(),
-                vec![RANK, WIDTH],
-            ),
-            (
-                "candidate_selector.predecessor_codebook".into(),
-                vec![VOCABULARY as usize, RANK],
-            ),
-            (
-                "candidate_selector.successor_codebook".into(),
-                vec![VOCABULARY as usize, RANK],
-            ),
+            ("candidate_selector.hidden_projection.weight".into(), vec![RANK, WIDTH]),
+            ("candidate_selector.predecessor_codebook".into(), vec![VOCABULARY as usize, RANK]),
+            ("candidate_selector.successor_codebook".into(), vec![VOCABULARY as usize, RANK]),
         ];
         for layer in 0..self.layers {
             let shapes = [
@@ -185,10 +141,7 @@ impl Folder {
                 ("self_attn.o_proj.weight", vec![WIDTH, ATTENTION]),
                 ("self_attn.q_norm.weight", vec![HEAD]),
                 ("self_attn.k_norm.weight", vec![HEAD]),
-                (
-                    "attention_conv.kernel_projection.weight",
-                    vec![DYNAMIC, WIDTH],
-                ),
+                ("attention_conv.kernel_projection.weight", vec![DYNAMIC, WIDTH]),
                 ("attention_conv.base_kernel", vec![2, 2, WIDTH]),
                 ("mlp_conv.kernel_projection.weight", vec![DYNAMIC, WIDTH]),
                 ("mlp_conv.base_kernel", vec![2, 2, WIDTH]),
@@ -198,9 +151,7 @@ impl Folder {
             ];
             all.extend(shapes.map(|(name, shape)| (format!("layers.{layer}.{name}"), shape)));
         }
-        all.into_iter()
-            .map(|(name, shape)| (name, shape.into_iter().map(|side| side as u64).collect()))
-            .collect()
+        all.into_iter().map(|(name, shape)| (name, shape.into_iter().map(|side| side as u64).collect())).collect()
     }
 
     /// The bytes of a tensor, in BF16.
@@ -226,9 +177,7 @@ impl Folder {
     }
 
     fn tensor(&self, name: &str) -> io::Result<&Stored> {
-        self.tensors
-            .get(name)
-            .ok_or_else(|| invalid(format!("tensor {name} is missing")))
+        self.tensors.get(name).ok_or_else(|| invalid(format!("tensor {name} is missing")))
     }
 }
 
@@ -236,40 +185,14 @@ impl Folder {
 /// that `benchmarks/dflash.py` refuses.
 fn check(config: &Value) -> io::Result<()> {
     let own = &config["dflash_config"];
-    let or = |value: &Value, default: Value| {
-        if value.is_null() {
-            default
-        } else {
-            value.clone()
-        }
-    };
+    let or = |value: &Value, default: Value| if value.is_null() { default } else { value.clone() };
     let mut checks = vec![
-        (
-            "final_logit_softcapping",
-            own["final_logit_softcapping"].clone(),
-            Value::Null,
-        ),
+        ("final_logit_softcapping", own["final_logit_softcapping"].clone(), Value::Null),
         ("projector_type", own["projector_type"].clone(), Value::Null),
-        (
-            "attention_value_scale",
-            own["attention_value_scale"].clone(),
-            Value::Null,
-        ),
-        (
-            "output_multiplier",
-            or(&own["output_multiplier"], 1.0.into()),
-            1.0.into(),
-        ),
-        (
-            "target_hidden_reduction",
-            or(&own["target_hidden_reduction"], "next_layer_mix".into()),
-            "next_layer_mix".into(),
-        ),
-        (
-            "attention_bias",
-            or(&config["attention_bias"], false.into()),
-            false.into(),
-        ),
+        ("attention_value_scale", own["attention_value_scale"].clone(), Value::Null),
+        ("output_multiplier", or(&own["output_multiplier"], 1.0.into()), 1.0.into()),
+        ("target_hidden_reduction", or(&own["target_hidden_reduction"], "next_layer_mix".into()), "next_layer_mix".into()),
+        ("attention_bias", or(&config["attention_bias"], false.into()), false.into()),
     ];
     let sizes = [
         (config, "hidden_size", WIDTH),
@@ -288,34 +211,22 @@ fn check(config: &Value) -> io::Result<()> {
     };
     for (key, found, known) in checks {
         if !equal(&found, &known) {
-            return Err(invalid(format!(
-                "{key} is {found} and this module runs {known}"
-            )));
+            return Err(invalid(format!("{key} is {found} and this module runs {known}")));
         }
     }
-    let types = config["layer_types"]
-        .as_array()
-        .filter(|types| !types.is_empty());
+    let types = config["layer_types"].as_array().filter(|types| !types.is_empty());
     if !types.is_some_and(|types| types.iter().all(|kind| kind == "sliding_attention")) {
-        return Err(invalid(format!(
-            "layer_types is {} and this module runs sliding_attention",
-            config["layer_types"]
-        )));
+        return Err(invalid(format!("layer_types is {} and this module runs sliding_attention", config["layer_types"])));
     }
     Ok(())
 }
 
 fn integer(table: &Value, key: &str) -> io::Result<u64> {
-    table[key]
-        .as_u64()
-        .ok_or_else(|| invalid(format!("{key} is {} and not a count", table[key])))
+    table[key].as_u64().ok_or_else(|| invalid(format!("{key} is {} and not a count", table[key])))
 }
 
 fn positive(table: &Value, key: &str) -> io::Result<f32> {
-    table[key]
-        .as_f64()
-        .map(|value| value as f32)
-        .filter(|value| value.is_finite() && *value > 0.0)
+    table[key].as_f64().map(|value| value as f32).filter(|value| value.is_finite() && *value > 0.0)
         .ok_or_else(|| invalid(format!("{key} is {} and not a positive number", table[key])))
 }
 

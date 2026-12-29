@@ -92,17 +92,12 @@ impl Recorder {
     /// Starts a cycle where the last one ended.
     pub fn start(&mut self, at: f64) {
         self.since = at;
-        self.running = Some(Cycle {
-            span: (at, at),
-            ..Cycle::default()
-        });
+        self.running = Some(Cycle { span: (at, at), ..Cycle::default() });
     }
 
     /// The host did this since the last mark. An earlier time adds nothing.
     pub fn mark(&mut self, doing: Doing, at: f64) {
-        let Some(cycle) = &mut self.running else {
-            return;
-        };
+        let Some(cycle) = &mut self.running else { return };
         if at > self.since {
             cycle.host.push((doing, (self.since, at)));
             self.since = at;

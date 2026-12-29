@@ -34,15 +34,12 @@ pub(crate) const TOP_CAP: usize = 1024;
 #[cfg(feature = "sampling")]
 pub(crate) const TILE_CANDIDATE_BYTES: usize = TILES * 32;
 
+
 #[cfg(target_arch = "aarch64")]
 #[path = "vocab_prune_neon.rs"]
 mod neon;
 
-pub(crate) fn load(
-    mut source: impl Read,
-    destination: &mut [u8],
-    norms: &mut [u8],
-) -> io::Result<()> {
+pub(crate) fn load(mut source: impl Read, destination: &mut [u8], norms: &mut [u8]) -> io::Result<()> {
     debug_assert_eq!(destination.len(), ROWS * ROW_BYTES);
     #[cfg(target_arch = "aarch64")]
     if std::arch::is_aarch64_feature_detected!("dotprod") {
@@ -52,31 +49,16 @@ pub(crate) fn load(
     pack(&mut source, destination, norms, ROWS, BLOCKS)
 }
 
-fn pack(
-    source: &mut impl Read,
-    dest: &mut [u8],
-    norms: &mut [u8],
-    rows: usize,
-    blocks: usize,
-) -> io::Result<()> {
+fn pack(source: &mut impl Read, dest: &mut [u8], norms: &mut [u8], rows: usize, blocks: usize) -> io::Result<()> {
     pack_rows(source, dest, norms, rows, blocks, pack_codes)
 }
 
 #[inline(always)]
 fn pack_rows(
-    source: &mut impl Read,
-    dest: &mut [u8],
-    norms: &mut [u8],
-    rows: usize,
-    blocks: usize,
+    source: &mut impl Read, dest: &mut [u8], norms: &mut [u8], rows: usize, blocks: usize,
     mut emit: impl FnMut(&[u8; 32], &mut [u8; 16], &mut [u8; 16]) -> (i32, i32),
 ) -> io::Result<()> {
-    let bad = || {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Invalid vocabulary Q8_0 projection",
-        )
-    };
+    let bad = || io::Error::new(io::ErrorKind::InvalidData, "Invalid vocabulary Q8_0 projection");
     if dest.len() != rows * blocks * 34 || norms.len() != rows * 8 {
         return Err(bad());
     }
@@ -134,19 +116,10 @@ fn pack_codes(raw: &[u8; 32], upper: &mut [u8; 16], lower: &mut [u8; 16]) -> (i3
 }
 
 pub(crate) fn encode(
-    encoder: &mut impl Encoder,
-    weights: Slice,
-    work: &Workspace,
-    arena: Slice,
+    encoder: &mut impl Encoder, weights: Slice, work: &Workspace, arena: Slice,
 ) -> io::Result<()> {
-    let at = |byte_offset| Slice {
-        byte_offset,
-        ..arena
-    };
-    let other = Slice {
-        byte_offset: weights.byte_offset + HIGH_BYTES,
-        ..weights
-    };
+    let at = |byte_offset| Slice { byte_offset, ..arena };
+    let other = Slice { byte_offset: weights.byte_offset + HIGH_BYTES, ..weights };
     let bounds = at(ROWS * 8);
     let partial = at(ROWS * 12);
     let scores = at(ROWS * 16);
@@ -159,27 +132,11 @@ pub(crate) fn encode(
         encoder.buffer_barrier()
     };
     launch(Kernel::VocabNorm, 1, &[work.normalized, norm])?;
-    launch(
-        Kernel::VocabHigh,
-        (ROWS / 4) as u32,
-        &[weights, work.normalized, arena, partial, bounds, norm],
-    )?;
-    launch(
-        Kernel::VocabSeedTile,
-        TILES as u32,
-        &[partial, scores, indices],
-    )?;
+    launch(Kernel::VocabHigh, (ROWS / 4) as u32, &[weights, work.normalized, arena, partial, bounds, norm])?;
+    launch(Kernel::VocabSeedTile, TILES as u32, &[partial, scores, indices])?;
     launch(Kernel::VocabSeedAll, 1, &[scores, indices, seed])?;
-    launch(
-        Kernel::VocabExactSeed,
-        1,
-        &[weights, other, work.normalized, seed, exact],
-    )?;
-    launch(
-        Kernel::VocabExactKept,
-        (ROWS / 4) as u32,
-        &[weights, other, work.normalized, bounds, exact, work.logits],
-    )
+    launch(Kernel::VocabExactSeed, 1, &[weights, other, work.normalized, seed, exact])?;
+    launch(Kernel::VocabExactKept, (ROWS / 4) as u32, &[weights, other, work.normalized, bounds, exact, work.logits])
 }
 
 /// The exact top `k` candidates of the decode step for the sampler: the
@@ -190,35 +147,17 @@ pub(crate) fn encode(
 /// the top area.
 #[cfg(feature = "sampling")]
 pub(crate) fn encode_top(
-    encoder: &mut impl Encoder,
-    weights: Slice,
-    work: &Workspace,
-    arena: Slice,
-    k: usize,
+    encoder: &mut impl Encoder, weights: Slice, work: &Workspace, arena: Slice, k: usize,
 ) -> io::Result<()> {
-    let at = |byte_offset| Slice {
-        byte_offset,
-        ..arena
-    };
+    let at = |byte_offset| Slice { byte_offset, ..arena };
     let partial = at(ROWS * 12);
     let norm = at(ROWS * 16 + TILES * 32 + 32);
     encoder.dispatch(Kernel::VocabNorm, 1, 128, &[work.normalized, norm], None)?;
     encoder.buffer_barrier()?;
-    encoder.dispatch(
-        Kernel::VocabHigh,
-        (ROWS / 4) as u32,
-        128,
-        &[weights, work.normalized, arena, partial, at(ROWS * 8), norm],
-        None,
-    )?;
+    encoder.dispatch(Kernel::VocabHigh, (ROWS / 4) as u32, 128,
+        &[weights, work.normalized, arena, partial, at(ROWS * 8), norm], None)?;
     encoder.buffer_barrier()?;
-    encoder.dispatch(
-        Kernel::VocabSeedTile,
-        TILES as u32,
-        128,
-        &[partial, at(ROWS * 16), at(ROWS * 16 + TILES * 16)],
-        None,
-    )?;
+    encoder.dispatch(Kernel::VocabSeedTile, TILES as u32, 128, &[partial, at(ROWS * 16), at(ROWS * 16 + TILES * 16)], None)?;
     encoder.buffer_barrier()?;
     encode_top_refine(encoder, weights, work, arena, k)
 }
@@ -228,53 +167,21 @@ pub(crate) fn encode_top(
 /// tile candidates are still in the arena, select again with more seeds.
 #[cfg(feature = "sampling")]
 pub(crate) fn encode_top_refine(
-    encoder: &mut impl Encoder,
-    weights: Slice,
-    work: &Workspace,
-    arena: Slice,
-    k: usize,
+    encoder: &mut impl Encoder, weights: Slice, work: &Workspace, arena: Slice, k: usize,
 ) -> io::Result<()> {
-    let at = |byte_offset| Slice {
-        byte_offset,
-        ..arena
-    };
-    let other = Slice {
-        byte_offset: weights.byte_offset + HIGH_BYTES,
-        ..weights
-    };
-    let (bounds, scores, indices, top) = (
-        at(ROWS * 8),
-        at(ROWS * 16),
-        at(ROWS * 16 + TILES * 16),
-        at(TOP_OFFSET),
-    );
+    let at = |byte_offset| Slice { byte_offset, ..arena };
+    let other = Slice { byte_offset: weights.byte_offset + HIGH_BYTES, ..weights };
+    let (bounds, scores, indices, top) = (at(ROWS * 8), at(ROWS * 16), at(ROWS * 16 + TILES * 16), at(TOP_OFFSET));
     let k = check_k(k)?;
     let kb = (k as u32).to_le_bytes();
-    encoder.dispatch(
-        Kernel::TopRank,
-        1,
-        1024,
-        &[scores, indices, top],
-        Some((3, &kb)),
-    )?;
+    encoder.dispatch(Kernel::TopRank, 1, 1024, &[scores, indices, top], Some((3, &kb)))?;
     encoder.buffer_barrier()?;
-    encoder.dispatch(
-        Kernel::TopExactSeed,
-        k.div_ceil(4) as u32,
-        128,
-        &[weights, other, work.normalized, top],
-        None,
-    )?;
+    encoder.dispatch(Kernel::TopExactSeed, k.div_ceil(4) as u32, 128, &[weights, other, work.normalized, top], None)?;
     encoder.buffer_barrier()?;
     encoder.dispatch(Kernel::TopCutoff, 1, 128, &[top], Some((1, &kb)))?;
     encoder.buffer_barrier()?;
-    encoder.dispatch(
-        Kernel::TopExactKept,
-        (ROWS / 4) as u32,
-        128,
-        &[weights, other, work.normalized, bounds, top, work.logits],
-        None,
-    )?;
+    encoder.dispatch(Kernel::TopExactKept, (ROWS / 4) as u32, 128,
+        &[weights, other, work.normalized, bounds, top, work.logits], None)?;
     encoder.buffer_barrier()
 }
 
@@ -282,51 +189,23 @@ pub(crate) fn encode_top_refine(
 /// `top`, with `tiles` (`TILE_CANDIDATE_BYTES`) as scratch: each tile's four
 /// best, the `k`-th best of those as the cutoff, then every score at or above it.
 #[cfg(feature = "sampling")]
-pub(crate) fn encode_top_full(
-    encoder: &mut impl Encoder,
-    logits: Slice,
-    tiles: Slice,
-    top: Slice,
-    k: usize,
-) -> io::Result<()> {
+pub(crate) fn encode_top_full(encoder: &mut impl Encoder, logits: Slice, tiles: Slice, top: Slice, k: usize)
+    -> io::Result<()>
+{
     let k = check_k(k)?;
-    let indices = Slice {
-        byte_offset: tiles.byte_offset + TILES * 16,
-        ..tiles
-    };
-    encoder.dispatch(
-        Kernel::VocabSeedTile,
-        TILES as u32,
-        128,
-        &[logits, tiles, indices],
-        None,
-    )?;
+    let indices = Slice { byte_offset: tiles.byte_offset + TILES * 16, ..tiles };
+    encoder.dispatch(Kernel::VocabSeedTile, TILES as u32, 128, &[logits, tiles, indices], None)?;
     encoder.buffer_barrier()?;
-    encoder.dispatch(
-        Kernel::TopRank,
-        1,
-        1024,
-        &[tiles, indices, top],
-        Some((3, &(k as u32).to_le_bytes())),
-    )?;
+    encoder.dispatch(Kernel::TopRank, 1, 1024, &[tiles, indices, top], Some((3, &(k as u32).to_le_bytes())))?;
     encoder.buffer_barrier()?;
-    encoder.dispatch(
-        Kernel::TopCompact,
-        ROWS.div_ceil(256) as u32,
-        256,
-        &[logits, top],
-        None,
-    )?;
+    encoder.dispatch(Kernel::TopCompact, ROWS.div_ceil(256) as u32, 256, &[logits, top], None)?;
     encoder.buffer_barrier()
 }
 
 #[cfg(feature = "sampling")]
 fn check_k(k: usize) -> io::Result<usize> {
     if k == 0 || k > crate::sample::MAX_CANDIDATES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Unsupported number of candidates",
-        ));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Unsupported number of candidates"));
     }
     Ok(k)
 }
@@ -338,17 +217,8 @@ fn check_k(k: usize) -> io::Result<usize> {
 pub(crate) fn read_top(area: &[u8], k: usize) -> Option<(Vec<crate::sample::Candidate>, f32)> {
     let word = |at: usize| u32::from_le_bytes(area[at..at + 4].try_into().unwrap());
     let count = word(4) as usize;
-    if count > TOP_CAP {
-        return None;
-    }
-    let list = (0..count)
-        .map(|i| {
-            (
-                word(TOP_LIST + i * 8),
-                f32::from_bits(word(TOP_LIST + i * 8 + 4)),
-            )
-        })
-        .collect();
+    if count > TOP_CAP { return None; }
+    let list = (0..count).map(|i| (word(TOP_LIST + i * 8), f32::from_bits(word(TOP_LIST + i * 8 + 4)))).collect();
     Some((crate::sample::top(list, k), f32::from_bits(word(0))))
 }
 
@@ -386,16 +256,14 @@ mod tests {
                 }
             }
             for (j, target) in [err, sum].into_iter().enumerate() {
-                let stored = f32::from_le_bytes(norms[r * 8 + j * 4..][..4].try_into().unwrap());
+                let stored = f32::from_le_bytes(norms[r*8+j*4..][..4].try_into().unwrap());
                 assert!(f64::from(stored) >= target.sqrt());
             }
         }
     }
     #[test]
     fn packed_norms_keep_every_finite_scale_exact() {
-        let finite: Vec<u16> = (0..=u16::MAX)
-            .filter(|bits| bits & 0x7c00 != 0x7c00)
-            .collect();
+        let finite: Vec<u16> = (0..=u16::MAX).filter(|bits| bits & 0x7c00 != 0x7c00).collect();
         let rows = finite.len();
         let mut raw = vec![255; rows * 34];
         for (block, bits) in raw.chunks_exact_mut(34).zip(&finite) {
@@ -409,8 +277,7 @@ mod tests {
             let exponent = i32::from((bits >> 10) & 31);
             let significand = u32::from(bits & 1023) + if exponent == 0 { 0 } else { 1024 };
             let squared_exponent = (1023 + 2 * (exponent.max(1) - 25)) as u64;
-            let squared =
-                f64::from(significand * significand) * f64::from_bits(squared_exponent << 52);
+            let squared = f64::from(significand * significand) * f64::from_bits(squared_exponent << 52);
             // Thirty-two codes of -1 give energies 32 and 32 * 7.5².
             let expected = [1800.0, 32.0].map(|energy| {
                 let rounded = (energy * squared * 1.000000000001).sqrt() as f32;
@@ -426,12 +293,8 @@ mod tests {
         let mut block = [0; 34];
         for bits in (0..=u16::MAX).filter(|bits| bits & 0x7c00 == 0x7c00) {
             block[..2].copy_from_slice(&bits.to_le_bytes());
-            let rejection = pack(&mut &block[..], &mut [0; 34], &mut [0; 8], 1, 1).unwrap_err();
-            assert_eq!(
-                rejection.kind(),
-                io::ErrorKind::InvalidData,
-                "scale {bits:#06x}"
-            );
+            let rejection = pack(&mut &block[..], &mut [0;34], &mut [0;8], 1, 1).unwrap_err();
+            assert_eq!(rejection.kind(), io::ErrorKind::InvalidData, "scale {bits:#06x}");
         }
     }
 
@@ -469,30 +332,17 @@ mod tests {
         let mut b_norms = a_norms.clone();
         pack(&mut &blocks[..], &mut a, &mut a_norms, rows, 1).unwrap();
         unsafe { neon::pack(&mut &blocks[..], &mut b, &mut b_norms, rows, 1) }.unwrap();
-        assert_eq!(
-            (b.as_slice(), b_norms.as_slice()),
-            (a.as_slice(), a_norms.as_slice())
-        );
+        assert_eq!((b.as_slice(), b_norms.as_slice()), (a.as_slice(), a_norms.as_slice()));
 
         for (input, output_bytes, expected) in [
             (&blocks[..33], 34, io::ErrorKind::UnexpectedEof),
             (&blocks[..34], 33, io::ErrorKind::InvalidData),
         ] {
-            let actual = unsafe {
-                neon::pack(
-                    &mut &input[..],
-                    &mut b[..output_bytes],
-                    &mut b_norms[..8],
-                    1,
-                    1,
-                )
-            };
+            let actual = unsafe { neon::pack(&mut &input[..], &mut b[..output_bytes], &mut b_norms[..8], 1, 1) };
             assert_eq!(actual.unwrap_err().kind(), expected);
         }
         blocks[..2].copy_from_slice(&0x7c00u16.to_le_bytes());
-        let rejection =
-            unsafe { neon::pack(&mut &blocks[..34], &mut b[..34], &mut b_norms[..8], 1, 1) }
-                .unwrap_err();
+        let rejection = unsafe { neon::pack(&mut &blocks[..34], &mut b[..34], &mut b_norms[..8], 1, 1) }.unwrap_err();
         assert_eq!(rejection.kind(), io::ErrorKind::InvalidData);
     }
 

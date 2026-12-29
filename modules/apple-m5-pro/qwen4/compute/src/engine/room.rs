@@ -47,24 +47,12 @@ impl Room {
     /// `front` are slots that the store never gives back.
     pub fn new(plan: Plan, front: usize) -> Self {
         // A pass has the fewest slots beside them, also while a prompt has all of them.
-        let fewest = if front == 0 {
-            FEWEST_SLOTS
-        } else {
-            front as u64 + FEWEST_SLOTS
-        };
-        Self {
-            fewest,
-            plan,
-            held: Arc::default(),
-            aside: Arc::default(),
-        }
+        let fewest = if front == 0 { FEWEST_SLOTS } else { front as u64 + FEWEST_SLOTS };
+        Self { fewest, plan, held: Arc::default(), aside: Arc::default() }
     }
 
     pub fn share(&self) -> Share {
-        Share {
-            held: self.held.clone(),
-            extents: 0,
-        }
+        Share { held: self.held.clone(), extents: 0 }
     }
 
     /// Counts `bytes` as held from now on, before the store makes room for them. Gives
@@ -75,10 +63,7 @@ impl Room {
             return None;
         }
         self.aside.store(all, Ordering::Relaxed);
-        Some(Aside {
-            aside: self.aside.clone(),
-            bytes,
-        })
+        Some(Aside { aside: self.aside.clone(), bytes })
     }
 
     /// The slots that a store of `slots` should have before the text of `share`
@@ -91,19 +76,10 @@ impl Room {
         let held = self.held.load(Ordering::Relaxed) + share.more(tokens);
         let context = self.plan.limits.context;
         if held > context.div_ceil(EXTENT_TOKENS) {
-            return Err(unsupported(format!(
-                "The texts in memory have room for {context} tokens together"
-            )));
+            return Err(unsupported(format!("The texts in memory have room for {context} tokens together")));
         }
-        let planned = self
-            .plan
-            .slots_beside(held * EXTENT_TOKENS, self.aside.load(Ordering::Relaxed))
-            as usize;
-        Ok(if planned < slots || planned >= slots + CHUNK {
-            planned
-        } else {
-            slots
-        })
+        let planned = self.plan.slots_beside(held * EXTENT_TOKENS, self.aside.load(Ordering::Relaxed)) as usize;
+        Ok(if planned < slots || planned >= slots + CHUNK { planned } else { slots })
     }
 }
 

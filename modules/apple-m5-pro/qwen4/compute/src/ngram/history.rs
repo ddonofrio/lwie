@@ -30,11 +30,7 @@ impl History {
     }
 
     pub fn new(rows: usize) -> Self {
-        Self {
-            slots: Self::slots(rows) as u32,
-            committed: [ZEROS; REACH],
-            pass: Vec::new(),
-        }
+        Self { slots: Self::slots(rows) as u32, committed: [ZEROS; REACH], pass: Vec::new() }
     }
 
     /// Forgets the text.
@@ -49,20 +45,11 @@ impl History {
     pub fn place(&mut self, parents: &[Option<usize>]) -> Vec<Slots> {
         let free = (1..self.slots).filter(|slot| !self.committed.contains(slot));
         self.pass = free.take(parents.len()).collect();
-        assert_eq!(
-            self.pass.len(),
-            parents.len(),
-            "The pass has more rows than the history was made for"
-        );
-        (0..parents.len())
-            .map(|row| {
-                assert!(
-                    parents[row].is_none_or(|parent| parent < row),
-                    "A parent comes before its child"
-                );
-                std::array::from_fn(|tap| self.back(parents, row, (TAPS - 1 - tap) * NGRAM_SIZE))
-            })
-            .collect()
+        assert_eq!(self.pass.len(), parents.len(), "The pass has more rows than the history was made for");
+        (0..parents.len()).map(|row| {
+            assert!(parents[row].is_none_or(|parent| parent < row), "A parent comes before its child");
+            std::array::from_fn(|tap| self.back(parents, row, (TAPS - 1 - tap) * NGRAM_SIZE))
+        }).collect()
     }
 
     /// The slot of the token that stands `distance` tokens before a row.

@@ -9,8 +9,6 @@
 //! in the order of the file. They take no slot, but for those that `Options::prime` keeps.
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub mod attention;
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub mod experts;
 mod form;
 mod forms;
@@ -19,6 +17,8 @@ pub mod product;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub mod recurrent;
 pub mod state;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub mod attention;
 
 pub use form::{Cut, ExpertForm};
 pub use forms::Forms;
@@ -27,10 +27,7 @@ pub use plan::{chunks, places, Part, ATTENTION_BATCH, NOT_NOW, ROOM};
 /// The kernels, in the order in which `engine` compiles them.
 pub const ROWS_SOURCE: &str = concat!(include_str!("waiting.metal"), include_str!("rows.metal"));
 /// They go after `dense_product::SOURCE`.
-pub const MIX_NORM_SOURCE: &str = concat!(
-    include_str!("waiting.metal"),
-    include_str!("mix_norm.metal")
-);
+pub const MIX_NORM_SOURCE: &str = concat!(include_str!("waiting.metal"), include_str!("mix_norm.metal"));
 pub const PRODUCT_SOURCE: &str = include_str!("product.metal");
 pub const STAGED_SOURCE: &str = include_str!("staged.metal");
 /// `lwie_prompt_product` with weights in the operands of the matrix units.
@@ -128,17 +125,9 @@ pub struct Few {
 }
 
 impl Few {
-    pub const BEST: Self = Self {
-        tokens: 511,
-        room: 8,
-        parts: 2,
-    };
+    pub const BEST: Self = Self { tokens: 511, room: 8, parts: 2 };
     /// Prompts of every length take the same form.
-    pub const NONE: Self = Self {
-        tokens: 0,
-        room: ROOM,
-        parts: 1,
-    };
+    pub const NONE: Self = Self { tokens: 0, room: ROOM, parts: 1 };
 }
 
 /// How a group of fewer rows than `Options::ahead_from` finds out whether to read the
@@ -161,34 +150,15 @@ pub struct Probe {
 }
 
 impl Probe {
-    pub const BEST: Self = Self {
-        blocks: 2,
-        block: [400_000, 8_800],
-        waited: 285_000,
-        beside: 400_000,
-        ahead: 278_000,
-        turn: 25_000_000,
-    };
-    pub const NONE: Self = Self {
-        blocks: 0,
-        ..Self::BEST
-    };
+    pub const BEST: Self = Self { blocks: 2, block: [400_000, 8_800], waited: 285_000, beside: 400_000, ahead: 278_000, turn: 25_000_000 };
+    pub const NONE: Self = Self { blocks: 0, ..Self::BEST };
 
     /// How many nanoseconds the `left` blocks of a group of `rows` rows gain if their `absent`
     /// experts are read ahead. The blocks before used `lacked` absent experts, and a block
     /// that waits has up to `guesses` of its own read before.
-    pub fn gain(
-        &self,
-        rows: usize,
-        left: usize,
-        absent: usize,
-        lacked: usize,
-        guesses: usize,
-    ) -> isize {
+    pub fn gain(&self, rows: usize, left: usize, absent: usize, lacked: usize, guesses: usize) -> isize {
         let device = left * (self.block[0] + self.block[1] * rows);
-        let waits = left
-            * (lacked * self.waited / self.blocks)
-                .saturating_sub(guesses * self.waited + self.beside);
+        let waits = left * (lacked * self.waited / self.blocks).saturating_sub(guesses * self.waited + self.beside);
         (device + waits) as isize - device.max(absent * self.ahead) as isize
     }
 }
@@ -209,15 +179,8 @@ pub struct Guess {
 }
 
 impl Guess {
-    pub const BEST: Self = Self {
-        most: 8,
-        lacked: 2,
-        tokens: 959,
-    };
-    pub const NONE: Self = Self {
-        most: 0,
-        ..Self::BEST
-    };
+    pub const BEST: Self = Self { most: 8, lacked: 2, tokens: 959 };
+    pub const NONE: Self = Self { most: 0, ..Self::BEST };
 
     /// Whether to guess for the next block after `blocks` that used `lacked` absent experts.
     pub fn pays(&self, blocks: usize, lacked: usize) -> bool {
@@ -227,33 +190,7 @@ impl Guess {
 
 impl Default for Options {
     fn default() -> Self {
-        Self {
-            width: 2048,
-            group: 4,
-            products: product::Selection::ByMatrix,
-            experts: ExpertForm::COPIED,
-            rooms: 3,
-            room: ROOM,
-            ahead_from: 608,
-            probe: Probe::BEST,
-            guess: Guess::BEST,
-            lead: 6,
-            rows_first: true,
-            rows_early: true,
-            row_readers: 96,
-            borrow: true,
-            inside: true,
-            grow_later: true,
-            window: 2048,
-            prime: 0,
-            hand_over: true,
-            answer: true,
-            apart: false,
-            forms: Forms::BEST,
-            checks: false,
-            mixes: product::Staged::BEST,
-            few: Few::BEST,
-        }
+        Self { width: 2048, group: 4, products: product::Selection::ByMatrix, experts: ExpertForm::COPIED, rooms: 3, room: ROOM, ahead_from: 608, probe: Probe::BEST, guess: Guess::BEST, lead: 6, rows_first: true, rows_early: true, row_readers: 96, borrow: true, inside: true, grow_later: true, window: 2048, prime: 0, hand_over: true, answer: true, apart: false, forms: Forms::BEST, checks: false, mixes: product::Staged::BEST, few: Few::BEST }
     }
 }
 
@@ -261,66 +198,30 @@ impl Options {
     /// What a prompt of so many tokens takes.
     pub fn at(self, tokens: usize) -> Self {
         let few = tokens <= self.few.tokens;
-        let guess = if tokens <= self.guess.tokens {
-            self.guess
-        } else {
-            Guess::NONE
-        };
-        let room = if few || guess.most > 0 && tokens < self.ahead_from {
-            self.few.room
-        } else {
-            self.room
-        };
-        let parts = if few {
-            self.few.parts
-        } else {
-            self.mixes.parts
-        };
-        Self {
-            room,
-            guess,
-            mixes: product::Staged {
-                parts,
-                ..self.mixes
-            },
-            ..self
-        }
+        let guess = if tokens <= self.guess.tokens { self.guess } else { Guess::NONE };
+        let room = if few || guess.most > 0 && tokens < self.ahead_from { self.few.room } else { self.room };
+        let parts = if few { self.few.parts } else { self.mixes.parts };
+        Self { room, guess, mixes: product::Staged { parts, ..self.mixes }, ..self }
     }
 
     /// The most tokens of a prompt whose rows have the bits of `few`, and not those of a
     /// longer prompt.
     pub fn own_bits(&self) -> usize {
-        if self.few.parts == self.mixes.parts {
-            0
-        } else {
-            self.few.tokens
-        }
+        if self.few.parts == self.mixes.parts { 0 } else { self.few.tokens }
     }
 
     /// The options for the last `rest` tokens of a prompt of `tokens` tokens, which give
     /// them the bits that they have when it is read whole. The kernels are the same.
     pub fn as_whole(self, tokens: usize, rest: usize) -> Self {
         let Self { room, .. } = self.at(rest);
-        let few = Few {
-            tokens: if tokens > self.few.tokens {
-                0
-            } else {
-                usize::MAX
-            },
-            room,
-            ..self.few
-        };
+        let few = Few { tokens: if tokens > self.few.tokens { 0 } else { usize::MAX }, room, ..self.few };
         Self { room, few, ..self }
     }
 
     /// The form of the routed experts: `experts`, or in place of the first one the newer
     /// one of `Forms::EXPERTS`.
     pub fn expert_form(&self) -> ExpertForm {
-        if self.experts == ExpertForm::COPIED && self.forms.has(Forms::EXPERTS) {
-            ExpertForm::BEST
-        } else {
-            self.experts
-        }
+        if self.experts == ExpertForm::COPIED && self.forms.has(Forms::EXPERTS) { ExpertForm::BEST } else { self.experts }
     }
 
     /// Whether the experts run over the rows of a whole group. Larger groups run them
@@ -332,18 +233,8 @@ impl Options {
     /// A text can stop for a copy at each multiple of these tokens. What goes on from the
     /// copy then has the bits of a text that did not stop.
     pub fn copy_step(&self) -> usize {
-        let blocks = [
-            Forms::STATE_BLOCKS,
-            Forms::STATE_ROUNDED,
-            Forms::STATE_JOINED,
-        ]
-        .into_iter()
-        .any(|form| self.forms.has(form));
-        if blocks {
-            state::FRESH
-        } else {
-            crate::prefix::BLOCK
-        }
+        let blocks = [Forms::STATE_BLOCKS, Forms::STATE_ROUNDED, Forms::STATE_JOINED].into_iter().any(|form| self.forms.has(form));
+        if blocks { state::FRESH } else { crate::prefix::BLOCK }
     }
 
     /// Why the options cannot run, if they cannot.
@@ -354,20 +245,14 @@ impl Options {
         if self.group == 0 || self.rooms < 2 || self.window == 0 {
             return Some("A prompt needs a group, two rooms and a window");
         }
-        if [self.room, self.few.room]
-            .iter()
-            .any(|&room| room == 0 || room > ROOM)
-        {
+        if [self.room, self.few.room].iter().any(|&room| room == 0 || room > ROOM) {
             return Some("A room has 1 to 32 experts");
         }
         if !self.mixes.gather {
             return Some("The products of a mix gather their outputs");
         }
         let mixes = [self.mixes, self.at(0).mixes].map(product::Form::Staged);
-        self.products
-            .problem()
-            .or_else(|| mixes.iter().find_map(product::Form::problem))
-            .or_else(|| self.experts.problem())
+        self.products.problem().or_else(|| mixes.iter().find_map(product::Form::problem)).or_else(|| self.experts.problem())
     }
 }
 

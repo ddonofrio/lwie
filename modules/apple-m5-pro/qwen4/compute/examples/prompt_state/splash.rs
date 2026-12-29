@@ -3,7 +3,7 @@
 //! `runtime/ops/GDN.cpp`, `runtime/metal/abi/GDN.h` and
 //! `runtime/metal/kernels/prefill/gdn.metal` and `gdn_blocks.metal`.
 
-use super::run::{Rows, HEAD, HEADS, KEYS, KEY_HEADS, VALUES};
+use super::run::{Rows, HEAD, HEADS, KEY_HEADS, KEYS, VALUES};
 use lwie_qwen4_metal::decode::to_bf16;
 use lwie_qwen4_metal::metal::{Command, Device, Pipeline, View};
 use lwie_qwen4_metal::prompt::attention::Ends;
@@ -52,28 +52,17 @@ fn head_of(head: usize) -> usize {
 
 /// A row of values, `width` for each value head, in the order of Splash.
 fn reorder(values: &[f32], width: usize) -> impl Iterator<Item = u16> + '_ {
-    (0..HEADS).flat_map(move |head| {
-        values[head_of(head) * width..][..width]
-            .iter()
-            .map(|&value| to_bf16(value))
-    })
+    (0..HEADS).flat_map(move |head| values[head_of(head) * width..][..width].iter().map(|&value| to_bf16(value)))
 }
 
 impl Splash {
     /// `metallib` is the path of splash.metallib.
     pub fn new(device: &Device, metallib: &str, rows: &Rows) -> io::Result<Self> {
         let count = rows.count;
-        assert!(
-            count >= 2 * BLOCK && count.is_multiple_of(BLOCK),
-            "Splash scans two whole blocks at least here"
-        );
+        assert!(count >= 2 * BLOCK && count.is_multiple_of(BLOCK), "Splash scans two whole blocks at least here");
         let library = device.compiled_library(metallib)?;
         let mut packed = Vec::with_capacity(count * PACKED);
-        for (projected, gates) in rows
-            .projected
-            .chunks(CONVOLUTION + VALUES)
-            .zip(rows.gates.chunks(2 * HEADS))
-        {
+        for (projected, gates) in rows.projected.chunks(CONVOLUTION + VALUES).zip(rows.gates.chunks(2 * HEADS)) {
             packed.extend(projected[..2 * KEYS].iter().map(|&value| to_bf16(value)));
             packed.extend(reorder(&projected[2 * KEYS..CONVOLUTION], HEAD));
             packed.extend(reorder(&projected[CONVOLUTION..], HEAD));
@@ -81,10 +70,7 @@ impl Splash {
             packed.extend(reorder(&gates[HEADS..], 1));
             packed.resize(packed.len().next_multiple_of(PACKED), 0);
         }
-        let mut convolution: Vec<u16> = rows.convolution[..4 * 2 * KEYS]
-            .iter()
-            .map(|&value| to_bf16(value))
-            .collect();
+        let mut convolution: Vec<u16> = rows.convolution[..4 * 2 * KEYS].iter().map(|&value| to_bf16(value)).collect();
         convolution.extend(reorder(&rows.convolution[4 * 2 * KEYS..], 4 * HEAD));
         let a: Vec<f32> = (0..HEADS).map(|head| rows.a[head_of(head)]).collect();
         let view = |bytes: usize| device.buffer(bytes).map(|buffer| buffer.whole());
@@ -101,9 +87,7 @@ impl Splash {
             carried: view(3 * CONVOLUTION * 2)?,
             next_carried: view(3 * CONVOLUTION * 2)?,
             a: device.buffer_of(&a)?.whole(),
-            bias: device
-                .buffer_of(&reorder(&rows.bias, 1).collect::<Vec<_>>())?
-                .whole(),
+            bias: device.buffer_of(&reorder(&rows.bias, 1).collect::<Vec<_>>())?.whole(),
             norm: device.buffer_of(&rows.norm)?.whole(),
             last_keys: keys.part((blocks - 1) * bytes, bytes)?,
             keys: keys.part(0, (blocks - 1) * bytes)?,
@@ -118,61 +102,22 @@ impl Splash {
 
     /// Advances `state` in place and gives the output rows, after a barrier.
     pub fn encode(&self, command: &mut Command, state: &View, ends: &Ends<'_>) -> io::Result<()> {
-        let Self {
-            keys,
-            last_keys,
-            values,
-            decays,
-            betas,
-            solutions,
-            lines,
-            ..
-        } = self;
+        let Self { keys, last_keys, values, decays, betas, solutions, lines, .. } = self;
         // The keys and queries go to blocks.
         let words = [self.rows as u32, 1];
-        command.dispatch(
-            &self.prepare,
-            &[
-                &self.packed,
-                &self.convolution,
-                &self.carried,
-                &self.next_carried,
-                last_keys,
-                keys,
-                values,
-                &self.a,
-                &self.bias,
-                decays,
-                betas,
-            ],
-            &words,
-            self.rows * KEY_HEADS,
-        );
+        command.dispatch(&self.prepare, &[
+            &self.packed, &self.convolution, &self.carried, &self.next_carried, last_keys, keys, values, &self.a, &self.bias, decays, betas,
+        ], &words, self.rows * KEY_HEADS);
         command.barrier();
         ends(command, "inputs")?;
-        command.dispatch_grid(
-            &self.solve,
-            &[last_keys, keys, decays, betas, solutions],
-            &words,
-            [KEY_HEADS, self.rows / BLOCK],
-        );
+        command.dispatch_grid(&self.solve, &[last_keys, keys, decays, betas, solutions], &words, [KEY_HEADS, self.rows / BLOCK]);
         command.barrier();
         ends(command, "solve")?;
         // Two SIMD groups of 16 state rows in each threadgroup.
-        command.dispatch(
-            &self.scan,
-            &[last_keys, keys, values, solutions, state, state, lines],
-            &words,
-            HEADS * HEAD / 32,
-        );
+        command.dispatch(&self.scan, &[last_keys, keys, values, solutions, state, state, lines], &words, HEADS * HEAD / 32);
         command.barrier();
         ends(command, "scan")?;
-        command.dispatch(
-            &self.gate,
-            &[lines, &self.packed, &self.norm, &self.output],
-            &[FLAGS],
-            self.rows * HEADS,
-        );
+        command.dispatch(&self.gate, &[lines, &self.packed, &self.norm, &self.output], &[FLAGS], self.rows * HEADS);
         command.barrier();
         ends(command, "outputs")
     }

@@ -35,10 +35,10 @@ use std::error::Error;
 use std::path::Path;
 use std::time::Instant;
 
-mod reads;
-mod spans;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod time;
+mod reads;
+mod spans;
 
 /// splitmix64.
 struct Draws(u64);
@@ -59,34 +59,18 @@ struct Arguments {
 }
 
 impl Arguments {
-    fn parse(
-        arguments: impl Iterator<Item = String>,
-        known: &[&str],
-    ) -> Result<Self, Box<dyn Error>> {
-        let (mut parsed, mut arguments) = (
-            Self {
-                paths: Vec::new(),
-                options: Vec::new(),
-            },
-            arguments,
-        );
+    fn parse(arguments: impl Iterator<Item = String>, known: &[&str]) -> Result<Self, Box<dyn Error>> {
+        let (mut parsed, mut arguments) = (Self { paths: Vec::new(), options: Vec::new() }, arguments);
         while let Some(argument) = arguments.next() {
             if !argument.starts_with("--") {
                 parsed.paths.push(argument);
                 continue;
             }
             if !known.contains(&argument.as_str()) {
-                return Err(
-                    format!("Unknown option {argument}. Options: {}", known.join(", ")).into(),
-                );
+                return Err(format!("Unknown option {argument}. Options: {}", known.join(", ")).into());
             }
-            let value = arguments
-                .next()
-                .ok_or_else(|| format!("{argument} needs a value"))?;
-            parsed.options.push((
-                argument,
-                value.split(',').map(str::parse).collect::<Result<_, _>>()?,
-            ));
+            let value = arguments.next().ok_or_else(|| format!("{argument} needs a value"))?;
+            parsed.options.push((argument, value.split(',').map(str::parse).collect::<Result<_, _>>()?));
         }
         if parsed.paths.is_empty() {
             return Err("Pass a path".into());
@@ -95,18 +79,12 @@ impl Arguments {
     }
 
     fn get(&self, name: &str, default: &[usize]) -> Vec<usize> {
-        self.options
-            .iter()
-            .find(|(option, _)| option == name)
-            .map_or(default.to_vec(), |(_, values)| values.clone())
+        self.options.iter().find(|(option, _)| option == name).map_or(default.to_vec(), |(_, values)| values.clone())
     }
 }
 
 fn replay(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>> {
-    let arguments = Arguments::parse(
-        arguments,
-        &["--prompts", "--earlier", "--slots", "--rows", "--chunk"],
-    )?;
+    let arguments = Arguments::parse(arguments, &["--prompts", "--earlier", "--slots", "--rows", "--chunk"])?;
     let mut sessions = Vec::new();
     for path in &arguments.paths {
         sessions.extend(read(path.as_ref())?);
@@ -119,12 +97,7 @@ fn replay(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>>
     println!("| ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
     let mut equal = true;
     for rows in arguments.get("--rows", &[1, 4]) {
-        let replay = Replay::new(
-            &sessions,
-            earlier,
-            rows,
-            arguments.get("--chunk", &[2048])[0],
-        );
+        let replay = Replay::new(&sessions, earlier, rows, arguments.get("--chunk", &[2048])[0]);
         for slots in arguments.get("--slots", &[6614, 8866]) {
             let expected = run(&replay, &sessions, &Policy::Recent, slots);
             let mut store = Residency::new(slots, Box::new(Recent::new(slots)));
@@ -132,35 +105,20 @@ fn replay(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>>
             for load in &replay.loads {
                 let reads = store.admit(load, &replay.uses[load.uses.clone()]).reads;
                 store.publish(&reads);
-                *if load.counted {
-                    &mut counted
-                } else {
-                    &mut other
-                } += reads.len() as u64;
+                *if load.counted { &mut counted } else { &mut other } += reads.len() as u64;
             }
-            println!(
-                "| {slots} | {rows} | {} | {:.4} | {:.4} | {other} | {} |",
-                expected.tokens,
-                expected.per_token(counted),
-                expected.per_token(expected.misses),
-                expected.other_reads
-            );
+            println!("| {slots} | {rows} | {} | {:.4} | {:.4} | {other} | {} |", expected.tokens,
+                expected.per_token(counted), expected.per_token(expected.misses), expected.other_reads);
             equal &= (counted, other) == (expected.misses, expected.other_reads);
         }
     }
-    if equal {
-        Ok(())
-    } else {
-        Err("The store and the replay read different numbers of experts".into())
-    }
+    if equal { Ok(()) } else { Err("The store and the replay read different numbers of experts".into()) }
 }
 
 fn uses(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>> {
     let arguments = Arguments::parse(arguments, &["--prompts"])?;
     let [file, model, folders @ ..] = &arguments.paths[..] else {
-        return Err(
-            "Pass the new file, the first file of the model and folders of recorded routes".into(),
-        );
+        return Err("Pass the new file, the first file of the model and folders of recorded routes".into());
     };
     let mut sessions = Vec::new();
     for path in folders {
@@ -177,11 +135,7 @@ fn uses(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>> {
     let mut saved = SavedUses::new(model_mark(&directory, &qwen4::bind(&directory)?.trunk)?);
     for (index, session) in sessions.iter().enumerate() {
         let mut reply = ReplyUses::default();
-        for load in replay
-            .loads
-            .iter()
-            .filter(|load| load.counted && load.session == index)
-        {
+        for load in replay.loads.iter().filter(|load| load.counted && load.session == index) {
             reply.add(load, &replay.uses[load.uses.clone()]);
         }
         println!("{}: {} tokens", session.name, reply.tokens());
@@ -190,16 +144,8 @@ fn uses(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>> {
     saved.write(file.as_ref())?;
     println!("{} experts in {file}", saved.best().len());
     let start = Instant::now();
-    let read = SavedUses::read(
-        file.as_ref(),
-        model_mark(&directory, &qwen4::bind(&directory)?.trunk)?,
-    )?
-    .best();
-    println!(
-        "A load takes {:.3} ms to know the model, read the file and rank {} experts",
-        start.elapsed().as_secs_f64() * 1e3,
-        read.len()
-    );
+    let read = SavedUses::read(file.as_ref(), model_mark(&directory, &qwen4::bind(&directory)?.trunk)?)?.best();
+    println!("A load takes {:.3} ms to know the model, read the file and rank {} experts", start.elapsed().as_secs_f64() * 1e3, read.len());
     Ok(())
 }
 

@@ -34,24 +34,15 @@ impl Table {
     ///
     /// # Safety
     /// No running command reads `words` or `staged`.
-    pub unsafe fn place(
-        &self,
-        tokens: &[u32],
-        words: &View,
-        staged: Option<&View>,
-    ) -> io::Result<()> {
+    pub unsafe fn place(&self, tokens: &[u32], words: &View, staged: Option<&View>) -> io::Result<()> {
         let Self::Streamed(rows) = self else {
             // SAFETY: the caller states it.
             unsafe { words.write(0, tokens) };
             return Ok(());
         };
-        let room = staged
-            .expect("a pass has room for its rows")
-            .part(0, tokens.len() * ROW)?;
+        let room = staged.expect("a pass has room for its rows").part(0, tokens.len() * ROW)?;
         // SAFETY: the caller states it, here and below.
-        rows.lock()
-            .expect("a read does not panic")
-            .copy(tokens, unsafe { room.bytes_mut() })?;
+        rows.lock().expect("a read does not panic").copy(tokens, unsafe { room.bytes_mut() })?;
         let own: Vec<u32> = (0..tokens.len() as u32).collect();
         unsafe { words.write(0, &own) };
         Ok(())
@@ -80,9 +71,7 @@ impl Table {
             Self::Resident(matrix) => Ok(unsafe { matrix.read(token as usize * ROW, ROW) }),
             Self::Streamed(rows) => {
                 let mut row = vec![0; ROW];
-                rows.lock()
-                    .expect("a read does not panic")
-                    .copy(&[token], &mut row)?;
+                rows.lock().expect("a read does not panic").copy(&[token], &mut row)?;
                 Ok(row)
             }
         }
@@ -99,22 +88,12 @@ impl Embedding {
 
     /// With the macros that the source lists.
     pub fn compile(device: &Device, macros: &[(&str, i64)]) -> io::Result<Self> {
-        device
-            .library(SOURCE, macros)?
-            .pipeline("lwie_embedding", WIDTH as usize / 32)
-            .map(Self)
+        device.library(SOURCE, macros)?.pipeline("lwie_embedding", WIDTH as usize / 32).map(Self)
     }
 
     /// `matrix` is `token_embd.weight` or some of its rows. `tokens` holds the places
     /// of `rows` rows in it as u32, and `streams` takes `ROW_BYTES` for each.
-    pub fn encode(
-        &self,
-        command: &mut Command,
-        matrix: &View,
-        tokens: &View,
-        streams: &View,
-        rows: usize,
-    ) {
+    pub fn encode(&self, command: &mut Command, matrix: &View, tokens: &View, streams: &View, rows: usize) {
         assert!(rows * size_of::<u32>() <= tokens.length() && rows * ROW_BYTES <= streams.length());
         command.dispatch::<u32>(&self.0, &[matrix, tokens, streams], &[], rows);
     }

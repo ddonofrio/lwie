@@ -1,7 +1,4 @@
-use lwie::{
-    attention_inputs::KV_SLOT_BYTES,
-    decode_workspace::{DecodeWorkspace, Persistent},
-};
+use lwie::{attention_inputs::KV_SLOT_BYTES, decode_workspace::{DecodeWorkspace, Persistent}};
 
 #[test]
 fn layers_keep_private_state_but_reuse_mixer_scratch() {
@@ -32,21 +29,12 @@ fn layers_keep_private_state_but_reuse_mixer_scratch() {
     #[cfg(feature = "attention-chunked")]
     {
         let partials = plan.partials();
-        assert_eq!(
-            Some(partials.byte_len),
-            lwie::attention_dispatch::attention_partials_bytes(
-                capacity,
-                lwie::decode_workspace::PARTIAL_ROWS
-            )
-        );
+        assert_eq!(Some(partials.byte_len), lwie::attention_dispatch::attention_partials_bytes(capacity, lwie::decode_workspace::PARTIAL_ROWS));
         assert_eq!(plan.attention(3).unwrap().partials, partials.start);
         assert_eq!(plan.attention(31).unwrap().partials, partials.start);
         ranges.push(partials);
     }
-    assert_eq!(
-        (recurrent, attention, plan.reset_ranges().count()),
-        (24, 8, 48)
-    );
+    assert_eq!((recurrent, attention, plan.reset_ranges().count()), (24, 8, 48));
     assert!(plan.buffer_lengths().iter().all(|length| *length <= cap));
     ranges.sort_by_key(|r| (r.start.buffer, r.start.byte_offset));
     for r in &ranges {
@@ -83,11 +71,8 @@ fn reject_zero_capacity_and_unrepresentable_cache_or_state() {
     // With eight rows the chunk partials outgrow an FP16 cache, so they also
     // decide whether the largest cache that fits the limit is accepted.
     #[cfg(feature = "attention-chunked")]
-    let fits = lwie::attention_dispatch::attention_partials_bytes(
-        largest,
-        lwie::decode_workspace::PARTIAL_ROWS,
-    )
-    .is_some_and(|bytes| bytes <= limit);
+    let fits = lwie::attention_dispatch::attention_partials_bytes(largest, lwie::decode_workspace::PARTIAL_ROWS)
+        .is_some_and(|bytes| bytes <= limit);
     #[cfg(not(feature = "attention-chunked"))]
     let fits = true;
     assert_eq!(DecodeWorkspace::new(largest, limit).is_ok(), fits);
@@ -96,23 +81,15 @@ fn reject_zero_capacity_and_unrepresentable_cache_or_state() {
 
 /// Every range of one sequence: its recurrent states, rings and K/V caches.
 fn ranges_of(plan: &DecodeWorkspace, s: usize) -> Vec<lwie::decode_workspace::Range> {
-    plan.persistent_of(s)
-        .unwrap()
-        .iter()
-        .flat_map(|p| match *p {
-            Persistent::Recurrent { history, state } => [history, state],
-            Persistent::Attention { key, value } => [key, value],
-        })
-        .collect()
+    plan.persistent_of(s).unwrap().iter().flat_map(|p| match *p {
+        Persistent::Recurrent { history, state } => [history, state],
+        Persistent::Attention { key, value } => [key, value],
+    }).collect()
 }
 
 #[test]
 fn one_sequence_is_the_single_sequence_layout_byte_for_byte() {
-    for (capacity, cap) in [
-        (128, 3 * 1024 * 1024),
-        (3099, 256 * 1024 * 1024),
-        (51_200, 1 << 30),
-    ] {
+    for (capacity, cap) in [(128, 3 * 1024 * 1024), (3099, 256 * 1024 * 1024), (51_200, 1 << 30)] {
         let single = DecodeWorkspace::new(capacity, cap).unwrap();
         let one = DecodeWorkspace::with_sequences(capacity, cap, 1).unwrap();
         assert_eq!(single.buffer_lengths(), one.buffer_lengths());
@@ -126,11 +103,7 @@ fn one_sequence_is_the_single_sequence_layout_byte_for_byte() {
 
 #[test]
 fn each_sequence_owns_its_states_rings_and_caches_and_shares_the_scratch() {
-    for (capacity, cap) in [
-        (128, 3 * 1024 * 1024),
-        (3099, 256 * 1024 * 1024),
-        (51_200, 1 << 30),
-    ] {
+    for (capacity, cap) in [(128, 3 * 1024 * 1024), (3099, 256 * 1024 * 1024), (51_200, 1 << 30)] {
         let mut plan = DecodeWorkspace::with_sequences(capacity, cap, 2).unwrap();
         assert_eq!(plan.sequences(), 2);
         let single = DecodeWorkspace::new(capacity, cap).unwrap();
@@ -139,24 +112,12 @@ fn each_sequence_owns_its_states_rings_and_caches_and_shares_the_scratch() {
         assert_eq!(plan.rotation(), single.rotation());
         // Sizes per sequence are the single sequence's.
         for s in 0..2 {
-            for (a, b) in plan
-                .persistent_of(s)
-                .unwrap()
-                .iter()
-                .zip(single.persistent())
-            {
+            for (a, b) in plan.persistent_of(s).unwrap().iter().zip(single.persistent()) {
                 match (*a, *b) {
-                    (
-                        Persistent::Recurrent { history, state },
-                        Persistent::Recurrent {
-                            history: h,
-                            state: t,
-                        },
-                    ) => assert_eq!((history.byte_len, state.byte_len), (h.byte_len, t.byte_len)),
-                    (
-                        Persistent::Attention { key, value },
-                        Persistent::Attention { key: k, value: v },
-                    ) => assert_eq!((key.byte_len, value.byte_len), (k.byte_len, v.byte_len)),
+                    (Persistent::Recurrent { history, state }, Persistent::Recurrent { history: h, state: t }) =>
+                        assert_eq!((history.byte_len, state.byte_len), (h.byte_len, t.byte_len)),
+                    (Persistent::Attention { key, value }, Persistent::Attention { key: k, value: v }) =>
+                        assert_eq!((key.byte_len, value.byte_len), (k.byte_len, v.byte_len)),
                     _ => panic!("layer kinds differ"),
                 }
             }
@@ -179,10 +140,7 @@ fn each_sequence_owns_its_states_rings_and_caches_and_shares_the_scratch() {
         assert_eq!(plan.selected(), 0);
         let first = *plan.persistent();
         let resets_0: Vec<_> = plan.reset_ranges().collect();
-        assert_eq!(
-            resets_0,
-            plan.reset_ranges_of(0).unwrap().collect::<Vec<_>>()
-        );
+        assert_eq!(resets_0, plan.reset_ranges_of(0).unwrap().collect::<Vec<_>>());
         plan.select(1).unwrap();
         assert_eq!(plan.selected(), 1);
         assert_eq!(plan.persistent(), plan.persistent_of(1).unwrap());
@@ -192,32 +150,15 @@ fn each_sequence_owns_its_states_rings_and_caches_and_shares_the_scratch() {
         let own = ranges_of(&plan, 1);
         assert!(resets_1.iter().all(|r| own.contains(r)));
         assert!(resets_1.iter().all(|r| !resets_0.contains(r)));
-        let (Some(a), Some(r)) = (plan.attention(3), plan.recurrent(0)) else {
-            panic!("layer kinds")
-        };
-        let Persistent::Attention { key, value } = plan.persistent_of(1).unwrap()[3] else {
-            panic!("layer 3")
-        };
-        let Persistent::Recurrent { history, state } = plan.persistent_of(1).unwrap()[0] else {
-            panic!("layer 0")
-        };
-        assert_eq!(
-            (a.key_cache, a.value_cache, r.history, r.state),
-            (key.start, value.start, history.start, state.start)
-        );
-        let Persistent::Attention { key: key_0, .. } = first[3] else {
-            panic!("layer 3")
-        };
+        let (Some(a), Some(r)) = (plan.attention(3), plan.recurrent(0)) else { panic!("layer kinds") };
+        let Persistent::Attention { key, value } = plan.persistent_of(1).unwrap()[3] else { panic!("layer 3") };
+        let Persistent::Recurrent { history, state } = plan.persistent_of(1).unwrap()[0] else { panic!("layer 0") };
+        assert_eq!((a.key_cache, a.value_cache, r.history, r.state), (key.start, value.start, history.start, state.start));
+        let Persistent::Attention { key: key_0, .. } = first[3] else { panic!("layer 3") };
         assert_eq!(plan.attention_of(3, 0).unwrap().key_cache, key_0.start);
         // Scratch slices are the same whichever sequence is selected.
-        let (a0, r0) = (
-            plan.attention_of(3, 0).unwrap(),
-            plan.recurrent_of(0, 0).unwrap(),
-        );
-        assert_eq!(
-            (a.query_gate, a.mixed, r.qkv, r.mixed),
-            (a0.query_gate, a0.mixed, r0.qkv, r0.mixed)
-        );
+        let (a0, r0) = (plan.attention_of(3, 0).unwrap(), plan.recurrent_of(0, 0).unwrap());
+        assert_eq!((a.query_gate, a.mixed, r.qkv, r.mixed), (a0.query_gate, a0.mixed, r0.qkv, r0.mixed));
         assert!(plan.select(2).is_err());
         assert_eq!(plan.selected(), 1);
     }
@@ -234,11 +175,8 @@ fn two_sequences_at_the_test_capacity_split_across_buffers_without_straddling() 
             assert!(r.start.byte_offset + r.byte_len <= plan.buffer_lengths()[r.start.buffer]);
         }
     }
-    let kv: usize = (0..2)
-        .flat_map(|s| ranges_of(&plan, s))
-        .filter(|r| r.byte_len == 51_200 * KV_SLOT_BYTES)
-        .map(|r| r.byte_len)
-        .sum();
+    let kv: usize = (0..2).flat_map(|s| ranges_of(&plan, s)).filter(|r| r.byte_len == 51_200 * KV_SLOT_BYTES)
+        .map(|r| r.byte_len).sum();
     assert_eq!(kv, 2 * 8 * 2 * 51_200 * KV_SLOT_BYTES);
 }
 
@@ -251,32 +189,20 @@ fn a_long_context_workspace_lays_out_every_cache_in_whole_ranges() {
     let capacity = 51_200;
     let limit = 256 * 1024 * 1024;
     let plan = DecodeWorkspace::new(capacity, limit).unwrap();
-    let kv: usize = plan
-        .persistent()
-        .iter()
-        .map(|p| match *p {
-            Persistent::Attention { key, value } => {
-                assert_eq!(key.byte_len, capacity * KV_SLOT_BYTES);
-                assert!(
-                    key.start.byte_offset + key.byte_len <= plan.buffer_lengths()[key.start.buffer]
-                );
-                assert!(
-                    value.start.byte_offset + value.byte_len
-                        <= plan.buffer_lengths()[value.start.buffer]
-                );
-                key.byte_len + value.byte_len
-            }
-            Persistent::Recurrent { .. } => 0,
-        })
-        .sum();
+    let kv: usize = plan.persistent().iter().map(|p| match *p {
+        Persistent::Attention { key, value } => {
+            assert_eq!(key.byte_len, capacity * KV_SLOT_BYTES);
+            assert!(key.start.byte_offset + key.byte_len <= plan.buffer_lengths()[key.start.buffer]);
+            assert!(value.start.byte_offset + value.byte_len <= plan.buffer_lengths()[value.start.buffer]);
+            key.byte_len + value.byte_len
+        }
+        Persistent::Recurrent { .. } => 0,
+    }).sum();
     assert_eq!(kv, 8 * 2 * capacity * KV_SLOT_BYTES);
     #[cfg(feature = "kv-fp16")]
     assert_eq!(kv, 1_677_721_600);
     assert_eq!(plan.rotation().byte_len, capacity * 32 * 2 * 4);
     #[cfg(feature = "attention-chunked")]
-    assert_eq!(
-        plan.partials().byte_len,
-        800 * 16 * 260 * 4 * lwie::decode_workspace::PARTIAL_ROWS
-    );
+    assert_eq!(plan.partials().byte_len, 800 * 16 * 260 * 4 * lwie::decode_workspace::PARTIAL_ROWS);
     assert!(plan.buffer_lengths().len() > 1 && plan.buffer_lengths().iter().all(|&l| l <= limit));
 }

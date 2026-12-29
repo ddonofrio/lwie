@@ -15,74 +15,30 @@ pub fn run(engine: &mut Engine, text: &Text) -> io::Result<()> {
         let arms = [
             ("f32", never),
             ("again", never),
-            (
-                "mixed",
-                Rounded {
-                    mixed: rows,
-                    ..never
-                },
-            ),
-            (
-                "gated",
-                Rounded {
-                    gated: rows,
-                    ..never
-                },
-            ),
-            (
-                "head",
-                Rounded {
-                    head: rows,
-                    ..never
-                },
-            ),
+            ("mixed", Rounded { mixed: rows, ..never }),
+            ("gated", Rounded { gated: rows, ..never }),
+            ("head", Rounded { head: rows, ..never }),
             ("all", Rounded::from(rows)),
             ("module", Rounded::FASTEST),
         ];
         let mut times = [const { Vec::new() }; 7];
         for round in 0..ROUNDS {
             let forward = 0..arms.len();
-            let order: Vec<_> = if round % 2 == 0 {
-                forward.collect()
-            } else {
-                forward.rev().collect()
-            };
+            let order: Vec<_> = if round % 2 == 0 { forward.collect() } else { forward.rev().collect() };
             for arm in order {
                 let (name, rounded) = arms[arm];
-                let found = visit(
-                    engine,
-                    text,
-                    Kind::Tree,
-                    rows,
-                    Form {
-                        rounded,
-                        ..Form::default()
-                    },
-                )?;
+                let found = visit(engine, text, Kind::Tree, rows, Form { rounded, ..Form::default() })?;
                 println!("{rows}\t{round}\t{name}\t{found}");
                 times[arm].push((found.device, found.total));
             }
         }
         for (arm, (name, _)) in arms.iter().enumerate().skip(1) {
             let less = |part: fn(&(f64, f64)) -> f64| {
-                let differences = times[0]
-                    .iter()
-                    .zip(&times[arm])
-                    .map(|(first, own)| part(first) - part(own))
-                    .collect::<Vec<_>>();
-                let agree = differences.iter().all(|one| *one > 0.0)
-                    || differences.iter().all(|one| *one < 0.0);
-                (
-                    super::time::median(differences),
-                    if agree {
-                        "every round agrees"
-                    } else {
-                        "rounds differ"
-                    },
-                )
+                let differences = times[0].iter().zip(&times[arm]).map(|(first, own)| part(first) - part(own)).collect::<Vec<_>>();
+                let agree = differences.iter().all(|one| *one > 0.0) || differences.iter().all(|one| *one < 0.0);
+                (super::time::median(differences), if agree { "every round agrees" } else { "rounds differ" })
             };
-            let ((device, device_sign), (total, total_sign)) =
-                (less(|one| one.0), less(|one| one.1));
+            let ((device, device_sign), (total, total_sign)) = (less(|one| one.0), less(|one| one.1));
             println!("# {rows} rows, {name}\tdevice {device:+.3} ms less, {device_sign}\ttotal {total:+.3} ms less, {total_sign}");
         }
     }

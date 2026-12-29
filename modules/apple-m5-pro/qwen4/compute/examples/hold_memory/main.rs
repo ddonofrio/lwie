@@ -23,9 +23,9 @@
 //! command stops with an error when swap grows or the footprint passes the plan.
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-mod cache;
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod hold;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod cache;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {

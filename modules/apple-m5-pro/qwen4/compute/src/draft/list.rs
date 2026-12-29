@@ -61,14 +61,8 @@ const RANGES: [Vocabulary; 2] = [Vocabulary::Listed, Vocabulary::Narrow];
 impl Default for List {
     fn default() -> Self {
         Self {
-            ids: vec![NOBODY; LISTED],
-            rows: vec![0; Vocabulary::SPECIAL as usize],
-            seen: vec![0; LISTED],
-            clock: 0,
-            free: Vec::new(),
-            used: 0,
-            changed: Vec::new(),
-            missed: [0; RANGES.len()],
+            ids: vec![NOBODY; LISTED], rows: vec![0; Vocabulary::SPECIAL as usize], seen: vec![0; LISTED], clock: 0,
+            free: Vec::new(), used: 0, changed: Vec::new(), missed: [0; RANGES.len()],
         }
     }
 }
@@ -126,8 +120,7 @@ impl List {
         if self.free.is_empty() && self.used == LISTED {
             let mut oldest: Vec<u16> = (0..LISTED as u16).collect();
             // The row breaks ties, so that the choice is the same in every run.
-            oldest
-                .select_nth_unstable_by_key(EVICTED - 1, |&row| (self.seen[usize::from(row)], row));
+            oldest.select_nth_unstable_by_key(EVICTED - 1, |&row| (self.seen[usize::from(row)], row));
             oldest.truncate(EVICTED);
             oldest.sort_unstable();
             for &row in &oldest {
@@ -152,25 +145,15 @@ impl List {
     /// tokens. A text that the list does not fit reads what it needs.
     pub fn range(&self) -> Vocabulary {
         const { assert!(RECENT == u32::BITS) };
-        RANGES
-            .into_iter()
-            .zip(self.missed)
-            .find(|(_, missed)| missed.count_ones() <= MOST_MISSED)
+        RANGES.into_iter().zip(self.missed).find(|(_, missed)| missed.count_ones() <= MOST_MISSED)
             .map_or(Vocabulary::Whole, |(range, _)| range)
     }
 
     /// What the next run reads, with room for the rows of one more cycle.
     pub fn span(&self) -> Span {
         let range = self.range();
-        let rows = if RANGES.contains(&range) {
-            (self.used + ROOM).min(LISTED)
-        } else {
-            0
-        };
-        Span {
-            range,
-            tiles: rows.div_ceil(TILE).next_multiple_of(STEP),
-        }
+        let rows = if RANGES.contains(&range) { (self.used + ROOM).min(LISTED) } else { 0 };
+        Span { range, tiles: rows.div_ceil(TILE).next_multiple_of(STEP) }
     }
 
     /// The token of each row.

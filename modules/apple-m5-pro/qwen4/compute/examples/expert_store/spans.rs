@@ -16,10 +16,7 @@ const END: usize = usize::MAX;
 /// Times one read at a time, on this thread. So the figures hold what the system
 /// and the SSD take, and no wait for another thread.
 pub fn main(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error>> {
-    let arguments = Arguments::parse(
-        arguments,
-        &["--sizes", "--rounds", "--seed", "--pause", "--keep"],
-    )?;
+    let arguments = Arguments::parse(arguments, &["--sizes", "--rounds", "--seed", "--pause", "--keep"])?;
     // Of an expert, gate and up take 544 or 560 KiB in whole pages, and down 576 or 592.
     let sizes = arguments.get("--sizes", &[16, 64, 256, 544, 1024]);
     let rounds = arguments.get("--rounds", &[1000])[0];
@@ -40,10 +37,7 @@ pub fn main(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error
         let tensor = [layer.experts.gate, layer.experts.up, layer.experts.down][draws.below(3)];
         let first = tensor.offset as usize / PAGE + 1;
         let last = (tensor.offset + tensor.bytes) as usize / PAGE - size / PAGE;
-        (
-            tensor.part,
-            ((first + draws.below(last - first)) * PAGE) as u64,
-        )
+        (tensor.part, ((first + draws.below(last - first)) * PAGE) as u64)
     };
 
     let mut arms = Vec::new();
@@ -92,9 +86,7 @@ pub fn main(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error
                     let (part, offset) = place(&mut draws, PAGE);
                     files.read_pages(part, offset, &mut memory[start..][..PAGE], PAGE)?;
                     let start = Instant::now();
-                    while start.elapsed() < Duration::from_micros(keep as u64)
-                        && every.load(Ordering::Relaxed) == keep
-                    {
+                    while start.elapsed() < Duration::from_micros(keep as u64) && every.load(Ordering::Relaxed) == keep {
                         std::hint::spin_loop();
                     }
                 }
@@ -103,15 +95,10 @@ pub fn main(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error
     };
     std::thread::scope(|scope| {
         // Without such an arm there is no second thread.
-        let keeper = keeps
-            .iter()
-            .any(|&keep| keep > 0)
-            .then(|| scope.spawn(keep_awake));
+        let keeper = keeps.iter().any(|&keep| keep > 0).then(|| scope.spawn(keep_awake));
         let measured = measure();
         every.store(END, Ordering::Relaxed);
-        let kept: io::Result<()> = keeper.map_or(Ok(()), |keeper| {
-            keeper.join().expect("the second thread does not panic")
-        });
+        let kept: io::Result<()> = keeper.map_or(Ok(()), |keeper| keeper.join().expect("the second thread does not panic"));
         measured.and(kept)
     })?;
     println!("Milliseconds of one read at a time at a random place of the experts, after a pause without reads.\n");
@@ -123,15 +110,8 @@ pub fn main(arguments: impl Iterator<Item = String>) -> Result<(), Box<dyn Error
         }
         times.sort_by(f64::total_cmp);
         let at = |tenths: usize| times[(times.len() - 1) * tenths / 10];
-        println!(
-            "| {pause} | {keep} | {} | {} | {:.3} | {:.3} | {:.3} | {:.3} |",
-            size >> 10,
-            times.len(),
-            at(1),
-            at(5),
-            times.iter().sum::<f64>() / times.len() as f64,
-            at(9)
-        );
+        println!("| {pause} | {keep} | {} | {} | {:.3} | {:.3} | {:.3} | {:.3} |", size >> 10, times.len(),
+            at(1), at(5), times.iter().sum::<f64>() / times.len() as f64, at(9));
     }
     Ok(())
 }

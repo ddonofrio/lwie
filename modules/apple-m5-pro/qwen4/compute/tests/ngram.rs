@@ -3,9 +3,7 @@
 
 use lwie_qwen4_metal::gguf::{self, Directory, Tensor};
 use lwie_qwen4_metal::ngram::history::{History, REACH};
-use lwie_qwen4_metal::ngram::store::{
-    Fetched, Reads, RowStore, Window, END_TOKEN, ROW_BYTES, TOKEN_BYTES,
-};
+use lwie_qwen4_metal::ngram::store::{Fetched, Reads, RowStore, Window, END_TOKEN, ROW_BYTES, TOKEN_BYTES};
 use lwie_qwen4_metal::qwen4::{bind, Ngram};
 use lwie_qwen4_metal::reference::ngram_rows;
 use std::fs::OpenOptions;
@@ -15,9 +13,7 @@ use std::os::unix::fs::FileExt;
 mod fixture;
 use fixture::{model, Files};
 
-const TEXT: [u32; 14] = [
-    11, 248_319, 11, 248_319, 7, END_TOKEN, 7, 11, 248_319, 0, 0, 0, 5, 90_210,
-];
+const TEXT: [u32; 14] = [11, 248_319, 11, 248_319, 7, END_TOKEN, 7, 11, 248_319, 0, 0, 0, 5, 90_210];
 
 /// Numbers that follow from `seed` alone.
 struct Numbers(u64);
@@ -33,44 +29,30 @@ impl Numbers {
 }
 
 fn write(directory: &Directory, tensor: &Tensor, start: u64, bytes: &[u8]) {
-    let file = OpenOptions::new()
-        .write(true)
-        .open(&directory.parts[tensor.part].path)
-        .unwrap();
+    let file = OpenOptions::new().write(true).open(&directory.parts[tensor.part].path).unwrap();
     file.write_all_at(bytes, tensor.offset + start).unwrap();
 }
 
 /// A packed row that follows from its number.
 fn packed(row: u64) -> Vec<u8> {
     let mut numbers = Numbers(row);
-    (0..ROW_BYTES / 18)
-        .flat_map(|_| {
-            // An F16 scale between 2^-7 and 2^-5, and the codes.
-            let scale = 0x2000 + (numbers.next() % 0x800) as u16;
-            let codes = [numbers.next().to_le_bytes(), numbers.next().to_le_bytes()].concat();
-            [scale.to_le_bytes().to_vec(), codes].concat()
-        })
-        .collect()
+    (0..ROW_BYTES / 18).flat_map(|_| {
+        // An F16 scale between 2^-7 and 2^-5, and the codes.
+        let scale = 0x2000 + (numbers.next() % 0x800) as u16;
+        let codes = [numbers.next().to_le_bytes(), numbers.next().to_le_bytes()].concat();
+        [scale.to_le_bytes().to_vec(), codes].concat()
+    }).collect()
 }
 
 fn rows(ngram: &Ngram<'_>, text: &[u32], position: usize) -> Vec<u64> {
-    ngram_rows(
-        text,
-        position,
-        END_TOKEN,
-        ngram.layer_multipliers,
-        ngram.head_offsets,
-        ngram.head_vocab_sizes,
-    )
+    ngram_rows(text, position, END_TOKEN, ngram.layer_multipliers, ngram.head_offsets, ngram.head_vocab_sizes)
 }
 
 fn windows(text: &[u32]) -> Vec<Window> {
-    text.iter()
-        .scan(Window::START, |window, &token| {
-            *window = window.then(token);
-            Some(*window)
-        })
-        .collect()
+    text.iter().scan(Window::START, |window, &token| {
+        *window = window.then(token);
+        Some(*window)
+    }).collect()
 }
 
 /// A model that has the table rows of `text`.
@@ -80,22 +62,14 @@ fn files(text: &[u32]) -> (Files, Directory) {
     let ngram = bind(&directory).unwrap().trunk.ngram;
     for position in 0..text.len() {
         for row in rows(&ngram, text, position) {
-            write(
-                &directory,
-                ngram.table,
-                row * ROW_BYTES as u64,
-                &packed(row),
-            );
+            write(&directory, ngram.table, row * ROW_BYTES as u64, &packed(row));
         }
     }
     (files, directory)
 }
 
 fn expected(ngram: &Ngram<'_>, text: &[u32]) -> Vec<u8> {
-    (0..text.len())
-        .flat_map(|position| rows(ngram, text, position))
-        .flat_map(packed)
-        .collect()
+    (0..text.len()).flat_map(|position| rows(ngram, text, position)).flat_map(packed).collect()
 }
 
 #[test]
@@ -104,11 +78,7 @@ fn the_rows_of_a_window_are_those_of_the_reference() {
     let ngram = bind(&directory).unwrap().trunk.ngram;
     let store = RowStore::open(&directory, &ngram, 0, Reads::default()).unwrap();
     for (position, window) in windows(&TEXT).into_iter().enumerate() {
-        assert_eq!(
-            store.rows(window).to_vec(),
-            rows(&ngram, &TEXT, position),
-            "position {position}"
-        );
+        assert_eq!(store.rows(window).to_vec(), rows(&ngram, &TEXT, position), "position {position}");
     }
 }
 
@@ -118,52 +88,26 @@ fn a_fetch_brings_the_bytes_of_the_file() {
     let ngram = bind(&directory).unwrap().trunk.ngram;
     let (windows, expected) = (windows(&TEXT), expected(&ngram, &TEXT));
     // The text repeats some pairs and triples, and a fetch reads each one once.
-    let mut groups: Vec<_> = (0..TEXT.len())
-        .flat_map(|position| {
-            let rows = rows(&ngram, &TEXT, position);
-            [rows[..8].to_vec(), rows[8..].to_vec()]
-        })
-        .collect();
+    let mut groups: Vec<_> = (0..TEXT.len()).flat_map(|position| {
+        let rows = rows(&ngram, &TEXT, position);
+        [rows[..8].to_vec(), rows[8..].to_vec()]
+    }).collect();
     groups.sort_unstable();
     groups.dedup();
     assert!(groups.len() < 2 * TEXT.len());
     for reads in [
         Reads::default(),
-        Reads {
-            readers: 1,
-            block: 1,
-            file_cache: true,
-            sorted: false,
-        },
-        Reads {
-            readers: 3,
-            block: 16_384,
-            file_cache: false,
-            sorted: true,
-        },
-        Reads {
-            readers: 40,
-            block: 1,
-            file_cache: false,
-            sorted: true,
-        },
+        Reads { readers: 1, block: 1, file_cache: true, sorted: false },
+        Reads { readers: 3, block: 16_384, file_cache: false, sorted: true },
+        Reads { readers: 40, block: 1, file_cache: false, sorted: true },
     ] {
         let mut store = RowStore::open(&directory, &ngram, 1 << 20, reads).unwrap();
         for read in [groups.len(), 0] {
             let mut output = vec![0; expected.len()];
-            assert_eq!(
-                store.fetch(&windows, &mut output).unwrap(),
-                Fetched {
-                    groups: 2 * TEXT.len(),
-                    read
-                }
-            );
+            assert_eq!(store.fetch(&windows, &mut output).unwrap(), Fetched { groups: 2 * TEXT.len(), read });
             assert_eq!(output, expected, "{reads:?}");
         }
-        assert_eq!(
-            store.fetch(&[], &mut []).unwrap(),
-            Fetched { groups: 0, read: 0 }
-        );
+        assert_eq!(store.fetch(&[], &mut []).unwrap(), Fetched { groups: 0, read: 0 });
     }
 }
 
@@ -174,10 +118,7 @@ fn a_full_cache_drops_the_groups_unused_for_longest() {
     // The smallest cache is one set of eight groups, the ones of four tokens.
     let mut store = RowStore::open(&directory, &ngram, 0, Reads::default()).unwrap();
     let mut fetch = |tokens: &[u32]| {
-        let windows: Vec<_> = tokens
-            .iter()
-            .map(|&token| Window::START.then(token))
-            .collect();
+        let windows: Vec<_> = tokens.iter().map(|&token| Window::START.then(token)).collect();
         let mut output = vec![0; tokens.len() * TOKEN_BYTES];
         let fetched = store.fetch(&windows, &mut output).unwrap();
         if tokens[0] == TEXT[0] {
@@ -212,18 +153,7 @@ fn unusable_settings_are_refused() {
     let (_files, directory) = files(&[]);
     let ngram = bind(&directory).unwrap().trunk.ngram;
     for (readers, block) in [(0, 4096), (1, 0), (1, 5000), (1, 32_768)] {
-        assert!(RowStore::open(
-            &directory,
-            &ngram,
-            0,
-            Reads {
-                readers,
-                block,
-                file_cache: false,
-                sorted: true
-            }
-        )
-        .is_err());
+        assert!(RowStore::open(&directory, &ngram, 0, Reads { readers, block, file_cache: false, sorted: true }).is_err());
     }
 }
 
@@ -238,9 +168,7 @@ fn each_row_reads_its_own_past() {
     let mut token = 0;
     for _ in 0..200 {
         let count = 1 + numbers.next() as usize % 6;
-        let parents: Vec<_> = (0..count)
-            .map(|row| (numbers.next() as usize % (row + 1)).checked_sub(1))
-            .collect();
+        let parents: Vec<_> = (0..count).map(|row| (numbers.next() as usize % (row + 1)).checked_sub(1)).collect();
         let slots = history.place(&parents);
         let mut paths: Vec<Vec<u32>> = Vec::new();
         for (row, parent) in parents.iter().enumerate() {
@@ -251,10 +179,7 @@ fn each_row_reads_its_own_past() {
         }
         for (path, slots) in paths.iter().zip(&slots) {
             for (tap, &slot) in slots.iter().enumerate() {
-                let expected = path
-                    .len()
-                    .checked_sub(1 + 3 * (3 - tap))
-                    .map(|index| path[index]);
+                let expected = path.len().checked_sub(1 + 3 * (3 - tap)).map(|index| path[index]);
                 assert_eq!(held[slot as usize], expected);
             }
         }
@@ -289,9 +214,7 @@ mod device {
 
     /// Values of about `size`, of either sign.
     fn random(numbers: &mut Numbers, count: usize, size: f32) -> Vec<f32> {
-        (0..count)
-            .map(|_| ((numbers.next() >> 40) as f32 / (1 << 23) as f32 - 1.0) * size)
-            .collect()
+        (0..count).map(|_| ((numbers.next() >> 40) as f32 / (1 << 23) as f32 - 1.0) * size).collect()
     }
 
     /// Fills the dense tensors in the formats of the file, and gives their views.
@@ -299,24 +222,14 @@ mod device {
         let mut numbers = Numbers(2);
         let mut tensor = |tensor: &Tensor, size: f32, shift: f32| -> View {
             let count = tensor.dimensions.iter().product::<u64>() as usize;
-            let values = random(&mut numbers, count, size)
-                .into_iter()
-                .map(|value| value + shift);
+            let values = random(&mut numbers, count, size).into_iter().map(|value| value + shift);
             let bytes: Vec<u8> = match tensor.bytes as usize / count {
                 4 => values.flat_map(f32::to_le_bytes).collect(),
                 _ if tensor.name.contains("conv1d") => {
                     // F16 between 2^-3 and 2^-1, of either sign.
-                    values
-                        .flat_map(|value| {
-                            ((0x3000 + (value.abs() * 2047.0) as u16)
-                                | (u16::from(value < 0.0) << 15))
-                                .to_le_bytes()
-                        })
-                        .collect()
+                    values.flat_map(|value| ((0x3000 + (value.abs() * 2047.0) as u16) | (u16::from(value < 0.0) << 15)).to_le_bytes()).collect()
                 }
-                _ => values
-                    .flat_map(|value| ((value.to_bits() >> 16) as u16).to_le_bytes())
-                    .collect(),
+                _ => values.flat_map(|value| ((value.to_bits() >> 16) as u16).to_le_bytes()).collect(),
             };
             write(directory, tensor, 0, &bytes);
             device.buffer_of(&bytes).unwrap().whole()
@@ -341,13 +254,7 @@ mod device {
         let ngram = &model.trunk.ngram;
         let tensors = fill(&device, &directory, ngram);
         let paths = [files.first(), files.second()];
-        let reference = Reference::new(
-            Config::supported(&directory).unwrap(),
-            own.trunk,
-            own.prediction,
-            &paths,
-        )
-        .unwrap();
+        let reference = Reference::new(Config::supported(&directory).unwrap(), own.trunk, own.prediction, &paths).unwrap();
 
         let before = random(&mut Numbers(3), TEXT.len() * WIDE, 2.0);
         let mut after = before.clone();
@@ -364,34 +271,17 @@ mod device {
         let steps: Vec<Vec<usize>> = (0..TEXT.len()).map(|position| vec![position]).collect();
         let chain = vec![(0..TEXT.len()).collect()];
         let parts = vec![vec![0, 1, 2], (3..8).collect(), (8..14).collect()];
-        let trees = vec![
-            vec![0, 0, 1, 1, 2, 3, 4, 2, 3, 4],
-            vec![5, 6, 7, 8, 9, 10, 6, 7, 8, 9, 10, 11, 12, 13],
-        ];
-        for (name, passes) in [
-            ("steps", steps),
-            ("chain", chain),
-            ("parts", parts),
-            ("trees", trees),
-        ] {
+        let trees = vec![vec![0, 0, 1, 1, 2, 3, 4, 2, 3, 4], vec![5, 6, 7, 8, 9, 10, 6, 7, 8, 9, 10, 11, 12, 13]];
+        for (name, passes) in [("steps", steps), ("chain", chain), ("parts", parts), ("trees", trees)] {
             let mut state = State::new(&device, 20).unwrap();
             let all = windows(&TEXT);
             for rows in passes {
                 let count = rows.len();
                 // The parent is the last earlier row with the token before.
-                let parents: Vec<_> = rows
-                    .iter()
-                    .enumerate()
-                    .map(|(row, &position)| {
-                        (0..row).rev().find(|&other| rows[other] + 1 == position)
-                    })
-                    .collect();
+                let parents: Vec<_> = rows.iter().enumerate()
+                    .map(|(row, &position)| (0..row).rev().find(|&other| rows[other] + 1 == position)).collect();
                 let wanted: Vec<_> = rows.iter().map(|&position| all[position]).collect();
-                let take = |values: &[f32]| {
-                    rows.iter()
-                        .flat_map(|&position| values[position * WIDE..][..WIDE].to_vec())
-                        .collect::<Vec<_>>()
-                };
+                let take = |values: &[f32]| rows.iter().flat_map(|&position| values[position * WIDE..][..WIDE].to_vec()).collect::<Vec<_>>();
                 // SAFETY: no command of this state is running.
                 unsafe {
                     state.place(&parents);
@@ -410,12 +300,7 @@ mod device {
                 command.commit().wait().unwrap();
                 // SAFETY: the only command that uses the streams has ended.
                 let found: Vec<f32> = unsafe { streams.read(0, count * WIDE) };
-                report.compare(
-                    format!("{name}, {count} rows from {}", rows[0]),
-                    LIMIT,
-                    &take(&after),
-                    &found,
-                );
+                report.compare(format!("{name}, {count} rows from {}", rows[0]), LIMIT, &take(&after), &found);
                 // Keeps the last branch.
                 let mut kept = vec![count - 1];
                 while let Some(parent) = parents[kept[0]] {

@@ -8,9 +8,9 @@ mod folder;
 pub mod links;
 pub mod list;
 pub mod pack;
+mod sizes;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod run;
-mod sizes;
 
 pub use folder::Folder;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -69,8 +69,7 @@ impl Vocabulary {
     /// of `tokens`.
     pub fn of(tokens: &[u32]) -> Self {
         let recent = &tokens[tokens.len().saturating_sub(Self::RECENT)..];
-        [Self::Narrow, Self::Middle]
-            .into_iter()
+        [Self::Narrow, Self::Middle].into_iter()
             .find(|own| recent.iter().all(|&token| own.contains(token)))
             .unwrap_or(Self::Whole)
     }
