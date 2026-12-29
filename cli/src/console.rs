@@ -159,6 +159,10 @@ fn handle(line: &str, client: &Client, history: &mut Vec<Value>, model: &mut Str
             if shown.answer.is_empty() {
                 shown.plain(&mut out).map_err(|e| e.to_string())?;
             }
+            if reply.is_err() && !(shown.reasoning.is_empty() && shown.answer.is_empty()) {
+                println!();
+            }
+            out.flush().map_err(|e| e.to_string())?;
             let reply = reply?;
             shown
                 .add("", &text(&reply["tail"]), &mut out)

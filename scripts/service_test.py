@@ -486,6 +486,8 @@ class LocalService(unittest.TestCase):
         out = self.cli('--console', lines='think\nexit\n')
         self.assertIn('Why?\n\nYes.\n', out)
         self.assertNotIn('</th', out)
+        # The error stands on a line of its own.
+        self.assertIn('Why\n', self.cli('--console', lines='think fail\nexit\n'))
         cfg = json.loads((self.home / 'snapshot.json').read_text())
         self.assertEqual(cfg['settings']['temperature'], .2)
         self.assertEqual(cfg['settings']['top_k'], 32)
