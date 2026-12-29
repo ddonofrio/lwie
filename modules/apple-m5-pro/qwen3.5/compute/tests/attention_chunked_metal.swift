@@ -338,4 +338,4 @@ for n in 2...maxRows {
         jointCases += 1
     }
 }
-print("Chunk \(chunk): all \(jointCases) joint cases bit-equal per row; later slots unread")
+print("Chunk \(chunk): all \(jointCases) joint cases bit-equal per row; later slots change no earlier row")

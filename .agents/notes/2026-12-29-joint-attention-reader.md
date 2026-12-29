@@ -9,7 +9,7 @@ With the prediction head loaded, a pass of several rows read the whole K/V cache
 ## Change
 
 - `attention_rows.metal` holds a reader that shares one read between the rows and keeps the operations of the split reader in their order.
-- `ChunkedReader::Joint` selects it from the first chunk on, for two rows or more. `Auto` does not, so the served engine is unchanged until the device has timed it.
+- `ChunkedReader::Joint` selects it from the first chunk on, for two rows or more. `Auto` does not, so the served engine keeps its dispatches and outputs until the device has timed it. Each load compiles five more pipelines.
 
 ## Checks
 

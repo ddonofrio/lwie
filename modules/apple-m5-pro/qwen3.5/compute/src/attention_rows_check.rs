@@ -90,7 +90,11 @@ fn attention_rows_bits_and_pass_times() {
     for rows in 2..=MAX_WIDTH {
         let mut results = [0, 1].map(|reader| {
             let (_, tokens) = pass(&mut model, reader, rows);
-            (tokens, written(&mut model, context, rows))
+            // The last layer's attention reaches only the final rows.
+            let scratch = &model.speculation.as_ref().unwrap().scratch;
+            let last: Vec<Vec<u8>> = (0..rows).map(|i|
+                model.speculation_bytes(scratch.final_row(i), crate::qwen35::WIDTH as usize * 4).unwrap().to_vec()).collect();
+            (tokens, last, written(&mut model, context, rows))
         }).into_iter();
         assert!(results.next() == results.next(), "the joint reader changed a bit at {rows} rows");
         println!("ROWS_BITS context={context} rows={rows} equal=true");
