@@ -25,6 +25,10 @@ constant constexpr uint RUN = 64;
 #ifndef SHARED
 #define SHARED 0
 #endif
+// SMALL_ROWS, with SHARED: 0 leaves out the small part of the rows, so two products remain.
+#ifndef SMALL_ROWS
+#define SMALL_ROWS 1
+#endif
 
 template <typename T>
 using Operand = remove_addrspace_t<T>;
@@ -97,7 +101,7 @@ kernel void lwie_prompt_route_tiles(device const float4 *router [[buffer(0)]],
     threadgroup half4 stage[2][2 * WEIGHTS_PART];
     // Only one SIMD group writes and reads its rows, and it has ended its runs over one
     // batch before it brings the next.
-    threadgroup half4 staged_rows[SIMDS][2 * ROWS_PART];
+    threadgroup half4 staged_rows[SIMDS][(SMALL_ROWS ? 2 : 1) * ROWS_PART];
     threadgroup half4 *own_rows = staged_rows[simd];
     const uint first = group % (EXPERT_COUNT / 32) * 32, first_row = group / (EXPERT_COUNT / 32) * SHARED_ROWS + simd * HEIGHT;
     const uint thread_index = simd * 32 + lane, expert = thread_index / SIMDS, share = thread_index % SIMDS * (SHARE / 4);
@@ -129,13 +133,18 @@ kernel void lwie_prompt_route_tiles(device const float4 *router [[buffer(0)]],
             const uint row = min(first_row + at / (BATCH / 4), pass.count - 1);
             const Halves value = halves(rows[row * (WIDTH / 4) + batch * (BATCH / 4) + at % (BATCH / 4)] * pass.rows);
             own_rows[at] = value.large;
+#if SMALL_ROWS
             own_rows[ROWS_PART + at] = value.small;
+#endif
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         if (batch + 1 < WIDTH / BATCH) next = load_batch(own, batch + 1);
-        auto left_large = rows_from(own_rows), left_small = rows_from(own_rows + ROWS_PART);
+        auto left_large = rows_from(own_rows);
         auto right_large = weights_from(weights), right_small = weights_from(weights + WEIGHTS_PART);
+#if SMALL_ROWS
+        auto left_small = rows_from(own_rows + ROWS_PART);
         op.run(left_small, right_large, rest);
+#endif
         op.run(left_large, right_small, rest);
         op.run(left_large, right_large, sums);
         // The runs have read the rows before the next batch writes over them.

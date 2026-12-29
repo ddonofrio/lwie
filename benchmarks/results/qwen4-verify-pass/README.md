@@ -26,6 +26,19 @@ The passes of 1 and 8 rows ran at `b8d6bac` and the others at `7a614541`. The sc
 - **The head is not the cause.** In registers it changes one first choice of 4,096.
 - **Prose alone is below the mark at every size**, as with [the plain step](../qwen4-plain-step/README.md#predictions).
 
+### Which stage starts it
+
+Not measured yet. [stages.sh](stages.sh) scores the same texts in passes of 1 and of 8 rows with one stage at a time in registers, where a stage has the same arithmetic at both sizes. `none` is the engine as it is. A stage in registers also takes the rows in BF16 out of the whole engine, so `f32`, which only does that, is the base of the stages. `all` has every stage in registers, so what differs there comes from the order of the recurrent sums.
+
+**The rule, fixed before the run.** Intervals are 95% for the six stages together.
+
+1. The rows in BF16 start a part of the difference if `f32` differs less than `none`, with the interval over zero.
+2. A stage starts a part of it if its arm differs less than `f32`, with the interval over zero.
+3. If no stage does, a second run leaves out one stage at a time, with the five others in registers: `ARMS="products,mixes,attention,ngram,head …"`. A stage starts a part of it if its return makes more choices differ than in `all`, with the interval under zero.
+4. If that names none either, the answer is that no single stage starts it, and the issue closes with that.
+
+[stages.py](stages.py) also writes every position of `none` whose first choice differs, with both scores.
+
 ## Time by rows
 
 Milliseconds from the call to the result, medians of 64 passes, on a code text after 800 tokens. The sizes ran upward and then downward, and the two agree within 0.4 ms. A tree keeps three tokens of the text, and its other rows are likely tokens that the text does not have. Copies hold one token many times, so they need few experts. Splash's times are those of [its profile](../../../modules/apple-m5-pro/qwen4/splash-profile.md), not of a run beside this one.

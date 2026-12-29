@@ -2235,6 +2235,99 @@ mod fp16_prefill_checks {
         }
     }
 
+    /// How far the FP16 prompt is from the serial one, by position and by length: the last
+    /// attention layer's K/V in eighths of the prompt, and the first logits (issue #239).
+    /// LWIE_TEST_LONG_IDS names a file of comma-separated IDs, as long as the longest of
+    /// LWIE_TEST_LENGTHS. The serial prompt runs once and goes on from length to length.
+    #[test]
+    #[ignore = "loads the 9B model, reads its longest prompt token by token and requires exclusive GPU access"]
+    fn fp16_prompt_rounding_by_position_and_length() {
+        use crate::attention_inputs::{KV_FP16_ENABLED, KV_SLOT_BYTES};
+        use crate::decode_workspace::Persistent;
+        let file = File::open(env::var_os("LWIE_TEST_GGUF").expect("point at OmniCoder Q8_0")).unwrap();
+        let size = file.metadata().unwrap().len();
+        let ids = std::fs::read_to_string(env::var_os("LWIE_TEST_LONG_IDS").expect("point at a file of IDs")).unwrap();
+        let ids: Vec<u32> = ids.trim().trim_matches(['[', ']']).split(',').map(|id| id.trim().parse().unwrap()).collect();
+        let lengths = env::var("LWIE_TEST_LENGTHS").unwrap_or_else(|_| "2900,10000,50000".into());
+        let lengths: Vec<usize> = lengths.split(',').map(|n| n.parse().unwrap()).collect();
+        let longest = *lengths.last().unwrap();
+        assert!(lengths.is_sorted_by(|a, b| a < b) && longest <= ids.len(), "{} IDs do not hold {lengths:?}", ids.len());
+        let mut model = NativeModel::load(BufReader::new(file), size, longest + 4).unwrap();
+        let last = model.bindings.workspace.persistent().iter().rev().find_map(|layer| match layer {
+            Persistent::Attention { key, value } => Some([key.start, value.start]),
+            Persistent::Recurrent { .. } => None,
+        }).unwrap();
+        let logits = |m: &mut NativeModel| {
+            let slice = m.bindings.workspace.output().logits;
+            floats(buffer_bytes(&mut m.buffers, slice, VOCABULARY as usize * 4).unwrap(), false)
+        };
+
+        model.set_fp16_prefill(false).unwrap();
+        model.set_hybrid_prefill(false).unwrap();
+        model.set_blocked_prefill(false).unwrap();
+        model.reset().unwrap();
+        let (mut read, mut plain) = (0, Vec::new());
+        for &n in &lengths {
+            let begin = std::time::Instant::now();
+            // One call is one command buffer, so a long prompt goes in pieces. The state goes on.
+            let first = ids[read..n].chunks(256).map(|piece| model.greedy(piece).unwrap()).last().unwrap();
+            println!("ROUNDING serial n={n} first={first} seconds={:.1}", begin.elapsed().as_secs_f64());
+            plain.push((first, logits(&mut model)));
+            read = n;
+        }
+        let serial = last.map(|start| buffer_bytes(&mut model.buffers, start, longest * KV_SLOT_BYTES).unwrap().to_vec());
+
+        model.set_blocked_prefill(true).unwrap();
+        model.set_fp16_prefill(true).unwrap();
+        let mut failures = Vec::new();
+        for (&n, (first, expected)) in lengths.iter().zip(&plain) {
+            model.reset().unwrap();
+            let fast = model.greedy(&ids[..n]).unwrap();
+            let found = logits(&mut model);
+            for (name, start, serial) in [("key", last[0], &serial[0]), ("value", last[1], &serial[1])] {
+                // For each position: the largest difference, the largest value, and the squares of the difference and of the row.
+                let bytes = buffer_bytes(&mut model.buffers, start, n * KV_SLOT_BYTES).unwrap();
+                let rows: Vec<[f64; 4]> = bytes.chunks(KV_SLOT_BYTES).zip(serial.chunks(KV_SLOT_BYTES)).map(|(found, serial)| {
+                    let (found, serial) = (floats(found, KV_FP16_ENABLED), floats(serial, KV_FP16_ENABLED));
+                    found.iter().zip(&serial).fold([0.0_f64; 4], |[apart, most, squares, whole], (&a, &b)| {
+                        let (d, b) = (f64::from(a - b), f64::from(b));
+                        assert!(d.is_finite(), "a value of n={n} is not finite");
+                        [apart.max(d.abs()), most.max(b.abs()), squares + d * d, whole + b * b]
+                    })
+                }).collect();
+                let largest = rows.iter().fold(0.0, |most: f64, row| most.max(row[1]));
+                let share = |p: usize| rows[p][0] / largest;
+                let relative = |p: usize| (rows[p][2] / rows[p][3]).sqrt();
+                let ordered = |of: &dyn Fn(usize) -> f64, span: std::ops::Range<usize>| {
+                    let mut all: Vec<f64> = span.map(of).collect();
+                    all.sort_by(f64::total_cmp);
+                    [all[all.len() / 2], all[all.len() * 99 / 100], all[all.len() - 1]]
+                };
+                for eighth in 0..8 {
+                    let span = n * eighth / 8..n * (eighth + 1) / 8;
+                    let worst = span.clone().max_by(|&a, &b| share(a).total_cmp(&share(b))).unwrap();
+                    println!("ROUNDING {name} n={n} positions={}..{} share_median_p99_max={:.5?} row_error_median_p99_max={:.5?} \
+                        worst={worst} its_row_error={:.5} its_row_size={:.4} median_row_size={:.4}", span.start, span.end,
+                        ordered(&share, span.clone()), ordered(&relative, span.clone()), relative(worst), rows[worst][3].sqrt(),
+                        ordered(&|p| rows[p][3].sqrt(), span.clone())[0]);
+                }
+            }
+            let odds = |logits: &[f32]| {
+                let most = logits.iter().copied().fold(f32::MIN, f32::max);
+                let weights: Vec<f64> = logits.iter().map(|&score| f64::from(score - most).exp()).collect();
+                let sum: f64 = weights.iter().sum();
+                weights.into_iter().map(|weight| weight / sum).collect::<Vec<_>>()
+            };
+            let shared: f64 = odds(expected).iter().zip(odds(&found)).map(|(a, b)| a.min(b)).sum();
+            let mut top = expected.clone();
+            top.sort_by(|a, b| b.total_cmp(a));
+            let (most, rms) = apart(&found, expected);
+            println!("ROUNDING logits n={n} first={fast} serial_first={first} shared_odds={shared:.5} max={most:.4} rms={rms:.4} serial_margin={:.4}", top[0] - top[1]);
+            if fast != *first { failures.push(format!("n={n}: first token {fast} against {first}")); }
+        }
+        assert!(failures.is_empty(), "{failures:?}");
+    }
+
     #[test]
     #[ignore = "loads OmniCoder and requires exclusive GPU access"]
     fn direct_half_activation_preserves_prefill_state_and_first_logits() {

@@ -26,6 +26,10 @@
 //!     --slots N        Expert slots in place of the plan's.
 //!     --stream-embedding  Reads the rows of the token embedding from the file.
 //!     --stream-draft   Reads the rows of the draft's two tables from their file.
+//!     --rests LIST     After the replies, rests of so many seconds without a command, and the
+//!                      first steps after each. An `n` behind one leaves out the requests that
+//!                      keep the memory resident. It also loads the tokenizer and prints the
+//!                      process part of the memory plan.
 //!     --image-reserve B  Bytes left for the image model, in place of the plan's.
 //!     --row MS --rate T  One time for every row in place of the table, and the first tokens per millisecond.
 //!     --stops LIST     Tokens that end a reply. None by default.
@@ -38,6 +42,8 @@
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod profile;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod rest;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod run;
 
