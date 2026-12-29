@@ -82,6 +82,8 @@ fn arms() -> Vec<(String, Options)> {
         ("guess-always", Options { guess: Guess { lacked: 0, ..Guess::BEST }, ..best }),
         ("guess-4", Options { guess: Guess { most: 4, ..Guess::BEST }, ..best }),
         // Prompts of every length wait for their routes and guess, always or if the probe says so.
+        // From 512 tokens on everything is read ahead, as before QWEN4-102.
+        ("ahead-512", Options { ahead_from: 512, guess: Guess { tokens: 511, ..Guess::BEST }, ..best }),
         ("guess-long", Options { ahead_from: usize::MAX, probe: Probe { ahead: 1_000_000_000, ..Probe::BEST }, guess: Guess { tokens: usize::MAX, ..Guess::BEST }, ..best }),
         ("guess-long-probe", Options { ahead_from: usize::MAX, guess: Guess { tokens: usize::MAX, ..Guess::BEST }, ..best }),
         // Those of 24 to 511 tokens without the choice to read everything ahead.
@@ -91,7 +93,7 @@ fn arms() -> Vec<(String, Options)> {
         ("probe-1", Options { probe: probe(1), ..best }),
         ("probe-4", Options { probe: probe(4), ..best }),
         ("by-routes", Options { ahead_from: usize::MAX, probe: Probe::NONE, ..best }),
-        ("ahead", Options { ahead_from: 0, ..best }),
+        ("ahead", Options { ahead_from: 0, guess: Guess::NONE, ..best }),
         // Its memory comes on top of the plan. Only for prompts of one short chunk.
         ("no-borrow", Options { borrow: false, ..best }),
         // Counts the rows whose experts are not those of sums in f64. No times.
@@ -367,7 +369,7 @@ pub fn repeat(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> 
     let place = Session::place(tokens as u32 - 1);
     // SAFETY: the steps have ended.
     let stepped: Vec<f32> = unsafe { session.captures().read(place * width, width) };
-    let ahead = Options { ahead_from: 0, ..Options::default() };
+    let ahead = Options { ahead_from: 0, guess: Guess::NONE, ..Options::default() };
     let held = ahead.window.min(tokens);
     let mut first: Option<Vec<f32>> = None;
     println!("arm\tvisit\tms\trows that changed");

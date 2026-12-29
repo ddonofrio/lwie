@@ -305,6 +305,20 @@ fn no_bit_depends_on_a_guess() {
         assert!(guessed > 0 && (guessed < guesses || most < 12), "a wrong guess has to run too");
     }
     assert_eq!(run(&mut own, wait, PROMPT).1.guesses, 0);
+
+    // A pass that begins to read everything ahead, and stops that after a block or two or does not.
+    for (blocks, turn) in [(1, true), (2, true), (1, false)] {
+        for room in [2, 32] {
+            let probe = Probe { blocks, ahead: if turn { 1_000_000_000 } else { 0 }, turn: 0, ..Probe::BEST };
+            let ahead = Options { width: 192, ahead_from: 1, probe, guess: Guess { most: 5, lacked: 0, tokens: usize::MAX }, room, few: Few { room: 3, ..Few::NONE }, ..OPTIONS };
+            let whole = run(&mut own, Options { width: 192, ..wait }, PROMPT).0;
+            let (rows, read) = run(&mut own, ahead, PROMPT);
+            println!("room {room}, {blocks} blocks: {} blocks read ahead, {} of {} guesses right", read.ahead, read.guessed, read.guesses);
+            assert!(rows == whole, "other bits");
+            // Blocks whose reads have begun by then stay ahead.
+            assert!(if turn { (blocks..BLOCKS).contains(&read.ahead) } else { read.ahead == BLOCKS - 1 && read.guesses == 0 });
+        }
+    }
 }
 
 /// The recurrent state or the attention of each block alone: the reference starts from
@@ -734,9 +748,16 @@ fn a_probe_reads_ahead_where_the_mac_mini_gained() {
     ] {
         for probe in [Probe::BEST, Probe { blocks: 4, ..Probe::BEST }] {
             let left = 40 - probe.blocks;
-            let found = probe.reads_ahead(rows, left, absent * left / 40, lacked * probe.blocks / 40);
+            let found = probe.gain(rows, left, absent * left / 40, lacked * probe.blocks / 40, 0) > 0;
             assert_eq!(found, ahead, "{rows} rows, {lacked} experts, {} blocks", probe.blocks);
         }
+    }
+    // Rows, absent experts after two blocks and those that both used, for a pass that guesses (QWEN4-102).
+    for (rows, absent, lacked, ahead) in [
+        (300, 1159, 35, false), (500, 1161, 37, false), (600, 1163, 36, false), (700, 1166, 37, true),
+        (520, 792, 10, false), (520, 788, 4, false), (520, 1175, 12, false), (700, 1174, 13, false),
+    ] {
+        assert_eq!(Probe::BEST.gain(rows, 37, absent, lacked, Guess::BEST.most) > 0, ahead, "{rows} rows, {lacked} experts");
     }
 }
 
@@ -746,12 +767,13 @@ fn a_group_guesses_only_after_blocks_that_lacked_experts() {
     assert!(guess.pays(0, 0) && guess.pays(2, 5) && !guess.pays(2, 4) && guess.pays(4, 10) && !guess.pays(4, 9));
     assert!(!Guess::NONE.pays(2, 500));
     // It depends on the tokens that are read, and not on those before them.
-    let options = Options { room: 32, few: Few::BEST, guess, ..OPTIONS };
+    let options = Options { room: 32, few: Few::BEST, guess, ahead_from: 640, ..OPTIONS };
+    assert_eq!([639, 640].map(|tokens| options.at(tokens).room), [Few::BEST.room, 32]);
     for whole in [100, 100_000] {
         let rest = options.as_whole(whole, 24).at(24);
         assert_eq!((rest.guess, rest.room, rest.mixes.parts), (guess, Few::BEST.room, if whole > Few::BEST.tokens { options.mixes.parts } else { Few::BEST.parts }));
     }
-    assert_eq!(options.at(512).guess, Guess::NONE);
+    assert_eq!(options.at(960).guess, Guess::NONE);
 }
 
 /// The rows of the embedding are the same bytes from the file, so every bit stays.

@@ -61,7 +61,8 @@ pub struct Options {
     /// Experts of a room, up to 32. The experts of a room run once the last of them is there.
     pub room: usize,
     /// Groups of fewer rows wait for their routes and read only the experts that
-    /// they use. Larger ones read every absent expert ahead.
+    /// they use. Larger ones read every absent expert ahead. A prompt of one group that may
+    /// guess stops that if `probe` says so after its first blocks.
     pub ahead_from: usize,
     /// Whether smaller ones may read ahead too, by the experts that their first blocks lacked.
     pub probe: Probe,
@@ -130,32 +131,35 @@ impl Few {
 }
 
 /// How a group of fewer rows than `Options::ahead_from` finds out whether to read the
-/// absent experts of its later blocks ahead. The times are nanoseconds on the M5 Pro,
-/// fitted to those of QWEN4-82, and the pairs have a constant and a part for each row.
+/// absent experts of its later blocks ahead, and a larger one whether to stop that. The
+/// times are nanoseconds on the M5 Pro, fitted to those of QWEN4-102, and the pair has a
+/// constant and a part for each row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Probe {
     /// Blocks that wait for their routes first. 0 leaves all of them to their routes.
     pub blocks: usize,
     /// What the device takes for a block.
     pub block: [usize; 2],
-    /// An expert read while its block waits, and the work that hides a part of that.
+    /// An expert read while its block waits, and the part of a block's reads that its work hides.
     pub waited: usize,
-    pub beside: [usize; 2],
+    pub beside: usize,
     /// An expert read ahead.
     pub ahead: usize,
+    /// What a group loses that began to read ahead and stops.
+    pub turn: usize,
 }
 
 impl Probe {
-    pub const BEST: Self = Self { blocks: 2, block: [1_500_000, 9_000], waited: 285_000, beside: [400_000, 2_200], ahead: 270_000 };
+    pub const BEST: Self = Self { blocks: 2, block: [400_000, 8_800], waited: 285_000, beside: 400_000, ahead: 278_000, turn: 10_000_000 };
     pub const NONE: Self = Self { blocks: 0, ..Self::BEST };
 
-    /// Whether the `left` blocks of a group of `rows` rows end sooner if their `absent`
-    /// experts are read ahead. The blocks before used `lacked` absent experts.
-    pub fn reads_ahead(&self, rows: usize, left: usize, absent: usize, lacked: usize) -> bool {
-        let time = |[constant, row]: [usize; 2]| constant + row * rows;
-        let device = left * time(self.block);
-        let waits = left * (lacked * self.waited / self.blocks).saturating_sub(time(self.beside));
-        device + waits > device.max(absent * self.ahead)
+    /// How many nanoseconds the `left` blocks of a group of `rows` rows gain if their `absent`
+    /// experts are read ahead. The blocks before used `lacked` absent experts, and a block
+    /// that waits has up to `guesses` of its own read before.
+    pub fn gain(&self, rows: usize, left: usize, absent: usize, lacked: usize, guesses: usize) -> isize {
+        let device = left * (self.block[0] + self.block[1] * rows);
+        let waits = left * (lacked * self.waited / self.blocks).saturating_sub(guesses * self.waited + self.beside);
+        (device + waits) as isize - device.max(absent * self.ahead) as isize
     }
 }
 
@@ -169,12 +173,13 @@ pub struct Guess {
     pub most: usize,
     /// The absent experts that the blocks before must have used, for each ten of them.
     pub lacked: usize,
-    /// The most tokens of a prompt that does so. It takes `Few::room`, however long it is.
+    /// The most tokens of a prompt that does so. It reads the experts of a block in parts of
+    /// `Few::room`. From `Options::ahead_from` rows on it begins as one that reads ahead.
     pub tokens: usize,
 }
 
 impl Guess {
-    pub const BEST: Self = Self { most: 8, lacked: 2, tokens: 511 };
+    pub const BEST: Self = Self { most: 8, lacked: 2, tokens: 959 };
     pub const NONE: Self = Self { most: 0, ..Self::BEST };
 
     /// Whether to guess for the next block after `blocks` that used `lacked` absent experts.
@@ -185,7 +190,7 @@ impl Guess {
 
 impl Default for Options {
     fn default() -> Self {
-        Self { width: 2048, group: 4, products: product::Selection::ByMatrix, experts: ExpertForm::COPIED, rooms: 3, room: ROOM, ahead_from: 512, probe: Probe::BEST, guess: Guess::BEST, lead: 6, rows_first: true, rows_early: true, row_readers: 96, borrow: true, inside: true, grow_later: true, window: 2048, prime: 0, hand_over: true, answer: true, apart: false, forms: Forms::BEST, checks: false, mixes: product::Staged::BEST, few: Few::BEST }
+        Self { width: 2048, group: 4, products: product::Selection::ByMatrix, experts: ExpertForm::COPIED, rooms: 3, room: ROOM, ahead_from: 640, probe: Probe::BEST, guess: Guess::BEST, lead: 6, rows_first: true, rows_early: true, row_readers: 96, borrow: true, inside: true, grow_later: true, window: 2048, prime: 0, hand_over: true, answer: true, apart: false, forms: Forms::BEST, checks: false, mixes: product::Staged::BEST, few: Few::BEST }
     }
 }
 
@@ -194,7 +199,7 @@ impl Options {
     pub fn at(self, tokens: usize) -> Self {
         let few = tokens <= self.few.tokens;
         let guess = if tokens <= self.guess.tokens { self.guess } else { Guess::NONE };
-        let room = if few || guess.most > 0 { self.few.room } else { self.room };
+        let room = if few || guess.most > 0 && tokens < self.ahead_from { self.few.room } else { self.room };
         let parts = if few { self.few.parts } else { self.mixes.parts };
         Self { room, guess, mixes: product::Staged { parts, ..self.mixes }, ..self }
     }

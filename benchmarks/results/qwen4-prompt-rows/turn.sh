@@ -1,7 +1,7 @@
 #!/bin/bash
 # New prompts and their experts, under benchmarks/steady.md.
 # In modules/apple-m5-pro/qwen4/compute of a clean worktree. Needs MODEL, LONG and OUT (new folder).
-# turn.sh tests | cold | lead | experts | warm | sizes | choice | deep | answer-tests | answer | prime | inside-tests | inside | guess-tests | guess | guess-long | guess-reply
+# turn.sh tests | cold | lead | experts | warm | sizes | choice | deep | answer-tests | answer | prime | inside-tests | inside | guess-tests | guess | guess-long | guess-reply | guess-range
 set -uo pipefail
 : "${MODEL:?}" "${LONG:?}" "${OUT:?}"
 mkdir -p "$OUT"
@@ -102,6 +102,12 @@ guess-long)
     arms=${ARMS:-best,guess-long,guess-long-probe}
     for file in code-after-prose prose-after-code code-after-code prose-after-prose; do
         guessed "long-$file" $file "$arms" "${TOKENS:-300,400,500,520,600,700}" --cold-rows
+    done ;;
+# The default since QWEN4-102 against everything ahead from 512 tokens on.
+guess-range)
+    guess_texts
+    for file in code-after-prose prose-after-code code-after-code prose-after-prose; do
+        guessed "range-$file" $file "${ARMS:-ahead-512,best}" "${TOKENS:-450,638,680,760,850,940}" --cold-rows
     done ;;
 # A turn after a prompt of 4,000 tokens and 256 steps over the text of a reply. The turn goes on in code or changes to prose.
 guess-reply)

@@ -823,7 +823,41 @@ impl RowsAhead {
 /// Experts of one block to read into the next room.
 enum Job {
     Needed(Vec<u32>),
+    /// A room of a block that may turn out to wait for its routes, and whether it is the
+    /// block's first. Once the pass has closed the gate, the blocks that have not begun are
+    /// passed over, and take no room.
+    Ahead(Vec<u32>, bool, Arc<Gate>),
     Guesses(Guesses),
+}
+
+/// Counts what a thread begins, until the pass closes it.
+#[derive(Default)]
+struct Gate(AtomicUsize);
+
+impl Gate {
+    const CLOSED: usize = 1 << (usize::BITS - 1);
+
+    /// Whether another one may begin, which it then counts.
+    fn begin(&self) -> bool {
+        // One that comes after `CLOSED` counts for nobody.
+        self.0.fetch_add(1, Ordering::AcqRel) & Self::CLOSED == 0
+    }
+
+    /// Lets no other begin, and gives how many have begun.
+    fn close(&self) -> usize {
+        self.0.fetch_or(Self::CLOSED, Ordering::AcqRel) & !Self::CLOSED
+    }
+}
+
+/// How a block gets its absent experts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Way {
+    /// Those that it uses, once its routes are known.
+    Routes,
+    /// All of them, asked for long before.
+    Ahead,
+    /// As `Ahead`, but the pass waits for the routes and counts those that it uses.
+    Probed,
 }
 
 /// What the thread that prepares the groups has done.
@@ -1342,14 +1376,26 @@ fn fill_rooms(
         measured.count += keys.len();
         io::Result::Ok(())
     };
-    for (index, job) in jobs.iter().enumerate() {
-        if index >= rooms.len() {
+    // The rooms filled so far, whether the next one is free, and whether the block is passed over.
+    let (mut index, mut free, mut closed) = (0, false, false);
+    for job in jobs {
+        if !free && index >= rooms.len() {
             let Ok(command) = used.recv() else { return Ok(()) };
             finish(command, &mut measured.times)?;
         }
+        free = true;
+        if let Job::Ahead(_, first, gate) = &job {
+            if *first {
+                closed = !gate.begin();
+            }
+            if closed {
+                continue;
+            }
+        }
         let room = &rooms[index % rooms.len()];
+        (index, free) = (index + 1, false);
         match job {
-            Job::Needed(keys) => {
+            Job::Needed(keys) | Job::Ahead(keys, ..) => {
                 timed(&keys, room, measured)?;
                 if arrived.send(()).is_err() {
                     break;
@@ -1359,7 +1405,7 @@ fn fill_rooms(
                 // One at a time, because the pass can close them at any moment and then
                 // waits for the one that is being read.
                 for (place, key) in guesses.keys.iter().enumerate() {
-                    if !guesses.begin() {
+                    if !guesses.gate.begin() {
                         break;
                     }
                     timed(&[*key], &room.part(place * STAGE_BYTES, STAGE_BYTES)?, measured)?;
@@ -1376,35 +1422,20 @@ fn fill_rooms(
 struct Guesses {
     /// The likeliest first. Each has the place of its number.
     keys: Vec<u32>,
-    /// How many reads have begun, and [`Self::CLOSED`] once no other may begin.
-    begun: Arc<AtomicUsize>,
+    /// Counts the reads.
+    gate: Arc<Gate>,
     landed: Sender<()>,
-}
-
-impl Guesses {
-    const CLOSED: usize = 1 << (usize::BITS - 1);
-
-    /// Whether another read may begin, which it then counts.
-    fn begin(&self) -> bool {
-        // One that comes after `CLOSED` counts for nobody.
-        self.begun.fetch_add(1, Ordering::AcqRel) & Self::CLOSED == 0
-    }
 }
 
 /// The pass's end of [`Guesses`].
 struct Guessed {
     keys: Vec<u32>,
     room: usize,
-    begun: Arc<AtomicUsize>,
+    gate: Arc<Gate>,
     landed: Receiver<()>,
 }
 
 impl Guessed {
-    /// Lets no other read begin, and gives how many have begun.
-    fn close(&self) -> usize {
-        self.begun.fetch_or(Guesses::CLOSED, Ordering::AcqRel) & !Guesses::CLOSED
-    }
-
     /// The first `count` experts, once they are in the room.
     fn wait(mut self, count: usize, waiting: &mut Duration) -> io::Result<Vec<u32>> {
         for _ in 0..count {
@@ -1524,14 +1555,21 @@ impl Pass<'_> {
         let runs = steps.chunk_by(|_, (block, _)| !(index == 0 && self.options.rows_first && *block == NGRAM_BLOCK));
         let asks = ahead;
         read.ahead += if asks { routed_blocks } else { 0 };
+        // A pass that reads ahead stops that once its first blocks show that waiting for the
+        // routes takes less. The blocks after them pass the gate.
+        let probed = self.options.probe.blocks;
+        let mut open = (asks && index == 0 && last && lead == 0 && self.options.guess.most > 0 && (1..routed_blocks).contains(&probed))
+            .then(Arc::<Gate>::default);
         // The absent experts that the blocks have used.
         let mut lacked = 0;
+        let mut routes_from = usize::MAX;
         let mut guessed = None;
         for run in runs {
-            let ask = || run.iter().filter(|(block, _)| asks && *block < routed_blocks).for_each(|(block, _)| { self.ask(*block, None, &links.ask); });
+            let ask = |open: &Option<Arc<Gate>>| run.iter().filter(|(block, _)| asks && *block < routed_blocks)
+                .for_each(|(block, _)| self.ask_ahead(*block, open.as_ref().filter(|_| *block >= probed), &links.ask));
             let waits = run[0].0 == NGRAM_BLOCK;
             if !waits {
-                ask();
+                ask(&open);
             }
             for (step, &(block, section)) in run.iter().enumerate() {
                 let ends = section.spans.last().map(|span| span.rows.end) == group.last().map(|span| span.rows.end);
@@ -1539,19 +1577,34 @@ impl Pass<'_> {
                     && self.options.guess.pays(block, lacked) && self.keeps_outputs(section);
                 let first = self.mixers(block, section, block < routed_blocks, next, links, commands, read)?;
                 if waits && step == 0 {
-                    ask();
+                    ask(&open);
                 }
-                lacked += self.routed(block, section, block < routed_blocks, ahead, last && ends, first, guessed.take(), links, commands, read)?;
+                let way = if !ahead { Way::Routes } else if open.is_some() { Way::Probed } else { Way::Ahead };
+                lacked += self.routed(block, section, block < routed_blocks, way, last && ends, first, guessed.take(), links, commands, read)?;
                 let left = block + 1..routed_blocks;
-                if !ahead && block + 1 == self.options.probe.blocks && !left.is_empty() {
-                    let absent = left.clone().flat_map(|block| self.absent(block, None)).map(|keys| keys.len()).sum();
-                    read.probed = [absent, lacked];
-                    ahead = self.options.probe.reads_ahead(section.rows(), left.len(), absent, lacked);
-                    if ahead {
-                        read.ahead += left.len();
-                        left.for_each(|block| { self.ask(block, None, &links.ask); });
+                if (!ahead || open.is_some()) && block + 1 == probed && !left.is_empty() {
+                    let absent: Vec<usize> = left.clone().map(|block| self.absent(block, None).iter().map(Vec::len).sum()).collect();
+                    let sum = absent.iter().sum();
+                    read.probed = [sum, lacked];
+                    let gain = self.options.probe.gain(section.rows(), left.len(), sum, lacked, self.options.guess.most);
+                    match open.take() {
+                        // Those that the thread has begun come from the rooms as they are.
+                        Some(gate) if gain < -(self.options.probe.turn as isize) => {
+                            let begun = gate.close();
+                            let asked = left.clone().zip(&absent).filter(|(_, absent)| **absent > 0).map(|(block, _)| block);
+                            routes_from = asked.take(begun).last().unwrap_or(block) + 1;
+                            read.ahead -= routed_blocks - routes_from;
+                        }
+                        Some(_) => {}
+                        None if gain > 0 => {
+                            ahead = true;
+                            read.ahead += left.len();
+                            left.for_each(|block| self.ask_ahead(block, None, &links.ask));
+                        }
+                        None => {}
                     }
                 }
+                ahead &= block + 1 < routes_from;
                 let pays = !ahead && block + 1 < routed_blocks && self.options.guess.pays(block + 1, lacked) && self.keeps_outputs(section);
                 // The routes of this block have ended, and those of the next router with them.
                 guessed = if pays && next { self.guess(&self.next_choice(block + 1, section), links, read) } else { None };
@@ -1624,7 +1677,7 @@ impl Pass<'_> {
         let whole = if whole { Some(one()?) } else { None };
         let chunks = [chunk];
         let section = Section { spans: &spans, chunks: &chunks, host: std::slice::from_ref(host), whole };
-        self.routed(block, &section, true, false, false, first, None, links, commands, read)?;
+        self.routed(block, &section, true, Way::Routes, false, first, None, links, commands, read)?;
 
         let mut command = self.device.command()?;
         let [chunk] = &chunks;
@@ -1717,22 +1770,22 @@ impl Pass<'_> {
         }
         let room = read.reads % self.work.rooms.len();
         read.reads += 1;
-        let begun = Arc::new(AtomicUsize::new(0));
+        let gate = Arc::new(Gate::default());
         let (land, landed) = channel();
         // If the thread is gone, the arrival that never comes tells it.
-        let _ = links.ask.send(Job::Guesses(Guesses { keys: keys.clone(), begun: begun.clone(), landed: land }));
-        Some(Guessed { keys, room, begun, landed })
+        let _ = links.ask.send(Job::Guesses(Guesses { keys: keys.clone(), gate: gate.clone(), landed: land }));
+        Some(Guessed { keys, room, gate, landed })
     }
 
     /// Runs the routed experts of a block after `mixers`, whose commands start at `first`.
     /// Gives the number of absent ones that it asked for by their routes.
     #[allow(clippy::too_many_arguments)] // Those of `group`.
     fn routed(
-        &self, block: usize, section: &Section<'_>, routes: bool, ahead: bool, last: bool, first: usize, guessed: Option<Guessed>,
+        &self, block: usize, section: &Section<'_>, routes: bool, way: Way, last: bool, first: usize, guessed: Option<Guessed>,
         links: &Links, commands: &mut Vec<Running>, read: &mut Prompt,
     ) -> io::Result<usize> {
         // Only `experts_apart` runs the experts of a guess.
-        assert!(guessed.is_none() || routes && !ahead && self.keeps_outputs(section), "no pass would run the guessed experts of block {block}");
+        assert!(guessed.is_none() || routes && way == Way::Routes && self.keeps_outputs(section), "no pass would run the guessed experts of block {block}");
         let blocks = self.own.blocks.len();
         if !routes {
             // The last commands that read this set.
@@ -1740,15 +1793,21 @@ impl Pass<'_> {
             return Ok(0);
         }
         let claims = last && self.options.hand_over && self.tail.is_some() && block + 1 < blocks;
-        if ahead {
-            if claims {
+        if way != Way::Routes {
+            let mut lacked = 0;
+            if claims || way == Way::Probed {
                 let start = Instant::now();
                 finish(commands.split_off(first), &mut self.waited.borrow_mut())?;
                 read.waiting += start.elapsed();
+            }
+            if way == Way::Probed {
+                lacked = self.absent(block, Some(&self.used(section))).iter().map(Vec::len).sum();
+            }
+            if claims {
                 self.claim(block);
             }
             self.experts(block, section, None, links, commands, read)?;
-            Ok(0)
+            Ok(lacked)
         } else {
             let start = Instant::now();
             let routed = commands.split_off(first);
@@ -1760,17 +1819,12 @@ impl Pass<'_> {
             }
             // All of them end, also when one fails.
             finish(routed, &mut self.waited.borrow_mut())?;
-            let mut used = [false; EXPERTS as usize];
-            for (chunk, span) in section.chunks.iter().zip(section.spans) {
-                // SAFETY: the commands that write the routes have ended.
-                let chosen = unsafe { chunk.chosen.read::<u16>(0, span.rows.len() * USED) };
-                chosen.into_iter().for_each(|expert| used[usize::from(expert)] = true);
-            }
+            let mut used = self.used(section);
             read.waiting += start.elapsed();
             let mut hidden = 0;
             // No other guess is read after this, so the experts that the block needs are next.
             let guessed = guessed.map(|guessed| {
-                let begun = guessed.close();
+                let begun = guessed.gate.close();
                 read.guesses += begun;
                 let needed = guessed.keys[..begun].iter().map(|&key| std::mem::take(&mut used[key as usize % EXPERTS as usize]));
                 // Up to the last one that a row uses.
@@ -1781,7 +1835,7 @@ impl Pass<'_> {
                 (guessed, count)
             });
             read.guessed += hidden;
-            let lacked = self.ask(block, Some(&used), &links.ask) + hidden;
+            let lacked = self.ask(block, &used, &links.ask) + hidden;
             if claims {
                 self.claim(block);
             }
@@ -1811,6 +1865,17 @@ impl Pass<'_> {
         self.claimed.replace(change.reads);
     }
 
+    /// The experts that the rows of a block chose. The commands that write the routes have ended.
+    fn used(&self, section: &Section<'_>) -> [bool; EXPERTS as usize] {
+        let mut used = [false; EXPERTS as usize];
+        for (chunk, span) in section.chunks.iter().zip(section.spans) {
+            // SAFETY: as above.
+            let chosen = unsafe { chunk.chosen.read::<u16>(0, span.rows.len() * USED) };
+            chosen.into_iter().for_each(|expert| used[usize::from(expert)] = true);
+        }
+        used
+    }
+
     /// The absent experts of a block, a room after another. `used` leaves out the others.
     fn absent(&self, block: usize, used: Option<&[bool; EXPERTS as usize]>) -> Vec<Vec<u32>> {
         let first = block as u32 * EXPERTS as u32;
@@ -1818,12 +1883,25 @@ impl Pass<'_> {
         let absent: Vec<_> = (0..EXPERTS as u32)
             .filter(|&expert| used.is_none_or(|used| used[expert as usize]) && store.slot_of(first + expert).is_none())
             .map(|expert| first + expert).collect();
-        absent.chunks(self.options.room).map(<[u32]>::to_vec).collect()
+        // Fewer of them wait for each other where a pass turns from one way to the other too.
+        let room = if used.is_some() && self.options.guess.most > 0 { self.options.few.room.min(self.options.room) } else { self.options.room };
+        absent.chunks(room).map(<[u32]>::to_vec).collect()
     }
 
-    /// Asks for the absent experts of a block, and gives their number.
-    fn ask(&self, block: usize, used: Option<&[bool; EXPERTS as usize]>, jobs: &Sender<Job>) -> usize {
-        self.absent(block, used).into_iter().map(|keys| {
+    /// Asks for all the absent experts of a block, through a gate or not.
+    fn ask_ahead(&self, block: usize, gate: Option<&Arc<Gate>>, jobs: &Sender<Job>) {
+        for (index, keys) in self.absent(block, None).into_iter().enumerate() {
+            // As in `ask`.
+            let _ = jobs.send(match gate {
+                Some(gate) => Job::Ahead(keys, index == 0, gate.clone()),
+                None => Job::Needed(keys),
+            });
+        }
+    }
+
+    /// Asks for the absent experts that a block uses, and gives their number.
+    fn ask(&self, block: usize, used: &[bool; EXPERTS as usize], jobs: &Sender<Job>) -> usize {
+        self.absent(block, Some(used)).into_iter().map(|keys| {
             let count = keys.len();
             // If the thread is gone, the arrival that never comes tells it.
             let _ = jobs.send(Job::Needed(keys));
@@ -2508,10 +2586,10 @@ mod tests {
         for closes in 1..=4 {
             let ((ask, jobs), (done, used), (arrive, arrivals)) = (channel(), channel(), channel());
             let (land, landed) = channel();
-            let begun = Arc::new(AtomicUsize::new(0));
+            let gate = Arc::new(Gate::default());
             let keys = vec![7, 5, 6, 4];
-            ask.send(Job::Guesses(Guesses { keys: keys.clone(), begun: begun.clone(), landed: land })).unwrap();
-            let guessed = Guessed { keys: keys.clone(), room: 0, begun, landed };
+            ask.send(Job::Guesses(Guesses { keys: keys.clone(), gate: gate.clone(), landed: land })).unwrap();
+            let guessed = Guessed { keys: keys.clone(), room: 0, gate, landed };
             let (enter, entered) = channel();
             let (go, gone) = channel::<()>();
             let mut order: Vec<u32> = Vec::new();
@@ -2528,7 +2606,7 @@ mod tests {
                 for index in 1..=closes {
                     entered.recv().unwrap();
                     if index == closes {
-                        assert_eq!(guessed.close(), closes);
+                        assert_eq!(guessed.gate.close(), closes);
                         ask.send(Job::Needed(vec![9])).unwrap();
                     }
                     go.send(()).unwrap();
@@ -2543,6 +2621,50 @@ mod tests {
             });
             assert_eq!(order, [&keys[..closes], &[9]].concat());
         }
+    }
+
+    /// Blocks that a pass has asked for and no longer needs take no room, also those with several.
+    #[test]
+    fn a_closed_gate_passes_over_the_blocks_that_have_not_begun() {
+        let device = Device::open().unwrap();
+        let rooms = [(); 2].map(|()| device.buffer(STAGE_BYTES).unwrap().whole());
+        let ((ask, jobs), (done, used), (arrive, arrivals)) = (channel(), channel(), channel());
+        let gate = Arc::new(Gate::default());
+        // The rooms of three blocks: one, two and two. The gate closes while the thread reads the second one.
+        for (key, first) in [(1, true), (2, true), (3, false), (4, true), (5, false)] {
+            ask.send(Job::Ahead(vec![key], first, gate.clone())).unwrap();
+        }
+        let ((enter, entered), (go, gone)) = (channel(), channel::<()>());
+        let mut order = Vec::new();
+        std::thread::scope(|scope| {
+            let (rooms, order) = (&rooms, &mut order);
+            let read = move |keys: &[u32], room: &View| {
+                order.push((keys[0], usize::from(room.address().unwrap() == rooms[1].address().unwrap())));
+                enter.send(()).unwrap();
+                gone.recv().unwrap();
+                Ok(())
+            };
+            let loading = scope.spawn(move || load_experts(read, rooms, &jobs, &used, arrive));
+            for key in 1..=3 {
+                if key == 3 {
+                    // The first room is free again.
+                    done.send(None).unwrap();
+                }
+                entered.recv().unwrap();
+                if key == 2 {
+                    assert_eq!(gate.close(), 2);
+                    ask.send(Job::Needed(vec![9])).unwrap();
+                }
+                go.send(()).unwrap();
+            }
+            done.send(None).unwrap();
+            entered.recv().unwrap();
+            go.send(()).unwrap();
+            (0..4).for_each(|_| arrivals.recv().unwrap());
+            drop((ask, done));
+            assert_eq!(loading.join().unwrap().unwrap().count, 4);
+        });
+        assert_eq!(order, [(1, 0), (2, 1), (3, 0), (9, 1)]);
     }
 
     #[test]
