@@ -235,6 +235,12 @@ class LocalService(unittest.TestCase):
                     {'model': 'first', 'input': 'abc', 'encoding_format': 'hex'}):
             self.http('embeddings', bad, base=port, code=400)
         self.http('embeddings', {'model': 'missing', 'input': 'abc'}, base=port, code=404)
+        for wrong in ('narrow', ['abc', 'narrow']):
+            for encoding in ('float', 'base64'):
+                error = self.http('embeddings', {'model': 'first', 'input': wrong, 'encoding_format': encoding},
+                                  base=port, code=500)['error']
+                self.assertEqual(error['code'], 'server_error')
+                self.assertIn('declares 4', error['message'])
         self.call('eject', model='first')
         self.call('load', path=str(self.models / 'first.gguf'), settings={'context': 4})
         long = self.http('embeddings', {'model': 'first', 'input': [[1, 2, 3, 4, 5]]}, base=port, code=400)
@@ -402,6 +408,22 @@ class LocalService(unittest.TestCase):
         self.assertEqual(plain['finish_reason'], 'stop')
         broken = self.http('chat/completions', dict(req, messages=[dict(role='user', content='broken')]))
         self.assertEqual(broken['choices'][0]['message']['content'], 'Hi é!<tool_call>\n<function=')
+        broken = dict(req, messages=[dict(role='user', content='broken')])
+        # A stop text inside the incomplete call, and one that starts in the last token.
+        for stop, content in (('<function', 'Hi é!<tool_call>\n'), ('!<tool', 'Hi é')):
+            choice = self.http('chat/completions', dict(broken, stop=stop))['choices'][0]
+            self.assertEqual((choice['message']['content'], choice['finish_reason']), (content, 'stop'))
+            chunks = self.http('chat/completions', dict(broken, stop=stop, stream=True))
+            self.assertEqual(''.join(c['choices'][0]['delta'].get('content', '') for c in chunks), content)
+            self.assertEqual(chunks[-1]['choices'][0]['finish_reason'], 'stop')
+        # A complete call before the incomplete one stays, and so does its reason.
+        half = dict(req, messages=[dict(role='user', content='half broken')], stop='<function')
+        choice = self.http('chat/completions', half)['choices'][0]
+        self.assertEqual((choice['message']['content'], choice['finish_reason']), ('Hi é!<tool_call>\n', 'tool_calls'))
+        self.assertEqual(len(choice['message']['tool_calls']), 1)
+        chunks = self.http('chat/completions', dict(half, stream=True))
+        self.assertEqual(chunks[-1]['choices'][0]['finish_reason'], 'tool_calls')
+        self.assertEqual(sum('tool_calls' in c['choices'][0]['delta'] for c in chunks), 1)
         self.http('chat/completions', dict(req, tool_choice='required'), code=400)
 
         tools = [dict(type='function', name='write_file', parameters=dict(type='object'))]

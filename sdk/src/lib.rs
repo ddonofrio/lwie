@@ -2,12 +2,13 @@
 mod config;
 #[cfg(test)]
 mod tests;
-use config::{apply, configuration, select};
+use config::{apply, configuration, draws_seed, generation, select};
 pub use config::{profiles, Profile};
 use libloading::Library;
 use lwie_module_api::{Entry, Instance, SYMBOL};
 pub use lwie_module_api::{Output, Result, CONTEXT_EXCEEDED, EMBEDDINGS_UNSUPPORTED};
 use serde_json::{json, Value};
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -56,10 +57,10 @@ struct Resident {
 }
 
 impl Resident {
-    /// Add the settings of `config` to a request.
-    fn request(mut req: Value, config: &Value) -> Value {
+    /// Add the settings of `config` to a request, and the seed drawn for it if it needs one.
+    fn request(mut req: Value, config: &Value, drawn: Option<u64>) -> Value {
         req["module"] = select(config, "module");
-        req["generation"] = select(config, "profile");
+        req["generation"] = generation(config, drawn);
         req["template"] = config["template"].clone();
         // A module can be faster when a reply need not repeat, so it learns whether
         // the application or its client chose the seed.
@@ -68,7 +69,7 @@ impl Resident {
         req
     }
     fn update(&mut self, candidate: Value) -> Result<Value> {
-        let request = Self::request(json!({"op":"check"}), &candidate);
+        let request = Self::request(json!({"op":"check"}), &candidate, None);
         self.backend.instance.control(&request)?;
         self.config = candidate;
         Ok(self.config.clone())
@@ -82,6 +83,15 @@ pub struct Engine {
     sources: Vec<Source>,
     profiles: Vec<Profile>,
     active: Option<Resident>,
+    /// Where a new seed for a generation comes from.
+    seeds: Box<dyn FnMut() -> u64>,
+}
+
+/// A random seed of 53 bits. A client that keeps numbers as doubles, as JavaScript does,
+/// returns such a seed unchanged.
+fn fresh_seed() -> u64 {
+    // A hasher of the standard library starts from random keys.
+    RandomState::new().build_hasher().finish() >> 11
 }
 
 impl Engine {
@@ -145,6 +155,7 @@ impl Engine {
             sources: libraries.into_iter().map(Source::Library).collect(),
             profiles: models,
             active: None,
+            seeds: Box::new(fresh_seed),
         })
     }
 
@@ -256,7 +267,7 @@ impl Engine {
             .instance
             .control(&json!({"op":"validate","path":path,
             "settings":select(&config,"module"),"template":config["template"],
-            "generation":select(&config,"profile")}))?;
+            "generation":generation(&config, None)}))?;
         self.eject();
         config["device"] = backend.instance.control(&json!({"op":"load"}))?;
         self.active = Some(Resident {
@@ -313,9 +324,14 @@ impl Engine {
         log::debug!("Starting generation with {}", config["profile"]);
         let mut body = req.clone();
         body["op"] = json!("run");
-        let request = Resident::request(body, &config);
+        let drawn = draws_seed(&config).then(|| (self.seeds)());
+        let request = Resident::request(body, &config, drawn);
         let resident = self.active.as_mut().unwrap();
-        resident.backend.instance.call(&request, ids, emit)
+        let mut result = resident.backend.instance.call(&request, ids, emit)?;
+        if let Some(seed) = drawn {
+            result["seed"] = json!(seed);
+        }
+        Ok(result)
     }
     /// Pool one vector per input with the resident weights. Pass texts in
     /// `req["input"]`, or token inputs concatenated in `ids` with their sizes
@@ -338,6 +354,7 @@ impl Engine {
             }
         }
         log::debug!("Starting embeddings with {}", resident.config["profile"]);
+        let declared = resident.config["embeddings"]["dimensions"].clone();
         let mut malformed = None;
         let stats = resident
             .backend
@@ -346,7 +363,14 @@ impl Engine {
                 &body,
                 ids,
                 &mut |index, bytes| match lwie_module_api::vector(bytes) {
-                    Ok(values) => sink(index as usize, &values),
+                    Ok(values) if declared == values.len() => sink(index as usize, &values),
+                    Ok(values) => {
+                        malformed = Some(format!(
+                            "The module declares {declared} embedding values and returned {}",
+                            values.len()
+                        ));
+                        false
+                    }
                     Err(e) => {
                         malformed = Some(e);
                         false

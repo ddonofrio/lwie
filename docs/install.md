@@ -43,7 +43,7 @@ The local binaries use the Apple system frameworks and the installed module. Pyt
 
 ## 3. Build from the pinned source
 
-Use a fresh directory. The explicit Git revision fixes the application and module sources. It is the last commit before the beta: its code is that of 0.58.39-beta, and it reports itself as 0.58.34-alpha. `--locked` uses the committed dependency versions.
+Use a fresh directory. The explicit Git revision fixes the application and module sources. It is the last commit before the beta: its code is that of 0.58.35-beta, and it reports itself as 0.58.34-alpha. `--locked` uses the committed dependency versions.
 
 ```sh
 mkdir -p "$HOME/src"

@@ -19,7 +19,7 @@ A call borrows a frame for its duration. Its operation is one JSON record. The o
 
 The host sends `check` when the application changes the settings of a loaded model. It carries the same `module`, `generation` and `template` fields as a `run` request. `Module::check` applies the rules that `run` applies to them and generates nothing. A module can refuse an empty prompt in `run`.
 
-A module that provides embeddings lists `embeddings` in `describe` with its `dimensions` and `pooling` modes, and implements `Module::embed`. Text inputs arrive in `input`. Token inputs arrive concatenated in the borrowed array with their sizes in `lengths`. The module calls `Emit::vector` once per input, in order, with the unnormalized values. The values cross the boundary as little-endian `f32` bytes, and `vector` reads them back exactly. Returning false from the callback cancels the remaining inputs. The [embeddings decision](../docs/architecture/embeddings.md) records the contract and its rationale.
+A module that provides embeddings lists `embeddings` in `describe` with its `dimensions` and `pooling` modes, and implements `Module::embed`. Text inputs arrive in `input`. Token inputs arrive concatenated in the borrowed array with their sizes in `lengths`. The module calls `Emit::vector` once per input, in order, with exactly `dimensions` unnormalized values, and the SDK ends the request at a vector of another size. The values cross the boundary as little-endian `f32` bytes, and `vector` reads them back exactly. Returning false from the callback cancels the remaining inputs. The [embeddings decision](../docs/architecture/embeddings.md) records the contract and its rationale.
 
 The description of a numeric setting comes from one [`Domain`](src/lib.rs), and `Domain::admits` checks a value against the same numbers. `describe` writes `type`, `maximum` and either `minimum` or, when the bound itself is outside, `exclusive_minimum`. `disabled` is a value that turns the setting off and can be outside that range, and `nullable` says that null leaves the choice to the module. The SDK uses it for the generation settings and each module for its own.
 
@@ -27,7 +27,7 @@ A manifest can list `features`. With `any-top-k` the SDK lets every `top_k` thro
 
 A host that wants the reasoning apart from the answer sets `mark_reasoning` in a `run` request. A module that knows it puts `<think>` before the first token of a reply that starts with reasoning, and `</think>` ends it. A module that does not know it changes nothing, and the host then passes the text on as it is.
 
-The SDK sets `seeded` in a `run` request: true when the application or its client chose the seed, and false for the seed of the profile or for none. `generation.seed` is null when the profile sets no seed and nobody chose one. The module then draws its own. A module whose fastest path does not repeat a reply uses the one that does only when it is true.
+The SDK sets `seeded` in a `run` request: true when the application or its client chose the seed, and false for the seed of the profile, for a new one that the SDK drew, or for none. `generation.seed` is null when the profile sets no seed and nobody chose one. The module then draws its own. A module whose fastest path does not repeat a reply uses the one that does only when it is true.
 
 Use `output_budget` in `run` to fit the requested output within the context. It returns the shared error for a prompt that exceeds the capacity.
 

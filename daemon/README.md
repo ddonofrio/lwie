@@ -58,7 +58,7 @@ Each model entry reports the context capacity in tokens, as `context_length` and
 
 Declare function tools with `tools` in the [chat completions format](https://developers.openai.com/api/docs/guides/function-calling). The model decides when to call them. Use `tool_choice` `auto` or omit it; `none` hides the tools for that request. Other choices return HTTP 400 because the engine does not constrain generation. A reply with calls has `finish_reason: "tool_calls"`, `message.tool_calls` with JSON string arguments and any text the model wrote before the first call as `content`. Streaming sends that text as it is generated and then one `tool_calls` delta per call. Set `parallel_tool_calls: false` to keep only the first call.
 
-Return each result as a `tool` message after the assistant message that carries its `tool_calls`, then send the conversation again. A call of the history whose arguments are no JSON object, as an output limit can leave one, goes to the module as it is: Qwen4 shows it to the model as incomplete, and Qwen3.5 refuses it. The module never reads calls inside that reasoning. If the output ends inside an incomplete call, the reply returns that markup as text.
+Return each result as a `tool` message after the assistant message that carries its `tool_calls`, then send the conversation again. A call of the history whose arguments are no JSON object, as an output limit can leave one, goes to the module as it is: Qwen4 shows it to the model as incomplete, and Qwen3.5 refuses it. The module never reads calls inside that reasoning. If the output ends inside an incomplete call, the reply returns that markup as text, up to a stop string if it has one.
 
 ```python
 tools = [{"type": "function", "function": {

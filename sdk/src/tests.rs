@@ -101,7 +101,19 @@ fn engine() -> Engine {
         sources: vec![Source::Fixture(lwie_module_v1)],
         profiles: profiles(),
         active: None,
+        seeds: Box::new(|| panic!("no seed is drawn here")),
     }
+}
+/// The engine draws 1, 2, 3 and so on. The cell counts the draws.
+fn counted() -> (Engine, Rc<Cell<u64>>) {
+    let drawn = Rc::new(Cell::new(0));
+    let mut e = engine();
+    let count = drawn.clone();
+    e.seeds = Box::new(move || {
+        count.set(count.get() + 1);
+        count.get()
+    });
+    (e, drawn)
 }
 #[test]
 fn replace_only_after_probe_and_release_before_loading_again() {
@@ -270,9 +282,8 @@ fn discovery_can_refresh_without_replacing_a_resident() {
 fn numbers_that_mean_no_choice_become_settings() {
     let mut e = engine();
     e.load("a.gguf", &json!({})).unwrap();
-    // The bundled profile has a seed, so -1 has to draw one.
-    let drawn = |e: &Engine| e.resolve(&json!({"seed":-1})).unwrap()["settings"]["seed"].clone();
-    assert!(drawn(&e).is_u64() && drawn(&e) != drawn(&e));
+    // A new seed for each request is a choice, and only a generation draws one.
+    assert!(e.resolve(&json!({"seed":-1})).unwrap()["settings"]["seed"].is_null());
     let seed = &e.resolve(&json!({"seed":-2})).unwrap()["settings"]["seed"];
     assert_eq!(*seed, json!(u64::MAX - 1));
     for top_k in [-1, 0, 129] {
@@ -280,13 +291,11 @@ fn numbers_that_mean_no_choice_become_settings() {
     }
     let resident = &mut e.active.as_mut().unwrap().config;
     resident["features"] = json!(["any-top-k"]);
-    resident["options"]["seed"]["default"] = Value::Null;
     for (top_k, kept) in [(-1, 0), (0, 0), (129, 129), (1_000_000, 1_000_000)] {
         let found = e.resolve(&json!({ "top_k": top_k })).unwrap();
         assert_eq!(found["settings"]["top_k"], kept);
     }
     assert!(e.resolve(&json!({"top_k":-2})).is_err());
-    assert!(e.resolve(&json!({"seed":-1})).unwrap()["settings"]["seed"].is_null());
 }
 
 #[test]
@@ -423,7 +432,14 @@ impl Module for Other {
         assert_eq!(req["module"]["threshold"], 4);
         for (index, text) in req["input"].as_array().into_iter().flatten().enumerate() {
             let n = text.as_str().unwrap().len() as f32;
-            if !emit.vector(index as u32, &[3. * n, 4. * n]) {
+            // The first letter chooses a width other than the declared one.
+            let values = [3. * n, 4. * n, 0.];
+            let width = match text.as_str().unwrap().as_bytes()[0] {
+                b'<' => 1,
+                b'>' => 3,
+                _ => 2,
+            };
+            if !emit.vector(index as u32, &values[..width]) {
                 return Err("interrupted".into());
             }
         }
@@ -473,6 +489,23 @@ fn embeddings_need_a_capable_resident_and_arrive_exact_and_in_order() {
 }
 
 #[test]
+fn an_embedding_of_another_width_never_reaches_the_application() {
+    let mut e = engine();
+    e.sources.push(Source::Fixture(other));
+    e.load("bad.gguf", &json!({})).unwrap();
+    for wrong in ["<", ">"] {
+        let request = json!({"input":["a", wrong, "bb"],"pooling":"last"});
+        let mut seen = vec![];
+        let result = e.embed(&request, &[], &mut |index, values| {
+            seen.push((index, values.to_vec()));
+            true
+        });
+        assert!(result.unwrap_err().contains("declares 2"), "{wrong}");
+        assert_eq!(seen, [(0, vec![3., 4.])], "{wrong}");
+    }
+}
+
+#[test]
 fn a_module_learns_whether_the_seed_was_chosen() {
     let mut e = engine();
     e.load("a.gguf", &json!({})).unwrap();
@@ -519,7 +552,81 @@ fn a_profile_can_leave_the_seed_open() {
     // A profile with a seed keeps it.
     let info = e.load("second.gguf", &json!({})).unwrap();
     assert_eq!(info["settings"]["seed"], 0);
-    assert!(e.set(&json!({"seed":null})).is_err());
+}
+
+/// The seed that the module gets, the `seeded` beside it and the one that `run` reports.
+fn generate(e: &mut Engine, overrides: Value) -> [Value; 3] {
+    let request = json!({"whole":true,"overrides":overrides});
+    let seen = e.run(&request, &[], &mut |_, _| true).unwrap();
+    [&seen["generation"]["seed"], &seen["seeded"], &seen["seed"]].map(Value::clone)
+}
+
+#[test]
+fn a_new_seed_is_drawn_once_for_each_generation() {
+    let fresh = |n: u64| [json!(n), json!(false), json!(n)];
+    for load in [json!({"seed":-1}), json!({"seed":null})] {
+        // The profile has the seed 0.
+        let (mut e, drawn) = counted();
+        let info = e.load("a.gguf", &load).unwrap();
+        assert!(info["settings"]["seed"].is_null());
+        assert_eq!(info["sources"]["seed"], "load");
+        assert_eq!(generate(&mut e, json!({})), fresh(1));
+        assert_eq!(generate(&mut e, json!({"top_k":3})), fresh(2));
+        // A fixed seed for one request, and the choice of the load is back.
+        let fixed = [json!(9), json!(true), Value::Null];
+        assert_eq!(generate(&mut e, json!({"seed":9})), fixed);
+        assert_eq!(generate(&mut e, json!({})), fresh(3));
+        // A fixed seed for the session, and `reset` returns to the choice of the load.
+        e.set(&json!({"seed":7})).unwrap();
+        assert_eq!(generate(&mut e, json!({}))[0], 7);
+        assert_eq!(drawn.get(), 3);
+        assert!(e.reset().unwrap()["settings"]["seed"].is_null());
+        assert_eq!(generate(&mut e, json!({})), fresh(4));
+    }
+    let (mut e, drawn) = counted();
+    e.load("a.gguf", &json!({})).unwrap();
+    // The seed of the profile repeats.
+    let own = [json!(0), json!(false), Value::Null];
+    assert_eq!(generate(&mut e, json!({})), own);
+    assert_eq!(generate(&mut e, json!({"seed":-1})), fresh(1));
+    assert_eq!(generate(&mut e, json!({"seed":-1})), fresh(2));
+    assert_eq!(generate(&mut e, json!({})), own);
+    e.set(&json!({"seed":-1})).unwrap();
+    assert_eq!(generate(&mut e, json!({})), fresh(3));
+    assert_eq!(generate(&mut e, json!({})), fresh(4));
+    e.reset().unwrap();
+    assert_eq!(generate(&mut e, json!({})), own);
+    assert_eq!(drawn.get(), 4);
+}
+
+#[test]
+fn a_check_or_a_question_draws_no_seed() {
+    let (mut e, drawn) = counted();
+    e.load("a.gguf", &json!({"seed":-1})).unwrap();
+    e.set(&json!({"top_k":3})).unwrap();
+    assert!(e.set(&json!({"seed":-1,"threshold":0})).is_err());
+    assert!(e.set(&json!({"seed":-1,"top_p":2})).is_err());
+    assert!(e.resolve(&json!({"seed":-1})).unwrap()["settings"]["seed"].is_null());
+    assert!(e.load("a.gguf", &json!({"seed":-1})).unwrap()["reused"] == true);
+    assert!(e
+        .load("second.gguf", &json!({"seed":-1,"draft":"missing"}))
+        .is_err());
+    e.info().unwrap();
+    e.reset().unwrap();
+    assert_eq!(drawn.get(), 0);
+    // A profile without a seed leaves the draw to the module.
+    e.profiles[0].settings["seed"] = Value::Null;
+    e.eject();
+    e.load("a.gguf", &json!({"seed":-1})).unwrap();
+    let open = [Value::Null, json!(false), Value::Null];
+    assert_eq!(generate(&mut e, json!({})), open);
+    assert_eq!(generate(&mut e, json!({"seed":-1})), open);
+    assert_eq!(drawn.get(), 0);
+}
+
+#[test]
+fn a_drawn_seed_survives_a_client_that_keeps_doubles() {
+    assert!((0..100).all(|_| fresh_seed() >> 53 == 0));
 }
 
 #[test]
