@@ -1,6 +1,6 @@
 //! A single thread owns the GPU state from discovery through final release.
 use crate::{Result, Shared};
-use lwie::Engine;
+use lwie::{Engine, Fault, FaultKind};
 use serde_json::{json, Value};
 use std::time::Instant;
 use tokio::sync::{mpsc, oneshot};
@@ -33,21 +33,19 @@ impl Failure {
             message: message.into(),
         }
     }
-    /// The kind of an error that the SDK or a module reports as text. This is the one
-    /// place that reads the text. Before the first token a module refuses requests, so
-    /// an unknown error counts as a refusal until the reply has `begun`.
-    fn classify(message: String, begun: bool) -> Self {
-        let kind = if message.starts_with(lwie::CONTEXT_EXCEEDED) {
-            Kind::Context
-        } else if message == lwie::EMBEDDINGS_UNSUPPORTED || !begun {
-            Kind::Invalid
-        } else {
-            Kind::Internal
-        };
-        Self { kind, message }
-    }
     fn stopped() -> Self {
         Self::new(Kind::Unavailable, "Generation stopped")
+    }
+}
+/// The SDK and the modules say which of their errors a client can repair.
+impl From<Fault> for Failure {
+    fn from(fault: Fault) -> Self {
+        let kind = match fault.kind {
+            FaultKind::Invalid => Kind::Invalid,
+            FaultKind::Context => Kind::Context,
+            FaultKind::Internal => Kind::Internal,
+        };
+        Self::new(kind, fault.message)
     }
 }
 pub type Answer<T> = std::result::Result<T, Failure>;
@@ -144,12 +142,12 @@ pub fn decode(bytes: &mut Vec<u8>, piece: &[u8]) -> String {
     out
 }
 
-fn manage(engine: &mut Engine, cmd: &Value) -> Result<Value> {
+fn manage(engine: &mut Engine, cmd: &Value) -> lwie::Result<Value> {
     let path = || {
         cmd["path"]
             .as_str()
             .filter(|s| std::path::Path::new(s).is_absolute())
-            .ok_or("Pass an absolute model path")
+            .ok_or_else(|| Fault::invalid("Pass an absolute model path"))
     };
     match cmd["op"].as_str() {
         Some("inspect") => {
@@ -166,11 +164,14 @@ fn manage(engine: &mut Engine, cmd: &Value) -> Result<Value> {
         Some("eject") => {
             let active = engine.info()?;
             if cmd["model"] != active["profile"] {
-                return Err(format!("Select the resident model {}", active["profile"]));
+                return Err(Fault::invalid(format!(
+                    "Select the resident model {}",
+                    active["profile"]
+                )));
             }
             Ok(json!({"ejected":engine.eject()}))
         }
-        _ => Err("Unknown model command".into()),
+        _ => Err(Fault::invalid("Unknown model command")),
     }
 }
 
@@ -201,7 +202,7 @@ fn stop_at(text: &str, stops: &[&str]) -> Option<usize> {
 pub fn deliver(
     shared: &Shared,
     req: &Request,
-    run: impl FnOnce(&mut dyn FnMut(u32, &[u8]) -> bool) -> Result<Value>,
+    run: impl FnOnce(&mut dyn FnMut(u32, &[u8]) -> bool) -> lwie::Result<Value>,
 ) -> Answer<Value> {
     let start = Instant::now();
     let queue = start.duration_since(req.arrival).as_secs_f64() * 1000.;
@@ -272,7 +273,7 @@ pub fn deliver(
             Failure::new(Kind::Cancelled, "Generation cancelled or consumer too slow")
         });
     }
-    let mut stats = result.map_err(|e| Failure::classify(e, first.is_some()))?;
+    let mut stats = result?;
     let end = Instant::now();
     let first = first.unwrap_or(end);
     let total = end.duration_since(req.arrival).as_secs_f64() * 1000.;
@@ -329,7 +330,7 @@ fn embed(shared: &Shared, engine: &mut Engine, req: &Embed) -> Answer<Embedded> 
         if shared.stopping() {
             Failure::new(Kind::Unavailable, "Embedding stopped")
         } else {
-            Failure::classify(e, true)
+            e.into()
         }
     })?;
     shared.log(format!(
@@ -345,7 +346,7 @@ pub fn serve(shared: Shared, mut jobs: mpsc::Receiver<Job>, ready: oneshot::Send
     let mut engine = match Engine::discover() {
         Ok(v) => v,
         Err(e) => {
-            let _ = ready.send(Err(e));
+            let _ = ready.send(Err(e.message));
             return;
         }
     };
@@ -377,7 +378,7 @@ pub fn serve(shared: Shared, mut jobs: mpsc::Receiver<Job>, ready: oneshot::Send
                         }
                     ));
                 }
-                let _ = tx.send(result);
+                let _ = tx.send(result.map_err(|e| e.message));
             }
             Job::Embed(req) => {
                 if !req.tx.is_closed() {

@@ -3,7 +3,7 @@
 
 use crate::calls::Schema;
 use compute::tokenizer::{self, Tokenizer, THINK_END, TOOL_CALL, TOOL_CALL_END};
-use lwie_module_api::Result;
+use lwie_module_api::{Fault, Result};
 use serde_json::{json, Value};
 
 /// The text that a client sees for a token. The reasoning and call markers keep their
@@ -145,7 +145,7 @@ impl<'a> Delivery<'a> {
     pub fn finish(self) -> Result<Value> {
         let reason = self
             .reason
-            .ok_or("The engine stopped before the reply ended")?;
+            .ok_or_else(|| Fault::internal("The engine stopped before the reply ended"))?;
         let mut result = json!({"completion_tokens":self.count,"finish_reason":reason});
         if let Some(calls) = self.calls {
             result["tool_calls"] = json!(calls.complete);

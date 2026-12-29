@@ -108,7 +108,7 @@ mod device {
     use compute::prompt::Options;
     use compute::speculation::conversation::{Conversation, Prompt};
     use compute::speculation::{DFlash, Draws, Guesser, Joined, Nothing, Reply, Seeded};
-    use lwie_module_api::Result;
+    use lwie_module_api::{Fault, Result};
     use serde_json::{json, Value};
     use std::{io, path::PathBuf, time::Instant};
 
@@ -292,7 +292,7 @@ mod device {
             if self.probes.due(Instant::now()) {
                 self.engine.experts_mut().start_probe();
             }
-            result.map_err(|e| e.to_string())
+            result
         }
     }
 
@@ -306,14 +306,14 @@ mod device {
         asked: Reply,
         deliver: &mut dyn FnMut(u32) -> bool,
         lasts: &dyn Fn(&[u32]) -> usize,
-    ) -> io::Result<Value> {
+    ) -> Result<Value> {
         let settings = sampler::Settings {
             temperature: sampling.temperature,
             top_k: sampling.top_k,
             top_p: sampling.top_p,
             min_p: sampling.min_p,
         };
-        settings.validate()?;
+        settings.validate().map_err(Fault::invalid)?;
         engine.serve(&settings, sampling.seed)?;
         let device = engine.device().clone();
         let used = engine.counters();

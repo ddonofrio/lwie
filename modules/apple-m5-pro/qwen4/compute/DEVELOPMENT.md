@@ -33,6 +33,12 @@ cargo test --locked
 
 [The output tests](tests/output.rs) compare the selection with a full sort, on Apple silicon also the kernels, and the sampler with [the odds](tests/fixtures/output/generate.py) of the fidelity tool and with every small case of top_p.
 
+## Check the waits between SIMD groups
+
+A GPU can give right results for a long time with a `threadgroup_barrier` missing. [The test of the choice](tests/choice_apart.rs) runs on Linux, on each pull request. It compiles the kernels that choose the 512 blocks as C++, over [the part of Metal that they need](tests/apart/metal.h), and runs each SIMD group alone up to the next wait of its threadgroup, first in order and then backward. [The program](tests/apart/choice.cpp) compares every list with a scalar choice. A second test removes the wait that [QWEN4-95](../../../../.agents/investigations/qwen4-95.md) missed and expects the program to notice.
+
+It needs Clang 16 or newer as `clang++`, or the name of another one in `CLANGXX`. It takes about half a minute. It covers the group waits of `lwie_choice_score`, `lwie_choice_select`, `lwie_choice_queries`, `lwie_choice_near`, `lwie_choice_settle` and the three `lwie_sift` kernels. Run a new kernel that shares threadgroup memory between SIMD groups in it too. The run does not show a lost wait whose absence changes no list with this order of the groups: the [note](../../../../.agents/notes/2026-12-29-lost-waits.md) lists them.
+
 ## Check the real file
 
 Pass the first file of the model. The example reads the two headers only.

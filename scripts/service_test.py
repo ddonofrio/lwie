@@ -154,6 +154,13 @@ class LocalService(unittest.TestCase):
             ('output_text.delta', 1), ('output_text.delta', 1), ('output_text.done', 1),
             ('content_part.done', 1), ('output_item.done', 1)])
 
+    def test_a_failure_before_the_first_token_says_whose_it_is(self):
+        self.load()
+        for text, status, code in (('refuse', 400, 'invalid_request'), ('break', 500, 'server_error')):
+            chat = {'messages': [{'role': 'user', 'content': text}]}
+            for path, body in (('chat/completions', chat), ('responses', {'input': text})):
+                self.assertEqual(self.http(path, body, code=status)['error']['code'], code)
+
     def test_a_request_without_a_model_uses_the_resident_one(self):
         body = {'messages': [{'role': 'user', 'content': 'hello'}]}
         self.http('chat/completions', body, code=404)
@@ -476,6 +483,11 @@ class LocalService(unittest.TestCase):
                        lines='list\nset top-k=32\nset interval=6\nhello\nexport snapshot.json\nexit\n')
         self.assertIn('Hi é!', out)
         self.assertIn('lwie eject first', out)
+        out = self.cli('--console', lines='think\nexit\n')
+        self.assertIn('Why?\n\nYes.\n', out)
+        self.assertNotIn('</th', out)
+        # The error stands on a line of its own.
+        self.assertIn('Why\n', self.cli('--console', lines='think fail\nexit\n'))
         cfg = json.loads((self.home / 'snapshot.json').read_text())
         self.assertEqual(cfg['settings']['temperature'], .2)
         self.assertEqual(cfg['settings']['top_k'], 32)

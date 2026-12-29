@@ -1,6 +1,9 @@
-use lwie_module_api::{Domain, Range, Result};
+use lwie_module_api::{Domain, Range};
 use serde::Deserialize;
 use serde_json::{json, Value};
+
+/// Everything here refuses a setting, so its text is enough. `Engine` adds the kind.
+type Result<T> = std::result::Result<T, String>;
 
 #[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]

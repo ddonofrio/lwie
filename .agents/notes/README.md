@@ -225,3 +225,7 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Pin the settings, the CLI keys and the power traces](2026-12-29-setting-tests.md)
 - [Find a stop string however the text is divided](2026-12-29-divided-stop-texts.md)
 - [Check the plan's room for the choice of blocks](2026-12-29-qwen4-choice-room.md)
+- [Separate the artifact encoding from the offline verifier](2026-12-29-artifact-encoding.md)
+- [Find a lost wait between SIMD groups in CI](2026-12-29-lost-waits.md)
+- [Carry the kind of a failure across the module boundary](2026-12-29-kind-of-a-failure.md)
+- [Show the reasoning apart from the answer in the console](2026-12-29-console-reasoning.md)

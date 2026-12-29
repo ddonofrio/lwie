@@ -6,7 +6,9 @@ use config::{apply, configuration, draws_seed, generation, select};
 pub use config::{profiles, Profile};
 use libloading::Library;
 use lwie_module_api::{Entry, Instance, SYMBOL};
-pub use lwie_module_api::{Output, Result, CONTEXT_EXCEEDED, EMBEDDINGS_UNSUPPORTED};
+pub use lwie_module_api::{
+    Fault, FaultKind, Output, Result, CONTEXT_EXCEEDED, EMBEDDINGS_UNSUPPORTED,
+};
 use serde_json::{json, Value};
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::path::{Path, PathBuf};
@@ -29,13 +31,16 @@ impl Source {
         let (entry, library, path) = match self {
             Self::Library(path) => {
                 let library = if let Some(current) = cached.filter(|c| c.path == *path) {
-                    current._library.clone().ok_or("Missing module library")?
+                    current
+                        ._library
+                        .clone()
+                        .ok_or_else(|| Fault::internal("Missing module library"))?
                 } else {
                     // SAFETY: module paths are an explicitly trusted installation source.
-                    Rc::new(unsafe { Library::new(path) }.map_err(|e| e.to_string())?)
+                    Rc::new(unsafe { Library::new(path) }.map_err(Fault::internal)?)
                 };
                 // SAFETY: the module's V1 symbol has the shared Entry contract.
-                let entry = unsafe { *library.get::<Entry>(SYMBOL).map_err(|e| e.to_string())? };
+                let entry = unsafe { *library.get::<Entry>(SYMBOL).map_err(Fault::internal)? };
                 (entry, Some(library), path.clone())
             }
             #[cfg(test)]
@@ -101,8 +106,10 @@ impl Engine {
         if let Some(var) = std::env::var_os("LWIE_MODULE_PATH") {
             paths.extend(std::env::split_paths(&var).filter(|p| !p.as_os_str().is_empty()));
         } else {
-            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-            let dir = exe.parent().ok_or("Missing installation directory")?;
+            let exe = std::env::current_exe().map_err(Fault::internal)?;
+            let dir = exe
+                .parent()
+                .ok_or_else(|| Fault::internal("Missing installation directory"))?;
             paths.push(dir.to_owned());
             if dir.ends_with("examples") || dir.ends_with("deps") {
                 paths.push(dir.parent().unwrap().to_owned());
@@ -116,16 +123,16 @@ impl Engine {
         let mut libraries = Vec::new();
         let roots: Vec<_> = paths
             .into_iter()
-            .map(|p| std::path::absolute(p).map_err(|e| e.to_string()))
+            .map(|p| std::path::absolute(p).map_err(Fault::internal))
             .collect::<Result<_>>()?;
         for path in &roots {
             if path.is_file() {
                 libraries.push(path.clone());
             } else {
-                for file in
-                    std::fs::read_dir(path).map_err(|e| format!("{}: {e}", path.display()))?
+                for file in std::fs::read_dir(path)
+                    .map_err(|e| Fault::internal(format!("{}: {e}", path.display())))?
                 {
-                    let path = file.map_err(|e| e.to_string())?.path();
+                    let path = file.map_err(Fault::internal)?.path();
                     let name = path.file_name().unwrap().to_string_lossy();
                     if name.starts_with(&format!("{}lwie_module_", std::env::consts::DLL_PREFIX))
                         && name.ends_with(std::env::consts::DLL_SUFFIX)
@@ -139,12 +146,13 @@ impl Engine {
         libraries.dedup();
         let mut models = profiles();
         if let Some(dir) = std::env::var_os("LWIE_PROFILE_DIR") {
-            for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
-                let p = entry.map_err(|e| e.to_string())?.path();
+            // The application names this folder and can correct its files.
+            for entry in std::fs::read_dir(dir).map_err(Fault::invalid)? {
+                let p = entry.map_err(Fault::invalid)?.path();
                 if p.extension().is_some_and(|e| e == "json") {
                     models.push(
-                        serde_json::from_slice(&std::fs::read(p).map_err(|e| e.to_string())?)
-                            .map_err(|e| e.to_string())?,
+                        serde_json::from_slice(&std::fs::read(p).map_err(Fault::invalid)?)
+                            .map_err(Fault::invalid)?,
                     );
                 }
             }
@@ -187,7 +195,7 @@ impl Engine {
             let mut backend = match source.connect(self.active.as_ref().map(|r| &r.backend)) {
                 Ok(x) => x,
                 Err(e) => {
-                    reasons.push(e);
+                    reasons.push(e.message);
                     continue;
                 }
             };
@@ -202,7 +210,7 @@ impl Engine {
             let meta = match backend.instance.control(&json!({"op":"probe","path":path})) {
                 Ok(x) => x,
                 Err(e) => {
-                    reasons.push(e);
+                    reasons.push(e.message);
                     continue;
                 }
             };
@@ -211,16 +219,16 @@ impl Engine {
                     && manifest["architecture"] == p.architecture
             });
             let profile = compatible.next().ok_or_else(|| {
-                format!(
+                Fault::invalid(format!(
                     "Install a profile for GGUF header {}",
                     meta["header_sha256"]
-                )
+                ))
             })?;
             if compatible.next().is_some() {
-                return Err("Multiple profiles match this GGUF header".into());
+                return Err(Fault::invalid("Multiple profiles match this GGUF header"));
             }
-            let mut config = configuration(&manifest, profile)?;
-            apply(&mut config, changes, "load")?;
+            let mut config = configuration(&manifest, profile).map_err(Fault::internal)?;
+            apply(&mut config, changes, "load").map_err(Fault::invalid)?;
             config["library"] = json!(backend.path);
             config["engine_version"] = json!(env!("CARGO_PKG_VERSION"));
             config["path"] = json!(path);
@@ -234,11 +242,11 @@ impl Engine {
             );
             return Ok((backend, config));
         }
-        Err(format!(
+        Err(Fault::invalid(format!(
             "No compatible module for {}. Check LWIE_MODULE_PATH. {}",
             self.device,
             reasons.join(". ")
-        ))
+        )))
     }
 
     /// Report the module, the profile and the settings of a file, also when a
@@ -254,7 +262,7 @@ impl Engine {
             if r.config["path"] == path {
                 if changes != &json!({}) {
                     let mut next = r.config.clone();
-                    apply(&mut next, changes, "session")?;
+                    apply(&mut next, changes, "session").map_err(Fault::invalid)?;
                     r.update(next)?;
                 }
                 let mut state = r.config.clone();
@@ -289,33 +297,36 @@ impl Engine {
         self.active
             .as_ref()
             .map(|r| r.config.clone())
-            .ok_or_else(|| "Load a model first".into())
+            .ok_or_else(|| Fault::invalid("Load a model first"))
     }
     pub fn export(&self, path: impl AsRef<Path>) -> Result<()> {
         std::fs::write(
             path,
-            serde_json::to_vec_pretty(&self.info()?).map_err(|e| e.to_string())?,
+            serde_json::to_vec_pretty(&self.info()?).map_err(Fault::internal)?,
         )
-        .map_err(|e| e.to_string())
+        .map_err(Fault::internal)
     }
     pub fn set(&mut self, changes: &Value) -> Result<Value> {
         let mut next = self.info()?;
-        apply(&mut next, changes, "session")?;
+        apply(&mut next, changes, "session").map_err(Fault::invalid)?;
         self.active.as_mut().unwrap().update(next)
     }
     pub fn reset(&mut self) -> Result<Value> {
-        let r = self.active.as_mut().ok_or("Load a model first")?;
+        let r = self
+            .active
+            .as_mut()
+            .ok_or_else(|| Fault::invalid("Load a model first"))?;
         r.update(r.initial.clone())
     }
     /// Resolve a request snapshot with the same precedence as generation.
     pub fn resolve(&self, overrides: &Value) -> Result<Value> {
         let mut config = self.info()?;
-        apply(&mut config, overrides, "request")?;
+        apply(&mut config, overrides, "request").map_err(Fault::invalid)?;
         Ok(config)
     }
     pub fn run(&mut self, req: &Value, ids: &[u32], emit: &mut Output<'_>) -> Result<Value> {
         if !req.is_object() {
-            return Err("Expected a request object".into());
+            return Err(Fault::invalid("Expected a request object"));
         }
         let config = match req.get("overrides") {
             Some(changes) => self.resolve(changes)?,
@@ -343,9 +354,12 @@ impl Engine {
         ids: &[u32],
         sink: &mut dyn FnMut(usize, &[f32]) -> bool,
     ) -> Result<Value> {
-        let resident = self.active.as_mut().ok_or("Load a model first")?;
+        let resident = self
+            .active
+            .as_mut()
+            .ok_or_else(|| Fault::invalid("Load a model first"))?;
         if resident.config["embeddings"].is_null() {
-            return Err(EMBEDDINGS_UNSUPPORTED.into());
+            return Err(Fault::invalid(EMBEDDINGS_UNSUPPORTED));
         }
         let mut body = json!({"op":"embed","module":select(&resident.config, "module")});
         for key in ["input", "lengths", "pooling"] {
@@ -365,10 +379,10 @@ impl Engine {
                 &mut |index, bytes| match lwie_module_api::vector(bytes) {
                     Ok(values) if declared == values.len() => sink(index as usize, &values),
                     Ok(values) => {
-                        malformed = Some(format!(
+                        malformed = Some(Fault::internal(format!(
                             "The module declares {declared} embedding values and returned {}",
                             values.len()
-                        ));
+                        )));
                         false
                     }
                     Err(e) => {

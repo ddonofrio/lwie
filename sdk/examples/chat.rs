@@ -1,7 +1,9 @@
 //! Open a model with its profile and stream a single reply.
-use lwie::{Engine, Result};
+use lwie::Engine;
 use serde_json::json;
 use std::io::{self, Write};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);

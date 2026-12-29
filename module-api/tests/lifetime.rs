@@ -31,28 +31,28 @@ impl Module for Fixture {
     }
     fn prepare(path: &str, settings: &Value, _: &str, generation: &Value) -> Result<Candidate> {
         if settings["bad"] == true || generation["bad"] == true {
-            return Err("refused".into());
+            return Err(Fault::invalid("refused"));
         }
         PREPARED.fetch_add(1, Ordering::SeqCst);
         Ok(Candidate(path.into()))
     }
     fn load(prepared: Candidate) -> Result<Self> {
         if prepared.0 == "broken" {
-            return Err("no memory".into());
+            return Err(Fault::internal("no memory"));
         }
         LIVE.fetch_add(1, Ordering::SeqCst);
         Ok(Self)
     }
     fn check(&self, request: &Value) -> Result<()> {
         if request["generation"]["bad"] == true {
-            return Err("refused".into());
+            return Err(Fault::invalid("refused"));
         }
         Ok(())
     }
     fn run(&mut self, _: &Value, ids: &[u32], emit: &mut Emit) -> Result<Value> {
         for &id in ids {
             if !emit.token(id, b"x") {
-                return Err("interrupted".into());
+                return Err(Fault::internal("interrupted"));
             }
         }
         Ok(json!({"count":ids.len()}))
@@ -78,11 +78,11 @@ fn the_module_owns_and_releases_the_instance_and_the_caller_can_cancel() {
         let mut wrong = validate("synthetic");
         wrong[settings] = json!({"bad":true});
         m.control(&validate("synthetic")).unwrap();
-        assert_eq!(m.control(&wrong), Err("refused".into()));
+        assert_eq!(m.control(&wrong), Err(Fault::invalid("refused")));
         assert!(m.control(&load).is_err());
     }
     m.control(&validate("broken")).unwrap();
-    assert_eq!(m.control(&load), Err("no memory".into()));
+    assert_eq!(m.control(&load), Err(Fault::internal("no memory")));
     assert!(m.control(&load).is_err());
     m.control(&validate("synthetic")).unwrap();
     m.control(&validate("synthetic")).unwrap();
@@ -110,7 +110,7 @@ fn the_module_owns_and_releases_the_instance_and_the_caller_can_cancel() {
         .is_err());
     assert_eq!(
         m.control(&json!({"op":"embed","input":["text"]})),
-        Err(EMBEDDINGS_UNSUPPORTED.to_owned())
+        Err(Fault::invalid(EMBEDDINGS_UNSUPPORTED))
     );
     m.control(&json!({"op":"close"})).unwrap();
     assert_eq!(LIVE.load(Ordering::SeqCst), 0);

@@ -19,10 +19,12 @@
 //!
 //! PROMPTS.json is an object of texts by name. CELLS is a list of names with commas.
 //! `NAME:COUNT` takes the first COUNT characters of a text. Both print JSON lines.
-use lwie::{Engine, Result};
+use lwie::Engine;
 use serde_json::{json, Value};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::{env, fs, time::Instant};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// Tokens of the first reply, and of a reply whose rate counts.
 const REPLY: usize = 200;
@@ -129,8 +131,7 @@ fn split(engine: &mut Engine, texts: &Value, cells: &[&str], rounds: usize) -> R
     for round in 0..rounds {
         for name in cells {
             let text = texts[name]["text"].as_str().ok_or("A cell needs a text")?;
-            let ids: Vec<u32> =
-                serde_json::from_value(texts[name]["ids"].clone()).map_err(|e| e.to_string())?;
+            let ids: Vec<u32> = serde_json::from_value(texts[name]["ids"].clone())?;
             for (arm, seed) in [("text", None), ("text with a seed", Some(1))] {
                 ask(engine, &[user(OTHER)], 8, None)?;
                 let first = run(engine, &json!({"overrides":{"max_tokens":LONG}}), &ids)?;
@@ -228,7 +229,7 @@ fn main() -> Result<()> {
     };
     let read = |path: &str| -> Result<Value> {
         let text = fs::read(path).map_err(|e| format!("{path}: {e}"))?;
-        serde_json::from_slice(&text).map_err(|e| format!("{path}: {e}"))
+        Ok(serde_json::from_slice(&text).map_err(|e| format!("{path}: {e}"))?)
     };
     let number = |text: &str| text.parse::<usize>().map_err(|e| format!("{text}: {e}"));
     let texts = read(prompts)?;

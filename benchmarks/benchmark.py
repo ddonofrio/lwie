@@ -7,11 +7,12 @@ import tarfile
 from pathlib import Path
 
 from tools.aggregate import aggregate
+from tools.artifacts import digest
 from tools.ledger import Ledger
 from tools.matrix import standard
 from tools.metrics import require
 from tools.runner import execute, freeze
-from tools.validate import HOME, Bundle, digest, validate
+from tools.validate import HOME, Bundle, validate
 
 
 def main():
