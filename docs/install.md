@@ -204,7 +204,7 @@ Successful deployment establishes a working SDK and service. Performance accepta
 
 ## Verification record
 
-On 21 December 2026 a developer cloned [the 0.0.1 base](https://github.com/ddonofrio/lwie/commit/87305b3ce534708ae2ea21fd35396b8e852ffc89) into an empty directory on an existing Mac mini. The checkout stayed clean. The host was Mac17,16 with Apple M5 Pro, 16 GPU cores, Metal 4, 24 GiB unified memory and macOS 27.2.1 (26B131).
+On 21 December 2026 a developer cloned [the 0.0.1 base](https://github.com/ddonofrio/lwie/commit/5f618bdbecd33383d7862dac5c0339b52b2c8852) into an empty directory on an existing Mac mini. The checkout stayed clean. The host was Mac17,16 with Apple M5 Pro, 16 GPU cores, Metal 4, 24 GiB unified memory and macOS 27.2.1 (26B131).
 
 | Step | Observed outcome |
 | --- | --- |
