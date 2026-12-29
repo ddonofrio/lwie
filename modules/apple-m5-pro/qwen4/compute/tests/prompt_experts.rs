@@ -235,6 +235,8 @@ fn every_form_gives_the_scalar_products() {
         ("pair, holds 32, advances, each lane its scales", ExpertForm { holds: 32, scales_once: false, advances: true, ..pair }),
         ("both, holds 32, advances", ExpertForm { cut: Cut::Both, holds: 32, in_scales_once: true, advances: true, ..pair }),
         ("pair, holds 32, advances, rounded", ExpertForm { holds: 32, in_scales_once: true, advances: true, rounded: true, ..pair }),
+        ("pair, joined", ExpertForm { holds: 32, in_scales_once: true, joined: true, ..pair }),
+        ("pair, joined, one set, advances, rounded", ExpertForm { sets: 1, holds: 32, in_scales_once: true, advances: true, rounded: true, joined: true, ..pair }),
         ("pair, holds 32, steps of 32", ExpertForm { holds: 32, step: 32, ..pair }),
         ("pair, holds 64, four sets, wide", ExpertForm { holds: 64, sets: 4, narrow: false, scales_once: false, ..pair }),
         ("both, holds 32", ExpertForm { cut: Cut::Both, holds: 32, ..pair }),
@@ -261,6 +263,10 @@ fn every_form_gives_the_scalar_products() {
             }
         }
     }
+    // The served form and the same one joined, which steps of 32 keep from the control's bits.
+    let [apart, joined] = [false, true].map(|joined| chunk.run(&device, ExpertForm { joined, ..ExpertForm::BEST }, false));
+    report.equal_bits("best, joined, outputs", &apart.0, &joined.0);
+    report.equal_bits("best, joined, sums", &apart.1, &joined.1);
     println!("{report}");
     assert!(report.passed(), "{report}");
 }
