@@ -456,6 +456,8 @@ pub(crate) struct Lane<'a> {
 #[derive(Clone, Copy)]
 struct Products {
     width: SpecWidth,
+    /// Whether the tensors belong to a recurrent mixer.
+    recurrent: bool,
     /// The matrix units, which round (`spec_matrix`), in place of the exact kernels.
     #[cfg(feature = "sequences")]
     matrix: bool,
@@ -919,6 +921,7 @@ impl Scratch {
             if !self.stores_positions { return projection.encode_matrix(e, weights, input.slice, output.slice); }
             return projection.encode_stored(e, weights, self.stored, output.slice);
         }
+        if products.recurrent { return projection.encode_recurrent(e, weights, input.slice, output.slice); }
         projection.encode(e, weights, input.slice, output.slice)
     }
 
@@ -1042,7 +1045,7 @@ impl Scratch {
         let short_pair: Option<[u32; 2]> = None;
         // One sequence's pass keeps the bits of its plain steps, and so does a
         // pass that verifies drafts, except where wide passes run.
-        let products = Products { width,
+        let products = Products { width, recurrent: false,
             #[cfg(feature = "sequences")]
             matrix: width.positions() >= MAX_WIDTH && self.rounds(lanes.iter().map(|l| l.ids.len())) };
         // Each lane's first column.
@@ -1054,6 +1057,7 @@ impl Scratch {
         for (index, layer) in b.layers().iter().enumerate() {
             match &layer.mixer {
                 BoundMixer::Recurrent { weights: w, .. } => {
+                    let products = Products { recurrent: true, ..products };
                     let cached = cached_first.filter(|_| index == 0);
                     if !cached.is_some_and(first_projection::Pair::restores) {
                         self.round(e, products, self.norm, HIDDEN)?;
@@ -1477,7 +1481,7 @@ mod tests {
             let last = bindings.len() - 1;
             // The bindings that a kernel writes.
             let written: &[usize] = match kernel {
-                Kernel::Spec(..) | Kernel::SpecMatrix(..) | Kernel::SpecStored(..) | Kernel::SpecRoundHalf
+                Kernel::Spec(..) | Kernel::SpecRecurrentTwo | Kernel::SpecMatrix(..) | Kernel::SpecStored(..) | Kernel::SpecRoundHalf
                 | Kernel::SpecCopy | Kernel::PrefillRms | Kernel::PrefillEmbed | Kernel::PrefillDeltaInputs
                 | Kernel::AttentionMerge | Kernel::AttentionMergeSplit | Kernel::AttentionMatrixMerge
                 | Kernel::ArgmaxTiles | Kernel::ArgmaxFinal | Kernel::VocabNorm | Kernel::FourHigh | Kernel::EightHigh

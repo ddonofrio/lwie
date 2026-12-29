@@ -37,11 +37,15 @@ const fn s(rows: u32, hold: u32, simds: u32, split: u32) -> Shape { Shape::new(r
 /// fastest measured in place on the M5 Pro. This table is the one source of
 /// the template instantiations; see `instances`.
 pub(crate) const SHAPES: [[Shape; 6]; 4] = [
-    [s(2, 0, 4, 1), s(2, 0, 4, 1), s(2, 0, 4, 1), s(2, 1, 4, 1), s(2, 0, 8, 2), s(4, 1, 16, 4)],
+    [s(4, 0, 4, 1), s(2, 0, 4, 1), s(2, 0, 4, 1), s(2, 1, 4, 1), s(2, 0, 8, 2), s(4, 1, 16, 4)],
     [s(1, 0, 4, 1), s(1, 0, 4, 1), s(1, 0, 4, 1), s(1, 0, 4, 1), s(1, 0, 8, 2), s(2, 1, 16, 4)],
-    [s(2, 0, 4, 1), s(2, 0, 4, 1), s(2, 0, 4, 1), s(2, 1, 4, 1), s(4, 1, 8, 2), s(4, 1, 16, 4)],
+    [s(4, 1, 4, 1), s(2, 0, 4, 1), s(2, 0, 4, 1), s(2, 1, 4, 1), s(4, 1, 8, 2), s(4, 1, 16, 4)],
     [s(2, 0, 4, 1), s(2, 0, 4, 1), s(2, 0, 4, 1), s(2, 0, 4, 1), s(2, 1, 4, 1), s(4, 1, 16, 4)],
 ];
+
+/// The row blocks of the recurrent mixers for two positions. Those of attention win with
+/// the shape of the table.
+pub(crate) const RECURRENT_TWO: Shape = s(1, 0, 4, 1);
 
 pub(crate) fn shape(layout: SpecLayout, width: SpecWidth) -> Shape {
     SHAPES[layout.index()][width.index()]
@@ -58,9 +62,9 @@ pub(crate) fn instance(name: &str, layout: SpecLayout, positions: usize, shape: 
         layout.template(), positions / split as usize)
 }
 
-/// The instantiations behind `metal::SPEC_ENTRIES`, appended to the library.
+/// The instantiations behind `metal::SPEC_ENTRIES` and `Kernel::SpecRecurrentTwo`, appended to the library.
 pub(crate) fn instances() -> String {
-    let mut out = String::new();
+    let mut out = instance("lwie_spec_rows_2_recurrent", SpecLayout::RowBlocks, 2, RECURRENT_TWO);
     for layout in SpecLayout::ALL {
         for width in SpecWidth::ALL {
             out.push_str(&instance(crate::metal::SPEC_ENTRIES[layout.index()][width.index()], layout,
@@ -122,6 +126,18 @@ impl Projection {
             shape(self.layout, self.width).threads(), weights, x, y)
     }
 
+    /// `encode` for the tensors of a recurrent mixer, which have a shape of their own for
+    /// two positions. The bits are the same.
+    pub(crate) fn encode_recurrent(&self, encoder: &mut impl Encoder, weights: &[Slice], x: Slice, y: Slice)
+        -> io::Result<()>
+    {
+        if (self.layout, self.width) != (SpecLayout::RowBlocks, SpecWidth::Two) {
+            return self.encode(encoder, weights, x, y);
+        }
+        self.launch(encoder, Kernel::SpecRecurrentTwo, self.threadgroups_for(RECURRENT_TWO)?, RECURRENT_TWO.threads(),
+            weights, x, y)
+    }
+
     /// The same product in the matrix units, near the exact one and not equal
     /// to it, for eight, sixteen or thirty-two positions.
     #[cfg(feature = "sequences")]
@@ -181,7 +197,8 @@ mod tests {
                 assert_eq!(text.matches(&line).count(), 1, "{name}");
             }
         }
-        assert_eq!(text.lines().count(), 24);
+        assert_eq!(text.lines().count(), 25);
+        assert!(text.contains("[[host_name(\"lwie_spec_rows_2_recurrent\")]] kernel void lwie_spec_rows<2, 1, 0, 1>"));
     }
 
     #[test]

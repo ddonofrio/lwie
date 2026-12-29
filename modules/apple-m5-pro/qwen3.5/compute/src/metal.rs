@@ -233,6 +233,9 @@ pub enum Kernel { Q8MatVec, PrepareHeads, Attention, Convolution, DeltaInputs, D
     AttentionMatrixMerge,
     #[cfg(feature = "speculative")]
     Spec(SpecLayout, SpecWidth),
+    /// `Spec(RowBlocks, Two)` in the shape that wins for the recurrent mixers.
+    #[cfg(feature = "speculative")]
+    SpecRecurrentTwo,
     /// A projection of eight positions in the matrix units, which round.
     #[cfg(feature = "sequences")]
     SpecMatrix(SpecLayout, SpecWidth),

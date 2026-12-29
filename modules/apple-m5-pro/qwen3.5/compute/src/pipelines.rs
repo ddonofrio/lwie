@@ -153,6 +153,8 @@ pipelines! {
     #[cfg(feature = "speculative")]
     SpecRowBlocksTwo [Kernel::Spec(SpecLayout::RowBlocks, SpecWidth::Two)] => ("lwie_spec_rows_2", metal::SPEC_SOURCE, crate::spec_q8::SHAPES[0][0].threads()),
     #[cfg(feature = "speculative")]
+    SpecRecurrentTwo => ("lwie_spec_rows_2_recurrent", "", crate::spec_q8::RECURRENT_TWO.threads()),
+    #[cfg(feature = "speculative")]
     SpecRowBlocksFour [Kernel::Spec(SpecLayout::RowBlocks, SpecWidth::Four)] => ("lwie_spec_rows_4", "", crate::spec_q8::SHAPES[0][1].threads()),
     #[cfg(feature = "speculative")]
     SpecRowBlocksFive [Kernel::Spec(SpecLayout::RowBlocks, SpecWidth::Five)] => ("lwie_spec_rows_5", "", crate::spec_q8::SHAPES[0][2].threads()),
@@ -350,7 +352,7 @@ mod tests {
         #[cfg(all(feature = "sequences", feature = "attention-chunked", feature = "kv-fp16"))]
         all.extend([Kernel::AttentionChunksSplitF16Pair, Kernel::AttentionMergeSplitPair]);
         #[cfg(feature = "speculative")]
-        all.extend([Kernel::SpecCopy, Kernel::SpecRankPair, Kernel::FirstProjectionLoad, Kernel::FirstProjectionStore,
+        all.extend([Kernel::SpecRecurrentTwo, Kernel::SpecCopy, Kernel::SpecRankPair, Kernel::FirstProjectionLoad, Kernel::FirstProjectionStore,
             Kernel::PairHigh, Kernel::PairSeed, Kernel::PairExact]);
         #[cfg(feature = "sequences")]
         all.extend([Kernel::SpecConvVerify, Kernel::SpecRingCommit, Kernel::SpecDeltaVerify, Kernel::SpecDeltaCommit,

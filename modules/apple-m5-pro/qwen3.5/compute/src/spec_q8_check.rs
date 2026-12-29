@@ -187,7 +187,12 @@ impl Rig {
     }
 
     pub(super) fn table(&self, e: &mut MetalEncoder, item: &Item, width: SpecWidth) -> io::Result<()> {
-        Self::projection(item, width).encode(e, &item.weights, self.at(X_AT), self.at(Y_AT))?;
+        let projection = Self::projection(item, width);
+        let (x, y) = (self.at(X_AT), self.at(Y_AT));
+        match item.group {
+            Group::Recurrent => projection.encode_recurrent(e, &item.weights, x, y)?,
+            _ => projection.encode(e, &item.weights, x, y)?,
+        }
         if item.barrier { e.buffer_barrier()?; }
         Ok(())
     }
