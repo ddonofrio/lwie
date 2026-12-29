@@ -1,6 +1,6 @@
 # Build, install and verify LWIE on a Mac
 
-This guide follows the 0.58.36-beta version from a clean checkout through a local service, an HTTP request and an embedded Rust request. Run the shell blocks in order in one native Apple silicon terminal. Use one loaded model at a time.
+This guide takes the beta from a clean checkout through a local service, an HTTP request and an embedded Rust request. Run the shell blocks in order in one native Apple silicon terminal. Use one loaded model at a time.
 
 ## 1. Check the target
 
@@ -43,14 +43,14 @@ The local binaries use the Apple system frameworks and the installed module. Pyt
 
 ## 3. Build from the pinned source
 
-Use a fresh directory. The explicit Git revision fixes the application and module sources. It is the last commit before the beta: its code is that of 0.58.35-beta, and it reports itself as 0.58.34-alpha. `--locked` uses the committed dependency versions.
+Use a fresh directory. The explicit Git revision fixes the application and module sources. It is 0.58.36-beta, the newest beta commit when this guide was last checked. `--locked` uses the committed dependency versions.
 
 ```sh
 mkdir -p "$HOME/src"
 cd "$HOME/src"
-git clone https://github.com/ddonofrio/lwie.git lwie-0.58.36-beta
-cd lwie-0.58.36-beta
-git switch --detach 87305b3ce534708ae2ea21fd35396b8e852ffc89
+git clone https://github.com/ddonofrio/lwie.git lwie-beta
+cd lwie-beta
+git switch --detach 5c0292e3626ae7d3bcada3b6f83cc95c09b9aa16
 git rev-parse HEAD
 unset CARGO_TARGET_DIR LWIE_MODULE_PATH LWIE_PROFILE_DIR
 ./lwie --help
@@ -69,7 +69,7 @@ du -sh target
 Keep all three in one private directory. The CLI starts the neighboring `lwied`. The SDK looks beside the executable for trusted libraries. A custom `LWIE_MODULE_PATH` replaces that search with a colon-separated list of trusted library files or directories. `LWIE_PROFILE_DIR` adds profile JSON files to the built-in profiles. Keep both variables unset for the first run.
 
 ```sh
-export LWIE_BIN="$HOME/.local/opt/lwie-0.58.36-beta/bin"
+export LWIE_BIN="$HOME/.local/opt/lwie-beta/bin"
 install -d -m 755 "$LWIE_BIN"
 install -m 755 target/release/lwie target/release/lwied "$LWIE_BIN/"
 install -m 644 target/release/liblwie_module_qwen35.dylib "$LWIE_BIN/"
@@ -91,14 +91,14 @@ if [ -f "$MODEL" ] && [ "${MODEL##*.}" != gguf ]; then
     export MODEL="$linkdir/omnicoder-9b.gguf"
 fi
 if [ ! -f "$MODEL" ]; then
-  curl -fL --retry 3 -o "$MODEL.part" \
+  curl -fL --retry 3 -C - -o "$MODEL.part" \
     https://huggingface.co/Tesslate/OmniCoder-9B-GGUF/resolve/c06117a99179f36962d782946970726b9fc9e533/omnicoder-9b-q8_0.gguf &&
     mv "$MODEL.part" "$MODEL"
 fi
 printf '%s  %s\n' 3bb360f0d5bf788503dcd751e704760173298a35b26602dfb939474d87745732 "$MODEL" | shasum -a 256 -c -
 ```
 
-Continue only after `OK`. The `.gguf` symlink reuses existing weights in place.
+Continue only after `OK`. If the download stops, run the block again and it continues where it stopped. The `.gguf` symlink reuses existing weights in place.
 
 The module drafts tokens with a prediction head when `nextn-only.gguf` is in the model's folder. Generation then verifies several tokens per pass and returns the same output. Create the 259 MB file with the script below. It reads 15 tensors from the [pinned donor](../benchmarks/omnicoder-mtp.md) and writes the file after its SHA-256 matches. With a full local copy of the donor, add `--donor` and its path. The head and its workspace use about 0.84 GB more device memory at the default context. Generation runs plain steps when the file is absent.
 

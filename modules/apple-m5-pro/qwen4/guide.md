@@ -60,9 +60,20 @@ Continue only after three `OK`. If you already have a file, put a symbolic link 
 
 ## 3. Build and install
 
-The build script and the `./lwie` launcher leave this module out until it passes its comparison. Build it by name, from the root of a checkout.
+The build script and the `./lwie` launcher leave this module out until it passes its comparison. Build it by name, from the root of a checkout. Use the commit of [step 3 of the installation guide](../../../docs/install.md#3-build-from-the-pinned-source). If you did not follow that guide, get it first.
 
 ```sh
+mkdir -p "$HOME/src"
+cd "$HOME/src"
+git clone https://github.com/ddonofrio/lwie.git lwie-beta
+cd lwie-beta
+git switch --detach 5c0292e3626ae7d3bcada3b6f83cc95c09b9aa16
+```
+
+Then build and install.
+
+```sh
+unset CARGO_TARGET_DIR LWIE_MODULE_PATH LWIE_PROFILE_DIR
 cargo build --release --locked -p lwie-cli -p lwied -p lwie-module-qwen4
 export LWIE_BIN="$HOME/.local/opt/lwie-qwen4/bin"
 install -d -m 755 "$LWIE_BIN"
