@@ -84,6 +84,7 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [KV-01](kv-01.md) | Does FP16 K/V storage keep outputs and reduce attention traffic? | Unrecorded | Attention cache |
 | [ATTN-01](attn-01.md) | Which single-row attention reader is fastest: legacy, shared, serial or split chunks? | Unrecorded | Decode attention |
 | [ATTN-02](attn-02.md) | From which context length does the matrix reader beat the chunked reader? | Unrecorded | Lanes of 1 to 8 rows |
+| [ATTN-03](attn-03.md) | Does one read of the K/V caches for all the rows of a pass save time with the same bits? | Open | Qwen3.5 on Apple M5 Pro, passes of 2 to 8 rows |
 | [SPEC-01](spec-01.md) | What does a multi-position pass cost relative to a plain step? | Unrecorded | Passes of 2, 4, 8 and 16 positions |
 | [SPEC-02](spec-02.md) | Does a suffix-lookup proposer make speculative generation faster? | Unrecorded | Greedy and sampled generation |
 | [SPEC-03](spec-03.md) | Do passes of eight rows cost about what one row does in the matrix units? | Confirmed | Joint passes of several requests |
@@ -149,6 +150,7 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-38](qwen4-38.md) | Do the head, the best 20 and the sampler fit in the time Splash's head takes? | Open | Qwen4-35B-A3B UD-IQ4_XS, isolated kernels |
 | [QWEN4-41](qwen4-41.md) | Does LWIE's DFlash2 run guess as the scalar reference, and in less time than Splash's? | Open | DFlash2 for Qwen4-35B-A3B, eight rows, one sequence |
 | [QWEN4-72](qwen4-72.md) | Can the draft's run lose the time that it spends beyond its reads, outside the head? | Confirmed | DFlash2 for Qwen4-35B-A3B on Apple M5 Pro, eight rows, one sequence |
+| [QWEN4-73](qwen4-73.md) | Can a mixer's kernel run inside the product that feeds it? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, 1 to 8 rows |
 | [QWEN4-40](qwen4-40.md) | What does a checked row cost in a pass of Qwen4? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, passes of 1 to 16 rows |
 | [QWEN4-39](qwen4-39.md) | Does the plain step give Splash's predictions, and in what time? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, one token a pass |
 | [QWEN4-69](qwen4-69.md) | What does the model lose if a block leaves out its weakest routed experts? | Open | Scalar reference of Qwen4-35B-A3B against Splash |
@@ -182,6 +184,7 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-100](qwen4-100.md) | Can a prompt work in the memory that the expert store already has? | Confirmed | First two tokens of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro |
 | [QWEN4-101](qwen4-101.md) | Can a short prompt read experts before it knows that it needs them? | Confirmed | Prompts and turns of up to 511 new tokens, Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro |
 | [QWEN4-102](qwen4-102.md) | Up to how many tokens is guessing better than reading every expert ahead? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, prompts and turns of 24 to 940 new tokens |
+| [QWEN4-103](qwen4-103.md) | Do both products of an expert in one dispatch shorten a short prompt? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, prompts of 32 to 256 tokens |
 | [QWEN4-95](qwen4-95.md) | Can a long prompt choose its blocks from fewer near scores? | Confirmed | Prompt pass of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, rows that see more than 2,051 tokens |
 | [QWEN4-68](qwen4-68.md) | Can the weights of the next product be read while the small kernels before it run? | Rejected | Qwen4-35B-A3B UD-IQ4_XS, passes of 1, 2, 4 and 8 rows |
 | [QWEN4-91](qwen4-91.md) | What keeps the router of a Qwen4 prompt from the rate of the matrix units? | Confirmed | Prompt pass of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows |

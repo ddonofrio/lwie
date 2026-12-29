@@ -8,6 +8,7 @@ cargo test --locked --test mtp
 swift tests/delta_output_metal.swift src/delta_output.metal
 swift tests/delta_chain_metal.swift src
 swift tests/attention_chain_metal.swift src
+swift tests/attention_chunked_metal.swift src
 ```
 
 For tokenizer and chat parity set `LWIE_TEST_GGUF` to the local OmniCoder-9B Q8_0 path and run these individually.

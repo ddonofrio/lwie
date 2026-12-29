@@ -221,20 +221,23 @@ class LocalService(unittest.TestCase):
             self.assertEqual(reply['usage'], {'prompt_tokens': 3, 'total_tokens': 3})
             unit = reply['data'][0].pop('embedding')
             self.assertEqual(reply['data'], [{'object': 'embedding', 'index': 0}])
-            for value, expected in zip(unit, (.6, .8, 0, 0), strict=True):
+            self.assertEqual(len(unit), 4)
+            for value, expected in zip(unit, (.6, .8, 0, 0)):
                 self.assertAlmostEqual(value, expected, places=6)
             self.assertAlmostEqual(sum(v * v for v in unit), 1, places=6)
         many = self.http('embeddings', {'model': 'first', 'input': ['a', 'private text'],
                                         'encoding_format': 'float', 'dimensions': 4}, base=port)
         self.assertEqual([d['index'] for d in many['data']], [0, 1])
-        for a, b in zip(many['data'][0]['embedding'], many['data'][1]['embedding'], strict=True):
+        self.assertEqual([len(d['embedding']) for d in many['data']], [4, 4])
+        for a, b in zip(many['data'][0]['embedding'], many['data'][1]['embedding']):
             self.assertAlmostEqual(a, b, places=6)
         self.assertEqual(many['usage']['prompt_tokens'], 13)
         packed = self.http('embeddings', {'model': 'first', 'input': [[5, 6], [7]],
                                           'encoding_format': 'base64'}, base=port)
         self.assertEqual(packed['usage']['total_tokens'], 3)
         plain = self.http('embeddings', {'model': 'first', 'input': [[5, 6], [7]]}, base=port)
-        for item, same in zip(packed['data'], plain['data'], strict=True):
+        self.assertEqual([len(packed['data']), len(plain['data'])], [2, 2])
+        for item, same in zip(packed['data'], plain['data']):
             self.assertEqual(base64.b64decode(item['embedding']), struct.pack('<4f', *same['embedding']))
         self.assertEqual(len(self.http('embeddings', {'model': 'first', 'input': [5, 6]}, base=port)['data']), 1)
         for bad in ({'input': 'abc'}, {'model': 'first'}, {'model': 'first', 'input': ''},
