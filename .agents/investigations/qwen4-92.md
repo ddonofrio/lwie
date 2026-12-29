@@ -37,6 +37,7 @@
 - 2026-12-28 · The rule for step 2 written, before its run on the Mac. The replay of `main`'s loop gives +3.3% when sampling and +3.4% at temperature 0, before cost.
 - 2026-12-28 · Step 2 run on the Mac mini. The block adds 0.39 ms a cycle when sampling and 0.44 at temperature 0, against limits of 0.20 and 0.23. Rejected.
 - 2026-12-29 · [An independent review](https://github.com/ddonofrio/lwie/issues/144#issuecomment-8190712825) found the evidence sufficient. The forms, the program, its script and its tests left the code.
+- 2026-12-29 · The review [withdrew that verdict](https://github.com/ddonofrio/lwie/issues/144#issuecomment-8192456363). The limits are targets, and the net is about zero with an interval on both sides, so nothing shows a loss. The removal waits for more replies at temperature 0 in the replay, with the program at `95430c05`.
 
 ## Rule of step 2, written before its run
 

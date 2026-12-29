@@ -19,6 +19,14 @@ A form that loses or gains nothing leaves the code, after an independent review 
 - `Options::prime` of Qwen4 prompts, which left the experts of the last tokens in the store, with the program that timed it. The first token came 2 to 9 ms later and no step was shorter ([QWEN4-99](../investigations/qwen4-99.md), [issue #91](https://github.com/ddonofrio/lwie/issues/91)). `plain_step prompt --after` now fills the store by plain steps.
 - `ExpertForm::joined` of Qwen4 prompts, both products of an expert in one dispatch. It keeps the device busy 10.0 to 16.8 ms longer at 32 to 256 tokens, and no first token comes earlier ([QWEN4-103](../investigations/qwen4-103.md), [issue #194](https://github.com/ddonofrio/lwie/issues/194)).
 
+Some of these removals wait for a measurement, because the review found a case that nobody timed. A form that wins its measurement comes back by a revert of its commit:
+
+- `Chaining::Always`: whole passes of 5 to 8 rows that miss experts ([correction](https://github.com/ddonofrio/lwie/issues/84#issuecomment-8192455956)). Its commit is under the ones of `Conversion::Later` and of the guesses, so revert those two first.
+- The second opinion: more replies at temperature 0 in the replay ([correction](https://github.com/ddonofrio/lwie/issues/144#issuecomment-8192456363)).
+- The guesses of the expert step: a reply after one of another kind.
+- `four_lists`: prompts of 2,500 to 8,000 tokens.
+- `Options::prime`: a cold store.
+
 ## Validation
 
 The checks of the repository on Linux, and a type check of both compute libraries for macOS. The kernels compile only on a Mac, so `./scripts/check` there at the final commit decides.
