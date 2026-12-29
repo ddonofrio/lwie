@@ -185,7 +185,7 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-100](qwen4-100.md) | Can a prompt work in the memory that the expert store already has? | Confirmed | First two tokens of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro |
 | [QWEN4-101](qwen4-101.md) | Can a short prompt read experts before it knows that it needs them? | Confirmed | Prompts and turns of up to 511 new tokens, Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro |
 | [QWEN4-102](qwen4-102.md) | Up to how many tokens is guessing better than reading every expert ahead? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, prompts and turns of 24 to 940 new tokens |
-| [QWEN4-103](qwen4-103.md) | Do both products of an expert in one dispatch shorten a short prompt? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, prompts of 32 to 256 tokens |
+| [QWEN4-103](qwen4-103.md) | Do both products of an expert in one dispatch shorten a short prompt? | Rejected | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, prompts of 32 to 256 tokens |
 | [QWEN4-95](qwen4-95.md) | Can a long prompt choose its blocks from fewer near scores? | Confirmed | Prompt pass of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, rows that see more than 2,051 tokens |
 | [QWEN4-68](qwen4-68.md) | Can the weights of the next product be read while the small kernels before it run? | Rejected | Qwen4-35B-A3B UD-IQ4_XS, passes of 1, 2, 4 and 8 rows |
 | [QWEN4-91](qwen4-91.md) | What keeps the router of a Qwen4 prompt from the rate of the matrix units? | Confirmed | Prompt pass of Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, chunks of 2,048 rows |

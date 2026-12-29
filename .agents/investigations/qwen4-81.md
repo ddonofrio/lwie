@@ -28,7 +28,7 @@
 | `both` | One SIMD group multiplies gate and up | Slower from 32 to 512 rows |
 | `pair-eights` | A tile of at most eight rows runs products of eight rows | Slower at every size |
 | `pair-fill` | A threadgroup computes its table of code pairs | Level at every size, in prompts and in replies |
-| Both products in one dispatch, as Splash does for small steps | | Not written. [QWEN4-103](qwen4-103.md) writes it. Splash's own figure is a gain of 1% at 24 to 128 rows |
+| Both products in one dispatch, as Splash does for small steps | | Not written here. [QWEN4-103](qwen4-103.md) wrote it later, and its stage takes 28% to 39% longer. Splash's own figure is a gain of 1% at 24 to 128 rows |
 | The decode path's kernel for experts with one or two rows | | Not written. It takes about 7.3 µs for an expert at one row, and the tiles take 7.6 µs at 64 rows with 6.3 rows for an expert. *Quotients of measured times from two programs* |
 
 ## Evidence

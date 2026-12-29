@@ -39,8 +39,6 @@ pub const RECURRENT_SUMS_SOURCE: &str = include_str!("recurrent_sums.metal");
 pub const RECURRENT_BLOCKS_SOURCE: &str = include_str!("recurrent_blocks.metal");
 pub const EXPERTS_SOURCE: &str = include_str!("experts.metal");
 pub const EXPERT_TILES_SOURCE: &str = include_str!("expert_tiles.metal");
-/// Follows `EXPERT_TILES_SOURCE` for `ExpertForm::joined`.
-pub const EXPERT_JOINED_SOURCE: &str = include_str!("expert_joined.metal");
 pub const ATTENTION_SOURCE: &str = include_str!("attention.metal");
 /// Goes after `ATTENTION_SOURCE`.
 pub const SHARED_SOURCE: &str = include_str!("shared.metal");
