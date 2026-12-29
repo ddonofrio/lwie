@@ -80,7 +80,7 @@ lwie --help
 
 ## 5. Verify the model
 
-Use the [pinned Tesslate file](https://huggingface.co/Tesslate/OmniCoder-9B-GGUF/blob/c06117a99179f36962d782946970726b9fc9e533/omnicoder-9b-q8_0.gguf). Set `MODEL` to an existing absolute path ending in `.gguf` or download the file into a dedicated model directory. With a cached blob named by its digest, use a symbolic link as shown below. This block checks the full file against the [artifact record](../benchmarks/results/omnicoder-mtp-identity.json). The SDK separately matches the GGUF header fingerprint for the template, tokenizer and profile.
+Use the [pinned Tesslate file](https://huggingface.co/Tesslate/OmniCoder-9B-GGUF/blob/c06117a99179f36962d782946970726b9fc9e533/omnicoder-9b-q8_0.gguf). Set `MODEL` to an existing absolute path ending in `.gguf`, or run `unset MODEL` if it names another model and download the file into a dedicated model directory. With a cached blob named by its digest, use a symbolic link as shown below. This block checks the full file against the [artifact record](../benchmarks/results/omnicoder-mtp-identity.json). The SDK separately matches the GGUF header fingerprint for the template, tokenizer and profile.
 
 ```sh
 mkdir -p "$HOME/Models"

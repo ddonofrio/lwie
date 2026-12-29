@@ -2,7 +2,7 @@
 
 [Back to the module](README.md) · Settings and request rules are in [the module's reference](plugin/README.md)
 
-This guide takes a Mac from the model files to a first reply. It is for people who try the module while LWIE is in [beta](../../../DEVELOPMENT.md#version-stages). **Every step has run on one Mac mini, except the downloads, which ran on Linux.** [What has run](#what-has-run) says which commands were tried and where, and [Speed and memory](#speed-and-memory) gives the figures measured so far.
+This guide takes a Mac from the model files to a first reply. It is for people who try the module while LWIE is in [beta](../../../DEVELOPMENT.md#version-stages). **Steps 1 to 4 have run on one Mac mini, except the downloads, which ran on Linux.** [What has run](#what-has-run) says which commands were tried and where, and [Speed and memory](#speed-and-memory) gives the figures measured so far.
 
 ## 1. Check the Mac
 
@@ -73,6 +73,7 @@ git switch --detach 5c0292e3626ae7d3bcada3b6f83cc95c09b9aa16
 Then build and install.
 
 ```sh
+cd "$HOME/src/lwie-beta"
 unset CARGO_TARGET_DIR LWIE_MODULE_PATH LWIE_PROFILE_DIR
 cargo build --release --locked -p lwie-cli -p lwied -p lwie-module-qwen4
 export LWIE_BIN="$HOME/.local/opt/lwie-qwen4/bin"
@@ -86,7 +87,7 @@ This folder is apart from an installation for other models. The SDK contains the
 
 ## 4. Start and talk to it
 
-Only one service can use port 8080, and only one model fits in memory. The service also opens port 8081 for embeddings, where this model does not appear. Stop a service that is already running with `lwie stop`. A folder of its own keeps the settings of this one apart.
+Only one service can use port 8080, and only one model fits in memory. The service also opens port 8081 for embeddings, where this model does not appear. Stop a service that is already running with `lwie stop`, in the terminal that started it or with the same `LWIE_HOME`. A folder of its own keeps the settings of this one apart.
 
 ```sh
 export LWIE_HOME="$HOME/.lwie-qwen4"
