@@ -294,3 +294,48 @@ for n in [2, 4, 8] {
     }
 }
 print("Chunk \(chunk): all \(rowCases) multi-row cases bit-equal per row")
+
+// The joint reader (attention_rows.metal): one read of the cache for all rows.
+// Each row must equal its single-row launch of the serial kernels, bit for bit.
+// Its first row sees more than one chunk; the FP16 cache is the only one.
+let jointLibrary = try! device.makeLibrary(source: chunked + "\n" + source("attention_rows.metal"), options: nil)
+let splitMerge = pipeline(jointLibrary, "lwie_attention_merge_split")
+var jointCases = 0
+for n in 2...maxRows {
+    let entry = pipeline(jointLibrary, "lwie_attention_chunks_rows_\([2, 4, 5, 6, 8].first { $0 >= n }!)")
+    for start in [chunk, chunk + 1, 2 * chunk - n / 2, 2 * chunk - 1, 2 * chunk, 3000 - n, capacity - n] {
+        fill(start + n, .random)
+        for i in 0..<(maxRows * 8192) { qr[i] = random() * 4 }
+        // Row r must not see the later rows: single-row launches are the
+        // reference, and a poisoned copy of the later slots follows.
+        for r in 0..<n { launch(true, tokens: start + r + 1, rows: 1, queryRow: r, out: singleOut, outRow: r) }
+        let a = rowsOut.contents().assumingMemoryBound(to: Float.self)
+        let b = singleOut.contents().assumingMemoryBound(to: Float.self)
+        for clean in stride(from: n, through: 1, by: -1) {
+            if clean < n { poison(start + clean, start + clean + 1) }
+            var params: (UInt32, UInt32) = (UInt32(start + 1), UInt32(n))
+            let command = queue.makeCommandBuffer()!
+            let e = command.makeComputeCommandEncoder()!
+            e.setComputePipelineState(entry)
+            for (i, x) in [queryRows, keys16, values16, rowsOut, rowsPartials].enumerated() { e.setBuffer(x, offset: 0, index: i) }
+            e.setBytes(&params, length: 8, index: 5)
+            e.dispatchThreadgroups(MTLSize(width: (start + n + chunk - 1) / chunk * 4, height: 1, depth: 1),
+                                   threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
+            e.setComputePipelineState(splitMerge)
+            for (i, x) in [queryRows, rowsPartials, rowsOut].enumerated() { e.setBuffer(x, offset: 0, index: i) }
+            e.setBytes(&params, length: 8, index: 3)
+            e.dispatchThreadgroups(MTLSize(width: n * 16 * 4, height: 1, depth: 1),
+                                   threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1))
+            e.endEncoding()
+            command.commit()
+            command.waitUntilCompleted()
+            check(command.status == .completed, "Metal failed: \(String(describing: command.error))")
+            for i in 0..<(clean * 4096) {
+                check(a[i].isFinite && a[i].bitPattern == b[i].bitPattern,
+                      "joint n=\(n) start=\(start) clean=\(clean): row \(i / 4096) channel \(i % 4096) is \(a[i]), single row \(b[i])")
+            }
+        }
+        jointCases += 1
+    }
+}
+print("Chunk \(chunk): all \(jointCases) joint cases bit-equal per row; later slots unread")
