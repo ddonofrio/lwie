@@ -1,0 +1,17 @@
+# The end of the beta
+
+What is measured and checked before the beta gets its tag, on one Mac mini with M5 Pro.
+
+- [measure.sh](measure.sh) runs the short fidelity and memory measurements of issues [#240](https://github.com/ddonofrio/lwie/issues/240), [#214](https://github.com/ddonofrio/lwie/issues/214), [#88](https://github.com/ddonofrio/lwie/issues/88), [#159](https://github.com/ddonofrio/lwie/issues/159) and [#239](https://github.com/ddonofrio/lwie/issues/239), one stage after another. [router.py](router.py) has the rule for the time of `router_rounded`.
+
+`measure.sh`, the runbook and the checklist of the series were lost with a shared folder on 2026-12-29 and written again from the issues and the scripts that they call.
+
+## Rules of measure.sh, fixed before its first run
+
+| Issue | What runs | What it decides |
+| --- | --- | --- |
+| #240 | Four processes in mirrored order, `best`, `best` again and `router_rounded` after 4,000 and 32,000 tokens | No clear gain, by the rule in [router.py](router.py), ends the issue and the form leaves the code. A gain adds the fidelity runs of [its rule](../qwen4-long-context/README.md#state_joined-after-8000-tokens-and-router_rounded) |
+| #214 | Twelve texts after 8,000 tokens with and without `state_joined` | [The same rule](../qwen4-long-context/README.md#state_joined-after-8000-tokens-and-router_rounded). The maintainer decides after an open verdict |
+| #88 | Passes of 1 and 8 rows with the arms `none`, `f32` and `all` | [Its rule](../qwen4-verify-pass/README.md#which-stage-starts-it), point 1, and what is left with every stage in registers. The single stages do not run |
+| #159 | The process part of the memory plan, and the first steps after 660 s without a command | The plan takes the figure read after the replies. The rest is longer than the 600 s for which the engine keeps its memory resident |
+| #239 | One serial Qwen3.5 prompt against the FP16 one at 2,900, 10,000 and 50,000 IDs | [The rule of PREFILL-07](../../../.agents/investigations/prefill-07.md) |
