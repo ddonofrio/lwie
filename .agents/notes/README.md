@@ -220,3 +220,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Check the size of an embedding](2026-12-29-embedding-size.md)
 - [Find a stop string in the text of an incomplete call](2026-12-29-stop-in-withheld-text.md)
 - [Draw a new seed for each request](2026-12-29-seed-for-each-request.md)
+- [Count beside the series, and score the build that ships](2026-12-29-qwen4-beta-series.md)
