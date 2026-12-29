@@ -354,7 +354,17 @@ mod tests {
     const ARENA: usize = 1;
     const INPUT: usize = 2;
     const LOGITS: usize = 3;
-    const SIZES: [usize; 4] = [ROWS * ROW_BYTES, BYTES, WIDTH as usize * 4, ROWS * 4];
+    #[cfg(feature = "sampling")]
+    const CANDIDATES: usize = 4;
+    #[cfg(feature = "sampling")]
+    const TOP: usize = 5;
+    const SIZES: &[usize] = &[
+        ROWS * ROW_BYTES, BYTES, WIDTH as usize * 4, ROWS * 4,
+        #[cfg(feature = "sampling")]
+        TILE_CANDIDATE_BYTES,
+        #[cfg(feature = "sampling")]
+        TOP_BYTES,
+    ];
 
     /// Every region, stated here apart from the offsets of the encoders. No
     /// region of the arena takes the place of another during a step: `bounds`
@@ -413,7 +423,7 @@ mod tests {
 
     fn record(encode: impl Fn(&mut Record, Slice, &Workspace, Slice) -> io::Result<()>) -> Record {
         let whole = |buffer| Slice { buffer, byte_offset: 0 };
-        let work = Workspace { normalized: whole(INPUT), logits: whole(LOGITS), tiles: whole(4), token: whole(5) };
+        let work = Workspace { normalized: whole(INPUT), logits: whole(LOGITS), tiles: whole(6), token: whole(7) };
         let mut record = Record::default();
         encode(&mut record, whole(WEIGHTS), &work, whole(ARENA)).unwrap();
         record
@@ -470,6 +480,27 @@ mod tests {
         assert_eq!(check(&regions(), &steps, &top), Ok(()));
         let refine = record(|e, weights, work, arena| encode_top_refine(e, weights, work, arena, 40));
         assert_eq!(check(&regions(), &REFINE, &refine), Ok(()));
+    }
+
+    /// The candidates of a full score vector have two buffers of their own.
+    #[cfg(feature = "sampling")]
+    #[test]
+    fn the_dispatches_over_a_full_vector_share_no_written_bytes() {
+        let at = |name, buffer, start, bytes, align| Region { name, buffer, start, bytes, align };
+        let regions = [
+            at("logits", LOGITS, 0, ROWS * 4, 4),
+            at("scores", CANDIDATES, 0, TILES * 16, 16),
+            at("indices", CANDIDATES, TILES * 16, TILES * 16, 16),
+            at("top", TOP, 0, 1040 + 1024 * 8, 16),
+        ];
+        let steps: [Step; 3] = [
+            (Kernel::VocabSeedTile, &["logits", "*scores", "*indices"]),
+            (Kernel::TopRank, &["scores", "indices", "*top"]),
+            (Kernel::TopCompact, &["logits", "*top"]),
+        ];
+        let whole = |buffer| Slice { buffer, byte_offset: 0 };
+        let full = record(|e, _, work, _| encode_top_full(e, work.logits, whole(CANDIDATES), whole(TOP), 40));
+        assert_eq!(check(&regions, &steps, &full), Ok(()));
     }
 
     #[test]
