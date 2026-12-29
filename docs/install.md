@@ -1,6 +1,6 @@
 # Build, install and verify LWIE on a Mac
 
-This guide follows the 0.58.34-alpha development snapshot from a clean checkout through a local service, an HTTP request and an embedded Rust request. Run the shell blocks in order in one native Apple silicon terminal. Use one loaded model at a time.
+This guide follows the 0.58.35-beta version from a clean checkout through a local service, an HTTP request and an embedded Rust request. Run the shell blocks in order in one native Apple silicon terminal. Use one loaded model at a time.
 
 ## 1. Check the target
 
@@ -43,14 +43,14 @@ The local binaries use the Apple system frameworks and the installed module. Pyt
 
 ## 3. Build from the pinned source
 
-Use a fresh directory. The explicit Git revision fixes the application and module sources. `--locked` uses the committed dependency versions.
+Use a fresh directory. The explicit Git revision fixes the application and module sources. It is the last commit before the beta: its code is that of 0.58.35-beta, and it reports itself as 0.58.34-alpha. `--locked` uses the committed dependency versions.
 
 ```sh
 mkdir -p "$HOME/src"
 cd "$HOME/src"
-git clone https://github.com/ddonofrio/lwie.git lwie-0.58.34-alpha
-cd lwie-0.58.34-alpha
-git switch --detach 5f618bdbecd33383d7862dac5c0339b52b2c8852
+git clone https://github.com/ddonofrio/lwie.git lwie-0.58.35-beta
+cd lwie-0.58.35-beta
+git switch --detach 87305b3ce534708ae2ea21fd35396b8e852ffc89
 git rev-parse HEAD
 unset CARGO_TARGET_DIR LWIE_MODULE_PATH LWIE_PROFILE_DIR
 ./lwie --help
@@ -69,7 +69,7 @@ du -sh target
 Keep all three in one private directory. The CLI starts the neighboring `lwied`. The SDK looks beside the executable for trusted libraries. A custom `LWIE_MODULE_PATH` replaces that search with a colon-separated list of trusted library files or directories. `LWIE_PROFILE_DIR` adds profile JSON files to the built-in profiles. Keep both variables unset for the first run.
 
 ```sh
-export LWIE_BIN="$HOME/.local/opt/lwie-0.58.34-alpha/bin"
+export LWIE_BIN="$HOME/.local/opt/lwie-0.58.35-beta/bin"
 install -d -m 755 "$LWIE_BIN"
 install -m 755 target/release/lwie target/release/lwied "$LWIE_BIN/"
 install -m 644 target/release/liblwie_module_qwen35.dylib "$LWIE_BIN/"
@@ -204,7 +204,7 @@ Successful deployment establishes a working SDK and service. Performance accepta
 
 ## Verification record
 
-On 21 December 2026 a developer cloned [the 0.0.1 base](https://github.com/ddonofrio/lwie/commit/5f618bdbecd33383d7862dac5c0339b52b2c8852) into an empty directory on an existing Mac mini. The checkout stayed clean. The host was Mac17,16 with Apple M5 Pro, 16 GPU cores, Metal 4, 24 GiB unified memory and macOS 27.2.1 (26B131).
+On 21 December 2026 a developer cloned [the 0.0.1 base](https://github.com/ddonofrio/lwie/commit/87305b3ce534708ae2ea21fd35396b8e852ffc89) into an empty directory on an existing Mac mini. The checkout stayed clean. The host was Mac17,16 with Apple M5 Pro, 16 GPU cores, Metal 4, 24 GiB unified memory and macOS 27.2.1 (26B131).
 
 | Step | Observed outcome |
 | --- | --- |
