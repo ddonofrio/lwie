@@ -7,7 +7,7 @@
 #   router     #240: whole prompts with `router_rounded`. Writes OUT/router.verdict: gain or none
 #   mid        #214: `state_joined` after 8,000 tokens, and #191: `four_lists`, `state_rounded` and both there. With a gain in `router`, also `router_rounded` there
 #   near       #191: `four_lists`, `state_rounded` and both after 4,000 tokens
-#   long       #240, only with a gain: after 32,000 tokens, and the usual texts
+#   long       #191: the same after 32,000 tokens, and the usual texts. With a gain in `router`, #240 too
 #   verdicts   the rule of qwen4-long-context/README.md over the batches
 #   rests      #159: the process part of the memory plan, and a store after 660 s of rest
 #   rounding   #239: the FP16 rounding of a Qwen3.5 prompt by its length. It goes last
@@ -95,28 +95,38 @@ router)
     "$PYTHON" "$results/beta-series/router.py" "$OUT" | tee "$OUT/router.txt" ;;
 mid)
     [ -e "$OUT/texts/mid-3/sequences.txt" ] || { rm -rf "$OUT"/texts/mid-*; "$long" mid-texts; }
-    arms="unjoined neither four state state_four"; ! gains || arms="$arms router"
+    arms="unjoined neither four state state_four"; ! gains || arms="$arms router three"
     for name in mid-1 mid-2 mid-3; do
         # shellcheck disable=SC2086
         batch "$name" $arms
     done ;;
 near)
     [ -e "$OUT/texts/near-3/sequences.txt" ] || { rm -rf "$OUT"/texts/near-*; "$long" near-texts; }
-    for name in near-1 near-2 near-3; do batch "$name" neither four state state_four; done ;;
+    arms="neither four state state_four"; ! gains || arms="$arms three"
+    for name in near-1 near-2 near-3; do
+        # shellcheck disable=SC2086
+        batch "$name" $arms
+    done ;;
 long)
-    gains || { echo "router_rounded gains nothing, so its long texts do not run"; return 0; }
-    FORMS="neither router" "$long" forms-usual | tee "$OUT/usual.txt"
-    for name in more-1 more-2 more-3; do batch "$name" neither router; done ;;
+    # `state_rounded` may run in short prompts too, and the 32,000 tokens were scored with the forms of 25 December only.
+    usual="neither state"; arms="neither four state state_four"
+    ! gains || { usual="$usual router"; arms="$arms router three"; }
+    FORMS=$usual "$long" forms-usual | tee "$OUT/usual.txt"
+    for name in more-1 more-2 more-3; do
+        # shellcheck disable=SC2086
+        batch "$name" $arms
+    done ;;
 verdicts)
     "$long" pair state_joined unjoined neither mid-1 mid-2 mid-3
-    for length in mid near; do
+    for length in mid near more; do
         for form in four state state_four; do "$long" pair "$form" neither "$form" "$length-1" "$length-2" "$length-3"; done
     done
     if gains; then
         "$long" pair router_rounded neither router mid-1 mid-2 mid-3
         "$long" pair router_rounded neither router more-1 more-2 more-3
-        cat "$OUT/usual.txt" "$OUT"/usual-*.json
-    fi ;;
+        for length in mid near more; do "$long" pair three neither three "$length-1" "$length-2" "$length-3"; done
+    fi
+    cat "$OUT/usual.txt" "$OUT"/usual-*.json ;;
 rests)
     [ -d "$draft" ] || { echo "No draft in $draft"; exit 1; }
     pgrep -xl 'splash|lwied|teacher-logits' && { echo 'Something else is running'; exit 1; }
