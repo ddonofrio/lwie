@@ -150,6 +150,7 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [QWEN4-38](qwen4-38.md) | Do the head, the best 20 and the sampler fit in the time Splash's head takes? | Open | Qwen4-35B-A3B UD-IQ4_XS, isolated kernels |
 | [QWEN4-41](qwen4-41.md) | Does LWIE's DFlash2 run guess as the scalar reference, and in less time than Splash's? | Open | DFlash2 for Qwen4-35B-A3B, eight rows, one sequence |
 | [QWEN4-72](qwen4-72.md) | Can the draft's run lose the time that it spends beyond its reads, outside the head? | Confirmed | DFlash2 for Qwen4-35B-A3B on Apple M5 Pro, eight rows, one sequence |
+| [QWEN4-73](qwen4-73.md) | Can a mixer's kernel run inside the product that feeds it? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, 1 to 8 rows |
 | [QWEN4-40](qwen4-40.md) | What does a checked row cost in a pass of Qwen4? | Open | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, passes of 1 to 16 rows |
 | [QWEN4-39](qwen4-39.md) | Does the plain step give Splash's predictions, and in what time? | Confirmed | Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, one token a pass |
 | [QWEN4-69](qwen4-69.md) | What does the model lose if a block leaves out its weakest routed experts? | Open | Scalar reference of Qwen4-35B-A3B against Splash |
