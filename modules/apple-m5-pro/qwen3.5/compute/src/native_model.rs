@@ -1347,6 +1347,10 @@ mod speculate_check;
 #[path = "attention_matrix_check.rs"]
 mod attention_matrix_check;
 
+#[cfg(all(test, feature = "attention-matrix", feature = "speculative"))]
+#[path = "attention_rows_check.rs"]
+mod attention_rows_check;
+
 #[cfg(all(test, feature = "batch-verify"))]
 mod batch_verification {
     use super::*;

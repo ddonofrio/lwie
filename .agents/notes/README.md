@@ -217,5 +217,6 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Keep the daemon when a client leaves at once](2026-12-29-early-leavers.md)
 - [Move LWIE to beta](2026-12-29-beta.md)
 - [Check the size of an embedding](2026-12-29-embedding-size.md)
+- [Read the Qwen3.5 caches once for all the rows of a pass](2026-12-29-joint-attention-reader.md)
 - [Find a stop string in the text of an incomplete call](2026-12-29-stop-in-withheld-text.md)
 - [Draw a new seed for each request](2026-12-29-seed-for-each-request.md)

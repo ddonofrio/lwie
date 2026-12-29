@@ -140,6 +140,16 @@ const PIPELINE_SPECS: &[(&str, &str, u32)] = &[
     ("lwie_attention_chunks_split_f16_pair", "", 128),
     #[cfg(all(feature = "sequences", feature = "attention-chunked", feature = "kv-fp16"))]
     ("lwie_attention_merge_split_pair", "", 64),
+    #[cfg(all(feature = "attention-chunked", feature = "kv-fp16"))]
+    ("lwie_attention_chunks_rows_2", include_str!("attention_rows.metal"), 128),
+    #[cfg(all(feature = "attention-chunked", feature = "kv-fp16"))]
+    ("lwie_attention_chunks_rows_4", "", 128),
+    #[cfg(all(feature = "attention-chunked", feature = "kv-fp16"))]
+    ("lwie_attention_chunks_rows_5", "", 128),
+    #[cfg(all(feature = "attention-chunked", feature = "kv-fp16"))]
+    ("lwie_attention_chunks_rows_6", "", 128),
+    #[cfg(all(feature = "attention-chunked", feature = "kv-fp16"))]
+    ("lwie_attention_chunks_rows_8", "", 128),
 
     // Exact multi-position projections: one group, layout-major, then width.
     // Pipelines::compile appends their template instantiations to the source.
@@ -252,7 +262,8 @@ const PIPELINE_SPECS: &[(&str, &str, u32)] = &[
 
 /// Pipelines of the appended groups, in table order.
 const CHUNKED_PIPELINES: usize = if cfg!(feature = "attention-chunked") { 6 } else { 0 }
-    + if cfg!(all(feature = "sequences", feature = "attention-chunked", feature = "kv-fp16")) { 2 } else { 0 };
+    + if cfg!(all(feature = "sequences", feature = "attention-chunked", feature = "kv-fp16")) { 2 } else { 0 }
+    + if cfg!(all(feature = "attention-chunked", feature = "kv-fp16")) { metal::ATTENTION_ROW_WIDTHS.len() } else { 0 };
 const SPEC_PIPELINES: usize = if cfg!(feature = "speculative") { 31 } else { 0 }
     + if cfg!(feature = "sequences") { 9 } else { 0 };
 const MTP_PIPELINES: usize = if cfg!(feature = "mtp") { 5 } else { 0 };
@@ -389,6 +400,9 @@ fn pipeline_index(kernel: Kernel) -> usize {
         Kernel::AttentionChunksSplitF16Pair => CHUNKED_PIPELINE_BASE + 6,
         #[cfg(all(feature = "sequences", feature = "attention-chunked", feature = "kv-fp16"))]
         Kernel::AttentionMergeSplitPair => CHUNKED_PIPELINE_BASE + 7,
+        // The last of the chunked group.
+        #[cfg(all(feature = "attention-chunked", feature = "kv-fp16"))]
+        Kernel::AttentionChunksRows(i) => CHUNKED_PIPELINE_BASE + CHUNKED_PIPELINES - metal::ATTENTION_ROW_WIDTHS.len() + usize::from(i),
         #[cfg(feature = "speculative")]
         Kernel::Spec(layout, width) => SPEC_PIPELINE_BASE + layout.index() * crate::metal::SpecWidth::ALL.len() + width.index(),
         #[cfg(feature = "sequences")]
@@ -595,6 +609,9 @@ pub(crate) fn entry(kernel: Kernel) -> &'static str {
         Kernel::AttentionChunksSplitF16Pair => "lwie_attention_chunks_split_f16_pair",
         #[cfg(all(feature = "sequences", feature = "attention-chunked", feature = "kv-fp16"))]
         Kernel::AttentionMergeSplitPair => "lwie_attention_merge_split_pair",
+        #[cfg(all(feature = "attention-chunked", feature = "kv-fp16"))]
+        Kernel::AttentionChunksRows(i) => ["lwie_attention_chunks_rows_2", "lwie_attention_chunks_rows_4",
+            "lwie_attention_chunks_rows_5", "lwie_attention_chunks_rows_6", "lwie_attention_chunks_rows_8"][usize::from(i)],
         #[cfg(feature = "attention-matrix")]
         Kernel::AttentionMatrix8 => MATRIX_ENTRIES[0],
         #[cfg(feature = "attention-matrix")]
@@ -1773,6 +1790,8 @@ mod pipeline_table {
             Kernel::AttentionChunksSplit, Kernel::AttentionChunksSplitF16, Kernel::AttentionMergeSplit]);
         #[cfg(all(feature = "sequences", feature = "attention-chunked", feature = "kv-fp16"))]
         all.extend([Kernel::AttentionChunksSplitF16Pair, Kernel::AttentionMergeSplitPair]);
+        #[cfg(all(feature = "attention-chunked", feature = "kv-fp16"))]
+        all.extend((0..metal::ATTENTION_ROW_WIDTHS.len() as u8).map(Kernel::AttentionChunksRows));
         #[cfg(feature = "speculative")]
         all.extend([Kernel::SpecCopy, Kernel::SpecRankPair, Kernel::FirstProjectionLoad, Kernel::FirstProjectionStore,
             Kernel::PairHigh, Kernel::PairSeed, Kernel::PairExact]);
