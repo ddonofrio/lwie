@@ -139,6 +139,19 @@ The first choices that differ between an arm and the default forms are counted a
 
 `run.sh forms more-1` runs a batch and `run.sh forms 8k` the shorter texts, with the results of the earlier runs in `FIRST`, a new folder in `OUT` and `FORMS="neither joined"`. The other arms name a form that main does not have. `run.sh forms-usual` runs the usual texts. `run.sh forms-report` applies the rule ([forms.py](forms.py)).
 
+## `state_joined` after 8,000 tokens, and `router_rounded`
+
+**This rule was committed before the run.** Nothing in this section is measured yet. It settles [issue #214](https://github.com/ddonofrio/lwie/issues/214) and the fidelity of [issue #240](https://github.com/ddonofrio/lwie/issues/240).
+
+- **Texts.** The twelve of the longer run, cut after 8,000 tokens in place of 32,000, in the batches `mid-1` to `mid-3`: 12,288 positions. They score the same tokens as at 32,000. Splash reads them by both routes. `router_rounded` also runs over the twelve after 32,000 tokens, and over the usual texts.
+- **Engine.** The commit that `conditions.txt` names, with its default forms. `state_joined` is one of them now, so the arm without it takes it out (`unjoined`). `router_rounded` is off, and its arm adds it (`router`).
+- **Pairs.** `state_joined`: `neither`, the default forms, against `unjoined`, after 8,000 tokens. `router_rounded`: `router` against `neither`, after 8,000 and after 32,000 tokens, each length with a verdict of its own.
+- **The verdict** is that of points 1, 2, 3 and 5 above, over the twelve texts of a length together. The usual texts have only the gate.
+- **`state_joined`:** harm, or a miss of its own, turns it off at the lengths where it shows, from 2,052 tokens to under 32,000. Anything else leaves it on, and the issue closes with the figures.
+- **`router_rounded`:** it goes on only if it passes every gate, shows no harm at both lengths, and whole prompts of 4,000 and 32,000 tokens gain on the [steady testbed](../../steady.md) in four processes of mirrored order. An open verdict leaves it off, because it would save about 0.2%.
+
+`run.sh mid-texts` cuts the texts. For each batch, `run.sh splash mid-1` reads Splash and `FORMS="unjoined neither router" run.sh forms mid-1` runs the arms. `FORMS="neither router" run.sh forms more-1` does so after 32,000 tokens, and `FORMS="neither router" run.sh forms-usual` with the usual texts. `run.sh pair state_joined unjoined neither mid-1 mid-2 mid-3` gives a verdict. A batch needs 14 GB of free disk.
+
 ## Times and memory
 
 Whole passes from the call to the result, medians, over one text of code. The first visits of [passes.tsv](passes.tsv) are in upward order.

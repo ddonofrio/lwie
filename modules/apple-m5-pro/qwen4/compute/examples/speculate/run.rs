@@ -1,9 +1,10 @@
-use crate::profile;
+use crate::{profile, rest};
 use lwie_qwen4_metal::dense::Layout;
 use lwie_qwen4_metal::draft::{Draft, Folder, Sizes};
 use lwie_qwen4_metal::engine::{self, Engine};
 use lwie_qwen4_metal::memory::{Limits, Parts, Plan, EXPERT_BYTES};
-use lwie_qwen4_metal::metal::{energy, footprint, Device};
+use lwie_qwen4_metal::metal::{energy, footprint, Device, BEAT};
+use lwie_qwen4_metal::tokenizer::Tokenizer;
 use lwie_qwen4_metal::model::Model;
 use lwie_qwen4_metal::output::{penalties::Penalties, sampler::Settings, Scored};
 use lwie_qwen4_metal::speculation::{
@@ -91,16 +92,17 @@ impl Options {
 
     /// Refuses a misspelled option, which would otherwise measure the default.
     fn validate(&self) -> Outcome<()> {
-        const NAMES: [&str; 17] = [
+        const NAMES: [&str; 20] = [
             "--temperature", "--seed", "--arms", "--visits", "--slots", "--image-reserve", "--row", "--rate", "--stops", "--prompts",
-            "--check", "--registers", "--replays", "--uses", "--learn", "--awake", "--repeat",
+            "--check", "--registers", "--replays", "--uses", "--learn", "--awake", "--repeat", "--stream-embedding", "--stream-draft", "--rests",
         ];
+        const ALONE: [&str; 5] = ["--check", "--registers", "--learn", "--stream-embedding", "--stream-draft"];
         let mut place = 0;
         while let Some(name) = self.0.get(place) {
             if !NAMES.contains(&name.as_str()) {
                 return Err(format!("Unknown option {name}").into());
             }
-            place += if ["--check", "--registers", "--learn"].contains(&name.as_str()) { 1 } else { 2 };
+            place += if ALONE.contains(&name.as_str()) { 1 } else { 2 };
         }
         Ok(())
     }
@@ -262,6 +264,9 @@ pub fn main() -> Outcome<()> {
     let mut parts = Parts::planned(Layout::with(&qwen4::bind(&directory)?.trunk, streams[0]).total());
     parts.draft = folder.as_ref().map_or(0, |folder| Sizes::of_plan(folder, streams[1]));
     let plan = plan(parts, options.number("--image-reserve")?, options.number("--slots")?, streams)?;
+    let rests = options.text("--rests")?.map(rest::read).transpose()?;
+    // It is a part of the process, but nothing here uses it.
+    let tokenizer = rests.is_some().then(|| Tokenizer::load(&directory)).transpose()?;
     let mut model = Model::load(directory, plan)?;
     if let Some(folder) = &folder {
         model.add_draft(folder)?;
@@ -282,6 +287,9 @@ pub fn main() -> Outcome<()> {
         eprintln!("The file of uses named {} experts{}", start.experts, start.refused.as_ref().map_or(String::new(), |why| format!(": {why}")));
     }
 
+    if rests.is_some() {
+        rest::process("after the load", &device, &plan)?;
+    }
     for (index, prompt) in prompts.iter().enumerate() {
         let mut profiles = Vec::new();
         for visit in 0..visits {
@@ -327,6 +335,13 @@ pub fn main() -> Outcome<()> {
             println!("{}", json!({ "prompt": index, "visit": visit, "arm": arm.name, "replays": replayed }));
         }
     }
+    if let Some(rests) = rests {
+        rest::process("after the replies", &device, &plan)?;
+        rest::run(&mut engine, &device, &prompts[0], &rests)?;
+        rest::process("after the rests", &device, &plan)?;
+        device.keep_through_pauses(Some(BEAT));
+    }
+    drop(std::hint::black_box(tokenizer));
     eprintln!("Footprint {} bytes, buffers {} bytes", footprint()?, device.buffers());
     Ok(())
 }

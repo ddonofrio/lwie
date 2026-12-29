@@ -125,6 +125,8 @@ Pressure stayed normal, and the system swapped nothing out during either hold. B
 - 2026-12-24 · The causes listed against the logs, and the trial written. The claim on residency withdrawn, because the tool did not time the request.
 - 2026-12-25 · Confirmed with the engine's store. The device has to write the store as it fills. The cap of 8,866 slots is lifted, and the process gets 100 MB in place of 500.
 
+- 2026-12-29 · `speculate --rests` is written for [issue #159](https://github.com/ddonofrio/lwie/issues/159). It loads the draft and the tokenizer, prints the footprint less the buffers beside the 100 MB of the plan after the load, the replies and the rests, and times the first steps after 1, 60, 300 and 660 s without a command, and after 300 s without the requests for residency. The prediction stands in the issue: the process needs 124 to 126 MB or more. It has not run.
+
 ## Next step
 
 Read the footprint and swap of the whole engine, with the draft, three prefix copies and a full context, in the runs of issue #95. Reopen this entry if the process takes more than its 100 MB, if swap grows, or if a request after minutes of rest finds its store compressed.
