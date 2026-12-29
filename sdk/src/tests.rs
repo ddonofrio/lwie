@@ -1,18 +1,38 @@
 use super::*;
 use lwie_module_api::{Emit, Module};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
-thread_local! { static LIVE:Cell<u32>=const{Cell::new(0)}; }
-struct TestModel;
+thread_local! {
+    static LIVE: Cell<u32> = const { Cell::new(0) };
+    /// The operations that reached a module, in order.
+    static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+fn note(event: impl Into<String>) {
+    LOG.with_borrow_mut(|log| log.push(event.into()));
+}
+fn events() -> Vec<String> {
+    LOG.take()
+}
+struct TestModel(String);
 impl Drop for TestModel {
     fn drop(&mut self) {
+        note(format!("close {}", self.0));
         LIVE.set(LIVE.get() - 1)
     }
 }
+/// Fails for the generation setting that a sampler would refuse.
+fn sampling(generation: &Value) -> Result<()> {
+    if generation["repeat_penalty"] == 1.5 {
+        return Err("refused sampling".into());
+    }
+    Ok(())
+}
 impl Module for TestModel {
+    type Prepared = (String, Value);
     fn describe() -> Value {
         json!({"hardware":"Test","id":"test/chip","architecture":"qwen35","version":"0.0.1",
-            "options":{"context":{"scope":"load","default":100},"threshold":{"scope":"session","default":4}}})
+            "options":{"context":{"scope":"load","default":100},"threshold":{"scope":"session","default":4},
+                "draft":{"scope":"load","default":"auto"}}})
     }
     fn probe(path: &str) -> Result<Value> {
         if path.ends_with("bad.gguf") {
@@ -21,18 +41,46 @@ impl Module for TestModel {
         let i = usize::from(path.ends_with("second.gguf"));
         Ok(json!({"header_sha256":profiles()[i].header_sha256}))
     }
-    fn validate(settings: &Value, _: &str) -> Result<()> {
+    fn prepare(
+        path: &str,
+        settings: &Value,
+        _: &str,
+        generation: &Value,
+    ) -> Result<Self::Prepared> {
+        note(format!("validate {path}"));
         if settings["threshold"] == 0 {
             return Err("invalid threshold".into());
         }
-        Ok(())
+        if settings["draft"] == "missing" {
+            return Err("no such draft".into());
+        }
+        if settings["context"].as_u64() > Some(1000) {
+            return Err("the plan does not fit".into());
+        }
+        sampling(generation)?;
+        Ok((path.into(), settings.clone()))
     }
-    fn load(_: &str, _: &Value) -> Result<Self> {
+    fn load((path, settings): Self::Prepared) -> Result<Self> {
+        note(format!("load {path}"));
         assert_eq!(LIVE.get(), 0, "previous model must release first");
+        if settings["draft"] == "no memory" {
+            return Err("allocation failed".into());
+        }
         LIVE.set(1);
-        Ok(Self)
+        Ok(Self(path))
+    }
+    fn check(&self, r: &Value) -> Result<()> {
+        note("check");
+        if r["module"]["threshold"] == 0 {
+            return Err("invalid threshold".into());
+        }
+        sampling(&r["generation"])
     }
     fn run(&mut self, r: &Value, ids: &[u32], emit: &mut Emit<'_>) -> Result<Value> {
+        note("run");
+        if ids.is_empty() && r["whole"].is_null() {
+            return Err("empty prompt".into());
+        }
         if r["module"]["threshold"] == 0 {
             return Err("invalid threshold".into());
         }
@@ -74,6 +122,74 @@ fn replace_only_after_probe_and_release_before_loading_again() {
     assert!(e.eject());
     assert!(!e.eject());
     assert_eq!(LIVE.get(), 0);
+}
+
+#[test]
+fn a_rejected_replacement_keeps_the_resident() {
+    let mut e = engine();
+    e.load("first.gguf", &json!({})).unwrap();
+    assert_eq!(events(), ["validate first.gguf", "load first.gguf"]);
+    for (changes, needle) in [
+        (json!({"draft":"missing"}), "no such draft"),
+        (json!({"context":2000}), "does not fit"),
+        (json!({"repeat_penalty":1.5}), "refused sampling"),
+    ] {
+        let error = e.load("second.gguf", &changes).unwrap_err();
+        assert!(error.contains(needle), "{error}");
+        assert_eq!(events(), ["validate second.gguf"]);
+        assert_eq!(e.info().unwrap()["path"], "first.gguf");
+        assert!(e.run(&json!({}), &[1], &mut |_, _| true).is_ok());
+        events();
+    }
+    e.load("second.gguf", &json!({})).unwrap();
+    let replaced = [
+        "validate second.gguf",
+        "close first.gguf",
+        "load second.gguf",
+    ];
+    assert_eq!(events(), replaced);
+    assert_eq!(e.info().unwrap()["path"], "second.gguf");
+}
+
+#[test]
+fn a_failure_after_the_release_leaves_the_engine_empty() {
+    let mut e = engine();
+    e.load("first.gguf", &json!({})).unwrap();
+    events();
+    let changes = json!({"draft":"no memory"});
+    let error = e.load("second.gguf", &changes).unwrap_err();
+    assert!(error.contains("allocation failed"), "{error}");
+    let released = [
+        "validate second.gguf",
+        "close first.gguf",
+        "load second.gguf",
+    ];
+    assert_eq!(events(), released);
+    assert!(e.info().is_err());
+    e.load("first.gguf", &json!({})).unwrap();
+}
+
+#[test]
+fn an_inspection_reports_settings_that_would_not_load() {
+    let e = engine();
+    assert_eq!(e.inspect("second.gguf").unwrap()["profile"], "qwen3.5-9b");
+    assert!(events().is_empty());
+}
+
+#[test]
+fn only_a_request_of_the_client_runs() {
+    let mut e = engine();
+    e.load("a.gguf", &json!({})).unwrap();
+    e.set(&json!({"threshold":6})).unwrap();
+    e.load("a.gguf", &json!({"threshold":7})).unwrap();
+    assert!(e.set(&json!({"threshold":0})).is_err());
+    assert!(e.set(&json!({"repeat_penalty":1.5})).is_err());
+    assert_eq!(e.info().unwrap()["settings"]["threshold"], 7);
+    e.reset().unwrap();
+    let mut seen = events();
+    assert_eq!(seen.split_off(2), ["check"; 5]);
+    e.run(&json!({}), &[1], &mut |_, _| true).unwrap();
+    assert_eq!(events(), ["run"]);
 }
 
 #[test]
@@ -202,6 +318,7 @@ fn penalties_over_the_whole_text_have_no_window() {
 
 struct Other(TestModel);
 impl Module for Other {
+    type Prepared = <TestModel as Module>::Prepared;
     fn describe() -> Value {
         let mut d = TestModel::describe();
         d["id"] = json!("test/alternate");
@@ -211,8 +328,19 @@ impl Module for Other {
     fn probe(_: &str) -> Result<Value> {
         Ok(json!({"header_sha256":profiles()[1].header_sha256}))
     }
-    fn load(path: &str, settings: &Value) -> Result<Self> {
-        TestModel::load(path, settings).map(Self)
+    fn prepare(
+        path: &str,
+        settings: &Value,
+        t: &str,
+        generation: &Value,
+    ) -> Result<Self::Prepared> {
+        TestModel::prepare(path, settings, t, generation)
+    }
+    fn load(prepared: Self::Prepared) -> Result<Self> {
+        TestModel::load(prepared).map(Self)
+    }
+    fn check(&self, req: &Value) -> Result<()> {
+        self.0.check(req)
     }
     fn run(&mut self, req: &Value, ids: &[u32], emit: &mut Emit<'_>) -> Result<Value> {
         self.0.run(req, ids, emit)

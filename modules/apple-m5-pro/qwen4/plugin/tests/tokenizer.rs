@@ -8,8 +8,11 @@ use serde_json::Value;
 #[path = "../../compute/tests/fixtures/qwen4.rs"]
 mod fixture;
 mod vocabulary;
-use fixture::{model, Files, Meta};
+#[path = "vocabulary/file.rs"]
+mod vocabulary_file;
+use fixture::{Files, Meta};
 use vocabulary::{read, tokenizer};
+use vocabulary_file::spelled;
 
 fn compare(tables: &Value) {
     let tokenizer = tokenizer(tables);
@@ -45,26 +48,7 @@ fn texts_get_the_ids_of_the_reference() {
 #[test]
 fn the_tables_load_from_a_model_file() {
     let tables = vocabulary::reduced();
-    let text = |value: &Value| value.as_str().unwrap().to_owned();
-    let mut contents = model();
-    let mut tokens = vec![String::new(); tables["count"].as_u64().unwrap() as usize];
-    let mut types = vec![5; tokens.len()];
-    for row in tables["tokens"].as_array().unwrap() {
-        let id = row[0].as_u64().unwrap() as usize;
-        tokens[id] = text(&row[2]);
-        types[id] = row[1].as_i64().unwrap() as i32;
-    }
-    let merges = tables["merges"].as_array().unwrap().iter().map(text);
-    contents[0].set("tokenizer.ggml.tokens", Meta::Texts(tokens));
-    contents[0].set("tokenizer.ggml.token_type", Meta::I32s(types.clone()));
-    let extra = [
-        ("tokenizer.ggml.model", Meta::Text("gpt2".into())),
-        ("tokenizer.ggml.pre", Meta::Text("qwen4".into())),
-        ("tokenizer.ggml.merges", Meta::Texts(merges.collect())),
-    ];
-    contents[0]
-        .metadata
-        .extend(extra.map(|(key, value)| (key.to_owned(), value)));
+    let contents = spelled(&tables);
     let load = |contents: &[fixture::Contents; 2]| {
         let files = Files::new(contents);
         Tokenizer::load(&compute::gguf::open(&files.first()).unwrap()).map_err(|e| e.to_string())

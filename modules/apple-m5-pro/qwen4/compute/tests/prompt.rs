@@ -10,7 +10,7 @@ use lwie_qwen4_metal::engine::{Engine, Form, Prompt, Session, Settings};
 use lwie_qwen4_metal::expert_store::CHUNK;
 use lwie_qwen4_metal::memory::{extent_bytes, Limits, Parts, Plan, EXPERT_BYTES};
 use lwie_qwen4_metal::metal::{Device, HARDWARE};
-use lwie_qwen4_metal::prompt::{product, Cut, ExpertForm, Few, Forms, Options, Probe};
+use lwie_qwen4_metal::prompt::{product, Cut, ExpertForm, Few, Forms, Guess, Options, Probe};
 use lwie_qwen4_metal::reference::{KeyValues, Reference, Run, Stage};
 use lwie_qwen4_metal::routing::{EXPERTS, USED};
 use small::{engine, lending, streaming, streaming_some, Small, BLOCKS, CAPTURES, SLOTS, VOCABULARY};
@@ -31,7 +31,7 @@ const MARGIN: f32 = 0.02;
 /// Chunks of 64 rows in groups of two, so a prompt has three and two groups.
 const OPTIONS: Options =
     Options { width: 64, group: 2, products: product::Selection::ByMatrix, rooms: 2, room: 32, ahead_from: 100, probe: Probe::NONE, lead: 0, rows_first: false, rows_early: false, row_readers: 0, borrow: false, inside: false, grow_later: false, window: 100, prime: 0, hand_over: true, answer: true, experts: ExpertForm::COPIED, apart: false,
-        forms: Forms::BEST, checks: false, mixes: product::Staged::BEST, few: Few::NONE };
+        forms: Forms::BEST, checks: false, mixes: product::Staged::BEST, few: Few::NONE, guess: Guess::NONE };
 
 fn text() -> Vec<u32> {
     // Some n-grams come twice.
@@ -269,6 +269,42 @@ fn no_bit_depends_on_the_store_or_on_the_time_of_a_read() {
             }
         }
     }
+}
+
+/// Experts that were read before their block chose them give the bits of those read after,
+/// whether the guesses were right or not.
+#[test]
+fn no_bit_depends_on_a_guess() {
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        println!("{} has no matrix units, so no prompt pass", device.name());
+        return;
+    }
+    let text = text();
+    let small = Small::new(&text);
+    let wait = Options { ahead_from: usize::MAX, few: Few { tokens: usize::MAX, room: 12, parts: 1 }, ..OPTIONS };
+    let run = |engine: &mut Engine, options: Options, tokens: usize| {
+        let mut session = engine.session().unwrap();
+        let read = engine.prompt(&mut session, &text[..tokens], &options).unwrap();
+        // SAFETY: the prompt has ended.
+        let rows = unsafe { read.window.as_ref().unwrap().read::<u32>(0, 100.min(tokens) * CAPTURES.len() * WIDTH) };
+        (rows, read)
+    };
+    // The store stays empty, because a prompt keeps no expert in it.
+    let mut own = engine(&device, &small, Settings::default());
+    let expected = [2, 5, 24, 64, PROMPT].map(|tokens| (tokens, run(&mut own, wait, tokens).0));
+    for most in [1, 5, 12] {
+        let (mut guesses, mut guessed) = (0, 0);
+        for (tokens, expected) in &expected {
+            let (rows, read) = run(&mut own, Options { guess: Guess { most, lacked: 0 }, ..wait }, *tokens);
+            assert!(rows == *expected, "{most} at most, {tokens} tokens: other bits");
+            assert!(read.guessed <= read.guesses && read.guesses <= read.reads);
+            (guesses, guessed) = (guesses + read.guesses, guessed + read.guessed);
+        }
+        println!("{most} at most: {guessed} of {guesses} guesses were right");
+        assert!(guessed > 0 && (guessed < guesses || most < 12), "a wrong guess has to run too");
+    }
+    assert_eq!(run(&mut own, wait, PROMPT).1.guesses, 0);
 }
 
 /// The recurrent state or the attention of each block alone: the reference starts from
@@ -705,6 +741,13 @@ fn a_probe_reads_ahead_where_the_mac_mini_gained() {
 }
 
 /// The rows of the embedding are the same bytes from the file, so every bit stays.
+#[test]
+fn a_group_guesses_only_after_blocks_that_lacked_experts() {
+    let guess = Guess { most: 8, lacked: 25 };
+    assert!(guess.pays(0, 0) && guess.pays(2, 5) && !guess.pays(2, 4) && guess.pays(4, 10) && !guess.pays(4, 9));
+    assert!(!Guess::NONE.pays(2, 500));
+}
+
 #[test]
 fn a_streamed_embedding_gives_the_same_bits() {
     let device = Device::open().unwrap();

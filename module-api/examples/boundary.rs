@@ -25,14 +25,21 @@ fn produce(request: &Value, ids: &[u32], emit: &mut Output<'_>) -> Result<Value>
 
 struct Fixture;
 impl Module for Fixture {
+    type Prepared = ();
     fn describe() -> Value {
         json!({})
     }
     fn probe(_: &str) -> Result<Value> {
         Ok(json!({}))
     }
-    fn load(_: &str, _: &Value) -> Result<Self> {
+    fn prepare(_: &str, _: &Value, _: &str, _: &Value) -> Result<()> {
+        Ok(())
+    }
+    fn load(_: ()) -> Result<Self> {
         Ok(Self)
+    }
+    fn check(&self, _: &Value) -> Result<()> {
+        Ok(())
     }
     fn run(&mut self, req: &Value, ids: &[u32], emit: &mut Emit<'_>) -> Result<Value> {
         produce(req, ids, &mut |id, token| emit.token(id, token))
@@ -49,7 +56,8 @@ impl Experiment {
     fn new() -> Result<Self> {
         // SAFETY: the example's fixture entry lives until process exit.
         let mut module = unsafe { Instance::new(black_box(lwie_module_v1)) };
-        module.control(&json!({"op":"load","path":"synthetic","settings":{}}))?;
+        module.control(&json!({"op":"validate","path":"synthetic","template":"qwen35"}))?;
+        module.control(&json!({"op":"load"}))?;
         let request = json!({"op":"run","template":"qwen35","module":{"prefill":"fp16","context":102400},
             "generation":{"temperature":0.0,"top_p":0.95,"top_k":20,"max_tokens":1024}});
         Ok(Self {

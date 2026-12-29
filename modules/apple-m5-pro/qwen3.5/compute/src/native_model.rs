@@ -128,6 +128,86 @@ struct Speculation {
     scratch: crate::speculate::Scratch,
 }
 
+/// A model file whose directory, bindings and memory are checked for a load.
+/// It has read no weight and allocated no buffer, so another model can be
+/// resident beside it.
+pub struct Planned<R> {
+    reader: R,
+    directory: gguf::Directory,
+    device: OwnedMetal,
+    /// Bytes of the longest buffer.
+    limit: usize,
+    /// Where the token table stays in the file.
+    table: Option<table_file::Place>,
+    bindings: Bindings,
+    /// Resident bytes of the model.
+    bytes: u64,
+}
+
+impl<R: ModelSource> Planned<R> {
+    /// Refuses a file that is not the supported model and a `capacity` that
+    /// Metal's recommended working set does not hold.
+    pub fn new(reader: R, file_len: u64, capacity: usize) -> io::Result<Self> {
+        Self::with_sequences(reader, file_len, capacity, 1)
+    }
+
+    fn with_sequences(mut reader: R, file_len: u64, capacity: usize, sequences: usize) -> io::Result<Self> {
+        reader.seek(SeekFrom::Start(0))?;
+        let directory = gguf::inspect(&mut reader, file_len)?;
+        let device = object(unsafe { lwie_metal_device() }, "No Apple Silicon Metal device")?;
+        let limit = unsafe { lwie_metal_max_buffer(device.0) };
+        let limit = limit.min(isize::MAX as usize);
+        let table = reader.file().and_then(|file| table_file::place(file, file_len, &directory));
+        let bindings = match table {
+            Some(place) => Bindings::with_mapped_table(&directory, capacity, limit, sequences, place.offset)?,
+            None => Bindings::with_sequences(&directory, capacity, limit, sequences)?,
+        };
+        let bytes = resident_bytes(&bindings, &device)?;
+        Ok(Self { reader, directory, device, limit, table, bindings, bytes })
+    }
+
+    /// Whether the pass's scratch, `head` further bytes and the widest prompt
+    /// arena with its staging fit the recommended working set.
+    #[cfg(all(feature = "speculative", feature = "prefill-fp16"))]
+    fn speculation_fits(&self, head: u64) -> bool {
+        const WIDEST: usize = 4096;
+        let recommended = unsafe { lwie_metal_working_set(self.device.0) };
+        let scratch = crate::speculate::Scratch::new(0, self.bindings.workspace.sequences()).len;
+        let wide_rows = unsafe { lwie_metal_is_m5_pro(self.device.0) };
+        let arena = crate::prefill::Plan::new(0, wide_rows).with_wide_hybrid(WIDEST).bytes();
+        let staging: usize = hybrid::half_staging_sizes(WIDEST).iter().sum();
+        recommended == 0 || self.bytes + head + (scratch + arena + staging) as u64 <= recommended
+    }
+}
+
+/// Refuses a speculative pass whose scratch does not fit beside `resident` bytes.
+#[cfg(feature = "speculative")]
+fn check_scratch(device: &OwnedMetal, resident: u64, scratch: usize) -> io::Result<()> {
+    let limit = unsafe { lwie_metal_max_buffer(device.0) };
+    let recommended = unsafe { lwie_metal_working_set(device.0) };
+    if scratch > limit || (recommended != 0
+        && resident.checked_add(scratch as u64).is_none_or(|n| n > recommended)) {
+        return Err(io::Error::other("Speculative scratch exceeds the Metal working set"));
+    }
+    Ok(())
+}
+
+/// The bytes that a model with these bindings holds, if Metal recommends as many.
+fn resident_bytes(bindings: &Bindings, device: &OwnedMetal) -> io::Result<u64> {
+    let bytes = bindings.buffer_lengths().iter().try_fold(0_u64, |sum, &len| {
+        sum.checked_add(len as u64).ok_or_else(|| io::Error::other("Metal memory total overflow"))
+    })?;
+    #[cfg(feature = "speculative")]
+    let bytes = bytes + crate::speculate::Scratch::prompt(0).len as u64;
+    let recommended = unsafe { lwie_metal_working_set(device.0) };
+    if recommended != 0 && bytes > recommended {
+        return Err(io::Error::other(format!(
+            "LWIE needs {bytes} resident bytes; Metal recommends at most {recommended}"
+        )));
+    }
+    Ok(bytes)
+}
+
 pub struct NativeModel {
     // Release the queue-scoped lease before dropping the model's Metal owners.
     _weight_residency: Option<OwnedMetal>,
@@ -206,36 +286,28 @@ impl NativeModel {
 
     /// `load` with `sequences` sequences of `capacity` positions each,
     /// sequence 0 selected and reset; the others are reset by the caller.
-    fn open<R: ModelSource>(mut reader: R, file_len: u64, capacity: usize, sequences: usize) -> io::Result<Self> {
+    fn open<R: ModelSource>(reader: R, file_len: u64, capacity: usize, sequences: usize) -> io::Result<Self> {
+        Self::load_planned(Planned::with_sequences(reader, file_len, capacity, sequences)?)
+    }
+
+    /// Load what `Planned::new` has checked.
+    pub fn load_planned<R: ModelSource>(planned: Planned<R>) -> io::Result<Self> {
+        let Planned { mut reader, directory, device, limit, table, mut bindings, mut bytes } = planned;
+        let (capacity, sequences) = (bindings.workspace.capacity(), bindings.workspace.sequences());
         #[cfg(feature = "sequences")]
         let pair_options = sequences::PairOptions::for_session(sequences)?;
-        reader.seek(SeekFrom::Start(0))?;
-        let directory = gguf::inspect(&mut reader, file_len)?;
-        let device = object(unsafe { lwie_metal_device() }, "No Apple Silicon Metal device")?;
-        let limit = unsafe { lwie_metal_max_buffer(device.0) };
-        let limit = limit.min(isize::MAX as usize);
         // Without a mapping the table loads into resident memory.
-        let table = reader.file().and_then(|file| table_file::map(file, file_len, &directory, device.0));
-        let bindings = match &table {
-            Some((mapping, _)) => Bindings::with_mapped_table(&directory, capacity, limit, sequences, mapping.offset())?,
-            None => Bindings::with_sequences(&directory, capacity, limit, sequences)?,
-        };
-        let bytes = bindings.buffer_lengths().iter().try_fold(0_u64, |sum, &len| {
-            sum.checked_add(len as u64).ok_or_else(|| io::Error::other("Metal memory total overflow"))
-        })?;
-        #[cfg(feature = "speculative")]
-        let bytes = bytes + crate::speculate::Scratch::prompt(0).len as u64;
-        let recommended = unsafe { lwie_metal_working_set(device.0) };
-        if recommended != 0 && bytes > recommended {
-            return Err(io::Error::other(format!(
-                "LWIE needs {bytes} resident bytes; Metal recommends at most {recommended}"
-            )));
+        let mapped = table.and_then(|place| table_file::map(reader.file()?, place, device.0));
+        if table.is_some() && mapped.is_none() {
+            bindings = Bindings::with_sequences(&directory, capacity, limit, sequences)?;
+            bytes = resident_bytes(&bindings, &device)?;
         }
+        drop(directory);
         let dispatch = DecodeDispatch::new(&bindings, 1e-6)?;
         let pipelines = unsafe { Pipelines::compile(device.0)? };
         let queue = object(unsafe { lwie_metal_queue(device.0) }, "Couldn't create Metal queue")?;
         // Declared before the buffers, so that an error unmaps it after them.
-        let (table, table_buffer) = table.unzip();
+        let (table, table_buffer) = mapped.unzip();
         let mut buffers = Vec::with_capacity(bindings.buffer_lengths().len() + 2);
         for &len in bindings.buffer_lengths() {
             buffers.push(object(
@@ -422,12 +494,7 @@ impl NativeModel {
         let mut scratch = crate::speculate::Scratch::new(slot, self.bindings.workspace.sequences());
         #[cfg(feature = "sampling")]
         { scratch.top = self.sampling_top(); }
-        let limit = unsafe { lwie_metal_max_buffer(self.device.0) };
-        let recommended = unsafe { lwie_metal_working_set(self.device.0) };
-        if scratch.len > limit || (recommended != 0
-            && self.resident_bytes.checked_add(scratch.len as u64).is_none_or(|n| n > recommended)) {
-            return Err(io::Error::other("Speculative scratch exceeds the Metal working set"));
-        }
+        check_scratch(&self.device, self.resident_bytes, scratch.len)?;
         let buffer = object(unsafe { lwie_metal_shared_buffer(self.device.0, scratch.len) },
             "Couldn't allocate speculative scratch")?;
         self.dispatch.set_attention_path(SPECULATIVE_PATH)?;
@@ -458,19 +525,6 @@ impl NativeModel {
         #[cfg(all(feature = "sequences", feature = "sampling"))]
         if self.sequences() == 2 { self.prepare_paired_sampling(); }
         Ok(())
-    }
-
-    /// Whether the pass's scratch, `head` further bytes and the widest prompt
-    /// arena with its staging fit the recommended working set.
-    #[cfg(all(feature = "speculative", feature = "prefill-fp16"))]
-    fn speculation_fits(&self, head: u64) -> bool {
-        const WIDEST: usize = 4096;
-        let recommended = unsafe { lwie_metal_working_set(self.device.0) };
-        let scratch = crate::speculate::Scratch::new(0, self.bindings.workspace.sequences()).len;
-        let wide_rows = unsafe { lwie_metal_is_m5_pro(self.device.0) };
-        let arena = crate::prefill::Plan::new(0, wide_rows).with_wide_hybrid(WIDEST).bytes();
-        let staging: usize = hybrid::half_staging_sizes(WIDEST).iter().sum();
-        recommended == 0 || self.resident_bytes + head + (scratch + arena + staging) as u64 <= recommended
     }
 
     /// Consume `pass` (the anchor, then the proposals) in one pass, keep the
