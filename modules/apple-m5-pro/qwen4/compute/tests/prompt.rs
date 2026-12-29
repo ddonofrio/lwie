@@ -296,7 +296,7 @@ fn no_bit_depends_on_a_guess() {
     for most in [1, 5, 12] {
         let (mut guesses, mut guessed) = (0, 0);
         for (tokens, expected) in &expected {
-            let (rows, read) = run(&mut own, Options { guess: Guess { most, lacked: 0 }, ..wait }, *tokens);
+            let (rows, read) = run(&mut own, Options { guess: Guess { most, lacked: 0, tokens: usize::MAX }, ..wait }, *tokens);
             assert!(rows == *expected, "{most} at most, {tokens} tokens: other bits");
             assert!(read.guessed <= read.guesses && read.guesses <= read.reads);
             (guesses, guessed) = (guesses + read.guesses, guessed + read.guessed);
@@ -740,14 +740,21 @@ fn a_probe_reads_ahead_where_the_mac_mini_gained() {
     }
 }
 
-/// The rows of the embedding are the same bytes from the file, so every bit stays.
 #[test]
 fn a_group_guesses_only_after_blocks_that_lacked_experts() {
-    let guess = Guess { most: 8, lacked: 25 };
+    let guess = Guess { lacked: 25, ..Guess::BEST };
     assert!(guess.pays(0, 0) && guess.pays(2, 5) && !guess.pays(2, 4) && guess.pays(4, 10) && !guess.pays(4, 9));
     assert!(!Guess::NONE.pays(2, 500));
+    // It depends on the tokens that are read, and not on those before them.
+    let options = Options { room: 32, few: Few::BEST, guess, ..OPTIONS };
+    for whole in [100, 100_000] {
+        let rest = options.as_whole(whole, 24).at(24);
+        assert_eq!((rest.guess, rest.room, rest.mixes.parts), (guess, Few::BEST.room, if whole > Few::BEST.tokens { options.mixes.parts } else { Few::BEST.parts }));
+    }
+    assert_eq!(options.at(512).guess, Guess::NONE);
 }
 
+/// The rows of the embedding are the same bytes from the file, so every bit stays.
 #[test]
 fn a_streamed_embedding_gives_the_same_bits() {
     let device = Device::open().unwrap();

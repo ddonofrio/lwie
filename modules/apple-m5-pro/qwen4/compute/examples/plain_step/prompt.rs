@@ -81,6 +81,9 @@ fn arms() -> Vec<(String, Options)> {
         ("guess-0", Options { guess: Guess::NONE, ..best }),
         ("guess-always", Options { guess: Guess { lacked: 0, ..Guess::BEST }, ..best }),
         ("guess-4", Options { guess: Guess { most: 4, ..Guess::BEST }, ..best }),
+        // Prompts of every length wait for their routes and guess, always or if the probe says so.
+        ("guess-long", Options { ahead_from: usize::MAX, probe: Probe { ahead: 1_000_000_000, ..Probe::BEST }, guess: Guess { tokens: usize::MAX, ..Guess::BEST }, ..best }),
+        ("guess-long-probe", Options { ahead_from: usize::MAX, guess: Guess { tokens: usize::MAX, ..Guess::BEST }, ..best }),
         // Those of 24 to 511 tokens without the choice to read everything ahead.
         ("probe-0-guess-0", Options { probe: probe(0), guess: Guess::NONE, ..best }),
         ("probe-0", Options { probe: probe(0), ..best }),
@@ -163,7 +166,7 @@ fn list(arguments: &[String], name: &str, default: &str) -> Result<Vec<String>, 
 /// arms take turns, in an order that turns around each visit. With `--after 1024` each
 /// of them follows that many tokens of another text, whose last 256, or `--keep`, choose what the store holds.
 /// With `--turn 24` the times are those of the last 24 tokens, as in the next turn of a
-/// conversation.
+/// conversation. `--reply 200` reads the 200 tokens before them by steps.
 pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
     let text = texts.iter().max_by_key(|text| text.len()).ok_or("Pass a text")?;
     let lengths = list(arguments, "--tokens", "1000")?.iter().map(|length| length.parse()).collect::<Result<Vec<usize>, _>>()?;
@@ -184,6 +187,11 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
     let turn = number(arguments, "--turn", 0)?;
     if turn > 0 && (turn < 2 || lengths.iter().any(|&length| length <= turn)) {
         return Err("A turn has at least 2 tokens, and a prompt more than its turn".into());
+    }
+    // The tokens before the turn that take steps, as those of a reply do.
+    let reply = number(arguments, "--reply", 0)?;
+    if reply > 0 && (turn == 0 || lengths.iter().any(|&length| length <= turn + reply)) {
+        return Err("A reply stands between a prompt and a turn".into());
     }
     // Each visit then reads its n-gram rows from the SSD, as the first one of a text does.
     let cold = arguments.iter().any(|argument| argument == "--cold-rows");
@@ -211,7 +219,10 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
                 let mut session = engine.session()?;
                 let first = if turn > 0 { length - turn } else { 0 };
                 if turn > 0 {
-                    engine.prompt(&mut session, &text[..first], &options)?;
+                    engine.prompt(&mut session, &text[..first - reply], &options)?;
+                    for &token in &text[first - reply..first] {
+                        engine.step(&mut session, token)?;
+                    }
                 }
                 let start = Instant::now();
                 let answers = name != STEPS && engine.answers(&options);
@@ -246,8 +257,8 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
                     println!("# {} of {} rows have other experts than sums in f64", read.strays, read.checked);
                 }
                 println!(
-                    "# before {:.1} ms, memory {:.1} ms, after {:.1} ms, the step after the first token {:.1} ms, {} blocks read ahead, {} of {} guesses right",
-                    ms(read.before), ms(read.made), ms(read.after), ms(next), read.ahead, read.guessed, read.guesses
+                    "# before {:.1} ms, memory {:.1} ms, after {:.1} ms, the step after the first token {:.1} ms, {} blocks read ahead, {} of {} guesses right, {} absent after {} lacked",
+                    ms(read.before), ms(read.made), ms(read.after), ms(next), read.ahead, read.guessed, read.guesses, read.probed[0], read.probed[1]
                 );
                 for (stage, time, commands) in &read.stages {
                     println!("# {stage}\t{:.1} ms\t{commands} commands", ms(*time));

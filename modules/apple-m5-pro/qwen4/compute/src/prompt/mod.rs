@@ -76,7 +76,7 @@ pub struct Options {
     pub rows_first: bool,
     /// Starts to read the n-gram rows before the pass takes its working memory.
     pub rows_early: bool,
-    /// Threads that read the n-gram rows of a prompt from `ahead_from` tokens on. 0 takes
+    /// Threads that read the n-gram rows of a prompt from `READERS_FROM` tokens on. 0 takes
     /// the number of a decode step.
     pub row_readers: usize,
     /// Takes the working memory from the expert store, and gives it back.
@@ -169,10 +169,12 @@ pub struct Guess {
     pub most: usize,
     /// The absent experts that the blocks before must have used, for each ten of them.
     pub lacked: usize,
+    /// The most tokens of a prompt that does so. It takes `Few::room`, however long it is.
+    pub tokens: usize,
 }
 
 impl Guess {
-    pub const BEST: Self = Self { most: 8, lacked: 2 };
+    pub const BEST: Self = Self { most: 8, lacked: 2, tokens: 511 };
     pub const NONE: Self = Self { most: 0, ..Self::BEST };
 
     /// Whether to guess for the next block after `blocks` that used `lacked` absent experts.
@@ -190,8 +192,11 @@ impl Default for Options {
 impl Options {
     /// What a prompt of so many tokens takes.
     pub fn at(self, tokens: usize) -> Self {
-        let Few { tokens: most, room, parts } = self.few;
-        if tokens > most { Self { guess: Guess::NONE, ..self } } else { Self { room, mixes: product::Staged { parts, ..self.mixes }, ..self } }
+        let few = tokens <= self.few.tokens;
+        let guess = if tokens <= self.guess.tokens { self.guess } else { Guess::NONE };
+        let room = if few || guess.most > 0 { self.few.room } else { self.room };
+        let parts = if few { self.few.parts } else { self.mixes.parts };
+        Self { room, guess, mixes: product::Staged { parts, ..self.mixes }, ..self }
     }
 
     /// The most tokens of a prompt whose rows have the bits of `few`, and not those of a
@@ -245,6 +250,9 @@ impl Options {
         self.products.problem().or_else(|| mixes.iter().find_map(product::Form::problem)).or_else(|| self.experts.problem())
     }
 }
+
+/// Shorter prompts read their n-gram rows with the threads of a decode step.
+pub const READERS_FROM: usize = 512;
 
 /// Routes of the rows whose experts run at once are numbered in 16 bits.
 const MOST_WIDTH: usize = 8192;

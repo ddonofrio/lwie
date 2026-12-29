@@ -25,7 +25,7 @@ use crate::prompt::experts::{Operands as ExpertOperands, PromptExperts, Stage};
 use crate::prompt::attention::{self as prompt_attention, ring, Attention, Memory};
 use crate::prompt::product::{Form, Operand, Products, Staged, Stored, ROOM_ROWS};
 use crate::prompt::recurrent::{PromptState, StateForm, StateRows};
-use crate::prompt::{self, chunks, Forms, Options, Part, ATTENTION_BATCH};
+use crate::prompt::{self, chunks, Forms, Options, Part, ATTENTION_BATCH, READERS_FROM};
 use crate::qwen4::{EXPERTS, EXPERT_WIDTH, MIX_RANK, NGRAM_BLOCK, STREAMS};
 use crate::recurrent::{self, Recurrent};
 use crate::routing::store::{Load, Use};
@@ -70,6 +70,9 @@ pub struct Prompt {
     /// it used (`Options::guess`).
     pub guesses: usize,
     pub guessed: usize,
+    /// What the last group that decided by `Options::probe` saw: the absent experts of its
+    /// later blocks, and those that its first blocks used.
+    pub probed: [usize; 2],
     /// Groups of n-gram rows read from the SSD, and the time of all the fetches.
     pub ngram_reads: usize,
     pub fetching: Duration,
@@ -1030,7 +1033,7 @@ impl Engine {
 
     /// Starts to read the n-gram rows of a prompt.
     fn read_rows(&self, session: &Session, tokens: &[u32], options: &Options, spans: &[Span]) -> io::Result<RowsAhead> {
-        let readers = if tokens.len() >= options.ahead_from { options.row_readers } else { 0 };
+        let readers = if tokens.len() >= READERS_FROM { options.row_readers } else { 0 };
         let chunks = spans.iter().map(|span| span.rows.clone()).collect();
         RowsAhead::start(self.rows.clone(), tokens.to_vec(), session.window, chunks, readers)
     }
@@ -1542,6 +1545,7 @@ impl Pass<'_> {
                 let left = block + 1..routed_blocks;
                 if !ahead && block + 1 == self.options.probe.blocks && !left.is_empty() {
                     let absent = left.clone().flat_map(|block| self.absent(block, None)).map(|keys| keys.len()).sum();
+                    read.probed = [absent, lacked];
                     ahead = self.options.probe.reads_ahead(section.rows(), left.len(), absent, lacked);
                     if ahead {
                         read.ahead += left.len();

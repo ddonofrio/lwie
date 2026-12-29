@@ -1,7 +1,7 @@
 #!/bin/bash
 # New prompts and their experts, under benchmarks/steady.md.
 # In modules/apple-m5-pro/qwen4/compute of a clean worktree. Needs MODEL, LONG and OUT (new folder).
-# turn.sh tests | cold | lead | experts | warm | sizes | choice | deep | answer-tests | answer | prime | inside-tests | inside | guess-tests | guess
+# turn.sh tests | cold | lead | experts | warm | sizes | choice | deep | answer-tests | answer | prime | inside-tests | inside | guess-tests | guess | guess-long | guess-reply
 set -uo pipefail
 : "${MODEL:?}" "${LONG:?}" "${OUT:?}"
 mkdir -p "$OUT"
@@ -23,6 +23,18 @@ times() {
         if ((n % 2)); then order=$arms; else order=$(turned "$arms"); fi
         run "$label-$n" $S "$MODEL" prompt "$LONG" --visits 2 --arms "$order" "$@"
     done
+}
+guess_texts() {
+    : "${ROUTES:?}"
+    guessed() { run "$1" $S "$MODEL" prompt "$OUT/$2.txt" --visits 3 --after 4096 --keep 2048 --arms "$3" --tokens "$4" "${@:5}"; }
+    part() { awk -v from="$2" -v count="$3" 'NR == 1 { for (i = from; i < from + count; i++) printf "%s ", $i; print "" }' "$1"; }
+    prose=$ROUTES/long/prose-1/sequences.txt
+    { part "$LONG" 1 6000; part "$prose" 101 4100; } > "$OUT/code-after-prose.txt"
+    { part "$LONG" 1 6000; part "$LONG" 20001 4100; } > "$OUT/code-after-code.txt"
+    { part "$prose" 101 6000; part "$LONG" 1 4100; } > "$OUT/prose-after-code.txt"
+    { part "$prose" 101 6000; part "$ROUTES/long/prose-2/sequences.txt" 90 4100; } > "$OUT/prose-after-prose.txt"
+    # The store has nearly all that the prompt needs.
+    { part "$LONG" 1 6000; { part "$LONG" 1 2048; part "$LONG" 1 2048; } | tr -d '\n'; echo; } > "$OUT/code-again.txt"
 }
 sysctl vm.swapusage >> "$OUT/swap.txt"
 case ${1:?} in
@@ -76,16 +88,7 @@ guess-tests)
       cargo test --release --locked --test prompt --test prefix -- --nocapture; } 2>&1 | tee "$OUT/guess-tests.log" | grep -E '^test |^error'
     cargo build --release --locked --example plain_step ;;
 guess)
-    : "${ROUTES:?}"
-    guessed() { run "$1" $S "$MODEL" prompt "$OUT/$2.txt" --visits 3 --after 4096 --keep 2048 --arms "$3" --tokens "$4"; }
-    part() { awk -v from="$2" -v count="$3" 'NR == 1 { for (i = from; i < from + count; i++) printf "%s ", $i; print "" }' "$1"; }
-    prose=$ROUTES/long/prose-1/sequences.txt
-    { part "$LONG" 1 6000; part "$prose" 101 4100; } > "$OUT/code-after-prose.txt"
-    { part "$LONG" 1 6000; part "$LONG" 20001 4100; } > "$OUT/code-after-code.txt"
-    { part "$prose" 101 6000; part "$LONG" 1 4100; } > "$OUT/prose-after-code.txt"
-    { part "$prose" 101 6000; part "$ROUTES/long/prose-2/sequences.txt" 90 4100; } > "$OUT/prose-after-prose.txt"
-    # The store has nearly all that the prompt needs.
-    { part "$LONG" 1 6000; { part "$LONG" 1 2048; part "$LONG" 1 2048; } | tr -d '\n'; echo; } > "$OUT/code-again.txt"
+    guess_texts
     guessed code-again-1 code-again guess-0,best 2,24,64,256
     guessed code-after-code-1 code-after-code guess-0,best 24,64,256
     guessed code-after-prose-1 code-after-prose guess-0,best 24,64,128,256,448
@@ -93,6 +96,22 @@ guess)
     run turn-1 $S "$MODEL" prompt "$OUT/code-after-code.txt" --visits 5 --arms guess-0,best --tokens 4024 --turn 24
     guessed code-again-2 code-again best,guess-0 2,24,64,256
     guessed prose-after-prose-1 prose-after-prose guess-0,best 24,64,256 ;;
+# Guesses in place of reading every expert ahead, with the n-gram rows of a new text.
+guess-long)
+    guess_texts
+    arms=${ARMS:-best,guess-long,guess-long-probe}
+    for file in code-after-prose prose-after-code code-after-code prose-after-prose; do
+        guessed "long-$file" $file "$arms" "${TOKENS:-300,400,500,520,600,700}" --cold-rows
+    done ;;
+# A turn after a prompt of 4,000 tokens and 256 steps over the text of a reply. The turn goes on in code or changes to prose.
+guess-reply)
+    guess_texts
+    guessed prose-after-prose prose-after-prose guess-0,best 24,64,256
+    { part "$LONG" 20001 4256; part "$prose" 101 200; } | tr -d '\n' > "$OUT/reply-prose.txt"; echo >> "$OUT/reply-prose.txt"
+    part "$LONG" 20001 4500 > "$OUT/reply-code.txt"
+    for kind in code prose; do
+        run "reply-$kind" $S "$MODEL" prompt "$OUT/reply-$kind.txt" --visits 4 --arms guess-0,best --tokens 4320 --turn 64 --reply 256
+    done ;;
 # Two processes, 40 s a prompt.
 deep)
     run deep-1 $S "$MODEL" prompt "$LONG" --visits 1 --arms stages-sifted_blocks,stages --tokens 99000
