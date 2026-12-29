@@ -54,7 +54,6 @@ attention-chunked AttentionChunksF16 - lwie_attention_chunks_f16 128 -
 attention-chunked AttentionMerge - lwie_attention_merge 64 -
 attention-chunked AttentionChunksSplit - lwie_attention_chunks_split 128 -
 attention-chunked AttentionChunksSplitF16 - lwie_attention_chunks_split_f16 128 -
-attention-chunked&kv-fp16 AttentionChunksSplitF16Packed - lwie_attention_chunks_split_f16_packed 128 -
 attention-chunked AttentionMergeSplit - lwie_attention_merge_split 64 -
 sequences&attention-chunked&kv-fp16 AttentionChunksSplitF16Pair - lwie_attention_chunks_split_f16_pair 128 -
 sequences&attention-chunked&kv-fp16 AttentionMergeSplitPair - lwie_attention_merge_split_pair 64 -

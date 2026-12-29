@@ -131,8 +131,6 @@ fn stage(kernel: Kernel, inline: Option<(usize, &[u8])>) -> Stage {
         | Kernel::AttentionChunksSplit | Kernel::AttentionChunksSplitF16 | Kernel::AttentionMergeSplit) {
         return Stage::Attention;
     }
-    #[cfg(all(feature = "attention-chunked", feature = "kv-fp16"))]
-    if kernel == Kernel::AttentionChunksSplitF16Packed { return Stage::Attention; }
     #[cfg(feature = "prefill-fp16")]
     if matches!(kernel, Kernel::PrefillHalfDeltaTwo | Kernel::PrefillHalfDeltaFour) { return Stage::DeltaStep; }
     #[cfg(feature = "prefill-fp16")]

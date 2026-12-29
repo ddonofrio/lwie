@@ -235,21 +235,11 @@ kernel void lwie_attention_merge(
 // the chunk records several at a time so that the loads overlap. Contexts of
 // more than MERGE_MAX_CHUNKS chunks use kernel B.
 
-// Kernel A' packed (lwie_attention_chunks_split_f16_packed) stores the
-// scores and weights as [position][head] in place of [head][position]. A
-// lane of the value loop then reads the weights of its four heads in one
-// load. Every sum keeps its terms and their order.
-
 constant constexpr uint MERGE_MAX_CHUNKS = 2048;
 constant constexpr uint MERGE_SPLIT = 4;
 constant constexpr uint MERGE_THREADS = 256 / MERGE_SPLIT;
 
-// Place of the score of head h at a position of the chunk.
-template <bool PACKED>
-inline uint score_index(uint h, uint local) { return PACKED ? local * 4 + h : h * CHUNK + local; }
-
-// With PACKED, `scores` starts at a multiple of 16 bytes.
-template <typename T, bool PACKED = false>
+template <typename T>
 inline void attention_chunk_split(
     device const float *query_gate, device const T *keys, device const T *values,
     device float *output, device float *partials, constant ChunkedParams &params,
@@ -286,24 +276,25 @@ inline void attention_chunk_split(
             }
         }
         if (lane == 0) {
-            for (uint h = 0; h < 4; ++h) scores[score_index<PACKED>(h, local)] = s[h];
+            for (uint h = 0; h < 4; ++h) scores[h * CHUNK + local] = s[h];
         }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
     const uint head = kv * 4 + slice;
+    threadgroup float *own = scores + slice * CHUNK;
     constexpr uint PER_LANE = CHUNK / 32;
     float maximum = -FLT_MAX;
     for (uint j = 0; j < PER_LANE; ++j) {
         const uint local = lane + 32 * j;
-        if (local < count) maximum = max(maximum, scores[score_index<PACKED>(slice, local)]);
+        if (local < count) maximum = max(maximum, own[local]);
     }
     maximum = simd_max(maximum);
     float sum = 0.0f;
     for (uint j = 0; j < PER_LANE; ++j) {
         const uint local = lane + 32 * j;
-        const float p = local < count ? exp(scores[score_index<PACKED>(slice, local)] - maximum) : 0.0f;
-        scores[score_index<PACKED>(slice, local)] = p;
+        const float p = local < count ? exp(own[local] - maximum) : 0.0f;
+        own[local] = p;
         sum += p;
     }
     const float normalizer = simd_sum(sum);
@@ -314,7 +305,6 @@ inline void attention_chunk_split(
     const uint channel = 64 * slice + 2 * lane;
     float weighted[4][2] = {{0.0f, 0.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}};
     device const vec<T, 2> *rows_v = reinterpret_cast<device const vec<T, 2> *>(values + ulong(first) * 1024 + kv * 256 + channel);
-    threadgroup const float4 *packed = reinterpret_cast<threadgroup const float4 *>(scores);
     constexpr uint BATCH = 8;
     uint local = 0;
     for (; local + BATCH <= count; local += BATCH) {
@@ -322,9 +312,8 @@ inline void attention_chunk_split(
         for (uint b = 0; b < BATCH; ++b) v[b] = rows_v[(local + b) * 512];
         for (uint b = 0; b < BATCH; ++b) {
             const float v0 = float(v[b].x), v1 = float(v[b].y);
-            const float4 weights = PACKED ? packed[local + b] : float4(0.0f);
             for (uint h = 0; h < 4; ++h) {
-                const float p = PACKED ? weights[h] : scores[h * CHUNK + local + b];
+                const float p = scores[h * CHUNK + local + b];
                 weighted[h][0] = fma(v0, p, weighted[h][0]);
                 weighted[h][1] = fma(v1, p, weighted[h][1]);
             }
@@ -333,9 +322,8 @@ inline void attention_chunk_split(
     for (; local < count; ++local) {
         const vec<T, 2> v = rows_v[local * 512];
         const float v0 = float(v.x), v1 = float(v.y);
-        const float4 weights = PACKED ? packed[local] : float4(0.0f);
         for (uint h = 0; h < 4; ++h) {
-            const float p = PACKED ? weights[h] : scores[h * CHUNK + local];
+            const float p = scores[h * CHUNK + local];
             weighted[h][0] = fma(v0, p, weighted[h][0]);
             weighted[h][1] = fma(v1, p, weighted[h][1]);
         }
@@ -386,20 +374,6 @@ kernel void lwie_attention_chunks_split_f16(
     threadgroup float scores[4 * CHUNK];
     threadgroup float stats[4];
     attention_chunk_split<half>(query_gate, keys, values, output, partials, params, scores, stats, group, slice, lane);
-}
-
-kernel void lwie_attention_chunks_split_f16_packed(
-    device const float *query_gate [[buffer(0)]], device const half *keys [[buffer(1)]],
-    device const half *values [[buffer(2)]], device float *output [[buffer(3)]],
-    device float *partials [[buffer(4)]], constant ChunkedParams &params [[buffer(5)]],
-    uint group [[threadgroup_position_in_grid]], uint slice [[simdgroup_index_in_threadgroup]],
-    uint lane [[thread_index_in_simdgroup]]
-) {
-    // float4 gives the alignment that the packed load needs.
-    threadgroup float4 scores[CHUNK];
-    threadgroup float stats[4];
-    attention_chunk_split<half, true>(query_gate, keys, values, output, partials, params,
-        reinterpret_cast<threadgroup float *>(scores), stats, group, slice, lane);
 }
 
 // Launch rows * 16 * MERGE_SPLIT groups of MERGE_THREADS threads.
