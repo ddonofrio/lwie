@@ -211,3 +211,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Start short Qwen4 prompts sooner](2026-12-28-qwen4-short-guesses.md)
 - [Tell every client how its reply ended](2026-12-29-reply-outcome.md)
 - [Check a replacement before the loaded model goes](2026-12-29-checked-replacement.md)
+- [Describe a number where it is checked](2026-12-29-one-domain.md)

@@ -32,6 +32,78 @@ pub fn output_budget(capacity: usize, prompt: usize, requested: usize) -> Result
 /// report the missing capability as a client error.
 pub const EMBEDDINGS_UNSUPPORTED: &str = "This module does not provide embeddings";
 
+/// The numbers that a setting takes. What a client reads about the setting and
+/// what checks a value both come from here.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Domain {
+    pub range: Range,
+    /// The minimum itself is outside.
+    pub exclusive_minimum: bool,
+    /// A whole number that turns the setting off. It can be outside the range.
+    pub disabled: Option<u64>,
+    /// Null leaves the choice to the module.
+    pub nullable: bool,
+}
+
+/// From the minimum to the maximum.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Range {
+    Whole(u64, u64),
+    Real(f64, f64),
+}
+
+impl Domain {
+    pub const fn new(range: Range) -> Self {
+        Self {
+            range,
+            exclusive_minimum: false,
+            disabled: None,
+            nullable: false,
+        }
+    }
+
+    /// The fields of a setting's description.
+    pub fn describe(&self) -> serde_json::Map<String, Value> {
+        let (kind, minimum, maximum) = match self.range {
+            Range::Whole(low, high) => ("integer", json!(low), json!(high)),
+            Range::Real(low, high) => ("number", json!(low), json!(high)),
+        };
+        let bound = if self.exclusive_minimum {
+            "exclusive_minimum"
+        } else {
+            "minimum"
+        };
+        let mut fields = serde_json::Map::new();
+        fields.insert("type".into(), json!(kind));
+        fields.insert(bound.into(), minimum);
+        fields.insert("maximum".into(), maximum);
+        if let Some(value) = self.disabled {
+            fields.insert("disabled".into(), json!(value));
+        }
+        if self.nullable {
+            fields.insert("nullable".into(), json!(true));
+        }
+        fields
+    }
+
+    pub fn admits(&self, value: &Value) -> bool {
+        fn within<N: PartialOrd>(value: N, low: N, high: N, open: bool) -> bool {
+            value <= high && if open { value > low } else { value >= low }
+        }
+        let open = self.exclusive_minimum;
+        value.is_null() && self.nullable
+            || self.disabled.is_some() && value.as_u64() == self.disabled
+            || match self.range {
+                Range::Whole(low, high) => {
+                    value.as_u64().is_some_and(|n| within(n, low, high, open))
+                }
+                Range::Real(low, high) => {
+                    value.as_f64().is_some_and(|n| within(n, low, high, open))
+                }
+            }
+    }
+}
+
 pub type Output<'a> = dyn FnMut(u32, &[u8]) -> bool + 'a;
 
 /// Read one embedding delivered by `Emit::vector`: little-endian `f32` values.
