@@ -3,6 +3,8 @@
 
 pub mod shared;
 
+pub use shared::{Guess, Guesses};
+
 /// The kernels. They follow the sources of the expert store and of the expert pass.
 pub const SOURCE: &str = include_str!("../expert_step.metal");
 
