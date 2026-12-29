@@ -1,6 +1,6 @@
 # Developing the daemon
 
-Read the [service guide](README.md) and [repository workflow](../DEVELOPMENT.md). Keep the native engine on its owner thread. Hand it a complete request once. Keep HTTP, access policy, scheduling and terminal control in this component. Check permission before reading model state or opening a stream.
+Read the [service guide](README.md) and [repository workflow](../DEVELOPMENT.md). Keep the native engine on its owner thread. Hand it a complete request once. Tokens travel through a bounded queue, and the outcome travels apart from them through `done`, so the worker never waits for a client and a full queue keeps the outcome. Keep HTTP, access policy, scheduling and terminal control in this component. Check permission before reading model state or opening a stream.
 
 Run `cargo test -p lwied` and `./scripts/check`. The [integration suite](../scripts/service_test.py) uses a private directory, a random loopback port and an explicit fixture library. Check authentication, reload and persistence, embeddings on both listeners, startup ownership, model replacement, disconnects, split UTF-8, usage, finishing and shutdown.
 

@@ -18,7 +18,47 @@ pub struct Request {
     pub body: Value,
     pub ids: Vec<u32>,
     pub arrival: Instant,
+    /// The reasoning mark and the tokens. A full queue cancels the generation.
     pub tx: mpsc::Sender<Event>,
+    /// How the generation ended, sent once and apart from the tokens, so that a full
+    /// queue cannot lose it and the worker never waits for a client.
+    pub done: oneshot::Sender<Result<Value>>,
+}
+/// What the client of a generation reads. `next` gives the queued tokens and then
+/// exactly one `End` or `Error`. A dropped `next` loses nothing.
+pub struct Events {
+    tokens: mpsc::Receiver<Event>,
+    done: Option<oneshot::Receiver<Result<Value>>>,
+    /// The worker went away without an outcome.
+    pub abandoned: bool,
+}
+impl Events {
+    pub async fn next(&mut self) -> Option<Event> {
+        if let Some(event) = self.tokens.recv().await {
+            return Some(event);
+        }
+        let outcome = self.done.as_mut()?.await;
+        self.done = None;
+        Some(match outcome {
+            Ok(Ok(stats)) => Event::End(stats),
+            Ok(Err(e)) => Event::Error(e),
+            Err(_) => {
+                self.abandoned = true;
+                Event::Error("Generation stopped".into())
+            }
+        })
+    }
+}
+/// The two ends of a generation with room for `depth` tokens.
+pub fn channel(depth: usize) -> (mpsc::Sender<Event>, oneshot::Sender<Result<Value>>, Events) {
+    let (tx, tokens) = mpsc::channel(depth);
+    let (done, outcome) = oneshot::channel();
+    let events = Events {
+        tokens,
+        done: Some(outcome),
+        abandoned: false,
+    };
+    (tx, done, events)
 }
 /// Unit vectors in input order and the module's report.
 pub type Embedded = (Vec<Vec<f32>>, Value);
@@ -92,19 +132,29 @@ fn manage(engine: &mut Engine, cmd: &Value) -> Result<Value> {
     }
 }
 
-fn generate(shared: &Shared, engine: &mut Engine, req: &Request) -> Result<()> {
+fn generate(shared: &Shared, engine: &mut Engine, req: &Request) -> Result<Value> {
     if req.tx.is_closed() {
-        return Ok(());
+        return Err("Client disconnected".into());
     }
     if engine.info()?["profile"] != req.model {
         return Err("The resident model changed before generation".into());
     }
+    deliver(shared, req, |emit| engine.run(&req.body, &req.ids, emit))
+}
+
+/// Pass the tokens of `run` to the client and return the end of the reply.
+pub fn deliver(
+    shared: &Shared,
+    req: &Request,
+    run: impl FnOnce(&mut dyn FnMut(u32, &[u8]) -> bool) -> Result<Value>,
+) -> Result<Value> {
     let start = Instant::now();
     let queue = start.duration_since(req.arrival).as_secs_f64() * 1000.;
     let mut first = None;
     let mut pending = Vec::new();
     let mut held = String::new();
     let mut stopped = false;
+    let mut lost = false;
     let mut marked = req.body["mark_reasoning"] == true;
     let stops: Vec<&str> = req.body["stop"]
         .as_array()
@@ -113,7 +163,7 @@ fn generate(shared: &Shared, engine: &mut Engine, req: &Request) -> Result<()> {
         .filter_map(Value::as_str)
         .collect();
     shared.log(format!("Starting {} · queue {queue:.2} ms", req.model));
-    let mut stats = engine.run(&req.body, &req.ids, &mut |id, bytes| {
+    let mut stats = run(&mut |id, bytes| {
         if first.is_none() {
             first = Some(Instant::now());
             shared.log(format!(
@@ -148,7 +198,8 @@ fn generate(shared: &Shared, engine: &mut Engine, req: &Request) -> Result<()> {
                 text = held.drain(..keep).collect();
             }
         }
-        req.tx.try_send(Event::Token(id, text)).is_ok() && !stopped
+        lost = req.tx.try_send(Event::Token(id, text)).is_err();
+        !lost && !stopped
     })?;
     let end = Instant::now();
     let first = first.unwrap_or(end);
@@ -160,7 +211,9 @@ fn generate(shared: &Shared, engine: &mut Engine, req: &Request) -> Result<()> {
     } else {
         0.
     };
-    if stopped {
+    // A stop text cancels the engine too. The reply is whole only if its last piece
+    // reached the queue.
+    if stopped && !lost {
         stats["finish_reason"] = json!("stop")
     }
     if stats["finish_reason"] == "cancelled" {
@@ -178,9 +231,7 @@ fn generate(shared: &Shared, engine: &mut Engine, req: &Request) -> Result<()> {
     shared.log(format!(
         "Completed · {count} tokens · {total:.2} ms · {speed:.2} tokens/s after first"
     ));
-    req.tx
-        .try_send(Event::End(stats))
-        .map_err(|_| "Client disconnected".to_owned())
+    Ok(stats)
 }
 
 fn embed(shared: &Shared, engine: &mut Engine, req: &Embed) -> Result<Embedded> {
@@ -258,9 +309,8 @@ pub fn serve(shared: Shared, mut jobs: mpsc::Receiver<Job>, ready: oneshot::Send
                 }
             }
             Job::Generate(req) => {
-                if let Err(e) = generate(&shared, &mut engine, &req) {
-                    let _ = req.tx.try_send(Event::Error(e));
-                }
+                let outcome = generate(&shared, &mut engine, &req);
+                let _ = req.done.send(outcome);
             }
         }
     }

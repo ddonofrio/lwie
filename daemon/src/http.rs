@@ -1,5 +1,8 @@
 use crate::reasoning::{Piece, Split};
-use crate::{worker::Event, Access, App, Result};
+use crate::{
+    worker::{Event, Events},
+    Access, App, Result,
+};
 use axum::{
     body::to_bytes,
     extract::{Path, Request, State},
@@ -14,7 +17,6 @@ use axum::{
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::sync::mpsc::Receiver;
 
 /// A stream sends something at least this often, so that no client gives up while the
 /// engine reads a long prompt.
@@ -454,25 +456,21 @@ fn event(v: Value) -> std::result::Result<SseEvent, std::convert::Infallible> {
 }
 /// The first event of a reply, or the answer to a request that fails before it. A
 /// stream does not wait for it longer than `SILENCE`.
-async fn first(
-    rx: &mut Receiver<Event>,
-    streams: bool,
-) -> std::result::Result<Option<Event>, Response> {
+async fn first(rx: &mut Events, streams: bool) -> std::result::Result<Option<Event>, Response> {
     let event = if streams {
-        match tokio::time::timeout(SILENCE, rx.recv()).await {
+        match tokio::time::timeout(SILENCE, rx.next()).await {
             Ok(event) => event,
             Err(_) => return Ok(None),
         }
     } else {
-        rx.recv().await
+        rx.next().await
     };
     match event {
-        None => Err(error(500, "Generation stopped")),
-        Some(Event::Error(e)) => Err(error(400, &e)),
+        Some(Event::Error(e)) => Err(error(if rx.abandoned { 500 } else { 400 }, &e)),
         first => Ok(first),
     }
 }
-async fn generate(app: App, req: Request, chat: bool) -> Response {
+pub(crate) async fn generate(app: App, req: Request, chat: bool) -> Response {
     let arrival = Instant::now();
     let responses = req.uri().path() == "/v1/responses";
     if !permit(&app, req.headers(), Access::Inference) {
@@ -555,7 +553,7 @@ async fn generate(app: App, req: Request, chat: bool) -> Response {
         let stream = async_stream::stream! {
             if chat{yield event(reply.chunk(json!({"role":"assistant","content":""}),Value::Null));}
             let mut begun=false;
-            let mut item=match first{Some(first)=>Some(first),None=>rx.recv().await};
+            let mut item=match first{Some(first)=>Some(first),None=>rx.next().await};
             while let Some(next)=item{
                 match next{
                     Event::Thinking=>split.open(),
@@ -589,11 +587,11 @@ async fn generate(app: App, req: Request, chat: bool) -> Response {
                         yield Ok(SseEvent::default().data("[DONE]"));break;
                     }
                     Event::Error(e)=>{
-                        yield event(problem(if begun{500}else{400},&e));
+                        yield event(problem(if begun||rx.abandoned{500}else{400},&e));
                         yield Ok(SseEvent::default().data("[DONE]"));break;
                     }
                 }
-                item=rx.recv().await;
+                item=rx.next().await;
             }
         };
         return Sse::new(stream).keep_alive(alive).into_response();
@@ -640,7 +638,7 @@ async fn generate(app: App, req: Request, chat: bool) -> Response {
             }
             Event::Error(e) => return error(500, &e),
         }
-        item = rx.recv().await;
+        item = rx.next().await;
     }
     error(500, "Incomplete generation")
 }
