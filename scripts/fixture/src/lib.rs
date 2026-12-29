@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 
 struct Fixture;
 impl Module for Fixture {
+    type Prepared = ();
     fn describe() -> Value {
         #[cfg(target_os = "macos")]
         let hardware = String::from_utf8(
@@ -29,13 +30,16 @@ impl Module for Fixture {
             _ => Err("Select a test fixture".into()),
         }
     }
-    fn load(_: &str, _: &Value) -> Result<Self> {
+    fn prepare(_: &str, _: &Value, _: &str, _: &Value) -> Result<()> {
+        Ok(())
+    }
+    fn load(_: ()) -> Result<Self> {
         Ok(Self)
     }
+    fn check(&self, _: &Value) -> Result<()> {
+        Ok(())
+    }
     fn run(&mut self, req: &Value, ids: &[u32], emit: &mut Emit<'_>) -> Result<Value> {
-        if req["validate"] == true {
-            return Ok(json!({}));
-        }
         let context = req["module"]["context"].as_u64().unwrap() as usize;
         let requested = req["generation"]["max_tokens"].as_u64().unwrap() as usize;
         let max = output_budget(context, ids.len().max(1), requested)?;

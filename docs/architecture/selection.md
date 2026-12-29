@@ -34,9 +34,9 @@ For each supported combination, compare a plain load through the public SDK with
 
 One engine owns one resident model. Generation and replacement both take exclusive access to that engine. The daemon queues a replacement behind the running request. Calling `load` again with the same path reuses the resident model.
 
-For a different path, the SDK validates the incoming file, profile and settings while the current model remains available. A rejected proposal leaves the current model intact. After validation, the SDK releases the old weights, then allocates the new ones. A compatible replacement can reuse the same library. A different architecture can select another installed module.
+For a different path, the SDK validates the incoming file, profile and settings while the current model remains available. The module [checks at this point](../../module-api/README.md) all that is known before a weight is read: the generation settings, a draft or prediction head that a setting names, and the memory that the load needs. A rejected proposal leaves the current model intact. After validation, the SDK releases the old weights, then allocates the new ones. A compatible replacement can reuse the same library. A different architecture can select another installed module.
 
-If allocation fails at that point, the engine is empty. Call `load` again with a suitable file and settings. Use [`eject`](../../sdk/README.md#lifetime) for an explicit release.
+If the device or the system fails at that point, or a file changed after its validation, the engine is empty. Call `load` again with a suitable file and settings. Use [`eject`](../../sdk/README.md#lifetime) for an explicit release.
 
 ### Planned concurrent replacement
 

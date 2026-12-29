@@ -48,16 +48,25 @@ pub fn vector(bytes: &[u8]) -> Result<Vec<f32>> {
 }
 
 pub trait Module: Sized {
+    /// What `prepare` leaves for `load`.
+    type Prepared;
     fn describe() -> Value;
     fn probe(path: &str) -> Result<Value>;
-    /// Check a proposed setup before the host retires its current model.
-    fn validate(_settings: &Value, _template: &str) -> Result<()> {
-        Ok(())
-    }
-    fn load(path: &str, settings: &Value) -> Result<Self>;
+    /// Check all that can be known about a load before it reads a weight: the
+    /// settings, the generation settings, the files they name and the memory.
+    /// The host still holds its current model, and retires it once this passes.
+    fn prepare(
+        path: &str,
+        settings: &Value,
+        template: &str,
+        generation: &Value,
+    ) -> Result<Self::Prepared>;
+    fn load(prepared: Self::Prepared) -> Result<Self>;
     fn status(&self) -> Value {
         json!({})
     }
+    /// Check the settings of a request without a prompt. Generates nothing.
+    fn check(&self, request: &Value) -> Result<()>;
     fn run(&mut self, request: &Value, ids: &[u32], emit: &mut Emit<'_>) -> Result<Value>;
     /// Pool one vector per input with the resident weights and deliver each
     /// through `Emit::vector`, in input order. Text inputs arrive in
@@ -99,49 +108,97 @@ impl Emit<'_> {
     }
 }
 
+/// What a handle points to.
+enum State<M: Module> {
+    Prepared(M::Prepared),
+    Loaded(M),
+}
+
+/// # Safety
+/// `handle` is null or the unique handle that `keep` made for this module.
+unsafe fn take<M: Module>(handle: &mut *mut c_void) -> Option<State<M>> {
+    let raw = std::mem::replace(handle, ptr::null_mut()).cast::<State<M>>();
+    // SAFETY: the caller passes the unique handle, and it is cleared here.
+    (!raw.is_null()).then(|| *unsafe { Box::from_raw(raw) })
+}
+
+fn keep<M: Module>(state: State<M>) -> *mut c_void {
+    Box::into_raw(Box::new(state)).cast()
+}
+
+/// # Safety
+/// As for `take`. The caller uses the model for the current call only.
+unsafe fn loaded<'a, M: Module>(handle: *mut c_void) -> Result<&'a mut M> {
+    // SAFETY: the owner serializes calls, so nothing else borrows the state.
+    match unsafe { handle.cast::<State<M>>().as_mut() } {
+        Some(State::Loaded(model)) => Ok(model),
+        _ => Err("Load a model first".into()),
+    }
+}
+
 fn dispatch<M: Module>(frame: &mut Frame) -> Result<Value> {
     // SAFETY: entry provides valid borrowed input for the entire call.
     let bytes = unsafe { slice::from_raw_parts(frame.command, frame.length) };
     let request: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     let path = || request["path"].as_str().ok_or("Supply a model path");
-    let handle = frame.handle.cast::<M>();
+    let handle = frame.handle;
     match request["op"].as_str() {
         Some("describe") => Ok(M::describe()),
         Some("probe") => M::probe(path()?),
+        // SAFETY: only this module sets the handle.
+        Some("validate" | "load") if unsafe { loaded::<M>(handle) }.is_ok() => {
+            Err("Release the resident instance first".into())
+        }
         Some("validate") => {
-            M::validate(
+            // SAFETY: only this module sets the handle.
+            drop(unsafe { take::<M>(&mut frame.handle) });
+            let prepared = M::prepare(
+                path()?,
                 &request["settings"],
                 request["template"].as_str().ok_or("Select a template")?,
+                &request["generation"],
             )?;
+            frame.handle = keep::<M>(State::Prepared(prepared));
             Ok(Value::Null)
         }
-        Some("load") if handle.is_null() => {
-            let model = M::load(path()?, &request["settings"])?;
+        Some("load") => {
+            // SAFETY: only this module sets the handle.
+            let Some(State::Prepared(prepared)) = (unsafe { take::<M>(&mut frame.handle) }) else {
+                return Err("Validate the model first".into());
+            };
+            let model = M::load(prepared)?;
             let info = model.status();
-            frame.handle = Box::into_raw(Box::new(model)).cast();
+            frame.handle = keep(State::Loaded(model));
             Ok(info)
         }
-        Some("load") => Err("Release the resident instance first".into()),
         Some("close") => {
-            if !handle.is_null() {
-                frame.handle = ptr::null_mut();
-                // SAFETY: this module allocated the unique handle in load.
-                unsafe { drop(Box::from_raw(handle)) };
-            }
+            // SAFETY: only this module sets the handle.
+            drop(unsafe { take::<M>(&mut frame.handle) });
             Ok(Value::Null)
         }
-        Some("run") if handle.is_null() => Err("Load a model first".into()),
+        Some("check") => {
+            // SAFETY: only this module sets the handle.
+            unsafe { loaded::<M>(handle) }?.check(&request)?;
+            Ok(Value::Null)
+        }
         Some("run") => {
             // SAFETY: the owner serializes calls and retains input IDs until return.
-            let (model, ids) =
-                unsafe { (&mut *handle, slice::from_raw_parts(frame.ids, frame.count)) };
+            let (model, ids) = unsafe {
+                (
+                    loaded::<M>(handle)?,
+                    slice::from_raw_parts(frame.ids, frame.count),
+                )
+            };
             model.run(&request, ids, &mut Emit(frame))
         }
-        Some("embed") if handle.is_null() => Err("Load a model first".into()),
         Some("embed") => {
             // SAFETY: the owner serializes calls and retains input IDs until return.
-            let (model, ids) =
-                unsafe { (&mut *handle, slice::from_raw_parts(frame.ids, frame.count)) };
+            let (model, ids) = unsafe {
+                (
+                    loaded::<M>(handle)?,
+                    slice::from_raw_parts(frame.ids, frame.count),
+                )
+            };
             model.embed(&request, ids, &mut Emit(frame))
         }
         _ => Err("Unknown module operation".into()),

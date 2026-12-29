@@ -10,6 +10,7 @@ use generate::Loaded;
 use lwie_module_api::{Emit, Module, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use serve::Sampling;
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{self, Read};
@@ -177,8 +178,21 @@ pub fn uses_file(setting: &str, service: Option<&Path>, header: &str) -> Option<
     }
 }
 
-/// Reads the model's directory and plans its memory, before any weight is read.
-fn prepare(path: &str, settings: &Settings) -> io::Result<(Directory, Plan, Found)> {
+/// A load whose settings, files and memory are checked. It holds no weight.
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "aarch64")),
+    allow(dead_code)
+)]
+struct Prepared {
+    settings: Settings,
+    directory: Directory,
+    plan: Plan,
+    found: Found,
+    tokenizer: Tokenizer,
+}
+
+/// Reads the model's directory and its tokenizer, and plans its memory.
+fn prepare(path: &str, settings: Settings) -> io::Result<Prepared> {
     let directory = gguf::open(Path::new(path))?;
     let model = qwen4::bind(&directory).map_err(io::Error::other)?;
     let found = find_draft(Path::new(path), &settings.draft)?;
@@ -189,7 +203,14 @@ fn prepare(path: &str, settings: &Settings) -> io::Result<(Directory, Plan, Foun
         ..Parts::planned(dense::Layout::with(&model.trunk, settings.stream_embedding).total())
     };
     let plan = Plan::new(settings.limits(), parts)?;
-    Ok((directory, plan, found))
+    let tokenizer = Tokenizer::load(&directory)?;
+    Ok(Prepared {
+        settings,
+        directory,
+        plan,
+        found,
+        tokenizer,
+    })
 }
 
 /// The bytes of each part, and the expert slots at an empty and at a full context.
@@ -248,6 +269,7 @@ struct Qwen4 {
 }
 
 impl Module for Qwen4 {
+    type Prepared = Prepared;
     fn describe() -> Value {
         json!({"id":"apple-m5-pro/qwen4","hardware":"Apple M5 Pro","architecture":ARCHITECTURE,
             "version":env!("CARGO_PKG_VERSION"),"options":options(),"features":["any-top-k","text-penalties"]})
@@ -255,19 +277,30 @@ impl Module for Qwen4 {
     fn probe(path: &str) -> Result<Value> {
         inspect(path).map_err(|e| e.to_string())
     }
-    fn validate(settings: &Value, template: &str) -> Result<()> {
+    fn prepare(
+        path: &str,
+        settings: &Value,
+        template: &str,
+        generation: &Value,
+    ) -> Result<Prepared> {
         if template != TEMPLATE {
             return Err(format!("Select the chat template {TEMPLATE}"));
         }
-        Settings::read(settings).map(drop)
-    }
-    fn load(path: &str, settings: &Value) -> Result<Self> {
         let settings = Settings::read(settings)?;
-        let (directory, plan, found) = prepare(path, &settings).map_err(|e| e.to_string())?;
+        Sampling::read(generation, false)?;
+        prepare(path, settings).map_err(|e| e.to_string())
+    }
+    fn load(prepared: Prepared) -> Result<Self> {
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         {
+            let Prepared {
+                settings,
+                directory,
+                plan,
+                found,
+                tokenizer,
+            } = prepared;
             let load = || {
-                let tokenizer = Tokenizer::load(&directory)?;
                 let uses = uses_file(
                     &settings.expert_uses,
                     service_folder().as_deref(),
@@ -281,7 +314,7 @@ impl Module for Qwen4 {
         }
         #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
         {
-            drop((directory, plan, found, settings));
+            drop(prepared);
             Err("This module needs Apple M5 Pro".into())
         }
     }
@@ -290,6 +323,9 @@ impl Module for Qwen4 {
         let mut status = self.engine.status();
         status["tokenizer_bytes"] = json!(self.tokenizer.resident_bytes());
         status
+    }
+    fn check(&self, request: &Value) -> Result<()> {
+        Sampling::read(&request["generation"], false).map(drop)
     }
     fn run(&mut self, request: &Value, ids: &[u32], emit: &mut Emit<'_>) -> Result<Value> {
         serve::run(

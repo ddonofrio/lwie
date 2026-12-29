@@ -38,7 +38,7 @@ fn answer(path: &str) -> Result<String> {
 
 ## Lifetime
 
-Use one thread per engine. `inspect` reads metadata and the tensor directory. `load` prepares weights, returning the selected [module and profile](../docs/architecture/selection.md). Repeating the same path keeps the model resident and returns `reused: true`. Replacement checks the next file, template and settings and releases the previous weights before allocating the next set. A device allocation failure leaves the engine empty. `eject` returns true when it releases a resident. Dropping the engine also releases it.
+Use one thread per engine. `inspect` reads metadata and the tensor directory and reports the settings, also those of a file that a load would refuse. `load` prepares weights, returning the selected [module and profile](../docs/architecture/selection.md). Repeating the same path keeps the model resident and returns `reused: true`. Replacement checks the next file, its template, its settings, the files that they name and its memory, and then releases the previous weights before allocating the next set. A device allocation failure leaves the engine empty. `eject` returns true when it releases a resident. Dropping the engine also releases it.
 
 Install trusted native libraries. They run with the application's memory and permissions. `Engine::from_paths` takes an explicit set of files or directories. Call `refresh` to rescan installation directories and model profiles while the current model keeps its original settings. Eject a resident before replacing its own library on disk. A subsequent load can select the new code. A resident owns its library through the final callback and resource release.
 

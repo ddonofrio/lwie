@@ -198,6 +198,17 @@ pub enum Part {
     CatchUp { rows: usize },
 }
 
+/// Refuses a head whose buffers do not fit beside those of the trunk.
+fn check_memory(device: &OwnedMetal, trunk: &Bindings, plan: &HeadPlan) -> io::Result<()> {
+    let needed = trunk.buffer_lengths().iter().map(|&n| n as u64).sum::<u64>() + plan.resident_bytes();
+    let recommended = unsafe { lwie_metal_working_set(device.0) };
+    if recommended != 0 && needed > recommended {
+        return Err(io::Error::other(format!(
+            "LWIE with the MTP head needs {needed} resident bytes; Metal recommends at most {recommended}")));
+    }
+    Ok(())
+}
+
 impl MtpHead {
     /// Read the 15 head tensors from the GGUF at `path` into resident
     /// buffers sized for the model's context capacity, with the trunk's FFN
@@ -214,12 +225,7 @@ impl MtpHead {
         let capacity = model.bindings.workspace.capacity();
         let sequences = model.bindings.workspace.sequences();
         let plan = HeadPlan::with_sequences(&layout, capacity, limit, sequences)?;
-        let trunk = model.bindings.buffer_lengths().iter().map(|&n| n as u64).sum::<u64>();
-        let recommended = unsafe { lwie_metal_working_set(device.0) };
-        if recommended != 0 && trunk + plan.resident_bytes() > recommended {
-            return Err(io::Error::other(format!("LWIE with the MTP head needs {} resident bytes; Metal recommends at most {recommended}",
-                trunk + plan.resident_bytes())));
-        }
+        check_memory(&device, &model.bindings, &plan)?;
         let mut buffers = Vec::with_capacity(plan.buffer_lengths().len());
         for &len in plan.buffer_lengths() {
             buffers.push(object(unsafe { lwie_metal_shared_buffer(device.0, len) }, "Couldn't allocate MTP head memory")?);
@@ -268,15 +274,26 @@ impl MtpHead {
     /// arena fit Metal's recommended working set beside the model. Refuses a
     /// file without a valid head. Reads no tensor payload.
     #[cfg(all(feature = "speculative", feature = "prefill-fp16"))]
-    pub fn fits(model: &NativeModel, path: impl AsRef<Path>) -> io::Result<bool> {
+    pub fn fits<R: ModelSource>(model: &Planned<R>, path: impl AsRef<Path>) -> io::Result<bool> {
+        Ok(model.speculation_fits(Self::plan(model, path)?.resident_bytes()))
+    }
+
+    /// Refuses the head at `path` where `enable_speculation` or `load` would,
+    /// before the model reads its weights. Reads no tensor payload.
+    pub fn check<R>(model: &Planned<R>, path: impl AsRef<Path>) -> io::Result<()> {
+        let plan = Self::plan(model, path)?;
+        let scratch = crate::speculate::Scratch::new(0, model.bindings.workspace.sequences()).len;
+        check_scratch(&model.device, model.bytes, scratch)?;
+        check_memory(&model.device, &model.bindings, &plan)
+    }
+
+    fn plan<R>(model: &Planned<R>, path: impl AsRef<Path>) -> io::Result<HeadPlan> {
         let file = File::open(path)?;
         let len = file.metadata()?.len();
         let directory = head::read_head(io::BufReader::new(file), len)?;
         let layout = head::bind_head(&directory)?;
         let workspace = &model.bindings.workspace;
-        let limit = unsafe { lwie_metal_max_buffer(model.device.0) }.min(isize::MAX as usize);
-        let plan = HeadPlan::with_sequences(&layout, workspace.capacity(), limit, workspace.sequences())?;
-        Ok(model.speculation_fits(plan.resident_bytes()))
+        HeadPlan::with_sequences(&layout, workspace.capacity(), model.limit, workspace.sequences())
     }
 
     /// The sequence the head acts on: its cache, pending row, drafted IDs,
