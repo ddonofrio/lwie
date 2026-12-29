@@ -15,8 +15,8 @@ use axum::{
 use serde_json::{json, Value};
 use std::time::Instant;
 
-/// Claude Code puts a line of its own accounting before the instructions. It changes with
-/// each request, so no prompt would share its start with the last one.
+/// Claude Code puts a line of its own accounting before the instructions. It is none, and
+/// where it changes between requests no prompt would share its start with the last one.
 const ACCOUNTING: &str = "x-anthropic-billing-header:";
 
 /// Clients keep the signature of a thinking block and send it back. Nothing here reads it,
@@ -188,6 +188,8 @@ pub(crate) fn translate(body: &Value) -> Result<Value> {
         match turn["role"].as_str() {
             Some("user") => user(&turn["content"], &mut messages)?,
             Some("assistant") => messages.push(assistant(&turn["content"])?),
+            // Claude Code tries the role system first, with tools that it declares in part.
+            // This refusal makes it declare them in full.
             _ => return Err("Use the roles user and assistant".into()),
         }
     }

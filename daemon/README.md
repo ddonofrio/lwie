@@ -116,8 +116,10 @@ claude
 - The model reasons only if `thinking` is `enabled` or `adaptive`. `output_config.effort` is the `reasoning_effort` of the chat route. `budget_tokens` is ignored.
 - `tool_choice` is `auto` or `none`. `any`, `tool` and `output_config.format` return HTTP 400, because the engine does not constrain generation. `disable_parallel_tool_use` keeps only the first use.
 - `usage.input_tokens` leaves out the tokens reused from the previous request, which are in `cache_read_input_tokens`. In a stream both come with the last `message_delta`. `cache_control` is ignored: the reuse is automatic.
-- The line `x-anthropic-billing-header:` that Claude Code puts before its instructions is left out of the prompt. It changes with each request, and no prompt could then reuse the start of the last one.
-- The `signature` of a thinking block has no meaning here. Other fields are ignored.
+- The line `x-anthropic-billing-header:` that Claude Code puts before its instructions is left out of the prompt. It is no instruction, and where it changes between requests no prompt could reuse the start of the last one.
+- Messages have the role `user` or `assistant`. Another one returns HTTP 400. Claude Code tries `system` at the start of a session, and sends its request again without it.
+- An image in a tool result is refused too, also when it comes back with the history.
+- The model does not see `is_error`, so the text of a tool result has to say what failed. The `signature` of a thinking block has no meaning here. Other fields are ignored.
 
 `POST /v1/messages/count_tokens` runs beside a generation and does not wait in the queue. The first count after a load reads the tokenizer again, which stays in memory until the model goes.
 
