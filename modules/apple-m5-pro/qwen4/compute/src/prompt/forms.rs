@@ -48,7 +48,7 @@ impl Forms {
         ("router_shared", Self::ROUTER_SHARED), ("router_rounded", Self::ROUTER_ROUNDED),
         ("state_sums", Self::STATE_SUMS),
         ("state_rounded", Self::STATE_ROUNDED), ("state_joined", Self::STATE_JOINED),
-        ("near_blocks", Self::NEAR_BLOCKS), ("sifted_blocks", Self::SIFTED_BLOCKS), ("pair_lists", Self::PAIR_LISTS),
+        ("near_blocks", Self::NEAR_BLOCKS), ("sifted_blocks", Self::SIFTED_BLOCKS), ("pair_lists", Self::PAIR_LISTS), ("four_lists", Self::FOUR_LISTS),
         ("attention_tiles", Self::ATTENTION_TILES),
         ("mixes", Self::MIXES), ("mixonce", Self::MIX_ONCE), ("mixinject", Self::MIX_INJECT),
     ];
@@ -58,9 +58,11 @@ impl Forms {
     /// The same choice with finer near scores, which reads only the blocks that can be
     /// among the best (`choice_sift.metal`). It goes before `NEAR_BLOCKS`.
     pub const SIFTED_BLOCKS: Self = Self(1 << 27);
-    /// Two neighboring rows attend over one joined list of blocks. It needs
-    /// `ATTENTION_TILES`.
+    /// Two neighboring rows attend over one joined list of blocks. This form and the next
+    /// need `ATTENTION_TILES`.
     pub const PAIR_LISTS: Self = Self(1 << 11);
+    /// Four of them do. It goes before `PAIR_LISTS`.
+    pub const FOUR_LISTS: Self = Self(1 << 12);
 
     /// Walks the recurrent state with a thread for each of the 16 sums of a row, so that
     /// it reads fewer keys. The bits are the same.
@@ -96,9 +98,16 @@ impl Forms {
         Self::NAMES.iter().find(|(known, _)| *known == name).map(|&(_, form)| form)
     }
 
-    /// Neighboring rows with one list of blocks, 1 or 2, if the attention takes tiles.
+    /// Neighboring rows with one list of blocks, 1, 2 or 4, if the attention takes tiles.
     pub fn listed(self) -> Option<usize> {
-        self.has(Self::ATTENTION_TILES).then_some(if self.has(Self::PAIR_LISTS) { 2 } else { 1 })
+        let rows = if self.has(Self::FOUR_LISTS) {
+            4
+        } else if self.has(Self::PAIR_LISTS) {
+            2
+        } else {
+            1
+        };
+        self.has(Self::ATTENTION_TILES).then_some(rows)
     }
 
     /// All the forms.
