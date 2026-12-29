@@ -298,7 +298,7 @@ impl Module for Qwen4 {
             return Err(format!("Select the chat template {TEMPLATE}"));
         }
         let settings = Settings::read(settings)?;
-        Sampling::read(generation, false)?;
+        Sampling::check(generation)?;
         prepare(path, settings).map_err(|e| e.to_string())
     }
     fn load(prepared: Prepared) -> Result<Self> {
@@ -336,7 +336,7 @@ impl Module for Qwen4 {
         status
     }
     fn check(&self, request: &Value) -> Result<()> {
-        Sampling::read(&request["generation"], false).map(drop)
+        Sampling::check(&request["generation"])
     }
     fn run(&mut self, request: &Value, ids: &[u32], emit: &mut Emit<'_>) -> Result<Value> {
         serve::run(
