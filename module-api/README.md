@@ -8,11 +8,16 @@ A call borrows a frame for its duration. Its operation is one JSON record. The o
 | --- | --- |
 | `describe` | Hardware, architecture, identity and tunable settings |
 | `probe` | Inspect a GGUF path and report compatibility before loading weights |
-| `validate` | Check resolved execution settings and the template before replacing the resident model |
-| `load` | Create one instance from a path and resolved settings |
+| `validate` | Check a load before the host replaces its resident model, and keep what the check read |
+| `load` | Create one instance from what `validate` kept |
+| `check` | Check the settings of a request without a prompt |
 | `run` | Execute a request in the module, with optional borrowed token IDs |
 | `embed` | Pool one vector per input with the resident weights. A module without embeddings returns `EMBEDDINGS_UNSUPPORTED` |
 | `close` | Release the module-owned instance and clear the handle |
+
+`validate` takes the path, the resolved settings, the template and the generation settings, and calls `Module::prepare`. That function completes every check whose result is known before a weight is read: the ranges of the settings, the files that they name, the tokenizer and the memory. The resident model of the host stays in memory meanwhile, so `prepare` reads metadata only. The `Prepared` value that it returns goes to `Module::load`, which starts with the most expensive step and reads no metadata twice. `load` without an accepted `validate` is an error, and each `validate` serves one `load`. What remains for `load` to report is a failure of the device, of the system or of a file that changed in between.
+
+The host sends `check` when the application changes the settings of a loaded model. It carries the same `module`, `generation` and `template` fields as a `run` request. `Module::check` applies the rules that `run` applies to them and generates nothing. A module can refuse an empty prompt in `run`.
 
 A module that provides embeddings lists `embeddings` in `describe` with its `dimensions` and `pooling` modes, and implements `Module::embed`. Text inputs arrive in `input`. Token inputs arrive concatenated in the borrowed array with their sizes in `lengths`. The module calls `Emit::vector` once per input, in order, with the unnormalized values. The values cross the boundary as little-endian `f32` bytes, and `vector` reads them back exactly. Returning false from the callback cancels the remaining inputs. The [embeddings decision](../docs/architecture/embeddings.md) records the contract and its rationale.
 

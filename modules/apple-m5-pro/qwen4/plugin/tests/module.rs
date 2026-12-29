@@ -12,10 +12,24 @@ mod fixture;
 use fixture::{model, Files, Meta};
 #[path = "../../compute/tests/fixtures/draft/mod.rs"]
 mod draft_fixture;
+mod vocabulary;
+#[path = "vocabulary/file.rs"]
+mod vocabulary_file;
+
+fn instance() -> Instance {
+    // SAFETY: the entry is linked into this test and outlives the instance.
+    unsafe { Instance::new(lwie_module_v1) }
+}
 
 fn call(request: Value) -> Result<Value, String> {
-    // SAFETY: the entry is linked into this test and outlives the instance.
-    unsafe { Instance::new(lwie_module_v1) }.control(&request)
+    instance().control(&request)
+}
+
+/// What the SDK sends before it retires the current model.
+fn validate(path: &Path, settings: Value) -> Value {
+    json!({"op":"validate","path":path,"settings":settings,"template":"qwen4","generation":{
+        "temperature":1.0,"top_k":20,"top_p":0.95,"min_p":0.0,"seed":null,
+        "presence_penalty":0,"frequency_penalty":0,"repeat_penalty":1,"max_tokens":100}})
 }
 
 #[test]
@@ -94,10 +108,13 @@ fn a_report_holds_the_parts_and_the_slots() {
     );
 }
 
-/// Loads what cannot be planned, so no weight is read on any machine.
 #[test]
-fn a_model_that_does_not_fit_is_refused_before_its_weights() {
-    let files = Files::new(&model());
+fn a_model_that_cannot_load_is_refused_before_the_current_one_goes() {
+    let files = Files::new(&vocabulary_file::spelled(&vocabulary::reduced()));
+    call(validate(&files.first(), json!({}))).unwrap();
+    let damaged = files.path("damaged-draft");
+    std::fs::create_dir(&damaged).unwrap();
+    std::fs::write(damaged.join("config.json"), "{}").unwrap();
     for (settings, needle) in [
         (
             json!({"context":1_048_576,"memory_ceiling":12_000_000_000_u64}),
@@ -105,13 +122,49 @@ fn a_model_that_does_not_fit_is_refused_before_its_weights() {
         ),
         (json!({"memory_ceiling":1}), "does not hold the fixed parts"),
         (json!({"prefix_snapshots":9}), "0 to 8"),
+        (
+            json!({"draft":files.path("missing-draft")}),
+            "missing-draft",
+        ),
+        (json!({"draft":damaged}), "damaged-draft"),
     ] {
-        let request = json!({"op":"load","path":files.first(),"settings":settings});
-        let error = call(request).unwrap_err();
+        let error = call(validate(&files.first(), settings)).unwrap_err();
         assert!(error.contains(needle), "{error}");
     }
-    let error = call(json!({"op":"load","path":"missing.gguf","settings":{}})).unwrap_err();
+    let error = call(validate(Path::new("missing.gguf"), json!({}))).unwrap_err();
     assert!(error.contains("missing.gguf"), "{error}");
+
+    let mut request = validate(&files.first(), json!({}));
+    request["template"] = json!("qwen35");
+    assert!(call(request).unwrap_err().contains("chat template qwen4"));
+    let mut request = validate(&files.first(), json!({}));
+    request["generation"]["repeat_penalty"] = json!(0);
+    assert!(call(request).unwrap_err().contains("repetition_penalty"));
+
+    // This one has the placeholder of a tokenizer.
+    let untold = Files::named(&model(), "untold");
+    let error = call(validate(
+        &untold.path("untold-00001-of-00002.gguf"),
+        json!({}),
+    ))
+    .unwrap_err();
+    assert!(error.contains("is not spelled in bytes"), "{error}");
+}
+
+/// Apple silicon would read the weights here, and the fixture has none.
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+#[test]
+fn a_load_takes_what_the_validation_left() {
+    let files = Files::new(&vocabulary_file::spelled(&vocabulary::reduced()));
+    let mut module = instance();
+    let load = json!({"op":"load"});
+    assert!(module.control(&load).unwrap_err().contains("Validate"));
+    module
+        .control(&validate(&files.first(), json!({})))
+        .unwrap();
+    // It needs the files no more.
+    drop(files);
+    assert!(module.control(&load).unwrap_err().contains("M5 Pro"));
 }
 
 #[test]
@@ -174,14 +227,10 @@ fn settings_are_checked_first() {
         (json!({"typo":1}), "typo"),
         (json!(null), "Expected module settings"),
     ] {
-        for request in [
-            json!({"op":"load","path":"model.gguf","settings":settings}),
-            json!({"op":"validate","settings":settings,"template":"qwen4"}),
-        ] {
-            let error = call(request).unwrap_err();
-            assert!(error.contains(needle), "{error}");
-        }
+        let error = call(validate(Path::new("model.gguf"), settings)).unwrap_err();
+        assert!(error.contains(needle), "{error}");
     }
     let accepted = json!({"context":4096,"memory_ceiling":20_000_000_000_u64,"short_saving":374_000_000,"stream_embedding":true,"stream_draft":true,"image_reserve":0,"draft":"off","expert_uses":"uses.bin","lookup":3});
-    call(json!({"op":"validate","settings":accepted,"template":"qwen4"})).unwrap();
+    let files = Files::new(&vocabulary_file::spelled(&vocabulary::reduced()));
+    call(validate(&files.first(), accepted)).unwrap();
 }

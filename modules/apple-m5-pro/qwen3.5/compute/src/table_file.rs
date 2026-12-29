@@ -38,9 +38,6 @@ pub(super) struct Mapping {
 }
 
 impl Mapping {
-    /// Bytes from the mapping's first page to the table.
-    pub fn offset(&self) -> usize { self.offset }
-
     pub fn table(&self) -> *const u8 { self.base.cast::<u8>().wrapping_add(self.offset) }
 }
 
@@ -51,18 +48,30 @@ impl Drop for Mapping {
     }
 }
 
-/// Map the table and wrap its pages in a Metal buffer. `None` leaves the
-/// caller to load it as any other weight.
-pub(super) fn map(file: &File, file_len: u64, directory: &Directory, device: *const c_void) -> Option<(Mapping, OwnedMetal)> {
+/// The table's first page in the file and its bytes from there.
+#[derive(Clone, Copy)]
+pub(super) struct Place {
+    start: i64,
+    pub offset: usize,
+}
+
+/// Where the file holds the table. `None` leaves the caller to load it as any
+/// other weight.
+pub(super) fn place(file: &File, file_len: u64, directory: &Directory) -> Option<Place> {
     let tensor = directory.tensors.iter().find(|t| t.name.as_str() == "token_embd.weight")?;
     // The binding of the whole model checks the shape and reports an error.
     let end = tensor.offset.checked_add(TABLE_BYTES as u64)?;
     if tensor.bytes != TABLE_BYTES as u64 || end > file_len || file.metadata().ok()?.len() < end { return None; }
     let start = tensor.offset & !(PAGE as u64 - 1);
-    let offset = (tensor.offset - start) as usize;
+    Some(Place { start: i64::try_from(start).ok()?, offset: (tensor.offset - start) as usize })
+}
+
+/// Map the table and wrap its pages in a Metal buffer. `None` leaves the
+/// caller to load it as any other weight.
+pub(super) fn map(file: &File, Place { start, offset }: Place, device: *const c_void) -> Option<(Mapping, OwnedMetal)> {
     let len = (offset + TABLE_BYTES).next_multiple_of(PAGE);
     // SAFETY: a new read-only mapping of an open file.
-    let base = unsafe { mmap(ptr::null_mut(), len, READ, SHARED, file.as_raw_fd(), i64::try_from(start).ok()?) };
+    let base = unsafe { mmap(ptr::null_mut(), len, READ, SHARED, file.as_raw_fd(), start) };
     if base as isize == -1 { return None; }
     let mapping = Mapping { base, len, offset };
     // SAFETY: whole pages, mapped until after the buffer's release.

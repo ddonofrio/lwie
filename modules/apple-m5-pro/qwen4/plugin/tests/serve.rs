@@ -534,14 +534,7 @@ fn what_the_module_cannot_do_is_refused_before_the_engine() {
     assert!(error.starts_with(CONTEXT_EXCEEDED), "{error}");
     assert!(bench.engine.seen.is_empty());
 
-    // The host checks settings without a prompt.
-    let check = |changes| json!({"validate":true,"generation":generation(changes)});
-    assert_eq!(
-        bench.run_until(&check(json!({})), &[], 0).1,
-        Ok(Value::Null)
-    );
-    assert!(bench
-        .run_until(&check(json!({"repeat_penalty":-1})), &[], 0)
-        .1
-        .is_err());
+    // The host checks the same settings without a request.
+    assert!(Sampling::read(&generation(json!({})), false).is_ok());
+    assert!(Sampling::read(&generation(json!({"repeat_penalty":-1})), false).is_err());
 }

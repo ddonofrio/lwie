@@ -6,8 +6,9 @@ To get the model and start it, follow [the guide](../guide.md). Read the [develo
 | --- | --- |
 | `describe` | Identity, hardware, architecture and the load settings below |
 | `probe` | Binds the model and returns `header_sha256`, `tensor_count`, the bytes of both files and the quantization |
-| `validate` | Checks the settings and the template, `qwen4` |
-| `load` | Plans the memory, reads the tokenizer, the weights and the draft into memory, fills the expert store and returns the plan |
+| `validate` | Checks the settings and the template, `qwen4`, finds the draft, plans the memory and reads the tokenizer |
+| `check` | Checks the sampling settings of a request |
+| `load` | Reads the weights and the draft into memory, fills the expert store and returns the plan |
 | `run` | Checks the request, builds its prompt and generates with [the speculation loop](../speculation.md). [It gives the same tokens](../../../../.agents/investigations/qwen4-45.md) as the engine's own program, at the same rate within 1% |
 | `embed` | `This module does not provide embeddings` |
 
@@ -24,7 +25,7 @@ To get the model and start it, follow [the guide](../guide.md). Read the [develo
 | `expert_uses` | `auto` | [A small file](../expert-store.md#the-uses-of-earlier-replies) that remembers which experts the replies used, so that a load puts those in memory first. `auto` keeps one for each model in the directory of the service (`LWIE_HOME`, or `~/.lwie`), and none if that does not exist. A path names another file. `off` keeps none |
 | `lookup` | 3 | From how many repeated tokens on [the text's own continuation](../speculation.md#guesses-copied-from-the-text) is a guess too, 3 to 64. 0 copies none |
 
-A [draft folder](../draft.md) holds `config.json` and the weights. A missing `dflash2` gives a load without a draft, and its room goes to the experts. A damaged folder, or a named one that is missing, fails the load. SDK `info` reports the draft or the reason for its absence in `device.speculation`, and `lwie status` prints it.
+A [draft folder](../draft.md) holds `config.json` and the weights. A missing `dflash2` gives a load without a draft, and its room goes to the experts. A damaged folder, or a named one that is missing, fails the validation, so a model that is already loaded stays. SDK `info` reports the draft or the reason for its absence in `device.speculation`, and `lwie status` prints it.
 
 In [fresh processes](../../../../benchmarks/results/qwen4-miss-cost/README.md) the file of `expert_uses` gave 6% to 12% more tokens per second over the first 256 tokens, and 0.11 to 0.17 s less for the prompt, on the engine alone. It does not change the reply to a request with a seed. It holds no text, but it tells which experts the replies used, and so roughly what kind of text they were. Delete the file to forget them, or set `off`.
 
