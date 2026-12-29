@@ -106,6 +106,13 @@ def control(path):
                     if os.environ.get("STUB_REFUSES") and uses:
                         print(f"expert_uses: {uses} does not hold the uses of this model's experts", file=sys.stderr, flush=True)
                     Handler.ready.set()
+                if op == "chat":
+                    count = asked["overrides"]["max_tokens"]
+                    file.write(b'{"id": 1, "text": "a"}\n')
+                    counts = {"cycles": count // 2, "tokens": count - 1, "rows": count, "missing_experts": 3}
+                    result = {"prompt_tokens": 9, "cached_tokens": int(os.environ.get("STUB_CACHED", 0)), "completion_tokens": count, "finish_reason": "length", "speculation": counts, "experts": {"read": 5, "slots": 8265}}
+                    file.write(json.dumps({"result": result}).encode() + b"\n")
+                    continue
                 result = {"model": {"device": {"experts": {"slots": 8265, "uses": uses, "remembered": remembered, **step()}, "settings": chosen, "speculation": {"enabled": "STUB_NO_DRAFT" not in os.environ, "reason": "no folder dflash2"}}}} if op == "status" else {"profile": "stub"}
                 file.write(json.dumps({"result": result}).encode() + b"\n")
 
@@ -184,6 +191,22 @@ def run(out, plan, prompts, rates, uses=True, first=None, chosen=("prefix_snapsh
         mock.patch.object(splash, "display_asleep", return_value=False),
         mock.patch.object(splash, "shell", side_effect=shell),
         mock.patch.dict(os.environ, {"STUB_PORT": str(own), **environment}),
+    ):
+        return versus.main([str(argument) for argument in arguments])
+
+
+def cycles(out, **environment):
+    """`versus.py cycles` of a run made with `run`."""
+    from tools import splash, versus
+
+    files = out.parent / "stubs"
+    arguments = ["cycles", out, "--plan", files / "plan.json", "--prompts", files / "prompts.json", "--lwied", files / "lwied", "--module", files / "lwied", "--model", files / "model.gguf", "--port", port(), "--set", "draft=x"]
+    with (
+        mock.patch.object(splash, "tree", side_effect=lambda pid: [pid]),
+        mock.patch.object(splash, "display_asleep", return_value=False),
+        mock.patch.object(splash, "shell", side_effect=shell),
+        mock.patch.object(splash, "host", return_value={}),
+        mock.patch.dict(os.environ, environment),
     ):
         return versus.main([str(argument) for argument in arguments])
 

@@ -6,7 +6,7 @@
 `same` fails if two captures of Splash differ. `report` reads the texts that ended whole
 and applies the rule that README.md states, written before the run.
 
-With all four arms, the effect of a form is a mean over two pairs of arms, with the other
+`neither` alone gives the gate of a build. With all four arms, the effect of a form is a mean over two pairs of arms, with the other
 form off and on. It is also a mean over replies and prompt rows. The rounding of each arm
 moves its near ties in its own way, and a mean has less of that than one pair.
 """
@@ -44,7 +44,7 @@ def judge(title, folders):
                 .reshape(len(texts), -1, RUN).mean(2) for count in COUNTS}
 
     arms = [arm for arm in ARMS if all((folder / f'chunks_{arm}.json').exists() for folder in folders)]
-    assert len(arms) in (2, 4) and 'neither' in arms, arms
+    assert len(arms) in (1, 2, 4) and 'neither' in arms, arms
     own = read('splash')
     tables = {(route, arm): read(before + arm) for route, before in ROUTES.items() for arm in arms}
 

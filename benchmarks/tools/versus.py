@@ -4,6 +4,7 @@ One engine is loaded at a time, in alternating processes, and `splash.py` measur
 both with the same client. Every visit is kept. macOS only, but for `report`.
 
   run OUT --plan FILE --prompts FILE ...     the visits of a plan. Run it again to continue
+  cycles OUT --plan FILE --prompts FILE ...  what LWIE does for each request of a run, without timing it
   uses FILE --plan FILE --program FILE ...   the file of expert uses for the second figure of LWIE
   fidelity OUT --reference DIR ...           the reference texts through the passes of the L visits
   report OUT --plan FILE --bets FILE --to DIR   tables, acceptance and one line per visit
@@ -32,6 +33,7 @@ GIB = 1 << 30
 OVERRIDES = ("VISION", "CONTEXT", "DRAFT", "SPLASH_PORT")  # What serve.sh reads. The launch sets none
 CHECK_TOKENS = 256
 TEXTS = "new-texts.json"
+CYCLES = versus_report.CYCLES
 STARTUP = 900  # Seconds. A first load reads the whole model
 LOADS = 3  # Tries of a process, see `Again`
 TRIES = 3  # Of a visit
@@ -201,12 +203,13 @@ class Lwie(Engine):
         shutil.rmtree(self.home, ignore_errors=True)
 
     def control(self, op, **fields):
+        """The answer to a command. `chat` sends the tokens of its reply first, and then what the engine counted."""
         with socket.socket(socket.AF_UNIX) as link:
             link.settimeout(STARTUP)
             link.connect(str(self.home / "control.sock"))
             link.sendall((json.dumps({**fields, "op": op}) + "\n").encode())
             with link.makefile("rb") as replies:
-                reply = json.loads(replies.readline())
+                reply = next((line for line in map(json.loads, replies) if "id" not in line), {})
         if "result" not in reply:
             raise Refused(f"lwied refused to {op}: {reply.get('error')}")
         return reply["result"]
@@ -544,6 +547,50 @@ def with_neighbors(cells, prompts):
     return found
 
 
+# What LWIE does for a request
+
+
+def requests(plan):
+    """Each request of the plan once, as (stage, series, prompt). A second turn is about its first token alone."""
+    return [(stage, *cell.split(":")) for stage, chosen in plan["stages"].items() for cell in dict.fromkeys(chosen["cells"]) if not cell.startswith("T:")]
+
+
+def counted(engine, args, plan, prompts):
+    """Makes every request `args.rounds` times through the control socket, whose answer has the engine's own counts."""
+    texts = json.loads((args.out / TEXTS).read_text(encoding="utf-8")) if plan.get("new_texts") else {}
+    model = splash.call("/v1/models")["data"][0]["id"]
+    for number in range(args.rounds):
+        for stage, series, name in requests(plan):
+            overrides = {"max_tokens": plan["tokens"]} | ({} if series in ("L", "E") else {"temperature": 0}) | ({"enable_thinking": False} if series.startswith("E") else {})
+            text = texts[name][number] if name in texts else prompts[name]
+            result = engine.control("chat", model=model, messages=[{"role": "user", "content": text}], overrides=overrides)
+            if result["cached_tokens"]:
+                raise Refused(f"{series}:{name} started from a cached prompt")
+            loop, experts = result["speculation"], result["experts"]
+            yield {"stage": stage, "series": series, "prompt": name, "round": number, "prompt_tokens": result["prompt_tokens"], "tokens": result["completion_tokens"], "finish": result["finish_reason"],
+                   "cycles": loop["cycles"], "loop_tokens": loop["tokens"], "rows": loop["rows"], "missing_experts": loop["missing_experts"], "experts_read": experts["read"], "slots": experts["slots"]}
+
+
+def cycles(args):
+    """The service of a run names no cycles to its HTTP clients, so one more process makes the requests and counts. Nothing in it is timed."""
+    plan, prompts = json.loads(args.plan.read_text()), {}
+    for path in args.prompts:
+        prompts |= json.loads(path.read_text(encoding="utf-8"))
+    file = args.out / CYCLES
+    if file.exists():
+        raise Refused(f"{file} exists")
+    engine = Lwie(args, plan, shipped=True)
+    clear(plan, args.out, [splash.BASE, engine.base])
+    (args.out / "logs").mkdir(exist_ok=True)
+    try:
+        engine.start(args.out / "logs" / "cycles.log")
+        found = list(counted(engine, args, plan, prompts))
+    finally:
+        engine.stop()
+    file.write_text("".join(json.dumps(row) + "\n" for row in found))
+    return 0
+
+
 # The file of expert uses
 
 
@@ -611,6 +658,16 @@ def replays(visits, texts, count):
     return found
 
 
+def replies(path, texts, count):
+    """`count` files of passes from replies that the example `speculate` made to the prompts of the texts."""
+    of = {}
+    for reply in lines(path):
+        of.setdefault(reply["prompt"], []).append(reply)
+    if short := [text["name"] for index, text in enumerate(texts) if len(of.get(index, [])) < count]:
+        raise Refused(f"{path} has too few replies to {', '.join(short)} for {count} replays")
+    return [[(index, of[index][turn]) for index in range(len(texts))] for turn in range(count)]
+
+
 def sizes(table):
     """The positions that passes of each size scored, as `plain_step score` prints them."""
     rows = table.partition("rows of the pass\tscored positions\n")[2].splitlines()
@@ -634,11 +691,14 @@ def fidelity(args):
     score = [str(args.program), str(args.model), "score", str(sequences)]
     lengths = ["--prompts", ",".join(str(text["prompt"]) for text in texts)]
     plans = []
-    for turn, chosen in enumerate(replays(visits, texts, args.replays), 1):
+    if args.passes:
+        turns = [([(index, reply["passes"]) for index, reply in chosen], [{"prompt": texts[index]["name"], "seed": reply["seed"]} for index, reply in chosen]) for chosen in replies(args.passes, texts, args.replays)]
+    else:
+        turns = [([(index, visit["result"]["passes"]) for index, visit in chosen], [{"process": visit["process"], "round": visit["round"], "prompt": visit["prompt"], "seed": visit["result"].get("seed")} for _, visit in chosen]) for chosen in replays(visits, texts, args.replays)]
+    for turn, (chosen, source) in enumerate(turns, 1):
         passes = folder / f"passes-{turn}.jsonl"
-        passes.write_text("".join(json.dumps({"prompt": index, "passes": visit["result"]["passes"]}) + "\n" for index, visit in chosen))
-        plans.append(("mix", f"replay {turn}", ["--passes", str(passes), "--choices", str(choices)],
-                      [{"process": visit["process"], "round": visit["round"], "prompt": visit["prompt"], "seed": visit["result"].get("seed")} for _, visit in chosen]))
+        passes.write_text("".join(json.dumps({"prompt": index, "passes": own_passes}) + "\n" for index, own_passes in chosen))
+        plans.append(("mix", f"replay {turn}", ["--passes", str(passes), "--choices", str(choices)], source))
     plans.append(("plain", "plain steps", [], []))
     plans.append(("prompt", "prompt pass", ["--chunks"], []))
     room = 4 * args.vocabulary * sum(text["reply"] for text in texts)
@@ -682,6 +742,17 @@ def main(argv=None):
     one.add_argument("--sampler", choices=("on", "off"), default="on")
     one.add_argument("--pause", type=float, default=1)
     one.set_defaults(action=run)
+    one = commands.add_parser("cycles")
+    one.add_argument("out", type=Path, help="folder of a run")
+    one.add_argument("--plan", type=Path, required=True)
+    one.add_argument("--prompts", type=Path, nargs="+", required=True)
+    one.add_argument("--rounds", type=int, default=2)
+    one.add_argument("--lwied", type=Path, required=True)
+    one.add_argument("--module", type=Path, required=True)
+    one.add_argument("--model", type=Path, required=True)
+    one.add_argument("--set", action="append", default=[], metavar="draft=FOLDER")
+    one.add_argument("--port", type=int, default=8124)
+    one.set_defaults(action=cycles, profiles=None)
     one = commands.add_parser("uses")
     one.add_argument("file", type=Path)
     one.add_argument("--plan", type=Path, required=True)
@@ -695,13 +766,14 @@ def main(argv=None):
     one.add_argument("--own", type=Path, required=True)
     one.add_argument("--program", type=Path, required=True, help="the built example plain_step")
     one.add_argument("--model", type=Path, required=True)
+    one.add_argument("--passes", type=Path, help="replies of the example speculate to the prompts of the texts, in place of the passes of the L visits")
     one.add_argument("--replays", type=int, default=4, help="each takes the passes of other visits")
     one.add_argument("--vocabulary", type=int, default=248320, help="used to size the disk check")
     one.add_argument("--reserve", type=float, default=3, help="GB of disk to leave free")
     one.set_defaults(action=fidelity)
     versus_report.options(commands.add_parser("report"))
     args = parser.parse_args(argv)
-    for name in ("out", "splash", "lwied", "module", "profiles", "model", "program", "file", "uses"):
+    for name in ("out", "splash", "lwied", "module", "profiles", "model", "program", "file", "uses", "passes"):
         if getattr(args, name, None):
             setattr(args, name, Path(os.path.abspath(getattr(args, name))))
     try:

@@ -29,6 +29,9 @@ METRICS = {  # The field, its heading, its digits, and whether more (1) or less 
     "ttft_s": ("First token, s", 3, -1),
     "request_s": ("Request, s", 2, -1),
 }
+CYCLES = "cycles.jsonl"
+RUN = 12  # Words
+NEW_TEXT = 0.5  # A reply is new text if fewer than this share of its runs of words came before in its request or in itself
 NOT_STEADY = "the Mac was not steady: "
 MARK = {True: "passes", False: "fails", None: "not decided"}
 
@@ -75,6 +78,20 @@ def copied(visit):
     """Copied tokens that the reply kept, if LWIE reports them. Splash does not."""
     found = visit.get("result", {}).get("speculation", {}).get("copied")
     return sum(found) if isinstance(found, list) else found
+
+
+def repeated(visit):
+    """The share of a reply's runs of 12 words that came before, in the request or in the reply. A draft guesses such text almost whole."""
+    asked = json.loads(visit.get("request_body") or "{}").get("messages") or []
+    before = " ".join(f"{one.get('reasoning_content') or ''} {one['content']}" for one in asked).split()
+    words = before + f"{visit['reasoning']} {visit['text']}".split()
+    seen, again, total = set(), 0, 0
+    for end in range(RUN, len(words) + 1):
+        run = tuple(words[end - RUN:end])
+        if end - RUN >= len(before):  # Whole in the reply
+            again, total = again + (run in seen), total + 1
+        seen.add(run)
+    return again / total if total else None
 
 
 def reasons(visit):
@@ -124,6 +141,7 @@ def facts(visit):
         "wired_peak_bytes": max((row["wired"] for row in visit["slow"] if row.get("wired")), default=None),  # `read` takes off what was wired before the process
         "peak_swap_bytes": max((swap for swap in swaps if swap is not None), default=None),
         "reasoning": reasons(visit),
+        "repeated": repeated(visit),
         "short": bool(count) and count < visit["limit"],
         # A reply that ends early counts. One with an error or with tokens from a cache does not.
         "left_out": "; ".join(problems),
@@ -451,7 +469,7 @@ def as_whole(row, tokens):
     return row | {"request_s": row["ttft_s"] + (tokens - 1) / row["tok_s"], "computed": True}
 
 
-def reduce(rows, processes, plan, fidelity, bets, extended=()):
+def reduce(rows, processes, plan, fidelity, bets, extended=(), work=()):
     """All that the report says, as data."""
     if plan.get("defaults"):  # Replies of unequal length favor the engine whose reply ends first
         rows = [as_whole(row, plan["tokens"]) for row in rows]
@@ -469,11 +487,11 @@ def reduce(rows, processes, plan, fidelity, bets, extended=()):
     wanted = first["rounds"] * first["processes"].count("lwie") if first else 0
     planned, waiting = expected(plan, extended, wanted)
     # A visit that only precedes an added one also has to stay under the ceiling.
-    goals = {"Speed": speed(main, planned, waiting), "Fidelity": (None, ["not run again in this series"]) if plan.get("defaults") else faithful(fidelity), "Memory": memory([row for row in rows if isinstance(row["round"], int) and not with_uses(row)], [row for row in processes if not with_uses(row)], plan["memory_ceiling_bytes"])}
+    goals = {"Speed": speed(main, planned, waiting), "Fidelity": (None, ["not run again in this series"]) if plan.get("defaults") and not fidelity else faithful(fidelity), "Memory": memory([row for row in rows if isinstance(row["round"], int) and not with_uses(row)], [row for row in processes if not with_uses(row)], plan["memory_ceiling_bytes"])}
     if plan.get("defaults"):  # Too few replies to decide a goal
-        goals = {goal: (None, notes) for goal, (_, notes) in goals.items()}
+        goals = {goal: (mark if goal == "Fidelity" else None, notes) for goal, (mark, notes) in goals.items()}
     return {"rows": rows, "counted": counted, "processes": processes, "main": main, "depth": depth, "goals": goals,
-            "result": joined([mark for mark, _ in goals.values()]), "fidelity": fidelity, "bets": bets, "plan": plan, "wanted": wanted, "extended": list(extended),
+            "result": joined([mark for mark, _ in goals.values()]), "fidelity": fidelity, "bets": bets, "plan": plan, "wanted": wanted, "extended": list(extended), "work": list(work),
             "start": starts([row for row in counted if length_of(row) == "start"], processes),
             "first_long": first_long(rows), "repeat": repeats(counted), "steadiness": steadiness(rows),
             "shipped": shipped([row for row in counted if length_of(row) == "shipped"]),
@@ -990,15 +1008,35 @@ def first_token(found):
     return table(["Prompt", "First token", "The engine reads the prompt", "It makes the state", "The rest", "Visits"], body) if body else ["LWIE reported no time of its own."]
 
 
+def work_part(found):
+    """Cycles, experts and slots. LWIE's come from replies that nobody timed, Splash's cycles from the timed visits."""
+    body = []
+    for key in dict.fromkeys((row["stage"], row["series"], row["prompt"]) for row in found["work"]):
+        own = [row for row in found["work"] if (row["stage"], row["series"], row["prompt"]) == key and row["cycles"]]
+        timed = {arm: [row for row in found["counted"] if (length_of(row), row["series"], row["prompt"], arm_of(row["process"])) == (*key, arm)] for arm in NAMES}
+        if not own or not all(timed.values()):
+            continue
+        each = [statistics.median(row["loop_tokens"] / row["cycles"] for row in own), statistics.median(row["tokens_per_cycle"] for row in timed["splash"])]
+        rates = [statistics.median(row["tok_s"] for row in timed[arm]) for arm in NAMES]
+        tokens = sum(row["loop_tokens"] for row in own)
+        body.append([f"{key[1]} `{key[2]}`", *(f"{one:.2f}" for one in each), *(f"{1e3 * one / rate:.1f}" for one, rate in zip(each, rates, strict=True)),
+                     f"{sum(row['missing_experts'] for row in own) / tokens:.2f}", f"{statistics.median(row['slots'] for row in own):,.0f}", len(own)])
+    if not body:
+        return []
+    return ["The service names no cycles to its HTTP clients. So after the timed series one more process of the same build made LWIE's replies again through the control socket, which gives the engine's own counts, and nothing in it was timed. "
+            "A time per cycle is the tokens of a cycle divided by the measured rate, in both engines. The slots are those after the reply.", "",
+            *table(["Request", "LWIE, tokens a cycle", "Splash, tokens a cycle", "LWIE, ms a cycle", "Splash, ms a cycle", "LWIE, experts read a token", "LWIE, expert slots", "LWIE's counted replies"], body)]
+
+
 def equal_length(tokens):
     return f"A request on a new text is timed for {tokens:,} tokens in both engines. If its reply ended before, its time is computed: the first token, and the rest at the measured rate."
 
 
-def short_series(processes):
+def short_series(processes, scored=False):
     """What opens the report of LWIE's default settings. The settings come from the service's own answer."""
     kept = sorted({row.get("copies") for row in processes if row["engine"] == "lwie" and row.get("finished")} - {None})
     copies = f" By its own answer LWIE ran with `prefix_snapshots` {' and '.join(map(str, kept))}, the copies that it keeps of a prompt's state." if kept else ""
-    return ("**This short series decides no acceptance.** It has 4 to 8 replies for each point, and the fidelity of this build was not scored." + copies
+    return ("**This short series decides no acceptance.** It has " + ("8 replies for each point." if scored else "4 to 8 replies for each point, and the fidelity of this build was not scored.") + copies
             + " Every process of LWIE starts without a file of expert uses, as for a new user.")
 
 
@@ -1009,7 +1047,7 @@ def write(found, title, warning=None, about=None):
         text += [f"**{warning}**", ""]
     if about:
         text += [about, ""]
-    text += [short_series(found["processes"]), ""] if usual else ["**The acceptance is not decided.**" if found["result"] is None else f"**The version {MARK[found['result']]} the acceptance.**", ""]
+    text += [short_series(found["processes"], bool(found["fidelity"])), ""] if usual else ["**The acceptance is not decided.**" if found["result"] is None else f"**The version {MARK[found['result']]} the acceptance.**", ""]
     text += table(["Goal", "Result", "What decided it"], [[goal, f"**{MARK[mark]}**", "<br>".join(notes)] for goal, (mark, notes) in found["goals"].items()])
     text += unseen(found["plan"])
     text += two_figures(found)
@@ -1027,6 +1065,8 @@ def write(found, title, warning=None, about=None):
         for metric in ("tokens_per_cycle", "ms_per_cycle"):
             text += [f"**{METRICS[metric][0]}**", "", *(comparison(main, metric) if main else ["Not measured."]), ""]
         text += ["A cycle is every pass of the target, also one that checks no guess: the change of `scheduler.decode_batches` in Splash and `speculation.cycles` in LWIE.", ""]
+    elif work := work_part(found):
+        text += ["## Cycles, experts and slots", "", *work, ""]
     text += ["## Latency", ""]
     for metric in ("ttft_s", "request_s"):
         text += [f"**{METRICS[metric][0]}**", "", *(comparison(main, metric) if main else ["Not measured."]), ""]
@@ -1053,7 +1093,7 @@ def write(found, title, warning=None, about=None):
     return "\n".join(text)
 
 
-COLUMNS = ("engine", "stage", "process", "round", "series", "prompt", "seed", "prompt_tokens", "cached_tokens", "tokens", "tok_s", "ttft_s", "request_s", "cycles", "experts_read", "prompt_experts_read", "slots", "copied", "peak_footprint_bytes", "wired_peak_bytes", "peak_swap_bytes", "mhz", "gpu_c_max", "finish", "left_out", "computed")
+COLUMNS = ("engine", "stage", "process", "round", "series", "prompt", "seed", "prompt_tokens", "cached_tokens", "tokens", "tok_s", "ttft_s", "request_s", "cycles", "experts_read", "prompt_experts_read", "slots", "copied", "peak_footprint_bytes", "wired_peak_bytes", "peak_swap_bytes", "mhz", "gpu_c_max", "finish", "left_out", "computed", "repeated")
 
 
 def tabulated(rows):
@@ -1089,7 +1129,7 @@ def report(args):
     if args.turns:
         rows, processes = joined_turns(args, rows, processes)
     record = args.out / "fidelity.json"
-    found = reduce(rows, processes, json.loads(args.plan.read_text()), json.loads(record.read_text()) if record.exists() else None, json.loads(args.bets.read_text()), extension(args.out))
+    found = reduce(rows, processes, json.loads(args.plan.read_text()), json.loads(record.read_text()) if record.exists() else None, json.loads(args.bets.read_text()), extension(args.out), lines(args.out / CYCLES) if (args.out / CYCLES).exists() else ())
     if args.turns:
         found["turns"] = args.turns_about.read_text(encoding="utf-8").strip() if args.turns_about else "**The second turns come from a run of their own**, with both engines. Those of the series stay in [all tables](README.md)."
     warning = "Dry run. Splash's visits come from another session, so no figure here is a result." if args.splash_visits else None
