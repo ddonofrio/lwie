@@ -25,7 +25,7 @@ Every operation returns a `Fault`: a message and a `FaultKind`. The code that fi
 | `Context` | The prompt is longer than the context |
 | `Internal` | The module, the device or the system failed |
 
-Write `Fault::invalid` or `Fault::internal`. An `io::Error` converts to `Internal`. Text has no conversion, so whoever writes a message also chooses the kind. `Module::prepare` and `Module::check` find mostly `Invalid` failures, and a pass that fails on the device is `Internal`.
+Write `Fault::invalid` or `Fault::internal`. An `io::Error` converts to `Internal`. Text has no conversion, so whoever writes a message also chooses the kind. `probe` and `Module::prepare` read the file and the settings that the caller names, so the modules of LWIE report what they find there as `Invalid`, a file that cannot be read included. A load or a pass that fails on the device is `Internal`.
 
 ## Operations
 

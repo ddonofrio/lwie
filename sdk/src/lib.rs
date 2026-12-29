@@ -146,12 +146,13 @@ impl Engine {
         libraries.dedup();
         let mut models = profiles();
         if let Some(dir) = std::env::var_os("LWIE_PROFILE_DIR") {
-            for entry in std::fs::read_dir(dir).map_err(Fault::internal)? {
-                let p = entry.map_err(Fault::internal)?.path();
+            // The application names this folder and can correct its files.
+            for entry in std::fs::read_dir(dir).map_err(Fault::invalid)? {
+                let p = entry.map_err(Fault::invalid)?.path();
                 if p.extension().is_some_and(|e| e == "json") {
                     models.push(
-                        serde_json::from_slice(&std::fs::read(p).map_err(Fault::internal)?)
-                            .map_err(Fault::internal)?,
+                        serde_json::from_slice(&std::fs::read(p).map_err(Fault::invalid)?)
+                            .map_err(Fault::invalid)?,
                     );
                 }
             }

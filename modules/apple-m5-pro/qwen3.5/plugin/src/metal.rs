@@ -97,6 +97,14 @@ pub struct State {
     speculation: Value,
 }
 
+/// A text that the tokenizer refuses is the caller's. Its other errors are not.
+fn encoding(error: io::Error) -> Fault {
+    match error.kind() {
+        io::ErrorKind::InvalidInput => Fault::invalid(error),
+        _ => Fault::internal(error),
+    }
+}
+
 /// Refuses token IDs of a client that the vocabulary does not have.
 fn known(ids: &[u32]) -> Result<()> {
     match ids.iter().find(|&&id| u64::from(id) >= qwen35::VOCABULARY) {
@@ -208,7 +216,7 @@ impl State {
     /// The prompt's IDs and the lengths that later prompts are likely to share.
     fn tokenize(&self, req: &Value) -> Result<(Vec<u32>, Vec<usize>)> {
         if let Some(text) = req["prompt"].as_str() {
-            let tokens = compute::text::encode(&self.bpe, text).map_err(Fault::invalid)?;
+            let tokens = compute::text::encode(&self.bpe, text).map_err(encoding)?;
             return Ok((tokens, Vec::new()));
         }
         let prompt = crate::template::render(req).map_err(Fault::invalid)?;
@@ -216,7 +224,7 @@ impl State {
         let mut ends = vec![0];
         for part in &prompt.parts {
             let encoded = self.specials.encode(&self.bpe, &part.text, !part.input);
-            tokens.extend(encoded.map_err(Fault::invalid)?);
+            tokens.extend(encoded.map_err(encoding)?);
             ends.push(tokens.len());
         }
         Ok((tokens, prompt.stable.iter().map(|&n| ends[n]).collect()))
@@ -260,7 +268,7 @@ impl State {
             let tokens = match input {
                 Input::Text(text) => {
                     let encoded = self.specials.encode(&self.bpe, text, true);
-                    Cow::Owned(encoded.map_err(Fault::invalid)?)
+                    Cow::Owned(encoded.map_err(encoding)?)
                 }
                 Input::Ids(ids) => {
                     known(ids)?;
@@ -431,6 +439,13 @@ mod tests {
         assert!(!drafts(1, "chunked") && !drafts(2, "chunked"));
         assert!(drafts(3, "chunked"));
         assert!(!drafts(1024, "legacy"));
+    }
+    #[test]
+    fn only_a_refused_text_is_the_callers_error() {
+        use lwie_module_api::FaultKind;
+        let kind = |kind| encoding(io::Error::new(kind, "text")).kind;
+        assert_eq!(kind(io::ErrorKind::InvalidInput), FaultKind::Invalid);
+        assert_eq!(kind(io::ErrorKind::InvalidData), FaultKind::Internal);
     }
     #[test]
     fn a_token_outside_the_vocabulary_is_the_callers_error() {
