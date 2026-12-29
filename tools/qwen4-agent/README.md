@@ -17,7 +17,7 @@ Everything it writes is under `~/lwie-agent`: the checkout in `src`, the program
 
 ## What to know
 
-- **It never runs beside a measurement.** `build` and `up` take `/private/tmp/lwie-native-$UID.lock`, the lock of the benchmark tools, and stop if another job holds it. While Qwen4 is up, a measurement cannot start.
+- **It never runs beside a measurement.** `build` and `up` take `/private/tmp/lwie-native-$UID.lock`, the lock of the benchmark tools, and stop if another job holds it. Not every measurement takes that lock, so they also stop if they see one of its programs. They cannot see the pause between two runs of a chain: ask the other threads first. While Qwen4 is up, a measurement cannot start.
 - **Settings.** The defaults of the module are the fastest verified ones, draft included. The script adds `prefix-snapshots=3`, so that a turn after a tool call reads only what is new. That costs 0.5% of the rate at 32,000 tokens.
 - **The fan helper is not installed by it**, because that needs `sudo` and names one exact build. Without it the agent works the same, and long work can be up to 8.6% slower. [Its guide](../../fan/README.md) has the command, for `~/lwie-agent/bin/lwied`.
 - **The agent asks for no permission**, so [a sandbox](agent.sb) holds it: it writes only in the folder of its task and its private one, cannot read the rest of the home folder, and reaches no address but this Mac. It gets no key and none of the settings of the usual Kilo, so it cannot use a paid model.

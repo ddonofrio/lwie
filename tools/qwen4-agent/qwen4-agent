@@ -34,8 +34,16 @@ TEXT
 serving() { curl -fsS -m 5 "$URL/v1/models" 2>/dev/null | grep -q "\"$NAME\""; }
 ours() { [ -x "$BIN/lwie" ] && [ -S "$LWIE_HOME/control.sock" ]; }
 
+# Some measurements do not take the lock, so look for their programs too.
+quiet() {
+  local found
+  found=$(pgrep -fl 'tools\.steady|/chain\.sh|battery\.py|qwen4-beside-splash[^ ]*/run\.sh' || true)
+  [ -z "$found" ] || die "A measurement is running: $(printf '%s' "$found" | head -1 | cut -c1-160)"
+}
+
 build() {
   local repo commit
+  quiet
   repo=$(git -C "$HERE" rev-parse --show-toplevel)
   git -C "$repo" fetch -q origin
   commit=$(git -C "$repo" rev-parse --verify "${1:-origin/main}^{commit}")
@@ -73,6 +81,7 @@ up() {
   [ -x "$BIN/lwie" ] || die "Run build first"
   [ -f "$MODEL" ] || die "No model at $MODEL"
   if ours && serving; then say "Already up at $URL/v1"; return; fi
+  quiet
   if pgrep -x 'lwied|splash|llama-server|llama-cli|llama-bench' >/dev/null; then
     die "Another engine is running. Only one model fits in memory"
   fi

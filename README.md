@@ -215,3 +215,5 @@ The first target pairs Qwen3.5 with Apple M5 Pro, starting with OmniCoder-9B Q8_
 | [Review template](.github/PULL_REQUEST_TEMPLATE.md) | Preparing a pull request |
 
 LWIE is distributed under the [GNU Affero General Public License, version 3](LICENSE).
+
+[Development tools](tools/README.md) of this branch are for one Mac.
