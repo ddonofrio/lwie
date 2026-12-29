@@ -10,12 +10,22 @@ use tokio::sync::{broadcast, oneshot};
 use tokio::time::timeout;
 
 pub async fn accept(listener: UnixListener, app: App) -> Result<()> {
+    let mut failing = false;
     loop {
         let socket = match listener.accept().await {
             Ok((socket, _)) => socket,
             Err(e) if e.kind() == std::io::ErrorKind::ConnectionAborted => continue,
-            Err(e) => return Err(e.to_string()),
+            // With no file left to open, the model stays and the next client waits.
+            Err(e) => {
+                if !failing {
+                    app.shared.log(format!("Control · {e}"));
+                }
+                failing = true;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
         };
+        failing = false;
         // macOS has no user for a client that has left already. Whoever it was gets no answer.
         // SAFETY: geteuid reads the effective user ID without accessing caller memory.
         if !socket
