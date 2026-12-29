@@ -6,7 +6,7 @@
 
 For a new environment, follow the [installation and verification walkthrough](docs/install.md).
 
-Use Git, Python 3.9 or newer, stable Rust with rustfmt and Clippy, and Lefthook 2. On macOS, install the command line tools and use Homebrew for Lefthook. From a fresh clone run
+Use Git, Python 3.9 or newer, stable Rust with rustfmt and Clippy, and Lefthook 2. On Linux, add Clang 16 or newer. On macOS, install the command line tools and use Homebrew for Lefthook. From a fresh clone run
 
 ```sh
 rustup component add rustfmt clippy

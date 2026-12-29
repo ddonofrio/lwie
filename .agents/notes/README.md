@@ -220,3 +220,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Find a stop string in the text of an incomplete call](2026-12-29-stop-in-withheld-text.md)
 - [Draw a new seed for each request](2026-12-29-seed-for-each-request.md)
 - [Separate the artifact encoding from the offline verifier](2026-12-29-artifact-encoding.md)
+- [Find a lost wait between SIMD groups in CI](2026-12-29-lost-waits.md)
