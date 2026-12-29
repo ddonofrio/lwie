@@ -8,7 +8,10 @@ use std::fs::OpenOptions;
 use std::os::unix::{fs::OpenOptionsExt, process::CommandExt};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
-use std::{io::Write, thread};
+use std::{
+    io::{IsTerminal, Write},
+    thread,
+};
 
 #[derive(Parser)]
 #[command(
@@ -402,6 +405,11 @@ fn run() -> Result<()> {
     }
     let detached = client.clone();
     ctrlc::set_handler(move || {
+        // The console can stop inside dimmed text.
+        if std::io::stdout().is_terminal() {
+            print!("\x1b[0m");
+            let _ = std::io::stdout().flush();
+        }
         detach(&detached);
         std::process::exit(130)
     })

@@ -24,7 +24,7 @@ Wait for `Ready`. Use the printed address with a [local OpenAI client](../daemon
 lwie --console
 ```
 
-To start directly in the console, use `lwie -m omnicoder --console`. Enter a message to stream an answer. Try these lines inside the console.
+To start directly in the console, use `lwie -m omnicoder --console`. Enter a message to stream an answer. With Qwen4 the reasoning comes first, dimmed in a terminal, then a blank line and the answer. Try these lines inside the console.
 
 ```text
 settings

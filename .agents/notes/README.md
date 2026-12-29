@@ -222,3 +222,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Separate the artifact encoding from the offline verifier](2026-12-29-artifact-encoding.md)
 - [Find a lost wait between SIMD groups in CI](2026-12-29-lost-waits.md)
 - [Carry the kind of a failure across the module boundary](2026-12-29-kind-of-a-failure.md)
+- [Show the reasoning apart from the answer in the console](2026-12-29-console-reasoning.md)

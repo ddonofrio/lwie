@@ -79,7 +79,7 @@ The Responses route accepts `function` tools, `function_call` and `function_call
 
 ### Reasoning
 
-A model that reasons does so before its answer. With Qwen4 a chat gives the two apart, `reasoning_content` beside `content`, both in a message and in the changes of a stream, and `/v1/responses` returns an item of type `reasoning` before the message. `usage` counts the reasoning tokens. Send `reasoning_content` back with the history. Stop strings are also found in the reasoning. With the Qwen3.5 module both parts stay in `content`, with `</think>` between them, and so they do in the SDK.
+A model that reasons does so before its answer. With Qwen4 a chat gives the two apart, `reasoning_content` beside `content`, both in a message and in the changes of a stream, and `/v1/responses` returns an item of type `reasoning` before the message. `usage` counts the reasoning tokens. Send `reasoning_content` back with the history. Stop strings are also found in the reasoning. With the Qwen3.5 module both parts stay in `content`, with `</think>` between them, and so they do in the SDK. The local `chat` operation, which the [terminal console](../cli/README.md#load-chat-and-release) uses, gives them apart as `reasoning` and `text`.
 
 ### Long prompts
 
