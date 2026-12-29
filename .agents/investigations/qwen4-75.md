@@ -128,10 +128,10 @@
 - 2026-12-25 · Each step alone. The values move to an order in fours.
 - 2026-12-25 · Whole prompts gain far less than the made inputs. They go back to pages. The plan is smaller, and passes choose their scores.
 - 2026-12-25 · Passes of 8 rows of a real text gain 2.1%. Values in fours lose up to 32,000 tokens under the kernel of issue #177.
-- 2026-12-25 · Values in fours after the first extent show no gain either, and stay out.
+- 2026-12-25 · Values in fours after the first extent show no gain either, and stay out until both orders are timed in one process.
 
 ## Next step
 
 [QWEN4-95](qwen4-95.md) has a faster form of the near choice for prompts, now the default there.
 
-The order in fours needs a new reason. If it returns, both orders have to take turns in one process on the steady testbed, because separate processes differed by more than the gain looked for. The scores of passes went on in [QWEN4-96](qwen4-96.md).
+**Unresolved:** whether values in fours past the first 4,096 tokens gain about 1% in long prompts. Two visits a side without a controlled clock cannot tell that from nothing. After the measurements of the beta, both orders have to take turns in one process on the steady testbed. The scores of passes went on in [QWEN4-96](qwen4-96.md).
