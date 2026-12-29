@@ -103,7 +103,7 @@ impl Module for Fixture {
             "completion_tokens":count});
         // With tools, report one call per declared tool, as a module that
         // parsed its own output would. A query of "broken" returns an
-        // incomplete call as text instead.
+        // incomplete call as text instead, and "half broken" returns both.
         if let Some(tools) = req["tools"].as_array() {
             let query = req["messages"]
                 .as_array()
@@ -119,7 +119,8 @@ impl Module for Fixture {
                         |t| json!({"name":t["function"]["name"],"arguments":{"path":"a.txt","n":2}})
                     )
                     .collect::<Vec<_>>());
-                result["unparsed_text"] = json!("");
+                let half = query == Some(&json!("half broken"));
+                result["unparsed_text"] = json!(if half { "<tool_call>\n<function=" } else { "" });
             }
         }
         Ok(result)

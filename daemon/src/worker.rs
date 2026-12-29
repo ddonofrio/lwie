@@ -192,6 +192,11 @@ fn generate(shared: &Shared, engine: &mut Engine, req: &Request) -> Answer<Value
     deliver(shared, req, |emit| engine.run(&req.body, &req.ids, emit))
 }
 
+/// Where the first of the stop texts starts.
+fn stop_at(text: &str, stops: &[&str]) -> Option<usize> {
+    stops.iter().filter_map(|stop| text.find(stop)).min()
+}
+
 /// Pass the tokens of `run` to the client and return the end of the reply.
 pub fn deliver(
     shared: &Shared,
@@ -237,7 +242,7 @@ pub fn deliver(
         }
         if !stops.is_empty() {
             held.push_str(&text);
-            if let Some(n) = stops.iter().filter_map(|s| held.find(s)).min() {
+            if let Some(n) = stop_at(&held, &stops) {
                 text = held[..n].to_string();
                 held.clear();
                 stopped = true;
@@ -278,14 +283,20 @@ pub fn deliver(
     } else {
         0.
     };
+    // Nothing follows a stop text. Without one the reply ends with the text that no token
+    // delivered: a possible start of a stop, an incomplete character, and what the module
+    // withheld as a possible tool call. A stop text can be there too.
+    if !stopped {
+        held.push_str(&String::from_utf8_lossy(&pending));
+        held.push_str(stats["unparsed_text"].as_str().unwrap_or(""));
+        if let Some(n) = stop_at(&held, &stops) {
+            held.truncate(n);
+            stopped = true;
+        }
+    }
     // A stop text cancels the engine too.
     if stopped {
         stats["finish_reason"] = json!("stop")
-    }
-    held.push_str(&String::from_utf8_lossy(&pending));
-    // Text a module withheld as a possible tool call and then returned.
-    if !stopped {
-        held.push_str(stats["unparsed_text"].as_str().unwrap_or(""));
     }
     stats["tail"] = json!(held);
     stats["timing"] = json!({"queue_ms":queue,"first_ms":first.duration_since(req.arrival).as_secs_f64()*1000.,

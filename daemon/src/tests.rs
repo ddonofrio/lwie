@@ -342,6 +342,51 @@ async fn every_generation_reports_one_end_after_its_tokens() {
         }
     }
 }
+#[tokio::test]
+async fn a_stop_text_also_ends_the_text_that_a_module_withheld() {
+    // The pieces, what the module withheld as a call, and what the client reads.
+    for (pieces, withheld, tail, reason) in [
+        // The stop is inside the withheld text.
+        (
+            &[&b"a"[..]][..],
+            "<tool_call>x STOP y",
+            "<tool_call>x ",
+            "stop",
+        ),
+        // It starts in the last token.
+        (&[b"a ST"], "OP y", "", "stop"),
+        (&[b"a ", b"S"], "TOP", "", "stop"),
+        // The first of two wins.
+        (&[b"a"], "b END c STOP", "b ", "stop"),
+        // Nothing matches, so all the text arrives.
+        (&[b"a ST"], "O<tool_call>", "STO<tool_call>", "length"),
+        (&[b"a\xc3"], "b", "\u{fffd}b", "length"),
+        // The token itself matched, and nothing follows.
+        (&[b"a STOP\xc3"], "", "", "stop"),
+        (&[b"a STOP"], "b", "", "stop"),
+    ] {
+        let (req, events) = generation(json!({"stop":["STOP","END"]}));
+        let outcome = worker::deliver(&shared(), &req, |emit| {
+            let taken = (0..).zip(pieces).all(|(i, p)| emit(i, p));
+            let reason = if taken { "length" } else { "cancelled" };
+            Ok(json!({"finish_reason":reason,"completion_tokens":7,
+                "tool_calls":[{"name":"f STOP"}],"unparsed_text":withheld}))
+        });
+        assert!(req.done.send(outcome).is_ok());
+        drop(req.tx);
+        let (text, end) = read(events).await;
+        let end = end.unwrap();
+        let start = if text.starts_with("a ") { "a " } else { "a" };
+        assert_eq!(
+            (text.as_str(), &end["tail"]),
+            (start, &json!(tail)),
+            "{withheld}"
+        );
+        assert_eq!(end["finish_reason"], reason, "{withheld}");
+        assert_eq!(end["completion_tokens"], 7);
+        assert_eq!(end["tool_calls"][0]["name"], "f STOP");
+    }
+}
 #[test]
 fn a_lost_last_token_is_an_error_whatever_reason_the_module_gives() {
     let (req, _events) = generation(json!({}));
