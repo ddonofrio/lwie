@@ -279,7 +279,10 @@ fn shared() -> Shared {
 }
 /// A generation with room for two tokens, and what its client reads.
 fn generation(body: Value) -> (worker::Request, worker::Events) {
-    let (tx, done, events) = worker::channel(2);
+    generation_with(body, 2)
+}
+fn generation_with(body: Value, room: usize) -> (worker::Request, worker::Events) {
+    let (tx, done, events) = worker::channel(room);
     let req = worker::Request {
         model: "m".into(),
         body,
@@ -385,6 +388,37 @@ async fn a_stop_text_also_ends_the_text_that_a_module_withheld() {
         assert_eq!(end["finish_reason"], reason, "{withheld}");
         assert_eq!(end["completion_tokens"], 7);
         assert_eq!(end["tool_calls"][0]["name"], "f STOP");
+    }
+}
+#[tokio::test]
+async fn a_stop_text_is_found_wherever_the_pieces_divide() {
+    // The queue holds every piece, so only the stop texts can change the reply.
+    for (output, stops, visible, reason) in [
+        ("xé!z", json!(["é!"]), "x", "stop"),
+        ("xé?z", json!(["é!"]), "xé?z", "length"),
+        // The start of a stop text at the end of the reply.
+        ("xé", json!(["é!"]), "xé", "length"),
+        ("xSTOPyENDz", json!(["END", "STOP"]), "x", "stop"),
+        ("xSTOPyENDz", json!(["STOP", "END"]), "x", "stop"),
+    ] {
+        let bytes = output.as_bytes();
+        // Whole, in two at each byte, which also cuts the character, and byte by byte.
+        let mut divisions = vec![vec![bytes], bytes.chunks(1).collect()];
+        divisions.extend((1..bytes.len()).map(|at| vec![&bytes[..at], &bytes[at..]]));
+        for pieces in divisions {
+            let (req, events) = generation_with(json!({"stop":stops}), bytes.len());
+            let outcome = worker::deliver(&shared(), &req, |emit| {
+                let taken = (0..).zip(&pieces).all(|(i, piece)| emit(i, piece));
+                Ok(json!({"finish_reason":if taken {"length"} else {"cancelled"}}))
+            });
+            assert!(req.done.send(outcome).is_ok());
+            drop(req.tx);
+            let (text, end) = read(events).await;
+            let end = end.unwrap();
+            let text = text + end["tail"].as_str().unwrap();
+            assert_eq!(text, visible, "{pieces:?}, {stops}");
+            assert_eq!(end["finish_reason"], reason, "{pieces:?}, {stops}");
+        }
     }
 }
 #[test]
