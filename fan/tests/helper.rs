@@ -11,8 +11,16 @@ use std::time::{Duration, Instant};
 
 const MOST: f64 = 4900.;
 
+/// What a fake fan refuses.
+const NOTHING: usize = 0;
+/// All of the hold of any fan but the first.
+const HOLD: usize = 1;
+/// The speed, after it took the mode.
+const TARGET: usize = 2;
+const FREE: usize = 3;
+
 #[derive(Clone)]
-struct Fake(Arc<Mutex<Vec<Reading>>>, Arc<AtomicBool>);
+struct Fake(Arc<Mutex<Vec<Reading>>>, Arc<AtomicUsize>);
 
 impl Fake {
     fn new(count: usize) -> Self {
@@ -31,7 +39,7 @@ impl Fake {
         let own = self.0.lock().unwrap()[fan];
         (own.manual, own.target)
     }
-    fn refuse(&self, refuses: bool) {
+    fn refuse(&self, refuses: usize) {
         self.1.store(refuses, Ordering::Relaxed);
     }
 }
@@ -44,13 +52,20 @@ impl Fans for Fake {
         Ok(self.0.lock().unwrap()[fan])
     }
     fn hold(&mut self, fan: usize, most: f64) -> Result<()> {
-        if self.1.load(Ordering::Relaxed) && fan > 0 {
-            return Err("refused".into());
+        match self.1.load(Ordering::Relaxed) {
+            HOLD if fan > 0 => return Err("refused".into()),
+            TARGET => {
+                self.set(fan, true, 1000.);
+                return Err("refused".into());
+            }
+            _ => self.set(fan, true, most),
         }
-        self.set(fan, true, most);
         Ok(())
     }
     fn free(&mut self, fan: usize) -> Result<()> {
+        if self.1.load(Ordering::Relaxed) == FREE {
+            return Err("refused".into());
+        }
         self.set(fan, false, 1000.);
         Ok(())
     }
@@ -149,7 +164,7 @@ fn a_battery_gets_no_hold_and_a_sleep_a_new_one() {
 #[test]
 fn a_fan_that_refuses_leaves_all_of_them_automatic() {
     let (fans, folder) = (Fake::new(2), Folder::new());
-    fans.refuse(true);
+    fans.refuse(HOLD);
     let mut keeper = Keeper::new(fans.clone(), folder.marker());
     assert!(keeper.check(wanted()));
     assert_eq!(keeper.state()["reason"], "refused");
@@ -171,6 +186,53 @@ fn a_new_helper_gives_back_what_a_dead_one_held() {
     fans.set(0, true, MOST);
     Keeper::new(fans.clone(), folder.marker());
     assert!(fans.fan(0).0);
+}
+
+#[test]
+fn a_hold_that_stops_half_way_leaves_nothing_behind() {
+    let (fans, folder) = (Fake::new(1), Folder::new());
+    fans.refuse(TARGET);
+    let mut keeper = Keeper::new(fans.clone(), folder.marker());
+    keeper.check(wanted());
+    assert_eq!((fans.fan(0).0, folder.marker().exists()), (false, false));
+    // The same when the helper dies between the two writes.
+    std::fs::write(folder.marker(), "taking").unwrap();
+    fans.set(0, true, 1000.);
+    Keeper::new(fans.clone(), folder.marker());
+    assert_eq!((fans.fan(0).0, folder.marker().exists()), (false, false));
+    // It tries again later.
+    fans.refuse(NOTHING);
+    let checks = (0..100)
+        .take_while(|_| !fans.fan(0).0)
+        .map(|_| keeper.check(wanted()));
+    assert!((2..40).contains(&checks.count()));
+}
+
+#[test]
+fn a_release_that_fails_is_tried_again() {
+    let (fans, folder) = (Fake::new(1), Folder::new());
+    let mut keeper = Keeper::new(fans.clone(), folder.marker());
+    keeper.check(wanted());
+    fans.refuse(FREE);
+    assert!(keeper.check(Moment::default()));
+    assert!(fans.fan(0).0 && !keeper.is_settled() && keeper.state()["reason"].is_string());
+    fans.refuse(NOTHING);
+    assert!(keeper.check(Moment::default()));
+    assert!(!fans.fan(0).0 && keeper.is_settled() && !folder.marker().exists());
+}
+
+#[test]
+fn a_fan_that_macos_takes_back_is_held_again_a_few_times() {
+    let (fans, folder) = (Fake::new(1), Folder::new());
+    let mut keeper = Keeper::new(fans.clone(), folder.marker());
+    keeper.check(wanted());
+    let mut again = 0;
+    while fans.fan(0).0 {
+        fans.set(0, false, 1000.);
+        keeper.check(wanted());
+        again += 1;
+    }
+    assert_eq!((again, keeper.is_settled()), (6, true));
 }
 
 fn until(what: &str, mut done: impl FnMut() -> bool) {
@@ -228,8 +290,20 @@ fn a_connection_holds_the_fan_until_it_closes() {
         admits.store(true, Ordering::Relaxed);
         let last = UnixStream::connect(&path).unwrap();
         assert_eq!(line(&last)["state"], "held");
-        stop.store(true, Ordering::Relaxed);
-        until("the helper ended", || !fans.fan(0).0);
+        // Many clients do not delay the end of a hold.
+        let calm = AtomicBool::new(false);
+        std::thread::scope(|crowd| {
+            for _ in 0..4 {
+                crowd.spawn(|| {
+                    while !calm.load(Ordering::Relaxed) {
+                        let _ = UnixStream::connect(&path);
+                    }
+                });
+            }
+            stop.store(true, Ordering::Relaxed);
+            until("the helper ended", || !fans.fan(0).0);
+            calm.store(true, Ordering::Relaxed);
+        });
     });
     assert!(!folder.marker().exists());
 }

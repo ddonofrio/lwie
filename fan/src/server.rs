@@ -13,6 +13,8 @@ use std::time::Duration;
 
 /// More clients than one user has services.
 const MOST_CLIENTS: usize = 8;
+/// New clients between two checks. More of them cannot delay a release.
+const MOST_NEW: usize = 4;
 
 /// Listens at `path` for the user `owner` alone.
 pub fn open(path: &Path, owner: u32) -> Result<UnixListener> {
@@ -40,10 +42,14 @@ pub fn serve<F: Fans>(
 ) {
     // Each with the last state that it was told.
     let mut clients: Vec<(UnixStream, Value)> = Vec::new();
+    let mut refused = String::new();
     while !stop.load(Ordering::Relaxed) {
         wait(listener, &clients);
         clients.retain_mut(|(client, _)| is_open(client));
-        while let Ok((mut client, _)) = listener.accept() {
+        for _ in 0..MOST_NEW {
+            let Ok((mut client, _)) = listener.accept() else {
+                break;
+            };
             let admitted = client
                 .set_nonblocking(true)
                 .map_err(|e| e.to_string())
@@ -55,11 +61,14 @@ pub fn serve<F: Fans>(
                 Ok(()) => {
                     // The answer follows with the state after this client.
                     clients.push((client, Value::Null));
-                    log("A client asks for the fan");
                 }
                 Err(reason) => {
                     let _ = say(&mut client, &json!({"state":"refused","reason":reason}));
-                    log(&format!("Refused a client: {reason}"));
+                    // One that asks again and again does not fill the log.
+                    if reason != refused {
+                        log(&format!("Refused a client: {reason}"));
+                        refused = reason;
+                    }
                 }
             }
         }
@@ -78,7 +87,14 @@ pub fn serve<F: Fans>(
         });
     }
     drop(clients);
-    keeper.check(Moment::default());
+    for _ in 0..20 {
+        keeper.check(Moment::default());
+        if keeper.is_settled() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    log("The fan did not go back to macOS. The next start tries again");
 }
 
 /// Waits for a client that comes or goes, or for the next check.

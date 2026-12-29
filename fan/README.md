@@ -6,7 +6,7 @@ The GPU of a Mac slows down when it is hot, and macOS raises the fan too late to
 
 ## Install
 
-From the folder with the installed `lwied`:
+From a checkout of LWIE, with the installed `lwied` on the path:
 
 ```sh
 cargo build --release --locked -p lwie-fan
@@ -31,7 +31,7 @@ sudo target/release/lwie-fan remove    # gives the fan back and deletes every fi
 
 ## When the fan is held
 
-- From the start of a reply or an embedding until two minutes after the last one, for every model and module. The next request of a conversation then starts on a cooler chip.
+- From the start of a reply or an embedding until two minutes after the last one, for every model and module, while a model is loaded. The next request of a conversation then starts on a cooler chip.
 - Releasing the model gives the fan back within a second.
 - **On battery the fan stays automatic.**
 - To turn it off, set `"fan": {"hold": false}` in the [local policy](../daemon/README.md#local-policy). It applies at `reload`, without a restart.
@@ -46,16 +46,19 @@ The request is a connection. The helper holds the fan while at least one is open
 | --- | --- |
 | `lwied` stops, crashes or is killed | macOS closes the connection, and the fan goes back |
 | The helper ends or is updated | It gives the fan back first |
-| The helper crashes | launchd starts it again, and the mark tells it to give the fan back. `lwied` then asks again |
+| The helper crashes or is killed | launchd starts it again, and the mark tells it to give the fan back before anything else. `lwied` then asks again |
+| The controller refuses a release | The helper tries again every second, and says so. The mark stays until the fan reads as automatic |
 | The Mac restarts or loses power | The same, at the start of the system |
-| The Mac sleeps | After it wakes, the helper sets the fan again if it is still wanted |
+| The Mac sleeps, or macOS takes the fan back | The helper sets it again if it is still wanted, up to five times. After an error it waits half a minute |
 | Another program sets the fan before or during a hold | It keeps the fan. The helper steps back until the next hold |
 
-A program that also wants exactly the maximum cannot be told apart from the helper, and loses it at the release.
+A program that also wants exactly the maximum cannot be told apart from the helper, and loses it at the release. The [benchmark tool](../benchmarks/steady.md) is one: it takes the fan again within a second, but wait two minutes after the last request, or turn the hold off, before you start it.
 
 ## Interfaces
 
-macOS has no public interface for the fan. [The helper](src/macos/smc.rs) uses the `AppleSMC` service of IOKit and the keys `F0md`, `F0Tg` and `F0Mx`, which Apple does not document. It checks the type of each key, reads back what it wrote, and leaves the fan automatic if anything differs. Only the Mac mini with M5 Pro was tried. [FAN-01](../.agents/investigations/fan-01.md) compares the other settings and ways.
+macOS has no public interface for the fan. [The helper](src/macos/smc.rs) uses the `AppleSMC` service of IOKit and the keys `F0md`, `F0Tg` and `F0Mx`, which Apple does not document. It checks the type of each key, reads back what it wrote, and leaves the fan automatic if anything differs. The keys were tried on the Mac mini with M5 Pro alone. M3 and M4 need another key first, so the helper reports an error there and leaves the fan automatic. [FAN-01](../.agents/investigations/fan-01.md) compares the other settings and ways.
+
+The check of the program keeps the fan to `lwied`. It is no wall against the user who installed it, who can run that `lwied` with other settings, and all that anyone can gain is a loud fan.
 
 The helper checks the user of a connection with `getpeereid`, and its program with the Security framework by the audit token of the process.
 

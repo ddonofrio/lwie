@@ -237,8 +237,10 @@ class LocalService(unittest.TestCase):
         self.start()
         self.load()
         body = {'model': 'first', 'messages': [{'role': 'user', 'content': 'hello'}]}
+        missing = 'The fan helper is not installed'
+        self.until(lambda: (self.call('status')['fan'] or {}).get('reason') == missing)
         self.http('chat/completions', body)
-        self.until(lambda: self.call('status')['fan'].get('reason') == 'The fan helper is not installed')
+        self.assertEqual(self.call('status')['fan']['reason'], missing)
         with socket.socket(socket.AF_UNIX) as helper:
             helper.bind(str(path))
             helper.listen()
@@ -259,6 +261,14 @@ class LocalService(unittest.TestCase):
                 self.call('configure', config=config)
                 client.settimeout(4)
                 self.assertEqual(client.recv(1), b'')
+            self.until(lambda: self.call('status')['fan'] == {'state': 'off'})
+            config['fan']['hold'] = True
+            self.call('configure', config=config)
+            with helper.accept()[0] as client:
+                client.sendall(b'{"state":"refused","reason":"unknown"}\n')
+            self.until(lambda: self.call('status')['fan'].get('reason') == 'unknown')
+            config['fan']['hold'] = False
+            self.call('configure', config=config)
             self.until(lambda: self.call('status')['fan'] == {'state': 'off'})
             config['fan']['hold'] = True
             self.call('configure', config=config)

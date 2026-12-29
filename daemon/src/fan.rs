@@ -76,15 +76,13 @@ struct Hold {
 
 impl Hold {
     fn new(path: &PathBuf) -> Result<Self, Value> {
-        let missing = |reason: String| json!({"state":"free","reason":reason});
+        let failed = |reason: String| json!({"state":"free","reason":reason});
         let stream = UnixStream::connect(path).map_err(|e| match e.kind() {
-            ErrorKind::NotFound => {
-                json!({"state":"free","reason":"The fan helper is not installed"})
-            }
-            _ => missing(format!("The fan helper does not answer: {e}")),
+            ErrorKind::NotFound => missing(),
+            _ => failed(format!("The fan helper does not answer: {e}")),
         })?;
         let timeout = stream.set_read_timeout(Some(LOOK));
-        timeout.map_err(|e| missing(e.to_string()))?;
+        timeout.map_err(|e| failed(e.to_string()))?;
         Ok(Self {
             reader: BufReader::new(stream),
             line: Vec::new(),
@@ -107,27 +105,34 @@ impl Hold {
 fn watch(shared: &Shared, path: &PathBuf) {
     let mut hold: Option<Hold> = None;
     let mut pause = 0;
+    // Why the last try got no fan. It stays in the status between requests.
+    let mut problem = None;
     while !shared.stopping() {
         let wanted = shared.policy.read().unwrap().config.fan.hold;
         // Without a model no request follows, so the fan goes back at once.
         let warm = shared.work.is_warm(AFTER) && shared.state.read().unwrap().model.is_some();
         if !(wanted && warm) {
             hold = None;
-            pause = 0;
-            let state = if wanted {
-                json!({"state":"free"})
-            } else {
+            let state = if !wanted {
                 json!({"state":"off"})
+            } else if !path.exists() {
+                missing()
+            } else {
+                problem.clone().unwrap_or(json!({"state":"free"}))
             };
             tell(shared, state);
             std::thread::sleep(LOOK);
+            pause = 0;
             continue;
         }
         let Some(own) = &mut hold else {
             if pause == 0 {
                 match Hold::new(path) {
                     Ok(own) => hold = Some(own),
-                    Err(state) => tell(shared, state),
+                    Err(state) => {
+                        tell(shared, state.clone());
+                        problem = Some(state);
+                    }
                 }
                 pause = PATIENCE;
             } else {
@@ -138,30 +143,37 @@ fn watch(shared: &Shared, path: &PathBuf) {
         };
         match own.next() {
             Ok(Some(state)) => {
-                // One that refuses closes the connection, and its reason stays in the status.
+                // One that refuses says why and closes the connection.
+                problem = (state["state"] == "refused").then(|| state.clone());
                 tell(shared, state);
             }
             Ok(None) => (),
             Err(_) => {
                 hold = None;
-                let refused = shared.state.read().unwrap().fan["state"] == "refused";
-                if !refused {
-                    tell(
+                pause = PATIENCE;
+                match &problem {
+                    // It needs a new installation, so there is no hurry.
+                    Some(_) => pause = 15 * PATIENCE,
+                    None => tell(
                         shared,
                         json!({"state":"free","reason":"The fan helper ended"}),
-                    );
+                    ),
                 }
             }
         }
     }
 }
 
+fn missing() -> Value {
+    json!({"state":"free","reason":"The fan helper is not installed"})
+}
+
 /// Keeps the state for `status`, and logs a new one.
 fn tell(shared: &Shared, new: Value) {
-    let mut state = shared.state.write().unwrap();
-    if state.fan == new {
+    if shared.state.read().unwrap().fan == new {
         return;
     }
+    let mut state = shared.state.write().unwrap();
     let quiet = state.fan.is_null() && new["reason"].is_null() && new["state"] != "held";
     state.fan = new;
     let line = lwie_fan::describe(&state.fan);

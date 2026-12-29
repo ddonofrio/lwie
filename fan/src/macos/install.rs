@@ -26,6 +26,13 @@ fn settings() -> PathBuf {
     Path::new(FOLDER).join("allowed.json")
 }
 
+/// Starts the log again when it is large.
+pub fn trim_log() {
+    if fs::metadata(LOG).is_ok_and(|file| file.len() > 1 << 20) {
+        let _ = fs::OpenOptions::new().write(true).truncate(true).open(LOG);
+    }
+}
+
 /// The file that says that the fans are held. It outlives a restart.
 pub fn marker() -> PathBuf {
     Path::new(FOLDER).join("held")
@@ -118,7 +125,7 @@ pub fn install(lwied: &Path) -> Result<()> {
     }
     started?;
     println!(
-        "Installed. While {} has a model, the fan runs at its maximum.",
+        "Installed. While {} answers, the fan runs at its maximum.",
         lwied.display()
     );
     println!("Allowed program: {program}");
@@ -129,16 +136,18 @@ pub fn remove() -> Result<()> {
     need_root()?;
     // The helper gives the fan back before it ends.
     let stopped = launchctl(&["bootout", &format!("system/{LABEL}")]);
-    let held = marker().exists();
+    if marker().exists() {
+        // It ended without that, so this program does it.
+        let keeper = lwie_fan::Keeper::new(super::smc::Smc::open()?, marker());
+        if !keeper.is_settled() {
+            return Err("The fan does not go back to macOS. Try again, or restart the Mac".into());
+        }
+    }
     for path in [JOB, PROGRAM, LOG, lwie_fan::SOCKET] {
         match fs::remove_file(path) {
             Err(e) if e.kind() != ErrorKind::NotFound => return Err(format!("{path}: {e}")),
             _ => (),
         }
-    }
-    if held {
-        // It ended without that, so this program does it.
-        drop(lwie_fan::Keeper::new(super::smc::Smc::open()?, marker()));
     }
     match fs::remove_dir_all(FOLDER) {
         Err(e) if e.kind() != ErrorKind::NotFound => return Err(format!("{FOLDER}: {e}")),

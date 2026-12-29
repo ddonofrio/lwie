@@ -100,6 +100,10 @@ impl Smc {
         Ok(own)
     }
 
+    pub fn mode(&self, fan: usize) -> Result<f64> {
+        self.get(&format!("F{fan}{}", self.mode))
+    }
+
     pub fn speed(&self, fan: usize) -> Result<f64> {
         self.get(&format!("F{fan}Ac"))
     }
@@ -169,7 +173,8 @@ impl Fans for Smc {
 
     fn read(&mut self, fan: usize) -> Result<Reading> {
         Ok(Reading {
-            manual: self.get(&format!("F{fan}{}", self.mode))? != 0.,
+            // Any other number is a way in which macOS sets it.
+            manual: self.mode(fan)? == 1.,
             target: self.get(&format!("F{fan}Tg"))?,
             most: self.get(&format!("F{fan}Mx"))?,
         })

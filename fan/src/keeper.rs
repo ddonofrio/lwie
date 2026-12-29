@@ -38,7 +38,7 @@ pub struct Moment {
     /// Clients that want the maximum.
     pub holders: usize,
     pub on_battery: bool,
-    /// The machine slept since the last check. That gives the fans back to macOS.
+    /// The machine slept since the last check. That can give the fans back to macOS.
     pub slept: bool,
 }
 
@@ -55,57 +55,126 @@ enum State {
     Failed(String),
 }
 
+/// Who has the fans during a hold.
+enum Seen {
+    Ours,
+    Automatic,
+    Other,
+}
+
+/// What a hold owes to macOS until it gives the fans back.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Debt {
+    /// The fans were automatic a moment ago, so any other state is from this program.
+    Taking,
+    /// Only a fan that still has what a hold sets is from this program.
+    Holding,
+}
+
+/// Checks between two tries of a hold that failed.
+const PATIENCE: u32 = 30;
+/// How often a hold starts again when macOS takes a fan back in the middle of it.
+const MOST_AGAIN: u32 = 5;
+
 /// Holds the fans while there are holders, and gives back only what is still its own.
 pub struct Keeper<F> {
     fans: F,
     state: State,
-    /// A file that exists while the fans are held, for a helper that starts after a crash.
+    debt: Option<Debt>,
+    /// The debt as a file, for a helper that starts after a crash.
     marker: PathBuf,
+    /// Checks since the hold failed.
+    waited: u32,
+    again: u32,
 }
 
 impl<F: Fans> Keeper<F> {
     /// Gives back the fans first if an earlier helper ended without doing so.
     pub fn new(fans: F, marker: PathBuf) -> Self {
+        let debt = match std::fs::read(&marker) {
+            Ok(text) if text == b"holding" => Some(Debt::Holding),
+            Ok(_) => Some(Debt::Taking),
+            Err(_) => None,
+        };
         let mut keeper = Self {
             fans,
             state: State::Free,
+            debt,
             marker,
+            waited: 0,
+            again: 0,
         };
-        if keeper.marker.exists() {
-            keeper.release();
+        for _ in 0..20 {
+            if keeper.release() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
         }
         keeper
+    }
+
+    /// Whether macOS has every fan that this program ever took.
+    pub fn is_settled(&self) -> bool {
+        self.debt.is_none()
     }
 
     /// Brings the fans to what `now` asks for. True if the state is another one than before.
     pub fn check(&mut self, now: Moment) -> bool {
         let before = self.state.clone();
         if now.holders == 0 || now.on_battery {
-            if matches!(self.state, State::Held { .. }) {
-                self.release();
-            }
-            self.state = match now.holders {
-                0 => State::Free,
-                _ => State::Battery,
+            self.again = 0;
+            self.state = match self.release() {
+                false => State::Failed("The fan does not go back to macOS yet".into()),
+                true if now.holders == 0 => State::Free,
+                true => State::Battery,
             };
-        } else if matches!(self.state, State::Held { .. }) && self.is_held() {
-            // Nothing changed.
-        } else if now.slept || matches!(self.state, State::Free | State::Battery) {
+            return self.state != before;
+        }
+        if now.slept {
+            self.again = 0;
+        }
+        match &self.state {
+            State::Free | State::Battery => self.take(),
+            State::Held { .. } => match self.seen() {
+                Seen::Ours => (),
+                // macOS took it back, as it does in a sleep.
+                Seen::Automatic if self.again < MOST_AGAIN => {
+                    self.again += 1;
+                    self.take();
+                }
+                _ => {
+                    self.release();
+                    self.state = State::Other;
+                }
+            },
             // A sleep resets the fans, whoever had them.
-            self.take();
-        } else if matches!(self.state, State::Held { .. }) {
-            self.release();
-            self.state = State::Other;
+            State::Other if now.slept => self.take(),
+            State::Other => (),
+            State::Failed(_) => {
+                self.waited += 1;
+                if now.slept || self.waited >= PATIENCE {
+                    self.take();
+                }
+            }
         }
         self.state != before
     }
 
-    fn is_held(&mut self) -> bool {
-        // A reading that fails once says nothing about who has the fan.
-        (0..self.fans.count()).all(|fan| self.fans.read(fan).map_or(true, |fan| fan.is_ours()))
+    fn seen(&mut self) -> Seen {
+        let mut seen = Seen::Ours;
+        for fan in 0..self.fans.count() {
+            match self.fans.read(fan) {
+                Ok(fan) if fan.manual && !fan.is_ours() => return Seen::Other,
+                Ok(fan) if !fan.manual => seen = Seen::Automatic,
+                // A reading that fails once says nothing about who has the fan.
+                _ => (),
+            }
+        }
+        seen
     }
 
     fn take(&mut self) {
+        self.waited = 0;
         self.state = match self.try_take() {
             Ok(state) => state,
             Err(error) => {
@@ -120,6 +189,9 @@ impl<F: Fans> Keeper<F> {
         if count == 0 {
             return Err("This Mac has no fan that a program can set".into());
         }
+        if !self.release() {
+            return Err("The fan does not go back to macOS yet".into());
+        }
         let readings = (0..count).map(|fan| self.fans.read(fan));
         let readings = readings.collect::<Result<Vec<_>>>()?;
         if readings.iter().any(|fan| fan.manual) {
@@ -131,32 +203,54 @@ impl<F: Fans> Keeper<F> {
         {
             return Err(format!("A fan reports a maximum of {} rpm", fan.most));
         }
-        // Without the file a crash would leave the fans at their maximum.
-        std::fs::write(&self.marker, "").map_err(|e| format!("{}: {e}", self.marker.display()))?;
+        // Without the file a crash would leave the fans as they are then.
+        self.owe(Debt::Taking)?;
         for (fan, reading) in readings.iter().enumerate() {
             self.fans.hold(fan, reading.most)?;
             if !self.fans.read(fan)?.is_ours() {
                 return Err("The fan did not take its maximum".into());
             }
         }
+        self.owe(Debt::Holding)?;
         let most = readings.iter().map(|fan| fan.most).fold(0., f64::max);
         Ok(State::Held { most })
     }
 
-    /// Gives back each fan that still has what a hold sets. The file stays if one refuses,
-    /// so the next start tries again.
-    fn release(&mut self) {
+    fn owe(&mut self, debt: Debt) -> Result<()> {
+        let text = match debt {
+            Debt::Taking => "taking",
+            Debt::Holding => "holding",
+        };
+        std::fs::write(&self.marker, text)
+            .map_err(|e| format!("{}: {e}", self.marker.display()))?;
+        self.debt = Some(debt);
+        Ok(())
+    }
+
+    /// Gives back each fan that is still from this program. False while one refuses. The
+    /// debt then stays, and the next check tries again.
+    fn release(&mut self) -> bool {
+        let Some(debt) = self.debt else { return true };
         let mut done = true;
         for fan in 0..self.fans.count() {
+            let ours = |own: &Reading| match debt {
+                Debt::Taking => own.manual,
+                Debt::Holding => own.is_ours(),
+            };
             done &= match self.fans.read(fan) {
-                Ok(reading) if reading.is_ours() => self.fans.free(fan).is_ok(),
+                // A write that macOS accepts can still have no effect.
+                Ok(own) if ours(&own) => {
+                    self.fans.free(fan).is_ok() && self.fans.read(fan).is_ok_and(|own| !own.manual)
+                }
                 Ok(_) => true,
-                Err(_) => self.fans.free(fan).is_ok(),
+                Err(_) => false,
             };
         }
         if done {
+            self.debt = None;
             let _ = std::fs::remove_file(&self.marker);
         }
+        done
     }
 
     /// The state for a client, a log and a person.
