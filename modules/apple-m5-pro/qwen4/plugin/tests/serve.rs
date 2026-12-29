@@ -535,6 +535,6 @@ fn what_the_module_cannot_do_is_refused_before_the_engine() {
     assert!(bench.engine.seen.is_empty());
 
     // The host checks the same settings without a request.
-    assert!(Sampling::read(&generation(json!({})), false).is_ok());
-    assert!(Sampling::read(&generation(json!({"repeat_penalty":-1})), false).is_err());
+    assert!(Sampling::check(&generation(json!({}))).is_ok());
+    assert!(Sampling::check(&generation(json!({"repeat_penalty":-1}))).is_err());
 }

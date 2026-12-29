@@ -31,6 +31,20 @@ pub struct Sampling {
 impl Sampling {
     /// Reads the generation settings. The host has checked their ranges.
     pub fn read(settings: &Value, repeatable: bool) -> Result<Self> {
+        Self::with(settings, repeatable, fresh_seed)
+    }
+
+    /// Checks the generation settings. Nothing is generated, so no seed is drawn.
+    pub fn check(settings: &Value) -> Result<()> {
+        Self::with(settings, false, || Ok(0)).map(drop)
+    }
+
+    /// `draw` gives the seed where the settings have none.
+    fn with(
+        settings: &Value,
+        repeatable: bool,
+        draw: impl FnOnce() -> Result<u64>,
+    ) -> Result<Self> {
         let number = |name: &str| {
             settings[name]
                 .as_f64()
@@ -54,7 +68,7 @@ impl Sampling {
             min_p: number("min_p")?,
             penalties,
             seed: match &settings["seed"] {
-                Value::Null => fresh_seed()?,
+                Value::Null => draw()?,
                 _ => count("seed")?,
             },
             repeatable,
@@ -192,5 +206,16 @@ mod tests {
         let largest = u64::MAX >> (u64::BITS - SEED_BITS);
         assert_eq!(largest as f64 as u64, largest);
         assert!((0..1000).all(|_| fresh_seed().unwrap() <= largest));
+    }
+
+    #[test]
+    fn only_a_reply_without_a_seed_draws_one() {
+        let mut settings = json!({"max_tokens":8,"temperature":1.0,"top_k":20,"top_p":0.95,"min_p":0.0,
+            "presence_penalty":0.0,"frequency_penalty":0.0,"repeat_penalty":1.0,"seed":null});
+        let broken = || Err("no random source".to_owned());
+        assert!(Sampling::with(&settings, false, broken).is_err());
+        Sampling::check(&settings).unwrap();
+        settings["seed"] = json!(7);
+        assert_eq!(Sampling::with(&settings, true, broken).unwrap().seed, 7);
     }
 }
