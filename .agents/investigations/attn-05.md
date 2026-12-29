@@ -44,12 +44,13 @@ Changes 1 and 2 also serve plain steps and sessions without a head. Their gain i
 
 - Code: [attention_chunked.metal](../../modules/apple-m5-pro/qwen3.5/compute/src/attention_chunked.metal) (`attention_chunk_split`), [attention_matrix.metal](../../modules/apple-m5-pro/qwen3.5/compute/src/attention_matrix.metal), and the joint reader at [`95430c05`](https://github.com/ddonofrio/lwie/blob/95430c05/modules/apple-m5-pro/qwen3.5/compute/src/attention_rows.metal)
 - Simulation: `python3 benchmarks/attention_words.py 9313` with NumPy 2.5.3. It uses random data and NumPy's order of sums in place of the matrix units
-- **Missing.** Every device figure. None of the forms above is written as a kernel
+- **Missing.** Every device figure. Change 1 is written and the other forms are not. In an emulation of its kernel on the processor, seven cases of 1 to 141 positions and 1 to 5 rows gave the outputs and partials of the present one bit for bit
 
 ## History
 
 - 2026-12-29 · Opened with the study of both kernels and the simulation.
+- 2026-12-29 · Change 1 written as `ChunkedReader::Packed` in commit [`2564df8a`](https://github.com/ddonofrio/lwie/commit/2564df8a). The next commit takes it out until the Mac has checked its bits and timed it.
 
 ## Next step
 
-Write change 1 in `attention_chunk_split`, check its bits against the present kernel and time plain steps and passes of 5 rows at 10,000 and 100,000 positions. Then change 2 the same way. The reader with two pairs follows from `f37d4aa3` if the exact one leaves time behind.
+On the Mac, at `2564df8a`: `attention_chunked_metal.swift`, then `packed_weights_bits_and_pass_times` at 1,000, 10,000, 50,000 and 100,000 positions. If it gains, it goes in for plain steps and sessions without a head too. Then change 2 the same way. The reader with two pairs follows from `f37d4aa3` if the exact one leaves time behind.
