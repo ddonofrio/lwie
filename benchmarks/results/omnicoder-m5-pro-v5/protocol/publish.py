@@ -24,6 +24,8 @@ METRICS = dict(total_ns=("Request time", "s", 1e9), ttft_ns=("First token", "s",
                reply_held=("Memory in the reply, held", "GiB", 2**30), reply_peak=("Memory in the reply, peak", "GiB", 2**30))
 SPEED = ("total_ns", "prefill_tps", "generation_tps")
 MEMORY = ("prompt_peak", "reply_held", "reply_peak")
+# The measured commit went into main with an equal tree, under this name.
+IN_MAIN = {"a06dd3ecc85647f79e7cf04eb647d4d9f9c8a6b4": "4ca53c7dc41a200b47c72791f9947141989edd6e"}
 TITLES = {spec[0]: spec[1] for spec in (*LINES, *BARS)}
 # Evidence -------------------------------------------------------------------
 
@@ -82,6 +84,11 @@ def number(value, digits=2):
 def table(header, rows, left=1):
     marks = ["---" if i < left else "---:" for i in range(len(header))]
     return ["| " + " | ".join(r) + " |" for r in (header, marks, *rows)] + [""]
+
+
+def revision(summary):
+    commit = IN_MAIN.get(summary["commit"], summary["commit"])
+    return f"[LWIE {commit[:8]}](https://github.com/ddonofrio/lwie/commit/{commit})"
 
 
 def size(name):
@@ -144,7 +151,7 @@ def report(root):
     if summary["synthetic"]:
         lines += ["**Rehearsal on synthetic values. No number here is a measurement.**", ""]
     lines += [f"OmniCoder-9B Q8_0 on a Mac mini with Apple M5 Pro and 24 GiB, {summary['system']}. Both engines ran side by side, two mirrored rounds, {summary['processes']} processes, {dates}. Every reply has 1,024 tokens. Each value is the midpoint of the two rounds, and its line joins both.", "",
-              f"[Method](method.md) · [Reproduction](reproduce.md) · [Evidence](#evidence) · [Issue #283]({ISSUE}) · [LWIE {summary['commit'][:8]}](https://github.com/ddonofrio/lwie/commit/{summary['commit']}) · [llama.cpp {STOCK_REV[:8]}](https://github.com/ggml-org/llama.cpp/commit/{STOCK_REV})", ""]
+              f"[Method](method.md) · [Reproduction](reproduce.md) · [Evidence](#evidence) · [Issue #283]({ISSUE}) · {revision(summary)} · [llama.cpp {STOCK_REV[:8]}](https://github.com/ggml-org/llama.cpp/commit/{STOCK_REV})", ""]
     for spec in (*LINES, *BARS):
         lines += figure(spec[0], NOTES.get(spec[0], ""))
 
@@ -213,7 +220,10 @@ def report(root):
                         for r in summary["refused"]], 4)
     else:
         lines += ["None.", ""]
-    lines += ["## Evidence", "",
+    lines += ["## Evidence", ""]
+    if summary["commit"] in IN_MAIN:
+        lines += [f"The Mac built `{summary['commit'][:8]}`, whose tree equals `{IN_MAIN[summary['commit']][:8]}` in main.", ""]
+    lines += [
               "- [Summary](data/results/summary.json), [every value](data/results/cells.csv) and [every comparison](data/results/verdicts.json)",
               "- [Records of every process](data/evidence/volumes.json), with the state of the machine and the memory samples, and [checksums](data/SHA256SUMS)", ""]
     return "\n".join(lines)
@@ -235,7 +245,7 @@ def front(root):
     row = lambda name, metric, use: [number(index.value(name, a, metric) / METRICS[metric][2]) for a in use]
     lines = [SECTION[0], "",
              f"**LWIE {summary['version']} and llama.cpp, side by side.** OmniCoder-9B Q8_0 on a Mac mini with Apple M5 Pro and 24 GiB · 1,024 output tokens · first request after loading · two rounds, {dates}, [High Power mode, fan at its maximum]({WHERE}/method.md#starting-condition)", "",
-             f"[Full report]({WHERE}/report.md) · [Method]({WHERE}/method.md) · [Reproduction]({WHERE}/reproduce.md) · [LWIE {summary['commit'][:8]}](https://github.com/ddonofrio/lwie/commit/{summary['commit']}) · [llama.cpp {STOCK_REV[:8]}](https://github.com/ggml-org/llama.cpp/commit/{STOCK_REV})", "",
+             f"[Full report]({WHERE}/report.md) · [Method]({WHERE}/method.md) · [Reproduction]({WHERE}/reproduce.md) · {revision(summary)} · [llama.cpp {STOCK_REV[:8]}](https://github.com/ggml-org/llama.cpp/commit/{STOCK_REV})", "",
              "**One request, seconds to complete.** MTP is multi-token prediction with four drafts. The default load of LWIE chooses its drafts. The coding prompts accept nearly every draft.", ""]
     names = [*(f"sweep-code-{n}-x1" for n in (10_000, 50_000, 110_000)), f"long-code-{LONG}-x1"]
     lines += table(["Prompt", *(NAMES[a] for a in arms)], [[size(n), *row(n, "total_ns", arms)] for n in names])
