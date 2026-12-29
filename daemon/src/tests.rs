@@ -1,6 +1,7 @@
 use super::*;
 use lwie::service::{Access, Auth};
 use serde_json::json;
+use std::sync::atomic::{AtomicU64, Ordering};
 #[test]
 fn check_key_only_for_protected_routes() {
     let policy = Auth {
@@ -290,14 +291,14 @@ fn generation(body: Value) -> (worker::Request, worker::Events) {
     (req, events)
 }
 /// Runs the worker's part with a module that emits the pieces until one is refused.
-fn deliver(shared: &Shared, req: &worker::Request, pieces: &[&str]) -> Result<Value> {
+fn deliver(shared: &Shared, req: &worker::Request, pieces: &[&str]) -> Answer<Value> {
     worker::deliver(shared, req, |emit| {
         let taken = (0..).zip(pieces).all(|(i, p)| emit(i, p.as_bytes()));
         Ok(json!({"finish_reason":if taken {"length"} else {"cancelled"},"completion_tokens":1}))
     })
 }
 /// The tokens a client reads after the worker is done, and the one event that ends them.
-async fn read(mut events: worker::Events) -> (String, Result<Value>) {
+async fn read(mut events: worker::Events) -> (String, Answer<Value>) {
     let mut text = String::new();
     loop {
         let end = match events.next().await.expect("the reply has an end") {
@@ -333,7 +334,11 @@ async fn every_generation_reports_one_end_after_its_tokens() {
         assert_eq!(got, text, "{pieces:?}");
         match end {
             Ok(reason) => assert_eq!(outcome.unwrap()["finish_reason"], reason, "{pieces:?}"),
-            Err(e) => assert_eq!(outcome.unwrap_err(), e, "{pieces:?}"),
+            Err(e) => assert_eq!(
+                outcome.unwrap_err(),
+                Failure::new(Kind::Cancelled, e),
+                "{pieces:?}"
+            ),
         }
     }
 }
@@ -344,7 +349,7 @@ fn a_lost_last_token_is_an_error_whatever_reason_the_module_gives() {
         assert!(emit(0, b"a") && emit(1, b"b") && !emit(2, b"c"));
         Ok(json!({"finish_reason":"length","completion_tokens":3}))
     });
-    assert!(outcome.is_err());
+    assert_eq!(outcome.unwrap_err().kind, Kind::Cancelled);
 
     let (req, _events) = generation(json!({}));
     let stopping = shared();
@@ -354,7 +359,7 @@ fn a_lost_last_token_is_an_error_whatever_reason_the_module_gives() {
         assert!(!emit(1, b"b"));
         Ok(json!({"finish_reason":"length","completion_tokens":2}))
     });
-    assert!(outcome.is_err());
+    assert_eq!(outcome.unwrap_err().kind, Kind::Unavailable);
 }
 #[tokio::test]
 async fn a_stopped_daemon_or_a_gone_client_ends_the_generation() {
@@ -365,15 +370,14 @@ async fn a_stopped_daemon_or_a_gone_client_ends_the_generation() {
     assert!(req.done.send(outcome).is_ok());
     drop(req.tx);
     let (text, end) = read(events).await;
-    assert!(text.is_empty() && end.is_err());
+    assert!(text.is_empty());
+    assert_eq!(end.unwrap_err().kind, Kind::Unavailable);
 
     // A job that the worker never took.
-    let (req, mut events) = generation(json!({}));
+    let (req, events) = generation(json!({}));
     drop(req);
-    assert!(
-        matches!(events.next().await, Some(worker::Event::Error(e)) if e == "Generation stopped")
-    );
-    assert!(events.abandoned);
+    let gone = Failure::new(Kind::Unavailable, "Generation stopped");
+    assert_eq!(read(events).await.1.unwrap_err(), gone);
 
     let (req, events) = generation(json!({}));
     drop(events);
@@ -389,94 +393,222 @@ async fn a_dropped_wait_loses_no_event() {
     req.done.send(Ok(json!({"finish_reason":"stop"}))).unwrap();
     assert!(read(events).await.1.is_ok());
 }
-/// The reply of a route whose worker fills the token queue before the client reads.
-async fn answer(path: &str, stream: bool, end: Option<Result<Value>>) -> (u16, String) {
-    let home = std::env::temp_dir().join(format!("lwied-test-{}", std::process::id()));
-    let (tx, mut jobs) = mpsc::channel(1);
+/// An application whose jobs the test takes in place of the engine.
+fn app() -> (App, mpsc::Receiver<worker::Job>) {
+    // Tests run at once, so each application has a directory of its own.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let name = format!(
+        "lwied-test-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
+    let home = std::env::temp_dir().join(name);
+    let (tx, jobs) = mpsc::channel(1);
     let app = App {
         shared: shared(),
         home: Home::at(home.clone()).unwrap(),
         address: "127.0.0.1:0".parse().unwrap(),
-        embeddings: None,
+        embeddings: Some(Err("no listener".into())),
         dedicated: false,
         worker: tx,
     };
-    let body = json!({"messages":[{"role":"user","content":"x"}],"input":"x","prompt":"x","stream":stream});
+    let _ = fs::remove_dir(home);
+    (app, jobs)
+}
+async fn ask(app: App, path: &str, stream: bool) -> (u16, String) {
+    let body = json!({"model":"m","messages":[{"role":"user","content":"x"}],"input":"x","prompt":"x","stream":stream});
     let request = axum::extract::Request::builder()
         .uri(path)
         .body(body.to_string().into())
         .unwrap();
-    let worker = async {
-        let Some(worker::Job::Generate(req)) = jobs.recv().await else {
-            panic!("the route asks for a generation")
-        };
-        while req.tx.try_send(worker::Event::Token(7, "a".into())).is_ok() {}
-        if let Some(end) = end {
-            req.done.send(end).unwrap();
-        }
+    let reply = if path == EMBEDDINGS {
+        embeddings::create(axum::extract::State(app), request).await
+    } else {
+        http::generate(app, request, path != "/v1/completions").await
     };
-    let (reply, ()) = tokio::join!(
-        http::generate(app, request, path != "/v1/completions"),
-        worker
-    );
-    let _ = fs::remove_dir(home);
     let status = reply.status().as_u16();
     let bytes = axum::body::to_bytes(reply.into_body(), 1 << 20)
         .await
         .unwrap();
     (status, String::from_utf8(bytes.to_vec()).unwrap())
 }
-#[tokio::test]
-async fn every_route_tells_its_client_how_a_full_queue_ended() {
-    let good = || Some(Ok(json!({"finish_reason":"length","tail":"z"})));
-    let bad = || Some(Err("too slow".to_string()));
-    for path in ["/v1/chat/completions", "/v1/completions", "/v1/responses"] {
-        for (end, message) in [
-            (good(), None),
-            (bad(), Some("too slow")),
-            (None, Some("Generation stopped")),
-        ] {
-            let (status, text) = answer(path, true, end.clone()).await;
-            assert_eq!(status, 200);
-            let mut data: Vec<&str> = text
-                .lines()
-                .filter_map(|l| l.strip_prefix("data: "))
-                .collect();
-            if path != "/v1/responses" {
-                assert_eq!(data.pop(), Some("[DONE]"));
+const EMBEDDINGS: &str = "/v1/embeddings";
+const ROUTES: [&str; 3] = ["/v1/chat/completions", "/v1/completions", "/v1/responses"];
+/// The reply of a route whose worker sends `tokens` tokens, or fills the queue, before
+/// the client reads.
+async fn answer(
+    path: &str,
+    stream: bool,
+    tokens: usize,
+    end: Option<Answer<Value>>,
+) -> (u16, String) {
+    let (app, mut jobs) = app();
+    let worker = async {
+        let Some(worker::Job::Generate(req)) = jobs.recv().await else {
+            panic!("the route asks for a generation")
+        };
+        for _ in 0..tokens {
+            if req
+                .tx
+                .try_send(worker::Event::Token(7, "a".into()))
+                .is_err()
+            {
+                break;
             }
-            assert!(data.len() > 256, "the tokens come first");
-            let last: Value = serde_json::from_str(data.pop().unwrap()).unwrap();
-            let (error, terminal) = if path == "/v1/responses" {
-                let kind = if message.is_none() {
-                    "response.incomplete"
-                } else {
-                    "response.failed"
-                };
-                assert_eq!(last["type"], kind);
-                (
-                    &last["response"]["error"],
-                    ["response.incomplete", "response.failed"],
-                )
-            } else {
-                if message.is_none() {
-                    assert_eq!(last["choices"][0]["finish_reason"], "length");
-                }
-                (&last["error"], ["\"finish_reason\":\"", "\"error\":{"])
-            };
-            assert_eq!(error["message"].as_str(), message, "{path}");
-            assert!(message.is_none() || error["code"] == "server_error");
-            assert!(
-                !data.iter().any(|d| terminal.iter().any(|t| d.contains(t))),
-                "{path}"
-            );
-
-            let (status, text) = answer(path, false, end).await;
-            assert_eq!(status, if message.is_none() { 200 } else { 500 }, "{path}");
-            assert!(
-                text.contains(message.unwrap_or(&("a".repeat(256) + "z"))),
-                "{path}"
-            );
         }
+        if let Some(end) = end {
+            assert!(req.done.send(end).is_ok());
+        }
+    };
+    tokio::join!(ask(app, path, stream), worker).0
+}
+/// The events of a stream, without the mark that closes the chat routes.
+fn events(path: &str, text: &str) -> Vec<Value> {
+    let mut data: Vec<&str> = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("data: "))
+        .collect();
+    if path != "/v1/responses" {
+        assert_eq!(data.pop(), Some("[DONE]"));
+    }
+    data.iter()
+        .map(|d| serde_json::from_str(d).unwrap())
+        .collect()
+}
+#[tokio::test]
+async fn every_route_reads_the_end_behind_a_full_queue() {
+    let ends = |e: &Value| {
+        e["choices"][0]["finish_reason"].is_string() || e["type"] == "response.incomplete"
+    };
+    for path in ROUTES {
+        let good = Some(Ok(json!({"finish_reason":"length","tail":"z"})));
+        let (status, text) = answer(path, true, usize::MAX, good.clone()).await;
+        assert_eq!(status, 200);
+        let events = events(path, &text);
+        assert!(events.len() > 256, "the tokens come first");
+        assert_eq!(
+            events.iter().position(ends),
+            Some(events.len() - 1),
+            "{path}"
+        );
+        let (status, text) = answer(path, false, usize::MAX, good).await;
+        assert_eq!(status, 200);
+        assert!(text.contains(&("a".repeat(256) + "z")), "{path}");
+    }
+}
+#[tokio::test]
+async fn every_route_gives_a_failure_the_same_status_type_and_code() {
+    let context = format!("{}4 tokens", lwie::CONTEXT_EXCEEDED);
+    for (kind, message, status, name, code) in [
+        (
+            Kind::Invalid,
+            "bad",
+            400,
+            "invalid_request_error",
+            "invalid_request",
+        ),
+        (
+            Kind::Context,
+            &context,
+            400,
+            "invalid_request_error",
+            "context_length_exceeded",
+        ),
+        (Kind::Cancelled, "slow", 500, "server_error", "cancelled"),
+        (
+            Kind::Internal,
+            "broken",
+            500,
+            "server_error",
+            "server_error",
+        ),
+        // The worker goes away without an outcome.
+        (
+            Kind::Unavailable,
+            "Generation stopped",
+            503,
+            "server_error",
+            "unavailable",
+        ),
+    ] {
+        let failure = Failure::new(kind, message);
+        let end = || (kind != Kind::Unavailable).then(|| Err(failure.clone()));
+        let body = json!({"error":{"message":message,"type":name,"param":null,"code":code}});
+        for path in ROUTES {
+            // Before the first token the status can still tell, also for a stream.
+            for (stream, tokens) in [(true, 0), (false, 0), (false, 3), (false, usize::MAX)] {
+                let (got, text) = answer(path, stream, tokens, end()).await;
+                assert_eq!(got, status, "{path} {kind:?}");
+                assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), body);
+            }
+            for tokens in [3, usize::MAX] {
+                let (got, text) = answer(path, true, tokens, end()).await;
+                assert_eq!(got, 200);
+                let mut events = events(path, &text);
+                assert!(events.len() > 3, "the tokens come first");
+                let last = events.pop().unwrap();
+                if path == "/v1/responses" {
+                    assert_eq!(last["type"], "response.failed");
+                    let error = json!({"code":code,"message":message});
+                    assert_eq!(last["response"]["error"], error);
+                } else {
+                    assert_eq!(last, body);
+                }
+                assert!(events
+                    .iter()
+                    .all(|e| e["error"].is_null() && e["type"] != "response.failed"));
+            }
+        }
+        let (app, mut jobs) = app();
+        app.shared.state.write().unwrap().model.as_mut().unwrap()["embeddings"] =
+            json!({"dimensions":4});
+        let worker = async {
+            let Some(worker::Job::Embed(req)) = jobs.recv().await else {
+                panic!("the route asks for an embedding")
+            };
+            if let Some(Err(e)) = end() {
+                assert!(req.tx.send(Err(e)).is_ok());
+            }
+        };
+        let ((got, text), ()) = tokio::join!(ask(app, EMBEDDINGS, false), worker);
+        assert_eq!(got, status, "{kind:?}");
+        let error = &serde_json::from_str::<Value>(&text).unwrap()["error"];
+        assert_eq!([&error["type"], &error["code"]], [name, code]);
+    }
+}
+#[tokio::test]
+async fn a_full_queue_and_a_closed_one_are_told_apart() {
+    for path in ROUTES.into_iter().chain([EMBEDDINGS]) {
+        let (app, jobs) = app();
+        app.shared.state.write().unwrap().model.as_mut().unwrap()["embeddings"] =
+            json!({"dimensions":4});
+        app.worker.try_send(worker::Job::Shutdown).unwrap();
+        let (status, text) = ask(app.clone(), path, true).await;
+        assert_eq!(status, 429, "{path}");
+        assert!(text.contains("queue_full"));
+        drop(jobs);
+        let (status, text) = ask(app, path, true).await;
+        assert_eq!(status, 503, "{path}");
+        assert!(text.contains("\"unavailable\""));
+    }
+}
+#[test]
+fn an_error_of_the_engine_gets_its_kind_from_one_rule() {
+    let context = format!("{}4 tokens", lwie::CONTEXT_EXCEEDED);
+    for (message, tokens, kind) in [
+        (context.as_str(), 0, Kind::Context),
+        ("bad", 0, Kind::Invalid),
+        ("broken", 1, Kind::Internal),
+        // The error of a module that was cut off is the client's doing.
+        ("Stopped", 3, Kind::Cancelled),
+    ] {
+        let (req, _events) = generation(json!({}));
+        let outcome = worker::deliver(&shared(), &req, |emit| {
+            for i in 0..tokens {
+                emit(i, b"a");
+            }
+            Err(message.into())
+        });
+        assert_eq!(outcome.unwrap_err().kind, kind, "{message}");
     }
 }

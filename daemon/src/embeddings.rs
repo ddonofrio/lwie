@@ -1,6 +1,7 @@
 //! OpenAI-compatible embeddings from the resident model.
 use crate::{
-    http::{error, permit, unauthorized, unavailable},
+    http::{error, failed, permit, unauthorized, unavailable},
+    worker::{Failure, Kind},
     Access, App, Result,
 };
 use axum::{
@@ -154,13 +155,12 @@ pub async fn create(State(app): State<App>, req: Request) -> Response {
     };
     let rx = match app.embed(model.clone(), request, ids) {
         Ok(rx) => rx,
-        Err(e) => return error(429, &e),
+        Err(e) => return failed(&e),
     };
     let (vectors, stats) = match rx.await {
         Ok(Ok(v)) => v,
-        Ok(Err(e)) if e.starts_with(lwie::CONTEXT_EXCEEDED) => return error(400, &e),
-        Ok(Err(e)) => return error(500, &e),
-        Err(_) => return error(500, "Embedding stopped"),
+        Ok(Err(e)) => return failed(&e),
+        Err(_) => return failed(&Failure::new(Kind::Unavailable, "Embedding stopped")),
     };
     if vectors.len() != count {
         return error(500, "The module returned an incomplete result");
