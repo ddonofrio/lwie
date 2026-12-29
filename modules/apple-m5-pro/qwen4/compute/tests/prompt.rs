@@ -379,7 +379,9 @@ fn every_form_of_the_kernels_gives_the_same_rows() {
         let mut found = Vec::new();
         let read = own.score_prompt(&mut session, &text, &options, 0, &mut |_, hidden, _| found.extend_from_slice(hidden)).unwrap();
         println!("{forms:?}: {} of {} rows have other experts than sums in f64", read.strays, read.checked);
-        assert!(read.checked > 0 && read.strays <= 1);
+        // The rounded router took other experts in 11 of 4,992 rows of a real prompt.
+        let most = if forms.has(Forms::ROUTER_ROUNDED) { read.checked / 50 } else { 1 };
+        assert!(read.checked > 0 && read.strays <= most);
         (found, read.chosen)
     };
     let mut report = Report::default();

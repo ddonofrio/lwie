@@ -147,10 +147,10 @@ The first choices that differ between an arm and the default forms are counted a
 - **Engine.** The commit that `conditions.txt` names, with its default forms. `state_joined` is one of them now, so the arm without it takes it out (`unjoined`). `router_rounded` is off, and its arm adds it (`router`).
 - **Pairs.** `state_joined`: `neither`, the default forms, against `unjoined`, after 8,000 tokens. `router_rounded`: `router` against `neither`, after 8,000 and after 32,000 tokens, each length with a verdict of its own.
 - **The verdict** is that of points 1, 2, 3 and 5 above, over the twelve texts of a length together. The usual texts have only the gate.
-- **`state_joined`:** harm, or a miss of its own, turns it off at the lengths where it shows, from 2,052 tokens to under 32,000. Anything else leaves it on, and the issue closes with the figures.
+- **`state_joined`:** harm, or a miss of its own, turns it off at the lengths where it shows, from 2,052 tokens to under 32,000. No harm leaves it on. The issue closes with either. An open verdict also leaves it on, and the maintainer then decides about the issue.
 - **`router_rounded`:** it goes on only if it passes every gate, shows no harm at both lengths, and whole prompts of 4,000 and 32,000 tokens gain on the [steady testbed](../../steady.md) in four processes of mirrored order. An open verdict leaves it off, because it would save about 0.2%.
 
-`run.sh mid-texts` cuts the texts. For each batch, `run.sh splash mid-1` reads Splash and `FORMS="unjoined neither router" run.sh forms mid-1` runs the arms. `FORMS="neither router" run.sh forms more-1` does so after 32,000 tokens, and `FORMS="neither router" run.sh forms-usual` with the usual texts. `run.sh pair state_joined unjoined neither mid-1 mid-2 mid-3` gives a verdict. A batch needs 14 GB of free disk.
+`run.sh mid-texts` cuts the texts. For each batch, `run.sh splash mid-1` reads Splash and `FORMS="unjoined neither router" run.sh forms mid-1` runs the arms. `FORMS="neither router" run.sh forms more-1` does so after 32,000 tokens, with the results of the longer run in `FIRST`, and `FORMS="neither router" run.sh forms-usual` with the usual texts. `run.sh pair state_joined unjoined neither mid-1 mid-2 mid-3` gives a verdict. A batch needs 14 GB of free disk.
 
 ## Times and memory
 

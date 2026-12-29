@@ -2251,7 +2251,7 @@ mod fp16_prefill_checks {
         let lengths = env::var("LWIE_TEST_LENGTHS").unwrap_or_else(|_| "2900,10000,50000".into());
         let lengths: Vec<usize> = lengths.split(',').map(|n| n.parse().unwrap()).collect();
         let longest = *lengths.last().unwrap();
-        assert!(lengths.is_sorted() && longest <= ids.len(), "{} IDs do not hold {lengths:?}", ids.len());
+        assert!(lengths.is_sorted_by(|a, b| a < b) && longest <= ids.len(), "{} IDs do not hold {lengths:?}", ids.len());
         let mut model = NativeModel::load(BufReader::new(file), size, longest + 4).unwrap();
         let last = model.bindings.workspace.persistent().iter().rev().find_map(|layer| match layer {
             Persistent::Attention { key, value } => Some([key.start, value.start]),
@@ -2269,7 +2269,8 @@ mod fp16_prefill_checks {
         let (mut read, mut plain) = (0, Vec::new());
         for &n in &lengths {
             let begin = std::time::Instant::now();
-            let first = model.greedy(&ids[read..n]).unwrap();
+            // One call is one command buffer, so a long prompt goes in pieces. The state goes on.
+            let first = ids[read..n].chunks(256).map(|piece| model.greedy(piece).unwrap()).last().unwrap();
             println!("ROUNDING serial n={n} first={first} seconds={:.1}", begin.elapsed().as_secs_f64());
             plain.push((first, logits(&mut model)));
             read = n;

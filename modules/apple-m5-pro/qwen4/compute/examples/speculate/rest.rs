@@ -1,7 +1,7 @@
 //! The process part of the memory plan, and a store that nothing uses for minutes (issue #159).
 
 use lwie_qwen4_metal::engine::Engine;
-use lwie_qwen4_metal::memory::Plan;
+use lwie_qwen4_metal::memory::{Plan, EXPERT_BYTES};
 use lwie_qwen4_metal::metal::{footprint, memory_use, Device, BEAT};
 use std::{error::Error, io, process::Command, thread::sleep, time::{Duration, Instant}};
 
@@ -23,12 +23,20 @@ pub fn read(list: &str) -> Result<Vec<Rest>, std::num::ParseIntError> {
     }).collect()
 }
 
-/// What the process holds beside its buffers, against the plan.
-pub fn process(when: &str, device: &Device, plan: &Plan) -> io::Result<()> {
-    let (footprint, buffers) = (footprint()?, device.buffers());
-    let found = footprint as i128 - i128::from(buffers);
-    println!("# process {when}\tfootprint {footprint}\tbuffers {buffers}\tprocess {found}\tplanned {}\tover the plan {}",
-        plan.parts.process, found - i128::from(plan.parts.process));
+/// The process part: what the footprint holds beside the other parts of the plan and the
+/// slots of the store, while no session holds keys and values. The plan counts some buffers
+/// as process, such as the staging of the store, and the cache of n-gram rows apart from it
+/// though it is no buffer. So the footprint less all the buffers is another figure.
+/// `buffers beside` is the part of it in buffers. An extent of keys and values that stayed
+/// would show there.
+pub fn process(when: &str, engine: &Engine, plan: &Plan) -> io::Result<()> {
+    let (footprint, buffers) = (footprint()?, engine.device().buffers());
+    let store = engine.slots() as u64 * EXPERT_BYTES;
+    let others: u64 = plan.parts.named().iter().filter(|(name, _)| *name != "process").map(|(_, bytes)| bytes).sum::<u64>() + store;
+    let process = i128::from(footprint) - i128::from(others);
+    let beside = i128::from(buffers) - i128::from(others - plan.parts.ngram_cache);
+    println!("# process {when}\tfootprint {footprint}\tslots {}\tother parts {others}\tprocess {process}\tplanned {}\tover the plan {}\tbuffers {buffers}\tbuffers beside {beside}",
+        engine.slots(), plan.parts.process, process - i128::from(plan.parts.process));
     Ok(())
 }
 
@@ -49,7 +57,7 @@ pub fn run(engine: &mut Engine, device: &Device, text: &[u32], rests: &[Rest]) -
         return Err(format!("A rest needs a text of {} tokens", 2 * STEPS).into());
     }
     println!("memory\trest\tseconds\tfootprint\town compressed\twired\tfree\tswapped out\tswap");
-    println!("steps\trest\twhen\tmilliseconds");
+    println!("steps\trest\twhen\tmilliseconds\texperts read\tn-gram groups read\tran twice");
     for rest in rests {
         let name = format!("{}{}", rest.seconds, if rest.kept { "" } else { "n" });
         device.keep_through_pauses(rest.kept.then_some(BEAT));
@@ -57,7 +65,7 @@ pub fn run(engine: &mut Engine, device: &Device, text: &[u32], rests: &[Rest]) -
         for &token in text {
             engine.step(&mut session, token)?;
         }
-        // The last tokens again and again, so that no step after the rest needs an expert from the SSD.
+        // The last tokens again and again, so that few steps need an expert from the SSD.
         let cycle = &text[text.len() - STEPS..];
         for _ in 0..4 {
             for &token in cycle {
@@ -65,8 +73,12 @@ pub fn run(engine: &mut Engine, device: &Device, text: &[u32], rests: &[Rest]) -
             }
         }
         let mut steps = |when: &str| -> io::Result<()> {
-            let times = cycle.iter().map(|&token| engine.step(&mut session, token).map(|step| step.total.as_secs_f64() * 1e3)).collect::<io::Result<Vec<_>>>()?;
-            println!("steps\t{name}\t{when}\t{times:.3?}");
+            // The wall time, because `total` of a step that ran twice has the second run only.
+            for &token in cycle {
+                let start = Instant::now();
+                let step = engine.step(&mut session, token)?;
+                println!("steps\t{name}\t{when}\t{:.3}\t{}\t{}\t{}", start.elapsed().as_secs_f64() * 1e3, step.reads, step.groups, step.repeated);
+            }
             Ok(())
         };
         steps("before")?;

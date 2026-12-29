@@ -5,7 +5,8 @@
 #   MODEL   first file of the model
 #   OUT     folder for the results
 #   PYTHON  a Python 3.11 or later with numpy
-#   ARMS    the stages, `none` for the engine as it is and `all` for every one
+#   ARMS    `none` is the engine as it is. `f32` keeps the matrix units and leaves out the rows
+#           in BF16, as every arm with a stage in registers does. Then the stages, or lists of them
 set -euo pipefail
 : "${MODEL:?}" "${OUT:?}" "${PYTHON:?}"
 root=$(git rev-parse --show-toplevel)
@@ -14,12 +15,12 @@ texts=$root/benchmarks/results/qwen4-splash-baseline/reference/sequences.txt
 mkdir -p "$OUT"
 pgrep -xl 'splash|lwied|teacher-logits' && { echo 'Something else is running'; exit 1; }
 { date -u; git rev-parse HEAD; sysctl vm.swapusage; } >> "$OUT/conditions.txt"
-for arm in ${ARMS:-none all experts products mixes attention ngram head}; do
+for arm in ${ARMS:-none f32 all experts products mixes attention ngram head}; do
   for rows in 1 8; do
     name=$arm-$rows
     [ ! -e "$OUT/$name.npz" ] || continue
     registers=(--registers "$arm")
-    [ "$arm" != none ] || registers=()
+    case $arm in none) registers=() ;; f32) registers=(--bf16 17) ;; esac
     rm -rf "${OUT:?}/$name"  # Of a run that stopped
     target/release/examples/plain_step "$MODEL" score "$texts" "$OUT/$name" --prompts 49,38,42,43 --rows "$rows" \
       ${registers[@]+"${registers[@]}"} > "$OUT/$name.tsv" 2> "$OUT/$name.err"

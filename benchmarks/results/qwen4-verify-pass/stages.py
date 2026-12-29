@@ -7,7 +7,10 @@
 `plain_step score`, so the dump, 4 GB, can go. `report` reads `STAGE-1.npz` and
 `STAGE-8.npz` of every arm that `stages.sh` ran. An arm computes its stage in registers, in
 one way for every number of rows, so what still differs comes from the other stages. `none`
-is the engine as it is and `all` has every stage in registers. The report also writes
+is the engine as it is, and `f32` the same without rows in BF16. A stage in registers also takes
+those out of the whole engine, so `f32` is the base of the single stages and of `all`. An arm
+with a list of stages has `all` as its base: it shows what the stages it leaves out bring back.
+README.md has the rule. The report also writes
 `differing.tsv`: each position of `none` whose first choice differs, with both scores.
 """
 import importlib.util, sys
@@ -35,28 +38,29 @@ def reduce(tool, dump, out):
 
 
 def interval(values, texts):
-    """95%, of the mean over runs of 64 neighbors, which are drawn again."""
+    """Of the mean, at 95% for six tests together, over runs of 64 neighbors, which are drawn again."""
     runs = np.array([values[texts == text][at:at + RUN].mean() for text in np.unique(texts)
                      for at in range(0, (texts == text).sum(), RUN)])
     drawn = runs[np.random.default_rng(1).integers(len(runs), size=(DRAWS, len(runs)))].mean(1)
-    return np.percentile(drawn, [2.5, 97.5])
+    return np.percentile(drawn, [2.5 / 6, 100 - 2.5 / 6])
 
 
 def report(folder):
     folder = Path(folder)
-    arms = sorted({path.stem.rsplit('-', 1)[0] for path in folder.glob('*-8.npz')}, key=lambda arm: (arm != 'none', arm != 'all', arm))
-    assert arms[:1] == ['none'], 'the run of the engine as it is comes first'
+    arms = sorted({path.stem.rsplit('-', 1)[0] for path in folder.glob('*-8.npz')}, key=lambda arm: (arm != 'none', arm != 'f32', arm != 'all', arm))
+    assert arms[:3] == ['none', 'f32', 'all'], 'the engine as it is, f32 and all are the bases'
     read = {(arm, rows): dict(np.load(folder / f'{arm}-{rows}.npz')) for arm in arms for rows in (1, 8)}
     places = read['none', 1]['places']
     assert all((found['places'] == places).all() for found in read.values()), 'the runs scored other positions'
     texts = places[:, 0]
     moved = {arm: read[arm, 1]['ids'][:, 0] != read[arm, 8]['ids'][:, 0] for arm in arms}
-    print('in registers\tpositions\tdiffer, 1 against 8 rows\t%\tless than none, points\tlow\thigh\t1 row against none\t8 rows against none')
+    print('in registers\tpositions\tdiffer, 1 against 8 rows\t%\tbase\tless than the base, points\tlow\thigh\t1 row against none\t8 rows against none')
     for arm in arms:
-        gain = 100 * (moved['none'].astype(float) - moved[arm])
+        base = 'none' if arm in ('none', 'f32') else 'all' if ',' in arm else 'f32'
+        gain = 100 * (moved[base].astype(float) - moved[arm])
         low, high = interval(gain, texts)
         own = [int((read[arm, rows]['ids'][:, 0] != read['none', rows]['ids'][:, 0]).sum()) for rows in (1, 8)]
-        print(arm, len(places), int(moved[arm].sum()), f'{100 * moved[arm].mean():.2f}', f'{gain.mean():+.2f}', f'{low:+.2f}', f'{high:+.2f}', *own, sep='\t')
+        print(arm, len(places), int(moved[arm].sum()), f'{100 * moved[arm].mean():.2f}', base, f'{gain.mean():+.2f}', f'{low:+.2f}', f'{high:+.2f}', *own, sep='\t')
     one, eight = read['none', 1], read['none', 8]
 
     def score(found, at, token):

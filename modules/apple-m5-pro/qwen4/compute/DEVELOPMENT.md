@@ -361,7 +361,7 @@ Its options choose how the store is filled and what the file cache holds before.
 
 It takes almost all the memory of the machine. Stop Splash and `lwied` first.
 
-`speculate … --rests 1,60,300,660,300n` reads the process part of the plan on the engine with its draft and the tokenizer: the footprint less the buffers, after the load, after the replies and after the rests. Each rest passes so many seconds without a command. The memory of the process and the swap are read every five seconds, and four steps before it and eight after it are timed. An `n` leaves out the requests that keep the memory resident, which end by themselves 10 minutes after the last command.
+`speculate … --rests 1,60,300,660,300n` reads the process part of the plan on the engine with its draft and the tokenizer: the footprint less the other parts of the plan and the slots of the store, after the load, after the replies and after the rests. The figure after the replies counts, because the cache of n-gram rows fills with use. `buffers beside` is its part in Metal buffers. Each rest passes so many seconds without a command. The memory of the process and the swap are read every five seconds, and four steps before it and eight after it are timed. An `n` leaves out the requests that keep the memory resident, which end by themselves 10 minutes after the last command.
 
 ```sh
 cargo run --release --locked --example speculate -- MODEL-00001-of-00002.gguf DRAFT prompts.txt 256 --stream-embedding --stream-draft --rests 1,60,300,660,300n > rests.tsv

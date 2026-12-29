@@ -29,6 +29,7 @@ score() { # LENGTH NAME
 }
 lwie() { # LENGTH NAME ROUTE CHANGES...  A reply after a prompt, or the prompt pass alone
   local length=$1 name=$2 route=$3 changes=${4:-}
+  rm -rf "${OUT:?}/$name-$length"  # Of a run that stopped
   # shellcheck disable=SC2086
   step score "$OUT/texts/$length/sequences.txt" "$OUT/$name-$length" --prompts "$(prompts "$length")" --arm "$BASE$changes" $route \
     > "$OUT/$name-$length.tsv" 2> "$OUT/$name-$length.err"

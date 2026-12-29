@@ -28,7 +28,16 @@ The passes of 1 and 8 rows ran at `b8d6bac` and the others at `7a614541`. The sc
 
 ### Which stage starts it
 
-Not measured yet. [stages.sh](stages.sh) scores the same texts in passes of 1 and of 8 rows with one stage at a time in registers, where a stage has the same arithmetic at both sizes. The stage whose arm lowers the share that differs starts the difference. `none` is the engine as it is, and `all` has every stage in registers, so what differs there comes from the order of the recurrent sums. [stages.py](stages.py) also writes every position of `none` whose first choice differs, with both scores.
+Not measured yet. [stages.sh](stages.sh) scores the same texts in passes of 1 and of 8 rows with one stage at a time in registers, where a stage has the same arithmetic at both sizes. `none` is the engine as it is. A stage in registers also takes the rows in BF16 out of the whole engine, so `f32`, which only does that, is the base of the stages. `all` has every stage in registers, so what differs there comes from the order of the recurrent sums.
+
+**The rule, fixed before the run.** Intervals are 95% for the six stages together.
+
+1. The rows in BF16 start a part of the difference if `f32` differs less than `none`, with the interval over zero.
+2. A stage starts a part of it if its arm differs less than `f32`, with the interval over zero.
+3. If no stage does, a second run leaves out one stage at a time, with the five others in registers: `ARMS="products,mixes,attention,ngram,head …"`. A stage starts a part of it if its return makes more choices differ than in `all`, with the interval under zero.
+4. If that names none either, the answer is that no single stage starts it, and the issue closes with that.
+
+[stages.py](stages.py) also writes every position of `none` whose first choice differs, with both scores.
 
 ## Time by rows
 
