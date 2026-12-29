@@ -252,6 +252,16 @@ pub const SPLIT_MERGE_MAX_CHUNKS: u32 = 2048;
 #[cfg(feature = "attention-chunked")]
 const SPLIT_MERGE_GROUPS: u32 = 4;
 
+/// The attention readers that a session has in use, for the prices of its passes.
+/// `AttentionDispatch::readers` is their one source, so that a price cannot
+/// belong to a reader that the session does not run (issue 327).
+#[cfg(feature = "speculative")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Readers {
+    pub(crate) matrix: MatrixReader,
+    pub(crate) chunked: ChunkedReader,
+}
+
 impl ChunkedReader {
     /// Whether a launch whose last row sees `end` positions runs the split
     /// kernel A, and whether it merges with the split kernel B.
@@ -430,6 +440,9 @@ impl AttentionDispatch {
             && self.matrix.chunked_rows(start, rows) == rows
             && (start..start + rows).all(|at| self.matrix.chunked_rows(at, 1) == 1)
     }
+
+    #[cfg(feature = "speculative")]
+    pub(crate) fn readers(&self) -> Readers { Readers { matrix: self.matrix, chunked: self.reader } }
 
     #[cfg(feature = "speculative")]
     pub(crate) fn path(&self) -> AttentionPath { self.path }

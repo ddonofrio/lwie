@@ -10,6 +10,8 @@ With a head and `attention_matrix=auto`, every row that sees 3,000 positions or 
 
 The kernels of the reader sum the softmax weights in one order at every width now. Before, a pass of three rows or more parted from plain steps in the last bits. Requests that run together and sessions without a head use the same kernels for such passes, so their last bits change too.
 
+The loop of ordinary requests now prices a pass by the reader that the session uses. Before, it priced sessions with a head as if the matrix reader ran from 2,048 positions ([issue #327](https://github.com/ddonofrio/lwie/issues/327)).
+
 ## Risk
 
 A drafted reply equals the plain steps of its session bit for bit, checked at ten lengths from 1,000 to 100,000 tokens. The last bits of a default session differ from those of the exact reader from 3,000 positions on, so a near tie can go another way than before. All 1,024 tokens were equal in seven greedy replies, and one of three code requests of SPLASH-04 (9,313 prompt tokens, seed 7) leaves the reply of the exact reader at output token 459. `attention_matrix=off` restores the exact reader.

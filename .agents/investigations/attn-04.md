@@ -68,6 +68,8 @@
 
 **A reply that changes.** With the reader on, one of three code requests of SPLASH-04 (9,313 prompt tokens, seed 7) leaves the reply of the exact reader at output token 459, in [three processes](https://github.com/ddonofrio/lwie/issues/63#issuecomment-8197729205). The same build with the reader off keeps the reply. The greedy request and seed 8 keep theirs with either reader. So far 1 of 3 replies of SPLASH-04 changes, and none of the seven greedy ones above. The count over two prose requests and the stored replies of the series follows.
 
+**What the ordinary loop pays for a pass** ([issue #327](https://github.com/ddonofrio/lwie/issues/327)). The loop chooses how many tokens to draft from the cost of the reads. It took the reader from an environment variable and not from the session: with a head, the exact reader ran at the price of the matrix one from 2,048 positions. `Readers` now carries the session's own choice to the price. The table fits the passes above: it adds 7.5 ms for five rows at 50,000 positions and 15.0 at 100,000, where 42.1 and 49.6 ms stand against 34.6 at short context. By this arithmetic the choice changes in long contexts and for uncertain drafts. At 100,000 positions and 70% acceptance the loop drafts 4 tokens with the matrix reader and 3 with the exact one, and at 90% it drafts 5 with both.
+
 - **Missing.** Whole replies of two requests in one pass, the stored replies of the benchmark series, one seeded sampled pair, and the adaptive loop of ordinary requests with the row costs of this reader. Prose and conversation above 10,000 tokens were not run.
 
 ## History
@@ -77,7 +79,8 @@
 - 2026-12-29 · One order of the sum for every width gives equal bits, at ten lengths up to 100,000 tokens, and keeps the times. The review accepts the reader for sessions with a head, and it goes on there from 3,000 positions.
 - 2026-12-29 · A sampled reply changes at a near tie. The first approval had assumed unchanged replies, so it was withdrawn and the reader taken out.
 - 2026-12-29 · At 20:51 (Madrid) the maintainer decided, knowing that case, to switch the reader on as it is, with a head from 3,000 positions. A sampled reply may differ at a near tie. This is the approval that rule 3 of [AGENTS.md](../../AGENTS.md) asks for.
+- 2026-12-29 · The price of a pass follows the reader of the session.
 
 ## Next step
 
-The device tests on the M5 Pro at the final commit, before the merge. The count of changed replies goes in here when it arrives. [ATTN-05](attn-05.md) looks for a reader that changes none.
+The device tests on the M5 Pro at the final commit, before the merge. Then ordinary requests at 10,000, 50,000 and 100,000 tokens, with the depths they choose and their memory. The count of changed replies goes in here when it arrives. [ATTN-05](attn-05.md) looks for a reader that changes none.
