@@ -51,18 +51,16 @@ mod timing {
     /// the macros of their kernels.
     type Macros = &'static [(&'static str, i64)];
     type Arm = (&'static str, Scoring, Macros, Option<(usize, Macros)>);
-    const ARMS: [Arm; 17] = [
+    const ARMS: [Arm; 15] = [
         ("apart", Scoring::Near, &[], None),
         ("apart again", Scoring::Near, &[], None),
         ("apart, exact scores of blocks", Scoring::Exact, &[], None),
         ("tiles, lists of 1", Scoring::Near, &[], Some((1, &[]))),
         ("tiles, lists of 2", Scoring::Near, &[], Some((2, &[]))),
-        ("tiles, lists of 4", Scoring::Near, &[], Some((4, &[]))),
         ("tiles that load all codes", Scoring::Near, &[], Some((1, &[("LOADS", 1)]))),
         ("tiles, lists of 2, heads in turn", Scoring::Near, &[], Some((2, &[("SIDES_APART", 0)]))),
         ("tiles, lists of 1, no values", Scoring::Near, &[], Some((1, &[("ADDS", 0)]))),
         ("tiles, lists of 2, no values", Scoring::Near, &[], Some((2, &[("ADDS", 0)]))),
-        ("tiles, lists of 4, no values", Scoring::Near, &[], Some((4, &[("ADDS", 0)]))),
         ("tiles, lists of 2, sifted", Scoring::Sifted, &[], Some((2, &[]))),
         ("sifted by fours", Scoring::Sifted, &[("BESIDE", 4)], Some((2, &[]))),
         ("sifted, products of 4 rows", Scoring::Sifted, &[("SET", 4)], Some((2, &[]))),

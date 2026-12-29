@@ -2847,11 +2847,11 @@ mod tests {
             // Tiles of rows have their lists and the macros of their kernels. With little room
             // for their weights to grow the rows take new references often.
             type Tiles = Option<(usize, &'static [(&'static str, i64)])>;
-            let arms: [(Scoring, Tiles); 8] = [
+            let arms: [(Scoring, Tiles); 7] = [
                 (Scoring::Exact, None), (Scoring::Near, None),
                 (Scoring::Exact, Some((1, &[]))), (Scoring::Exact, Some((1, &[("ROOM", 1), ("LOADS", 1)]))),
                 (Scoring::Near, Some((2, &[]))), (Scoring::Exact, Some((2, &[("ROOM", 1), ("SIDES_APART", 0)]))),
-                (Scoring::Near, Some((4, &[]))), (Scoring::Sifted, Some((2, &[]))),
+                (Scoring::Sifted, Some((2, &[]))),
             ];
             for (scoring, tiles) in arms {
                 let together = tiles.map_or(1, |(rows, ..)| rows);

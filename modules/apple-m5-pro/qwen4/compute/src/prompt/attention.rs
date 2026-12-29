@@ -127,14 +127,14 @@ impl Attention {
     }
 
     /// The same attention in tiles of rows without stored scores (`attention_tile.metal`).
-    /// `rows` neighbors read one list of blocks: 1, 2 or 4.
+    /// `rows` neighbors read one list of blocks: 1 or 2.
     pub fn with_tiles(self, device: &Device, rows: usize) -> io::Result<Self> {
         self.with_tiles_of(device, rows, &[])
     }
 
     /// `with_tiles` whose kernels take other macros than the usual ones, for tests and timing.
     pub fn with_tiles_of(mut self, device: &Device, rows: usize, macros: &[(&str, i64)]) -> io::Result<Self> {
-        assert!([1, 2, 4].contains(&rows));
+        assert!([1, 2].contains(&rows));
         let source = format!("{ATTENTION_SOURCE}\n{SHARED_SOURCE}\n{ATTENTION_TILE_SOURCE}");
         let kernels = |chosen, rows: usize| {
             let own = [("CHOSEN", chosen), ("TOGETHER", rows as i64)];
