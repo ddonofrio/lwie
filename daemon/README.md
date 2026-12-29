@@ -144,6 +144,19 @@ The private control socket checks the local user identity. The `management` flag
 
 One worker owns one resident model. The daemon accepts up to 32 queued jobs in order. A full queue returns HTTP 429. Generation returns a stream of valid UTF-8 fragments. A disconnected consumer cancels at a token boundary, and so does a client that falls 256 tokens behind. Every connected client learns how its reply ended: the queued tokens arrive first, followed by the end of the reply or its error.
 
+A failure has the same status, type and code on every route:
+
+| Failure | HTTP status | `type` | `code` |
+| --- | --- | --- | --- |
+| The model or its module refuses the request | 400 | `invalid_request_error` | `invalid_request` |
+| The prompt is longer than the context | 400 | `invalid_request_error` | `context_length_exceeded` |
+| The request queue is full | 429 | `rate_limit_error` | `queue_full` |
+| The daemon is stopping, or the model was replaced while the request waited | 503 | `server_error` | `unavailable` |
+| The client fell behind | 500 | `server_error` | `cancelled` |
+| Any other failure | 500 | `server_error` | `server_error` |
+
+A stream that has already sent its status reports the same `code` in its last event.
+
 Each request starts a fresh generation from the supplied input. The client sends the conversation history it wants the model to use. The [terminal console](../cli/README.md#load-chat-and-release) keeps its own history between messages.
 
 Settings changed with `set` belong to the resident model. All clients share those values on subsequent requests. A request override applies only to that request and expires at completion. The next request uses the shared values again. `reset` restores the settings from the original load, including explicit launch options. Use `clear` in the console to start a new conversation with the current settings.

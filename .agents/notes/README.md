@@ -209,3 +209,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Keep the copy of a long Qwen4 conversation when a reply comes back changed](2026-12-28-qwen4-early-reply.md)
 - [Keep Qwen4's expert store at its size](2026-12-28-qwen4-store-stays.md)
 - [Tell every client how its reply ended](2026-12-29-reply-outcome.md)
+- [Give each failure of the daemon a kind](2026-12-29-failure-kinds.md)

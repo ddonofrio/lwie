@@ -122,7 +122,7 @@ async fn execute(cmd: Value, socket: &mut UnixStream, app: &App) -> Result<Value
             Ok(Value::Null)
         }
         "chat" => {
-            let mut rx=app.generate(cmd["model"].as_str().ok_or("Select a model")?.into(),json!({"messages":cmd["messages"],"overrides":cmd.get("overrides").cloned().unwrap_or(json!({}))}),Vec::new(),Instant::now())?;
+            let mut rx=app.generate(cmd["model"].as_str().ok_or("Select a model")?.into(),json!({"messages":cmd["messages"],"overrides":cmd.get("overrides").cloned().unwrap_or(json!({}))}),Vec::new(),Instant::now()).map_err(|e|e.message)?;
             let mut buf = [0; 1];
             loop {
                 tokio::select! {
@@ -132,7 +132,7 @@ async fn execute(cmd: Value, socket: &mut UnixStream, app: &App) -> Result<Value
                         // Only the HTTP routes ask for the mark.
                         Some(Event::Thinking)=>(),
                         Some(Event::End(stats))=>return Ok(stats),
-                        Some(Event::Error(e))=>return Err(e),
+                        Some(Event::Error(e))=>return Err(e.message),
                         None=>return Err("Generation stopped".into()),
                     }
                 }
@@ -140,9 +140,7 @@ async fn execute(cmd: Value, socket: &mut UnixStream, app: &App) -> Result<Value
         }
         "load" | "refresh" | "inspect" | "eject" | "reset" | "set" => {
             let (tx, rx) = oneshot::channel();
-            app.worker
-                .try_send(Job::Manage(cmd, tx))
-                .map_err(|_| "Request queue is full")?;
+            app.submit(Job::Manage(cmd, tx)).map_err(|e| e.message)?;
             rx.await.map_err(|_| "The daemon is stopping")?
         }
         _ => Err("Use a supported control command".into()),
