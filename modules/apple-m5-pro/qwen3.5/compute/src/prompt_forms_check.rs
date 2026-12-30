@@ -5,8 +5,8 @@ use crate::{attention_dispatch::MatrixReader, prompt_forms::PromptForms};
 use std::{env, time::Instant};
 
 /// The forms that keep every bit, alone and together.
-const EXACT: [&str; 7] = ["tail_kernels", "last_pass", "device_queries", "recurrent_inputs", "early_commit", "delta_eight",
-    "tail_kernels,last_pass,device_queries,recurrent_inputs,early_commit,delta_eight"];
+const EXACT: [&str; 8] = ["tail_kernels", "last_pass", "device_queries", "recurrent_inputs", "early_commit", "delta_eight", "staged_inputs",
+    "tail_kernels,last_pass,device_queries,recurrent_inputs,early_commit,delta_eight,staged_inputs"];
 
 fn choose(model: &mut NativeModel, names: &str) { model.set_prompt_forms(names.parse::<PromptForms>().unwrap()); }
 
@@ -78,7 +78,7 @@ fn a_padded_tail_keeps_the_bits_of_a_padded_rest() {
 fn prompt_forms_measure() {
     let text = |name, or: &str| env::var(name).unwrap_or_else(|_| or.into());
     let lengths: Vec<usize> = text("LWIE_FORMS_TOKENS", "10000,20000,50000").split(',').map(|n| n.parse().unwrap()).collect();
-    let all = "tail_kernels,device_queries,recurrent_inputs,early_commit,delta_eight,padded_tail";
+    let all = "tail_kernels,device_queries,recurrent_inputs,early_commit,delta_eight,staged_inputs,padded_tail";
     let arms = text("LWIE_FORMS_ARMS", &format!("none;{};{all};none", EXACT.join(";")));
     let arms: Vec<&str> = arms.split(';').collect();
     let visits: usize = text("LWIE_FORMS_VISITS", "6").parse().unwrap();

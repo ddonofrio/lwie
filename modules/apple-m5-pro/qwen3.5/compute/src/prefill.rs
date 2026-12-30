@@ -178,6 +178,23 @@ pub(crate) trait PrefillEncoder: Encoder {
     #[cfg(feature = "prefill-fp16")]
     fn has_full_kernels(&self) -> bool { false }
 
+    /// Whether the kernels that make the inputs of this block's products of
+    /// `stored` positions can write their FP16 copy.
+    #[cfg(feature = "prefill-fp16")]
+    fn stages_inputs(&self, _stored: usize) -> bool { false }
+
+    /// Add the residual and write the norm before a mixer, in FP32 and as the
+    /// input of the next projection. The bindings are hidden, residual, RMS
+    /// weight and norm, which may be the residual. `rows` holds the live
+    /// positions and those of the plane, here and below.
+    #[cfg(feature = "prefill-fp16")]
+    fn stage_mixer_norm(&mut self, _rows: [u32; 2], _slices: [Slice; 4]) -> io::Result<()> { Err(unsupported()) }
+
+    /// Write the gated output of the recurrence only as the input of the next
+    /// projection. The bindings are the output, Z and the norm weight.
+    #[cfg(feature = "prefill-fp16")]
+    fn stage_recurrent_output(&mut self, _rows: [u32; 2], _slices: [Slice; 3]) -> io::Result<()> { Err(unsupported()) }
+
     /// Record the next block, whose staged inputs go to `inputs` or to X.
     #[cfg(feature = "prefill-fp16")]
     fn record_block(&mut self, _inputs: Option<Slice>) -> io::Result<()> { Err(unsupported()) }
@@ -528,6 +545,10 @@ impl Workspace {
         #[cfg(not(feature = "prefill-hybrid"))]
         let half_ffn = false;
         let (gate, up, _shifted) = self.ffn_planes(half_ffn);
+        #[cfg(feature = "prefill-fp16")]
+        let staged = share && !_shifted && e.stages_inputs(self.storage_n);
+        #[cfg(feature = "prefill-fp16")]
+        let rows = [self.n as u32, self.storage_n as u32];
         #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
         let recurrent = if share {
             e.recurrent_inputs_destination(|| self.recurrent_source())
@@ -542,7 +563,14 @@ impl Workspace {
         for (index,layer) in b.layers().iter().enumerate() {
             let last=index+1==b.layers().len();
             #[cfg(feature = "prefill-fp16")]
-            if index != 0 { e.begin_layer(); }
+            if index != 0 {
+                e.begin_layer();
+                // The layer before left its residual in the plane of the norm,
+                // which lives between layers. X does not.
+                if staged {
+                    e.stage_mixer_norm(rows, [self.hidden.slice, self.norm.slice, layer.norm, self.norm.slice])?;
+                }
+            }
             match &layer.mixer {
                 BoundMixer::Recurrent {weights:w,work}=>{
                     #[cfg(all(test, feature = "prefill-fp16", feature = "sequences"))]
@@ -556,6 +584,8 @@ impl Workspace {
                     let dictionary = false;
                     if !dictionary {
                         self.project(e, w.qkv, self.norm, self.qkv, QKV, HIDDEN)?;
+                        #[cfg(feature = "prefill-fp16")]
+                        if staged { e.share_prefill_input(); }
                         self.project(e, w.z, self.norm, self.z, HIDDEN, HIDDEN)?;
                     }
                     // Scatter has released the temporary up plane before
@@ -598,9 +628,15 @@ impl Workspace {
                                 Some((2, &words.to_le_bytes())))?;
                         }
                     }
-                    e.dispatch(Kernel::PrefillDeltaOutput,(self.n*32) as u32,32,
-                        &[self.mixed.slice,self.z.slice,w.norm],Some((3,&eps)))?;
-                    e.buffer_barrier()?;
+                    #[cfg(feature = "prefill-fp16")]
+                    if staged { e.stage_recurrent_output(rows, [self.mixed.slice, self.z.slice, w.norm])?; }
+                    #[cfg(not(feature = "prefill-fp16"))]
+                    let staged = false;
+                    if !staged {
+                        e.dispatch(Kernel::PrefillDeltaOutput,(self.n*32) as u32,32,
+                            &[self.mixed.slice,self.z.slice,w.norm],Some((3,&eps)))?;
+                        e.buffer_barrier()?;
+                    }
                     self.project(e,w.output,self.mixed,self.projected,HIDDEN,HIDDEN)?;
                 }
                 BoundMixer::Attention {weights:w,work}=>{
@@ -699,6 +735,12 @@ impl Workspace {
             }
             e.buffer_barrier()?;
             let layout=if cfg!(all(feature="ffn-down-tile",not(feature="batch-verify"))) {WeightLayout::DownTiles} else {WeightLayout::RowBlocks};
+            #[cfg(feature = "prefill-fp16")]
+            if staged && !last {
+                self.project_layout(e, layer.ffn_down, activation, self.norm, HIDDEN, INTERMEDIATE, layout)?;
+                e.buffer_barrier()?;
+                continue;
+            }
             self.project_layout(e,layer.ffn_down,activation,self.projected,HIDDEN,INTERMEDIATE,layout)?;
             e.buffer_barrier()?;
             let next_norm=b.layers().get(index+1).map_or(b.output_norm,|l|l.norm);

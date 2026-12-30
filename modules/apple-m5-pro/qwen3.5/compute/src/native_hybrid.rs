@@ -157,7 +157,9 @@ fn stage(kernel: Kernel, inline: Option<(usize, &[u8])>) -> Stage {
         Kernel::DeltaOutput | Kernel::PrefillDeltaOutput => Stage::DeltaOutput,
         Kernel::ResidualRms | Kernel::PrefillRms => Stage::Norm,
         #[cfg(feature = "prefill-fp16")]
-        Kernel::PrefillHalfFfnRms => Stage::Norm,
+        Kernel::PrefillHalfFfnRms | Kernel::PrefillStagedNorm => Stage::Norm,
+        #[cfg(feature = "prefill-fp16")]
+        Kernel::PrefillStagedOutput => Stage::DeltaOutput,
         Kernel::PrefillActivate => Stage::Activate,
         Kernel::PrepareHeads | Kernel::PrefillPrepare | Kernel::PrefillKeys => Stage::AttentionPrepare,
         Kernel::PrefillCacheLive => Stage::KvPack,
@@ -363,6 +365,9 @@ struct HybridEncoder<'a> {
     gate_half_norm: bool,
     #[cfg(feature="prefill-fp16")]
     share_half_input: bool,
+    /// The next projection has its input only in X.
+    #[cfg(feature = "prefill-fp16")]
+    staged_only: bool,
     #[cfg(feature = "prefill-fp16")]
     dictionary_rows: Option<&'a mut DictionaryRows>,
     #[cfg(feature = "prefill-fp16")]
@@ -881,6 +886,27 @@ impl HybridEncoder<'_> {
             128, &[temporary[0], temporary[1], dense[0], dense[1]], Some((4, dictionary.inverse.as_flattened())))?;
         self.encoder()?.buffer_barrier()
     }
+
+    /// Run a kernel that writes X, last of its `bindings`, as the FP16 copy of
+    /// `source`. The next projection of `source` reads it.
+    fn stage_input(&mut self, kernel: Kernel, [groups, threads]: [u32; 2], stored: u32, source: Slice, bindings: &[Slice])
+        -> io::Result<()>
+    {
+        let (_, x) = self.half_slots.ok_or_else(|| io::Error::other("Missing room for staged inputs"))?;
+        if self.gate_half_norm || self.up_gate.is_some() || self.half_activation_source.is_some() || self.staged_only {
+            return Err(io::Error::other("Incomplete FP16 projection"));
+        }
+        const WIDTH: u32 = crate::qwen35::WIDTH as u32;
+        let epsilon = 1e-6f32.to_le_bytes();
+        let bindings = [bindings, &[x]].concat();
+        let inline = Some((bindings.len(), epsilon.as_slice()));
+        self.observe(kernel, groups, inline)?;
+        self.encoder()?.dispatch(kernel, groups, threads, &bindings, inline)?;
+        self.encoder()?.buffer_barrier()?;
+        self.staged_half_input = Some(HalfInput { source, positions: stored, columns: WIDTH, stride: WIDTH });
+        self.share_half_input = true;
+        Ok(())
+    }
 }
 
 impl Encoder for HybridEncoder<'_> {
@@ -976,7 +1002,7 @@ impl Encoder for HybridEncoder<'_> {
             self.share_half_input = false;
         }
         #[cfg(feature="prefill-fp16")]
-        if (self.half_activation_source.is_some() || self.up_gate.is_some() || self.gate_half_norm)
+        if (self.half_activation_source.is_some() || self.up_gate.is_some() || self.gate_half_norm || self.staged_only)
             && !matches!(kernel, Kernel::PrefillPack | Kernel::PrefillTile | Kernel::PrefillTileWide)
         {
             return Err(io::Error::other("Incomplete FP16 feed-forward projection"));
@@ -1110,6 +1136,9 @@ impl Encoder for HybridEncoder<'_> {
                         let share_ffn_input = share_ffn_input && FFN_INPUT_STAGING.get().0;
                         let reuse = (share_half_input || share_ffn_input || gate_half_norm)
                             && staged_half_input == Some(input);
+                        if std::mem::take(&mut self.staged_only) && !reuse {
+                            return Err(io::Error::other("Missing consumer for the staged mixer output"));
+                        }
                         #[cfg(test)]
                         if reuse && share_half_input {
                             let (enabled, count) = ATTENTION_STAGING.get();
@@ -1223,6 +1252,25 @@ impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
 
     #[cfg(feature = "prefill-fp16")]
     fn has_full_kernels(&self) -> bool { self.tail_block || (self.cut && self.full_half_block) }
+
+    #[cfg(feature = "prefill-fp16")]
+    fn stages_inputs(&self, stored: usize) -> bool {
+        self.forms.staged_inputs && self.half_slots.is_some() && self.full_half_block && self.is_direct(stored as u32)
+            && self.pipelines.supports_staged_inputs()
+    }
+
+    #[cfg(feature = "prefill-fp16")]
+    fn stage_mixer_norm(&mut self, [n, stored]: [u32; 2], [hidden, residual, rms, norm]: [Slice; 4]) -> io::Result<()> {
+        self.stage_input(Kernel::PrefillStagedNorm, [n, crate::residual_rms::THREADS], stored, norm,
+            &[hidden, residual, rms, norm])
+    }
+
+    #[cfg(feature = "prefill-fp16")]
+    fn stage_recurrent_output(&mut self, [n, stored]: [u32; 2], [mixed, z, weights]: [Slice; 3]) -> io::Result<()> {
+        self.stage_input(Kernel::PrefillStagedOutput, [n * (crate::qwen35::WIDTH as u32 / 128), 32], stored, mixed, &[mixed, z, weights])?;
+        self.staged_only = true;
+        Ok(())
+    }
 
     #[cfg(feature = "prefill-fp16")]
     fn begin_layer(&mut self) {
@@ -1577,6 +1625,8 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
         gate_half_norm: false,
         #[cfg(feature="prefill-fp16")]
         share_half_input: false,
+        #[cfg(feature = "prefill-fp16")]
+        staged_only: false,
         #[cfg(feature="prefill-fp16")]
         dictionary_rows: model.dictionary_rows.as_mut(),
         #[cfg(feature = "prefill-fp16")]
@@ -1668,6 +1718,8 @@ pub(super) fn profile_step(model:&NativeModel,position:usize,token:u32,mode:Prof
         gate_half_norm: false,
         #[cfg(feature="prefill-fp16")]
         share_half_input: false,
+        #[cfg(feature = "prefill-fp16")]
+        staged_only: false,
         #[cfg(feature="prefill-fp16")]
         dictionary_rows: None,
         #[cfg(feature = "prefill-fp16")]

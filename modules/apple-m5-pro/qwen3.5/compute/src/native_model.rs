@@ -731,6 +731,7 @@ impl NativeModel {
     pub fn set_prompt_forms(&mut self, forms: crate::prompt_forms::PromptForms) {
         self.prompt_forms = forms;
         if self.half_prefill && forms.delta_eight { unsafe { self.pipelines.try_enable_delta_eight(self.device.0); } }
+        if self.half_prefill && forms.staged_inputs { unsafe { self.pipelines.try_enable_staged_inputs(self.device.0); } }
         #[cfg(all(feature = "sequences", feature = "kv-fp16"))]
         if self.half_prefill && self.bindings.workspace.sequences() == 1 {
             unsafe {

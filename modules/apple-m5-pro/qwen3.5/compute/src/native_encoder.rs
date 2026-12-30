@@ -62,6 +62,8 @@ pub(crate) fn entry(kernel: Kernel) -> &'static str {
         Kernel::PrefillHalfDeltaFour => "lwie_prefill_half_delta_four",
         #[cfg(feature = "prefill-fp16")]
         Kernel::PrefillDeltaEight => "lwie_prefill_delta_eight",
+        Kernel::PrefillStagedNorm => "lwie_prefill_staged_norm",
+        Kernel::PrefillStagedOutput => "lwie_prefill_staged_output",
         #[cfg(feature = "prefill-fp16")]
         Kernel::PrefillAttentionBlock => "lwie_prefill_attention_block",
         #[cfg(feature = "prefill-fp16")]
@@ -189,6 +191,9 @@ pub(crate) struct Pipelines {
     /// The packed step of the recurrence, once a session asks for it.
     #[cfg(feature = "prefill-fp16")]
     delta_eight: Option<OwnedMetal>,
+    /// The norm before a mixer and the output of the recurrence, with FP16 copies.
+    #[cfg(feature = "prefill-fp16")]
+    staged_inputs: Option<[OwnedMetal; 2]>,
     #[cfg(feature = "prefill-fp16")]
     registers: Option<OwnedMetal>,
     #[cfg(feature = "prefill-fp16")]
@@ -273,6 +278,8 @@ impl Pipelines {
             recurrent_inputs_checked: false,
             #[cfg(feature = "prefill-fp16")]
             delta_eight: None,
+            #[cfg(feature = "prefill-fp16")]
+            staged_inputs: None,
             #[cfg(feature = "prefill-fp16")]
             registers: None,
             #[cfg(feature = "prefill-fp16")]
@@ -450,7 +457,7 @@ impl Pipelines {
     pub(crate) unsafe fn try_enable_delta_eight(&mut self, device: *const c_void) {
         if self.delta_eight.is_none() {
             self.delta_eight = unsafe {
-                Self::compile_alone(device, include_str!("prefill_delta_eight.metal"), entry(Kernel::PrefillDeltaEight))
+                Self::compile_alone(device, include_str!("prefill_delta_eight.metal"), entry(Kernel::PrefillDeltaEight), 128)
             };
         }
     }
@@ -458,16 +465,29 @@ impl Pipelines {
     #[cfg(feature = "prefill-fp16")]
     pub(crate) fn supports_delta_eight(&self) -> bool { self.delta_eight.is_some() }
 
-    /// The entry `name` of a library with `source` alone, in threadgroups of 128.
+    /// Compile the kernels that stage the inputs of the next products.
     #[cfg(feature = "prefill-fp16")]
-    unsafe fn compile_alone(device: *const c_void, source: &str, name: &str) -> Option<OwnedMetal> {
+    pub(crate) unsafe fn try_enable_staged_inputs(&mut self, device: *const c_void) {
+        if self.staged_inputs.is_some() { return; }
+        let source = include_str!("prefill_staged_inputs.metal");
+        let compile = |kernel, threads| unsafe { Self::compile_alone(device, source, entry(kernel), threads) };
+        self.staged_inputs = compile(Kernel::PrefillStagedNorm, crate::residual_rms::THREADS)
+            .zip(compile(Kernel::PrefillStagedOutput, 32)).map(<[OwnedMetal; 2]>::from);
+    }
+
+    #[cfg(feature = "prefill-fp16")]
+    pub(crate) fn supports_staged_inputs(&self) -> bool { self.staged_inputs.is_some() }
+
+    /// The entry `name` of a library with `source` alone, in threadgroups of `threads`.
+    #[cfg(feature = "prefill-fp16")]
+    unsafe fn compile_alone(device: *const c_void, source: &str, name: &str, threads: u32) -> Option<OwnedMetal> {
         let mut error = [0; 1024];
         let library = OwnedMetal(unsafe {
             lwie_metal_library(device, source.as_ptr(), source.len(), error.as_mut_ptr(), error.len())
         });
         if library.0.is_null() { return None; }
         let pipeline = OwnedMetal(unsafe {
-            lwie_metal_pipeline(device, library.0, name.as_ptr(), name.len(), 128, error.as_mut_ptr(), error.len())
+            lwie_metal_pipeline(device, library.0, name.as_ptr(), name.len(), threads, error.as_mut_ptr(), error.len())
         });
         (!pipeline.0.is_null()).then_some(pipeline)
     }
@@ -484,7 +504,7 @@ impl Pipelines {
 
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
     unsafe fn compile_recurrent_inputs(device: *const c_void, source: &str) -> Option<OwnedMetal> {
-        unsafe { Self::compile_alone(device, source, "lwie_prefill_recurrent_inputs_owned") }
+        unsafe { Self::compile_alone(device, source, "lwie_prefill_recurrent_inputs_owned", 128) }
     }
 
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
@@ -818,6 +838,10 @@ impl Pipelines {
         #[cfg(feature = "prefill-fp16")]
         if kernel == Kernel::PrefillHalfDeltaFour {
             return self.half.as_ref().and_then(|half| half.delta_four.as_ref()).map_or(ptr::null(), |p| p.0);
+        }
+        #[cfg(feature = "prefill-fp16")]
+        if matches!(kernel, Kernel::PrefillStagedNorm | Kernel::PrefillStagedOutput) {
+            return self.staged_inputs.as_ref().map_or(ptr::null(), |p| p[usize::from(kernel == Kernel::PrefillStagedOutput)].0);
         }
         #[cfg(feature = "prefill-fp16")]
         if kernel == Kernel::PrefillDeltaEight { return self.delta_eight.as_ref().map_or(ptr::null(), |p| p.0); }
