@@ -21,9 +21,9 @@
 
 ## Generation
 
-**Short prompts, sampling of Splash's launch** · [CSV](charts/generation-short-sampled.csv) · [SVG](charts/generation-short-sampled.svg)
+**Short prompts, temperature 1.0, top-p 0.95, top-k 20** · [CSV](charts/generation-short-sampled.csv) · [SVG](charts/generation-short-sampled.svg)
 
-![Generation. Short prompts, sampling of Splash's launch](charts/generation-short-sampled.png)
+![Generation. Short prompts, temperature 1.0, top-p 0.95, top-k 20](charts/generation-short-sampled.png)
 
 **Short prompts, temperature 0** · [CSV](charts/generation-short-greedy.csv) · [SVG](charts/generation-short-greedy.svg)
 
@@ -37,9 +37,9 @@
 
 ![Generation. Prompts of 4,000 to 129,000 tokens, temperature 0](charts/generation-length-long.png)
 
-**Text written again with a change, sampling of Splash's launch** · [CSV](charts/generation-edit-sampled.csv) · [SVG](charts/generation-edit-sampled.svg)
+**Text written again with a change, temperature 1.0, top-p 0.95, top-k 20** · [CSV](charts/generation-edit-sampled.csv) · [SVG](charts/generation-edit-sampled.svg)
 
-![Generation. Text written again with a change, sampling of Splash's launch](charts/generation-edit-sampled.png)
+![Generation. Text written again with a change, temperature 1.0, top-p 0.95, top-k 20](charts/generation-edit-sampled.png)
 
 **Text written again with a change, temperature 0** · [CSV](charts/generation-edit-greedy.csv) · [SVG](charts/generation-edit-greedy.svg)
 
@@ -47,9 +47,9 @@
 
 ## First token
 
-**Short prompts, sampling of Splash's launch** · [CSV](charts/first-token-short-sampled.csv) · [SVG](charts/first-token-short-sampled.svg)
+**Short prompts, temperature 1.0, top-p 0.95, top-k 20** · [CSV](charts/first-token-short-sampled.csv) · [SVG](charts/first-token-short-sampled.svg)
 
-![First token. Short prompts, sampling of Splash's launch](charts/first-token-short-sampled.png)
+![First token. Short prompts, temperature 1.0, top-p 0.95, top-k 20](charts/first-token-short-sampled.png)
 
 **Short prompts, temperature 0** · [CSV](charts/first-token-short-greedy.csv) · [SVG](charts/first-token-short-greedy.svg)
 
@@ -63,9 +63,9 @@
 
 ![First token. Prompts of 4,000 to 129,000 tokens, temperature 0](charts/first-token-length-long.png)
 
-**Text written again with a change, sampling of Splash's launch** · [CSV](charts/first-token-edit-sampled.csv) · [SVG](charts/first-token-edit-sampled.svg)
+**Text written again with a change, temperature 1.0, top-p 0.95, top-k 20** · [CSV](charts/first-token-edit-sampled.csv) · [SVG](charts/first-token-edit-sampled.svg)
 
-![First token. Text written again with a change, sampling of Splash's launch](charts/first-token-edit-sampled.png)
+![First token. Text written again with a change, temperature 1.0, top-p 0.95, top-k 20](charts/first-token-edit-sampled.png)
 
 **Text written again with a change, temperature 0** · [CSV](charts/first-token-edit-greedy.csv) · [SVG](charts/first-token-edit-greedy.svg)
 
@@ -73,9 +73,9 @@
 
 ## Whole request
 
-**Short prompts, sampling of Splash's launch** · [CSV](charts/request-short-sampled.csv) · [SVG](charts/request-short-sampled.svg)
+**Short prompts, temperature 1.0, top-p 0.95, top-k 20** · [CSV](charts/request-short-sampled.csv) · [SVG](charts/request-short-sampled.svg)
 
-![Whole request. Short prompts, sampling of Splash's launch](charts/request-short-sampled.png)
+![Whole request. Short prompts, temperature 1.0, top-p 0.95, top-k 20](charts/request-short-sampled.png)
 
 **Short prompts, temperature 0** · [CSV](charts/request-short-greedy.csv) · [SVG](charts/request-short-greedy.svg)
 
@@ -89,9 +89,9 @@
 
 ![Whole request. Prompts of 4,000 to 129,000 tokens, temperature 0](charts/request-length-long.png)
 
-**Text written again with a change, sampling of Splash's launch** · [CSV](charts/request-edit-sampled.csv) · [SVG](charts/request-edit-sampled.svg)
+**Text written again with a change, temperature 1.0, top-p 0.95, top-k 20** · [CSV](charts/request-edit-sampled.csv) · [SVG](charts/request-edit-sampled.svg)
 
-![Whole request. Text written again with a change, sampling of Splash's launch](charts/request-edit-sampled.png)
+![Whole request. Text written again with a change, temperature 1.0, top-p 0.95, top-k 20](charts/request-edit-sampled.png)
 
 **Text written again with a change, temperature 0** · [CSV](charts/request-edit-greedy.csv) · [SVG](charts/request-edit-greedy.svg)
 
@@ -99,17 +99,17 @@
 
 ## Memory
 
-**Short prompts, sampling of Splash's launch, memory of the process** · [CSV](charts/memory-short-sampled.csv) · [SVG](charts/memory-short-sampled.svg)
+**Short prompts, temperature 1.0, top-p 0.95, top-k 20, memory of the process** · [CSV](charts/memory-short-sampled.csv) · [SVG](charts/memory-short-sampled.svg)
 
-![Memory. Short prompts, sampling of Splash's launch, memory of the process](charts/memory-short-sampled.png)
+![Memory. Short prompts, temperature 1.0, top-p 0.95, top-k 20, memory of the process](charts/memory-short-sampled.png)
 
 **Prompts of 4,000 to 129,000 tokens, temperature 0, memory of the process** · [CSV](charts/memory-length-long.csv) · [SVG](charts/memory-length-long.svg)
 
 ![Memory. Prompts of 4,000 to 129,000 tokens, temperature 0, memory of the process](charts/memory-length-long.png)
 
-**Short prompts, sampling of Splash's launch, wired memory of the Mac** · [CSV](charts/wired-short-sampled.csv) · [SVG](charts/wired-short-sampled.svg)
+**Short prompts, temperature 1.0, top-p 0.95, top-k 20, wired memory of the Mac** · [CSV](charts/wired-short-sampled.csv) · [SVG](charts/wired-short-sampled.svg)
 
-![Memory. Short prompts, sampling of Splash's launch, wired memory of the Mac](charts/wired-short-sampled.png)
+![Memory. Short prompts, temperature 1.0, top-p 0.95, top-k 20, wired memory of the Mac](charts/wired-short-sampled.png)
 
 **Prompts of 4,000 to 129,000 tokens, temperature 0, wired memory of the Mac** · [CSV](charts/wired-length-long.csv) · [SVG](charts/wired-length-long.svg)
 
@@ -119,17 +119,17 @@
 
 | Figure | Request | Splash | Splash 1.9.1 | LWIE | LWIE against Splash | Standing | Processes | Replies |
 | --- | --- | --- | ---: | ---: | ---: | --- | ---: | ---: |
-| Memory of the process, GB | `code`, sampling of Splash's launch | as launched | 17.87 (17.76 to 17.92) | 19.22 (19.22 to 19.24) | +1.35 GB | Splash ahead | 24 | 192 |
-| Memory of the process, GB | `code-new`, sampling of Splash's launch | as launched | 17.87 (17.76 to 17.92) | 19.22 (19.22 to 19.26) | +1.35 GB | Splash ahead | 24 | 192 |
-| Memory of the process, GB | `prose`, sampling of Splash's launch | as launched | 17.87 (17.76 to 17.87) | 19.22 (19.22 to 19.22) | +1.35 GB | Splash ahead | 8 | 64 |
-| Memory of the process, GB | `prose-new`, sampling of Splash's launch | as launched | 17.86 (17.76 to 17.88) | 19.22 (19.22 to 19.22) | +1.37 GB | Splash ahead | 8 | 64 |
+| Memory of the process, GB | `code`, temperature 1.0, top-p 0.95, top-k 20 | as launched | 17.87 (17.76 to 17.92) | 19.22 (19.22 to 19.24) | +1.35 GB | Splash ahead | 24 | 192 |
+| Memory of the process, GB | `code-new`, temperature 1.0, top-p 0.95, top-k 20 | as launched | 17.87 (17.76 to 17.92) | 19.22 (19.22 to 19.26) | +1.35 GB | Splash ahead | 24 | 192 |
+| Memory of the process, GB | `prose`, temperature 1.0, top-p 0.95, top-k 20 | as launched | 17.87 (17.76 to 17.87) | 19.22 (19.22 to 19.22) | +1.35 GB | Splash ahead | 8 | 64 |
+| Memory of the process, GB | `prose-new`, temperature 1.0, top-p 0.95, top-k 20 | as launched | 17.86 (17.76 to 17.88) | 19.22 (19.22 to 19.22) | +1.37 GB | Splash ahead | 8 | 64 |
 | Memory of the process, GB | `code-4k`, temperature 0 | as launched | 17.89 (17.88 to 17.97) | 19.24 (19.23 to 19.30) | +1.35 GB | Splash ahead | 8 | 16 |
 | Memory of the process, GB | `code-32k`, temperature 0 | as launched | 18.12 (18.11 to 18.13) | 19.24 (19.24 to 19.28) | +1.12 GB | Splash ahead | 8 | 8 |
 | Memory of the process, GB | `code-100k`, temperature 0 | as launched | 18.86 (18.85 to 18.87) | 19.25 (19.25 to 19.25) | +0.39 GB | Splash ahead | 8 | 8 |
-| Wired memory, GB | `code`, sampling of Splash's launch | as launched | 17.04 (16.92 to 17.09) | 18.98 (18.77 to 19.05) | +1.94 GB | Splash ahead | 24 | 192 |
-| Wired memory, GB | `code-new`, sampling of Splash's launch | as launched | 17.05 (16.93 to 17.10) | 18.96 (18.76 to 19.05) | +1.91 GB | Splash ahead | 24 | 192 |
-| Wired memory, GB | `prose`, sampling of Splash's launch | as launched | 16.99 (16.90 to 17.07) | 19.01 (18.76 to 19.06) | +2.02 GB | Splash ahead | 8 | 64 |
-| Wired memory, GB | `prose-new`, sampling of Splash's launch | as launched | 17.00 (16.93 to 17.07) | 19.01 (18.76 to 19.04) | +2.01 GB | Splash ahead | 8 | 64 |
+| Wired memory, GB | `code`, temperature 1.0, top-p 0.95, top-k 20 | as launched | 17.04 (16.92 to 17.09) | 18.98 (18.77 to 19.05) | +1.94 GB | Splash ahead | 24 | 192 |
+| Wired memory, GB | `code-new`, temperature 1.0, top-p 0.95, top-k 20 | as launched | 17.05 (16.93 to 17.10) | 18.96 (18.76 to 19.05) | +1.91 GB | Splash ahead | 24 | 192 |
+| Wired memory, GB | `prose`, temperature 1.0, top-p 0.95, top-k 20 | as launched | 16.99 (16.90 to 17.07) | 19.01 (18.76 to 19.06) | +2.02 GB | Splash ahead | 8 | 64 |
+| Wired memory, GB | `prose-new`, temperature 1.0, top-p 0.95, top-k 20 | as launched | 17.00 (16.93 to 17.07) | 19.01 (18.76 to 19.04) | +2.01 GB | Splash ahead | 8 | 64 |
 | Wired memory, GB | `code-4k`, temperature 0 | as launched | 17.05 (17.00 to 17.09) | 18.91 (18.80 to 19.04) | +1.86 GB | Splash ahead | 8 | 16 |
 | Wired memory, GB | `code-32k`, temperature 0 | as launched | 17.28 (17.16 to 17.35) | 18.90 (18.80 to 19.04) | +1.62 GB | Splash ahead | 8 | 8 |
 | Wired memory, GB | `code-100k`, temperature 0 | as launched | 18.00 (17.85 to 18.08) | 18.91 (18.80 to 19.14) | +0.91 GB | Splash ahead | 8 | 8 |
@@ -141,10 +141,10 @@ The median of the replies, and in parentheses the lowest and the highest median 
 
 | Figure | Request | Splash | Splash 1.9.1 | LWIE | LWIE against Splash | Standing | Processes | Replies |
 | --- | --- | --- | ---: | ---: | ---: | --- | ---: | ---: |
-| Generation, tokens/s | `code`, sampling of Splash's launch | as launched | 110.3 (107.6 to 116.4) | 164.2 (158.0 to 169.7) | +48.8% | LWIE ahead | 24 | 192 |
-| Generation, tokens/s | `code-new`, sampling of Splash's launch | as launched | 112.8 (108.3 to 117.6) | 177.7 (171.1 to 189.0) | +57.6% | LWIE ahead | 24 | 192 |
-| Generation, tokens/s | `prose`, sampling of Splash's launch | as launched | 101.5 (100.7 to 102.1) | 135.4 (133.5 to 137.3) | +33.4% | LWIE ahead | 8 | 64 |
-| Generation, tokens/s | `prose-new`, sampling of Splash's launch | as launched | 104.4 (103.3 to 106.4) | 144.8 (143.6 to 148.0) | +38.7% | LWIE ahead | 8 | 64 |
+| Generation, tokens/s | `code`, temperature 1.0, top-p 0.95, top-k 20 | as launched | 110.3 (107.6 to 116.4) | 164.2 (158.0 to 169.7) | +48.8% | LWIE ahead | 24 | 192 |
+| Generation, tokens/s | `code-new`, temperature 1.0, top-p 0.95, top-k 20 | as launched | 112.8 (108.3 to 117.6) | 177.7 (171.1 to 189.0) | +57.6% | LWIE ahead | 24 | 192 |
+| Generation, tokens/s | `prose`, temperature 1.0, top-p 0.95, top-k 20 | as launched | 101.5 (100.7 to 102.1) | 135.4 (133.5 to 137.3) | +33.4% | LWIE ahead | 8 | 64 |
+| Generation, tokens/s | `prose-new`, temperature 1.0, top-p 0.95, top-k 20 | as launched | 104.4 (103.3 to 106.4) | 144.8 (143.6 to 148.0) | +38.7% | LWIE ahead | 8 | 64 |
 | Generation, tokens/s | `code`, temperature 0 | as launched | 121.9 (120.7 to 123.1) | 167.8 (162.3 to 176.0) | +37.6% | LWIE ahead | 8 | 64 |
 | Generation, tokens/s | `code-new`, temperature 0 | as launched | 123.9 (117.6 to 127.0) | 196.3 (193.6 to 198.6) | +58.5% | LWIE ahead | 8 | 64 |
 | Generation, tokens/s | `prose`, temperature 0 | as launched | 114.1 (112.9 to 116.3) | 136.5 (135.7 to 138.3) | +19.6% | LWIE ahead | 8 | 64 |
@@ -156,22 +156,22 @@ The median of the replies, and in parentheses the lowest and the highest median 
 | Generation, tokens/s | `code-32k`, temperature 0 | as launched | 112.5 (101.8 to 120.4) | 150.1 (142.4 to 178.1) | +33.5% | LWIE ahead | 8 | 8 |
 | Generation, tokens/s | `code-100k`, temperature 0 | as launched | 110.1 (97.3 to 127.3) | 136.8 (128.2 to 155.3) | +24.2% | LWIE ahead | 8 | 8 |
 | Generation, tokens/s | `code-129k`, temperature 0 | as launched | 108.3 (99.7 to 117.0) | 131.1 (119.0 to 150.7) | +21.1% | LWIE ahead | 8 | 8 |
-| Generation, tokens/s | `edit`, sampling of Splash's launch | as launched | 206.7 (205.4 to 211.9) | 477.7 (471.4 to 483.6) | +131.1% | LWIE ahead | 8 | 16 |
-| Generation, tokens/s | `edit`, sampling of Splash's launch | all rows verified | 206.2 (203.6 to 209.1) | 477.7 (471.4 to 483.6) | +131.7% | LWIE ahead | 8 | 16 |
-| Generation, tokens/s | `edit-long`, sampling of Splash's launch | as launched | 195.7 (192.7 to 199.9) | 467.1 (460.5 to 471.9) | +138.7% | LWIE ahead | 8 | 16 |
-| Generation, tokens/s | `edit-long`, sampling of Splash's launch | all rows verified | 194.4 (190.4 to 197.9) | 467.1 (460.5 to 471.9) | +140.3% | LWIE ahead | 8 | 16 |
-| Generation, tokens/s | `edit-prose`, sampling of Splash's launch | as launched | 217.6 (216.4 to 221.5) | 419.6 (416.7 to 424.9) | +92.8% | LWIE ahead | 8 | 16 |
-| Generation, tokens/s | `edit-prose`, sampling of Splash's launch | all rows verified | 219.0 (209.2 to 221.3) | 419.6 (416.7 to 424.9) | +91.6% | LWIE ahead | 8 | 16 |
+| Generation, tokens/s | `edit`, temperature 1.0, top-p 0.95, top-k 20 | as launched | 206.7 (205.4 to 211.9) | 477.7 (471.4 to 483.6) | +131.1% | LWIE ahead | 8 | 16 |
+| Generation, tokens/s | `edit`, temperature 1.0, top-p 0.95, top-k 20 | all rows verified | 206.2 (203.6 to 209.1) | 477.7 (471.4 to 483.6) | +131.7% | LWIE ahead | 8 | 16 |
+| Generation, tokens/s | `edit-long`, temperature 1.0, top-p 0.95, top-k 20 | as launched | 195.7 (192.7 to 199.9) | 467.1 (460.5 to 471.9) | +138.7% | LWIE ahead | 8 | 16 |
+| Generation, tokens/s | `edit-long`, temperature 1.0, top-p 0.95, top-k 20 | all rows verified | 194.4 (190.4 to 197.9) | 467.1 (460.5 to 471.9) | +140.3% | LWIE ahead | 8 | 16 |
+| Generation, tokens/s | `edit-prose`, temperature 1.0, top-p 0.95, top-k 20 | as launched | 217.6 (216.4 to 221.5) | 419.6 (416.7 to 424.9) | +92.8% | LWIE ahead | 8 | 16 |
+| Generation, tokens/s | `edit-prose`, temperature 1.0, top-p 0.95, top-k 20 | all rows verified | 219.0 (209.2 to 221.3) | 419.6 (416.7 to 424.9) | +91.6% | LWIE ahead | 8 | 16 |
 | Generation, tokens/s | `edit`, temperature 0 | as launched | 210.3 (209.2 to 210.8) | 479.1 (478.9 to 480.9) | +127.8% | LWIE ahead | 8 | 16 |
 | Generation, tokens/s | `edit`, temperature 0 | all rows verified | 209.1 (208.8 to 210.5) | 479.1 (478.9 to 480.9) | +129.1% | LWIE ahead | 8 | 16 |
 | Generation, tokens/s | `edit-long`, temperature 0 | as launched | 201.5 (199.8 to 202.5) | 484.0 (483.2 to 484.9) | +140.2% | LWIE ahead | 8 | 16 |
 | Generation, tokens/s | `edit-long`, temperature 0 | all rows verified | 199.7 (199.1 to 200.9) | 484.0 (483.2 to 484.9) | +142.4% | LWIE ahead | 8 | 16 |
 | Generation, tokens/s | `edit-prose`, temperature 0 | as launched | 313.0 (306.8 to 316.8) | 429.2 (428.4 to 429.7) | +37.1% | LWIE ahead | 8 | 16 |
 | Generation, tokens/s | `edit-prose`, temperature 0 | all rows verified | 305.5 (300.3 to 311.0) | 429.2 (428.4 to 429.7) | +40.5% | LWIE ahead | 8 | 16 |
-| First token, s | `code`, sampling of Splash's launch | as launched | 0.55 (0.53 to 0.58) | 0.14 (0.13 to 0.17) | -74.8% | LWIE ahead | 24 | 192 |
-| First token, s | `code-new`, sampling of Splash's launch | as launched | 0.52 (0.51 to 0.57) | 0.13 (0.13 to 0.17) | -75.1% | LWIE ahead | 24 | 192 |
-| First token, s | `prose`, sampling of Splash's launch | as launched | 0.54 (0.52 to 0.56) | 0.13 (0.12 to 0.19) | -75.3% | LWIE ahead | 8 | 64 |
-| First token, s | `prose-new`, sampling of Splash's launch | as launched | 0.56 (0.54 to 0.62) | 0.15 (0.15 to 0.20) | -72.4% | LWIE ahead | 8 | 64 |
+| First token, s | `code`, temperature 1.0, top-p 0.95, top-k 20 | as launched | 0.55 (0.53 to 0.58) | 0.14 (0.13 to 0.17) | -74.8% | LWIE ahead | 24 | 192 |
+| First token, s | `code-new`, temperature 1.0, top-p 0.95, top-k 20 | as launched | 0.52 (0.51 to 0.57) | 0.13 (0.13 to 0.17) | -75.1% | LWIE ahead | 24 | 192 |
+| First token, s | `prose`, temperature 1.0, top-p 0.95, top-k 20 | as launched | 0.54 (0.52 to 0.56) | 0.13 (0.12 to 0.19) | -75.3% | LWIE ahead | 8 | 64 |
+| First token, s | `prose-new`, temperature 1.0, top-p 0.95, top-k 20 | as launched | 0.56 (0.54 to 0.62) | 0.15 (0.15 to 0.20) | -72.4% | LWIE ahead | 8 | 64 |
 | First token, s | `code`, temperature 0 | as launched | 0.41 (0.39 to 0.46) | 0.13 (0.12 to 0.17) | -68.9% | LWIE ahead | 8 | 64 |
 | First token, s | `code-new`, temperature 0 | as launched | 0.43 (0.40 to 0.47) | 0.13 (0.12 to 0.17) | -69.9% | LWIE ahead | 8 | 64 |
 | First token, s | `prose`, temperature 0 | as launched | 0.27 (0.26 to 0.33) | 0.12 (0.12 to 0.15) | -55.3% | LWIE ahead | 8 | 64 |
@@ -183,22 +183,22 @@ The median of the replies, and in parentheses the lowest and the highest median 
 | First token, s | `code-32k`, temperature 0 | as launched | 11.86 (11.69 to 12.57) | 11.36 (11.28 to 11.41) | -4.2% | LWIE ahead | 8 | 8 |
 | First token, s | `code-100k`, temperature 0 | as launched | 37.20 (37.09 to 37.27) | 37.12 (36.86 to 37.26) | -0.2% | level | 8 | 8 |
 | First token, s | `code-129k`, temperature 0 | as launched | 49.18 (48.65 to 49.70) | 48.45 (48.32 to 48.58) | -1.5% | LWIE ahead | 8 | 8 |
-| First token, s | `edit`, sampling of Splash's launch | as launched | 0.85 (0.83 to 0.87) | 0.39 (0.38 to 0.39) | -54.4% | LWIE ahead | 8 | 16 |
-| First token, s | `edit`, sampling of Splash's launch | all rows verified | 0.84 (0.82 to 0.86) | 0.39 (0.38 to 0.39) | -54.0% | LWIE ahead | 8 | 16 |
-| First token, s | `edit-long`, sampling of Splash's launch | as launched | 0.99 (0.99 to 1.00) | 0.49 (0.49 to 0.49) | -50.6% | LWIE ahead | 8 | 16 |
-| First token, s | `edit-long`, sampling of Splash's launch | all rows verified | 1.00 (0.99 to 1.01) | 0.49 (0.49 to 0.49) | -51.0% | LWIE ahead | 8 | 16 |
-| First token, s | `edit-prose`, sampling of Splash's launch | as launched | 0.83 (0.80 to 0.84) | 0.33 (0.33 to 0.35) | -60.0% | LWIE ahead | 8 | 16 |
-| First token, s | `edit-prose`, sampling of Splash's launch | all rows verified | 0.84 (0.82 to 0.86) | 0.33 (0.33 to 0.35) | -60.7% | LWIE ahead | 8 | 16 |
+| First token, s | `edit`, temperature 1.0, top-p 0.95, top-k 20 | as launched | 0.85 (0.83 to 0.87) | 0.39 (0.38 to 0.39) | -54.4% | LWIE ahead | 8 | 16 |
+| First token, s | `edit`, temperature 1.0, top-p 0.95, top-k 20 | all rows verified | 0.84 (0.82 to 0.86) | 0.39 (0.38 to 0.39) | -54.0% | LWIE ahead | 8 | 16 |
+| First token, s | `edit-long`, temperature 1.0, top-p 0.95, top-k 20 | as launched | 0.99 (0.99 to 1.00) | 0.49 (0.49 to 0.49) | -50.6% | LWIE ahead | 8 | 16 |
+| First token, s | `edit-long`, temperature 1.0, top-p 0.95, top-k 20 | all rows verified | 1.00 (0.99 to 1.01) | 0.49 (0.49 to 0.49) | -51.0% | LWIE ahead | 8 | 16 |
+| First token, s | `edit-prose`, temperature 1.0, top-p 0.95, top-k 20 | as launched | 0.83 (0.80 to 0.84) | 0.33 (0.33 to 0.35) | -60.0% | LWIE ahead | 8 | 16 |
+| First token, s | `edit-prose`, temperature 1.0, top-p 0.95, top-k 20 | all rows verified | 0.84 (0.82 to 0.86) | 0.33 (0.33 to 0.35) | -60.7% | LWIE ahead | 8 | 16 |
 | First token, s | `edit`, temperature 0 | as launched | 0.85 (0.84 to 0.87) | 0.38 (0.37 to 0.38) | -55.7% | LWIE ahead | 8 | 16 |
 | First token, s | `edit`, temperature 0 | all rows verified | 0.86 (0.85 to 0.87) | 0.38 (0.37 to 0.38) | -55.9% | LWIE ahead | 8 | 16 |
 | First token, s | `edit-long`, temperature 0 | as launched | 0.95 (0.94 to 0.96) | 0.48 (0.47 to 0.48) | -49.9% | LWIE ahead | 8 | 16 |
 | First token, s | `edit-long`, temperature 0 | all rows verified | 0.95 (0.94 to 0.96) | 0.48 (0.47 to 0.48) | -49.8% | LWIE ahead | 8 | 16 |
 | First token, s | `edit-prose`, temperature 0 | as launched | 0.57 (0.55 to 0.60) | 0.28 (0.28 to 0.29) | -50.4% | LWIE ahead | 8 | 16 |
 | First token, s | `edit-prose`, temperature 0 | all rows verified | 0.59 (0.57 to 0.61) | 0.28 (0.28 to 0.29) | -52.2% | LWIE ahead | 8 | 16 |
-| Whole request, s | `code`, sampling of Splash's launch | as launched | 9.84 (9.39 to 10.08) | 6.38 (6.17 to 6.61) | -35.2% | LWIE ahead | 24 | 192 |
-| Whole request, s | `code-new`, sampling of Splash's launch | as launched | 9.63 (9.19 to 9.99) | 5.89 (5.55 to 6.11) | -38.8% | LWIE ahead | 24 | 192 |
-| Whole request, s | `prose`, sampling of Splash's launch | as launched | 10.63 (10.55 to 10.72) | 7.74 (7.58 to 7.87) | -27.2% | LWIE ahead | 8 | 64 |
-| Whole request, s | `prose-new`, sampling of Splash's launch | as launched | 10.38 (10.21 to 10.47) | 7.22 (7.07 to 7.28) | -30.5% | LWIE ahead | 8 | 64 |
+| Whole request, s | `code`, temperature 1.0, top-p 0.95, top-k 20 | as launched | 9.84 (9.39 to 10.08) | 6.38 (6.17 to 6.61) | -35.2% | LWIE ahead | 24 | 192 |
+| Whole request, s | `code-new`, temperature 1.0, top-p 0.95, top-k 20 | as launched | 9.63 (9.19 to 9.99) | 5.89 (5.55 to 6.11) | -38.8% | LWIE ahead | 24 | 192 |
+| Whole request, s | `prose`, temperature 1.0, top-p 0.95, top-k 20 | as launched | 10.63 (10.55 to 10.72) | 7.74 (7.58 to 7.87) | -27.2% | LWIE ahead | 8 | 64 |
+| Whole request, s | `prose-new`, temperature 1.0, top-p 0.95, top-k 20 | as launched | 10.38 (10.21 to 10.47) | 7.22 (7.07 to 7.28) | -30.5% | LWIE ahead | 8 | 64 |
 | Whole request, s | `code`, temperature 0 | as launched | 8.83 (8.77 to 8.92) | 6.23 (5.94 to 6.43) | -29.4% | LWIE ahead | 8 | 64 |
 | Whole request, s | `code-new`, temperature 0 | as launched | 8.66 (8.50 to 9.16) | 5.34 (5.28 to 5.45) | -38.3% | LWIE ahead | 8 | 64 |
 | Whole request, s | `prose`, temperature 0 | as launched | 9.24 (9.11 to 9.31) | 7.62 (7.53 to 7.66) | -17.6% | LWIE ahead | 8 | 64 |
@@ -210,30 +210,30 @@ The median of the replies, and in parentheses the lowest and the highest median 
 | Whole request, s | `code-32k`, temperature 0 | as launched | 21.12 (20.19 to 21.91) | 18.18 (17.15 to 18.58) | -13.9% | LWIE ahead | 8 | 8 |
 | Whole request, s | `code-100k`, temperature 0 | as launched | 46.54 (45.17 to 47.60) | 44.48 (43.73 to 45.20) | -4.4% | level | 8 | 8 |
 | Whole request, s | `code-129k`, temperature 0 | as launched | 58.80 (57.40 to 59.67) | 56.30 (55.19 to 57.17) | -4.2% | LWIE ahead | 8 | 8 |
-| Whole request, s | `edit`, sampling of Splash's launch | as launched | 3.80 (3.72 to 3.82) | 1.66 (1.63 to 1.67) | -56.4% | LWIE ahead | 8 | 16 |
-| Whole request, s | `edit`, sampling of Splash's launch | all rows verified | 3.80 (3.73 to 3.86) | 1.66 (1.63 to 1.67) | -56.4% | LWIE ahead | 8 | 16 |
-| Whole request, s | `edit-long`, sampling of Splash's launch | as launched | 6.23 (6.11 to 6.31) | 2.68 (2.66 to 2.72) | -57.0% | LWIE ahead | 8 | 16 |
-| Whole request, s | `edit-long`, sampling of Splash's launch | all rows verified | 6.27 (6.17 to 6.37) | 2.68 (2.66 to 2.72) | -57.2% | LWIE ahead | 8 | 16 |
-| Whole request, s | `edit-prose`, sampling of Splash's launch | as launched | 2.79 (2.77 to 2.81) | 1.36 (1.35 to 1.38) | -51.3% | LWIE ahead | 8 | 16 |
-| Whole request, s | `edit-prose`, sampling of Splash's launch | all rows verified | 2.83 (2.80 to 2.90) | 1.36 (1.35 to 1.38) | -51.9% | LWIE ahead | 8 | 16 |
+| Whole request, s | `edit`, temperature 1.0, top-p 0.95, top-k 20 | as launched | 3.80 (3.72 to 3.82) | 1.66 (1.63 to 1.67) | -56.4% | LWIE ahead | 8 | 16 |
+| Whole request, s | `edit`, temperature 1.0, top-p 0.95, top-k 20 | all rows verified | 3.80 (3.73 to 3.86) | 1.66 (1.63 to 1.67) | -56.4% | LWIE ahead | 8 | 16 |
+| Whole request, s | `edit-long`, temperature 1.0, top-p 0.95, top-k 20 | as launched | 6.23 (6.11 to 6.31) | 2.68 (2.66 to 2.72) | -57.0% | LWIE ahead | 8 | 16 |
+| Whole request, s | `edit-long`, temperature 1.0, top-p 0.95, top-k 20 | all rows verified | 6.27 (6.17 to 6.37) | 2.68 (2.66 to 2.72) | -57.2% | LWIE ahead | 8 | 16 |
+| Whole request, s | `edit-prose`, temperature 1.0, top-p 0.95, top-k 20 | as launched | 2.79 (2.77 to 2.81) | 1.36 (1.35 to 1.38) | -51.3% | LWIE ahead | 8 | 16 |
+| Whole request, s | `edit-prose`, temperature 1.0, top-p 0.95, top-k 20 | all rows verified | 2.83 (2.80 to 2.90) | 1.36 (1.35 to 1.38) | -51.9% | LWIE ahead | 8 | 16 |
 | Whole request, s | `edit`, temperature 0 | as launched | 3.75 (3.73 to 3.76) | 1.64 (1.63 to 1.64) | -56.2% | LWIE ahead | 8 | 16 |
 | Whole request, s | `edit`, temperature 0 | all rows verified | 3.76 (3.74 to 3.77) | 1.64 (1.63 to 1.64) | -56.4% | LWIE ahead | 8 | 16 |
 | Whole request, s | `edit-long`, temperature 0 | as launched | 6.03 (6.00 to 6.07) | 2.59 (2.59 to 2.59) | -57.1% | LWIE ahead | 8 | 16 |
 | Whole request, s | `edit-long`, temperature 0 | all rows verified | 6.07 (6.04 to 6.10) | 2.59 (2.59 to 2.59) | -57.3% | LWIE ahead | 8 | 16 |
 | Whole request, s | `edit-prose`, temperature 0 | as launched | 1.94 (1.91 to 2.00) | 1.29 (1.28 to 1.29) | -33.6% | LWIE ahead | 8 | 16 |
 | Whole request, s | `edit-prose`, temperature 0 | all rows verified | 2.01 (1.95 to 2.03) | 1.29 (1.28 to 1.29) | -35.9% | LWIE ahead | 8 | 16 |
-| Memory of the process, GB | `code`, sampling of Splash's launch | as launched | 17.87 (17.76 to 17.92) | 19.22 (19.22 to 19.24) | +1.35 GB | Splash ahead | 24 | 192 |
-| Memory of the process, GB | `code-new`, sampling of Splash's launch | as launched | 17.87 (17.76 to 17.92) | 19.22 (19.22 to 19.26) | +1.35 GB | Splash ahead | 24 | 192 |
-| Memory of the process, GB | `prose`, sampling of Splash's launch | as launched | 17.87 (17.76 to 17.87) | 19.22 (19.22 to 19.22) | +1.35 GB | Splash ahead | 8 | 64 |
-| Memory of the process, GB | `prose-new`, sampling of Splash's launch | as launched | 17.86 (17.76 to 17.88) | 19.22 (19.22 to 19.22) | +1.37 GB | Splash ahead | 8 | 64 |
+| Memory of the process, GB | `code`, temperature 1.0, top-p 0.95, top-k 20 | as launched | 17.87 (17.76 to 17.92) | 19.22 (19.22 to 19.24) | +1.35 GB | Splash ahead | 24 | 192 |
+| Memory of the process, GB | `code-new`, temperature 1.0, top-p 0.95, top-k 20 | as launched | 17.87 (17.76 to 17.92) | 19.22 (19.22 to 19.26) | +1.35 GB | Splash ahead | 24 | 192 |
+| Memory of the process, GB | `prose`, temperature 1.0, top-p 0.95, top-k 20 | as launched | 17.87 (17.76 to 17.87) | 19.22 (19.22 to 19.22) | +1.35 GB | Splash ahead | 8 | 64 |
+| Memory of the process, GB | `prose-new`, temperature 1.0, top-p 0.95, top-k 20 | as launched | 17.86 (17.76 to 17.88) | 19.22 (19.22 to 19.22) | +1.37 GB | Splash ahead | 8 | 64 |
 | Memory of the process, GB | `code-4k`, temperature 0 | as launched | 17.89 (17.88 to 17.97) | 19.24 (19.23 to 19.30) | +1.35 GB | Splash ahead | 8 | 16 |
 | Memory of the process, GB | `code-32k`, temperature 0 | as launched | 18.12 (18.11 to 18.13) | 19.24 (19.24 to 19.28) | +1.12 GB | Splash ahead | 8 | 8 |
 | Memory of the process, GB | `code-100k`, temperature 0 | as launched | 18.86 (18.85 to 18.87) | 19.25 (19.25 to 19.25) | +0.39 GB | Splash ahead | 8 | 8 |
 | Memory of the process, GB | `code-129k`, temperature 0 | as launched | 19.30 (19.29 to 19.32) | 19.25 (19.25 to 19.25) | -0.05 GB | LWIE ahead | 8 | 8 |
-| Wired memory, GB | `code`, sampling of Splash's launch | as launched | 17.04 (16.92 to 17.09) | 18.98 (18.77 to 19.05) | +1.94 GB | Splash ahead | 24 | 192 |
-| Wired memory, GB | `code-new`, sampling of Splash's launch | as launched | 17.05 (16.93 to 17.10) | 18.96 (18.76 to 19.05) | +1.91 GB | Splash ahead | 24 | 192 |
-| Wired memory, GB | `prose`, sampling of Splash's launch | as launched | 16.99 (16.90 to 17.07) | 19.01 (18.76 to 19.06) | +2.02 GB | Splash ahead | 8 | 64 |
-| Wired memory, GB | `prose-new`, sampling of Splash's launch | as launched | 17.00 (16.93 to 17.07) | 19.01 (18.76 to 19.04) | +2.01 GB | Splash ahead | 8 | 64 |
+| Wired memory, GB | `code`, temperature 1.0, top-p 0.95, top-k 20 | as launched | 17.04 (16.92 to 17.09) | 18.98 (18.77 to 19.05) | +1.94 GB | Splash ahead | 24 | 192 |
+| Wired memory, GB | `code-new`, temperature 1.0, top-p 0.95, top-k 20 | as launched | 17.05 (16.93 to 17.10) | 18.96 (18.76 to 19.05) | +1.91 GB | Splash ahead | 24 | 192 |
+| Wired memory, GB | `prose`, temperature 1.0, top-p 0.95, top-k 20 | as launched | 16.99 (16.90 to 17.07) | 19.01 (18.76 to 19.06) | +2.02 GB | Splash ahead | 8 | 64 |
+| Wired memory, GB | `prose-new`, temperature 1.0, top-p 0.95, top-k 20 | as launched | 17.00 (16.93 to 17.07) | 19.01 (18.76 to 19.04) | +2.01 GB | Splash ahead | 8 | 64 |
 | Wired memory, GB | `code-4k`, temperature 0 | as launched | 17.05 (17.00 to 17.09) | 18.91 (18.80 to 19.04) | +1.86 GB | Splash ahead | 8 | 16 |
 | Wired memory, GB | `code-32k`, temperature 0 | as launched | 17.28 (17.16 to 17.35) | 18.90 (18.80 to 19.04) | +1.62 GB | Splash ahead | 8 | 8 |
 | Wired memory, GB | `code-100k`, temperature 0 | as launched | 18.00 (17.85 to 18.08) | 18.91 (18.80 to 19.14) | +0.91 GB | Splash ahead | 8 | 8 |

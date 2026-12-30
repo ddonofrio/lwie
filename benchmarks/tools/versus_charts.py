@@ -22,11 +22,13 @@ COLORS = {SPLASH: "#006a96", ALL: "#7fb4ca", LWIE: "#b74b09"}
 INK, SOFT, GRID = "#182738", "#344d63", "#dce4ec"
 ROUNDS = 2  # The fewest mirrored rounds of a point
 
-SHORT = {"code": "Code", "code-new": "New code", "prose": "Prose", "prose-new": "New prose"}
+# What each short prompt asks for
+SHORT = {"code": "Python function", "code-new": "Go function", "prose": "Short story", "prose-new": "Explanation"}
 BRIEF = {"code-64": 64, "code-256": 256, "code-1k": 1024}
 LONG = {"code-4k": 4000, "code-32k": 32000, "code-100k": 100000, "code-129k": 129000}
-EDITS = {"edit": "Code", "edit-long": "Longer code", "edit-prose": "Prose"}
-SAMPLED, GREEDY = "sampling of Splash's launch", "temperature 0"
+EDITS = {"edit": "Code file", "edit-long": "Longer code file", "edit-prose": "Prose"}
+# Splash's launch sets the first, and LWIE draws in the same way
+SAMPLED, GREEDY = "temperature 1.0, top-p 0.95, top-k 20", "temperature 0"
 
 # The figure of a visit, its section, the words of its axis, its digits, and whether more (1) or less (-1) is better
 MEASURES = {
@@ -37,14 +39,18 @@ MEASURES = {
     "wired": ("wired_peak_gb", "Memory", "Peak wired memory above the idle Mac (GB)", 2, -1),
 }
 TITLES = {"memory": "Memory of the process", "wired": "Wired memory"}
+# The title on the image, where it says more than the section
+HEADINGS = TITLES | {"first-token": "Time to first token (lower is better)", "request": "Whole request, 1,024 tokens (lower is better)"}
+# A text that is written again ends where the given one ends, at 431 to 1,024 tokens
+HEADINGS_OF_EDITS = HEADINGS | {"request": "Whole request (lower is better)"}
 # The requests of a chart: its stage, its series, its prompts, what they are and how they are sampled
 GROUPS = {
     "short-sampled": ("main", "L", SHORT, "Short prompts", SAMPLED),
     "short-greedy": ("main", "G", SHORT, "Short prompts", GREEDY),
     "length-short": ("depth", "D", BRIEF, "Prompts of 64 to 1,024 tokens", GREEDY),
     "length-long": ("depth", "D", LONG, "Prompts of 4,000 to 129,000 tokens", GREEDY),
-    "edit-sampled": ("repeat", "E", EDITS, "Text written again with a change", SAMPLED),
-    "edit-greedy": ("repeat", "EG", EDITS, "Text written again with a change", GREEDY),
+    "edit-sampled": ("repeat", "E", EDITS, "Rewriting a given text with a small change", SAMPLED),
+    "edit-greedy": ("repeat", "EG", EDITS, "Rewriting a given text with a small change", GREEDY),
     "second-turn": ("depth", "T", {"code-4k": 4000, "code-32k": 32000}, "Second turn of a conversation", GREEDY),
 }
 
@@ -128,7 +134,7 @@ def slow_replies(chart, prompts, digits):
     return " ".join(text)
 
 
-def draw(file, chart, measure, group):
+def draw(file, chart, measure, group, version=None):
     _, title, axis, digits, _ = MEASURES[measure]
     _, _, prompts, subject, sampling = GROUPS[group]
     order, shown = list(prompts), list(next(iter(chart.values())))
@@ -136,7 +142,8 @@ def draw(file, chart, measure, group):
     each = GROUPS[group][1] == "T"  # A slow second turn is one reply among fast ones, and the median of its process hides that
     slow = slow_replies(chart, prompts, digits) if each else ""
     fig.subplots_adjust(left=0.1, right=0.965, top=0.725 if slow else 0.77, bottom=0.2)
-    fig.text(0.055, 0.923, f"{TITLES.get(measure, title)} · {subject}", weight="bold", fontsize=17, color=INK)
+    heading = f"{(HEADINGS_OF_EDITS if prompts is EDITS else HEADINGS).get(measure, title)} · {subject}"
+    fig.text(0.055, 0.923, heading, weight="bold", fontsize=17 if len(heading) < 60 else 14, color=INK)
     sides = [side for one in chart.values() for side in one.values()]
     fig.text(0.055, 0.86, f"Qwen4-35B-A3B · UD-IQ4_XS  /  Mac mini · M5 Pro · 24 GB  /  one request at a time  /  {sampling}", fontsize=10, color=SOFT)
     fig.text(0.055, 0.815, f"Median of {number_of([side['visits'] for side in sides])} replies in {number_of([side['processes'] for side in sides])} processes of each engine. {'Each point is one reply.' if each else 'The thin line spans the medians of the processes.'}", fontsize=10, color=SOFT)
@@ -148,7 +155,7 @@ def draw(file, chart, measure, group):
     for place, arm in enumerate(shown):
         at = [index + (place - (len(shown) - 1) / 2) * width for index in range(len(order))]
         own = [chart[prompt][arm] for prompt in order]
-        ax.bar(at, [one["median"] for one in own], width * 0.94, color=COLORS[arm], label=NAMES[arm])
+        ax.bar(at, [one["median"] for one in own], width * 0.94, color=COLORS[arm], label=NAMES[arm] + (f" {version}" if version and arm == LWIE else ""))
         # The number stands on its bar, at the height that it names. The spread is drawn to the right of it.
         for x, one in zip(at, own, strict=True):
             if each:
@@ -214,7 +221,7 @@ def swap(processes):
                         [[row["process"], tables.NAMES[row["engine"]], *(shown(row.get(f"swap_{name}_bytes")) for name in ("before", "highest", "after"))] for row in processes if row.get("finished")], right=(2, 3, 4))
 
 
-def make(found, title, folder, about=None):
+def make(found, title, folder, about=None, version=None):
     """Draws the charts and writes `report.md`. Returns the gaps and the points where LWIE's median is worse."""
     images = folder / "charts"
     images.mkdir(parents=True, exist_ok=True)
@@ -233,7 +240,7 @@ def make(found, title, folder, about=None):
             charts[measure, group] = chart
             lost += [f"{measure}-{group}: {prompt}, LWIE {sides[LWIE]['median']:.3f} against {sides[arm]['median']:.3f} of {NAMES[arm]}, {standing(sides, arm, measure)}"
                      for prompt, sides in chart.items() for arm in list(sides)[:-1] if worse(sides, arm, measure)]
-            draw(images / f"{measure}-{group}", chart, measure, group)
+            draw(images / f"{measure}-{group}", chart, measure, group, version)
     text = [f"# {title}", "", "[Method](../../qwen4-comparison.md) · [All tables](README.md) · [Every reply](visits.tsv)", "", *([about, ""] if about else [])]
     for section in dict.fromkeys(one[1] for one in MEASURES.values()):
         own = [key for key in charts if MEASURES[key[0]][1] == section]
