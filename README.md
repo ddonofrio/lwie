@@ -6,7 +6,7 @@ LWIE, pronounced *Louie*, is an inference optimization framework that combines a
 
 Louie began as a small experiment to test a simple hypothesis: could a specialized inference engine extract more performance from a specific model and hardware combination than existing general-purpose engines? What started as an investigation into memory layout and GPU efficiency evolved into a framework for systematically discovering, implementing, and validating inference optimizations.
 
-**Beta · 0.59.4-beta.** [Build, install and verify LWIE on a Mac](docs/install.md). Try the [Rust SDK](sdk/README.md) on Apple M5 Pro. Explore the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
+**Beta · 0.59.5-beta.** [Build, install and verify LWIE on a Mac](docs/install.md). Try the [Rust SDK](sdk/README.md) on Apple M5 Pro. Explore the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
 
 ## Features
 
@@ -41,22 +41,22 @@ Selected examples from the published benchmarks on Apple M5 Pro (Mac mini, 24 Gi
 
 ### Qwen4-35B-A3B — LWIE vs. Splash
 
-Qwen4-35B-A3B UD-IQ4_XS · LWIE 0.58.1-alpha vs. Splash 1.9.1 · 1,024 output tokens · 2026-12-28.
+Qwen4-35B-A3B UD-IQ4_XS · LWIE 0.59.3-beta vs. Splash 1.9.1 · 1,024 output tokens · 2026-12-30.
 
 <table>
 <tr>
-<td width="50%" valign="top"><img src="benchmarks/results/qwen4-beside-splash/charts/generation-short-sampled.png" alt="Short-prompt generation: up to 188.2 vs. 118.3 tokens/s on new code (+59.1%)." width="100%"><br>Short-prompt generation: up to 188.2 vs. 118.3 tokens/s on new code (+59.1%).</td>
-<td width="50%" valign="top"><img src="benchmarks/results/qwen4-beside-splash/charts/first-token-short-sampled.png" alt="Time to first token: 0.11 vs. 0.52 s on new code (78.8% lower; lower is better)." width="100%"><br>Time to first token: 0.11 vs. 0.52 s on new code (78.8% lower; lower is better).</td>
+<td width="50%" valign="top"><img src="benchmarks/results/qwen4-beside-splash-v2/charts/generation-short-sampled.png" alt="Short-prompt generation: up to 182.1 vs. 113.2 tokens/s on new code (+60.8%)." width="100%"><br>Short-prompt generation: up to 182.1 vs. 113.2 tokens/s on new code (+60.8%).</td>
+<td width="50%" valign="top"><img src="benchmarks/results/qwen4-beside-splash-v2/charts/first-token-short-sampled.png" alt="Time to first token: 0.08 vs. 0.52 s on new code (83.8% lower; lower is better)." width="100%"><br>Time to first token: 0.08 vs. 0.52 s on new code (83.8% lower; lower is better).</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="benchmarks/results/qwen4-beside-splash/charts/generation-edit-sampled.png" alt="Edited text generation: LWIE 418–479 vs. Splash 194–224 tokens/s." width="100%"><br>Edited text generation: LWIE 418–479 vs. Splash 194–224 tokens/s.</td>
-<td width="50%" valign="top"><img src="benchmarks/results/qwen4-beside-splash/charts/request-short-sampled.png" alt="Whole request: 5.55 vs. 9.15 s on new code (39.3% lower; lower is better)." width="100%"><br>Whole request: 5.55 vs. 9.15 s on new code (39.3% lower; lower is better).</td>
+<td width="50%" valign="top"><img src="benchmarks/results/qwen4-beside-splash-v2/charts/generation-edit-sampled.png" alt="Edited text generation: LWIE 420–474 vs. Splash 195–218 tokens/s." width="100%"><br>Edited text generation: LWIE 420–474 vs. Splash 195–218 tokens/s.</td>
+<td width="50%" valign="top"><img src="benchmarks/results/qwen4-beside-splash-v2/charts/request-short-sampled.png" alt="Whole request: 5.71 vs. 9.56 s on new code (40.3% lower; lower is better)." width="100%"><br>Whole request: 5.71 vs. 9.56 s on new code (40.3% lower; lower is better).</td>
 </tr>
 </table>
 
-These are selected results, not a claim of superiority on every workload. Splash uses less memory in most measured cases; some long-context results overlap. Output fidelity was not scored on this particular build.
+LWIE is ahead at every measured point of speed, from short prompts to 129,000 tokens. These are selected results, not a claim of superiority on every workload. Splash's process uses less memory in most measured cases, by at most 0.8 GB. This build passes the output fidelity protocol.
 
-[Full performance report — LWIE vs. Splash](benchmarks/results/qwen4-beside-splash/report.md) · [Method](benchmarks/qwen4-comparison.md#the-short-plan-with-the-default-settings) · [Reproduction](benchmarks/qwen4-comparison.md#run-it)
+[Full performance report — LWIE vs. Splash](benchmarks/results/qwen4-beside-splash-v2/report.md) · [Method](benchmarks/qwen4-comparison.md#the-short-plan-with-the-default-settings) · [Reproduction](benchmarks/qwen4-comparison.md#run-it)
 
 ### Qwen3.5 (OmniCoder-9B) — LWIE vs. llama.cpp
 
