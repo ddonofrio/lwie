@@ -60,8 +60,8 @@ pub struct Counters {
 pub struct Residency {
     policy: Box<dyn Replacement>,
     slots: usize,
-    /// The first slots, which something else has.
-    lent: usize,
+    /// Slots that something else has.
+    lent: Range<usize>,
     /// For each key, the slot that the policy's expert has.
     slot_of: Vec<u32>,
     /// Whether the bytes are in that slot. They are not after a read that failed.
@@ -87,7 +87,7 @@ impl Residency {
     pub fn new(slots: usize, policy: Box<dyn Replacement>) -> Self {
         Self {
             policy, slots,
-            lent: 0,
+            lent: 0..0,
             slot_of: vec![ABSENT; KEYS],
             ready: vec![false; KEYS],
             free: (0..slots as u32).rev().collect(),
@@ -101,9 +101,9 @@ impl Residency {
         self.slots
     }
 
-    /// The first slots that something else has.
-    pub fn lent(&self) -> usize {
-        self.lent
+    /// Slots that something else has.
+    pub fn lent(&self) -> Range<usize> {
+        self.lent.clone()
     }
 
     pub fn counters(&self) -> Counters {
@@ -144,7 +144,7 @@ impl Residency {
     /// of the pass, those that miss nothing too. Nothing changes for them but
     /// the order of replacement.
     pub fn admit(&mut self, load: &Load, uses: &[Use]) -> Admission {
-        let slots = self.slots - self.lent;
+        let slots = self.slots - self.lent.len();
         assert!(uses.len() <= slots, "{slots} slots cannot hold a load of {} experts", uses.len());
         if load.counted {
             self.uses.add(load, uses);
@@ -206,36 +206,41 @@ impl Residency {
     /// take first leave, and the others that are there move to their slots.
     pub fn release(&mut self, count: usize) -> Release {
         self.slots = self.slots.checked_sub(count).expect("a store gives back slots that it has");
-        self.keep_only(self.lent as u32..self.slots as u32)
+        assert!(self.lent.end <= self.slots, "a store keeps the slots that it lent");
+        self.keep_the_others()
     }
 
     /// Gives the first `count` slots away until `take_back`, as `release` does with
     /// the last ones. The others keep their numbers.
     pub fn lend(&mut self, count: usize) -> Release {
-        assert!(self.lent == 0 && count <= self.slots, "a store lends slots that it has, once");
-        self.lent = count;
-        self.keep_only(count as u32..self.slots as u32)
+        assert!(self.lent.is_empty() && count <= self.slots, "a store lends slots that it has, once");
+        self.lent = 0..count;
+        self.keep_the_others()
     }
 
-    /// The slots after the first `kept` of those that `lend` gave away are back, all free.
-    pub fn take_back(&mut self, kept: usize) {
-        let lent = std::mem::replace(&mut self.lent, kept);
-        assert!(kept <= lent, "only lent slots come back");
+    /// The slots that `lend` gave away are back, all free, but for `kept`.
+    pub fn take_back(&mut self, kept: Range<usize>) {
+        let kept = if kept.is_empty() { 0..0 } else { kept };
+        let lent = std::mem::replace(&mut self.lent, kept.clone());
+        assert!(kept.is_empty() || lent.start <= kept.start && kept.end <= lent.end, "only lent slots come back");
         let mut evicted = Vec::new();
-        self.policy.resize(self.slots - kept, &mut evicted);
+        self.policy.resize(self.slots - kept.len(), &mut evicted);
         assert!(evicted.is_empty(), "no expert leaves a store that grows");
-        self.free.extend((kept as u32..lent as u32).rev());
+        self.free.extend(lent.rev().filter(|slot| !kept.contains(slot)).map(|slot| slot as u32));
     }
 
-    /// Leaves the experts that replacement would take last, all of them in these slots.
-    fn keep_only(&mut self, slots: Range<u32>) -> Release {
+    /// Leaves the experts that replacement would take last, all of them in slots that the
+    /// store has and nobody else.
+    fn keep_the_others(&mut self) -> Release {
+        let (all, lent) = (self.slots, self.lent.clone());
+        let own = |slot: u32| (slot as usize) < all && !lent.contains(&(slot as usize));
         let mut change = Release::default();
-        self.policy.resize(slots.len(), &mut change.evicted);
+        self.policy.resize(all - lent.len(), &mut change.evicted);
         self.leave(&change.evicted);
-        self.free.retain(|slot| slots.contains(slot));
+        self.free.retain(|&slot| own(slot));
         for key in 0..KEYS {
             let from = self.slot_of[key];
-            if from == ABSENT || slots.contains(&from) {
+            if from == ABSENT || own(from) {
                 continue;
             }
             let to = self.free.pop().expect("the policy holds no more experts than slots");
@@ -254,7 +259,7 @@ impl Residency {
         self.slots += count;
         assert!(self.slots <= KEYS, "there are {KEYS} experts");
         let mut evicted = Vec::new();
-        self.policy.resize(self.slots - self.lent, &mut evicted);
+        self.policy.resize(self.slots - self.lent.len(), &mut evicted);
         assert!(evicted.is_empty(), "no expert leaves a store that grows");
         self.free.extend((first..self.slots as u32).rev());
     }

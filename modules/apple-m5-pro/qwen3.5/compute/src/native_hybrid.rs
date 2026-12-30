@@ -1367,13 +1367,18 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
             }
         }
         half_slots=Some((Slice{buffer:base,byte_offset:0},Slice{buffer:base+1,byte_offset:0}));
-        let tight = model.is_tight();
-        let count = match (model.blocked_prefill.as_ref().and_then(|p| p.plan.stretch), model.shared_blocks) {
+        let usual = crate::prefill::auto_shared_blocks(tokens.len(), model.is_tight());
+        let stretch = model.blocked_prefill.as_ref().and_then(|p| p.plan.stretch);
+        let selected = match (stretch, model.shared_blocks) {
             (Some(stretch), _) => stretch.count,
-            (None, 0) => crate::prefill::auto_shared_blocks(tokens.len(), tight),
+            (None, 0) => model.selected_blocks(tokens.len(), end),
             (None, count) => count,
         };
-        if count > 1 {
+        let automatic = stretch.is_none() && model.shared_blocks == 0 && usual < selected;
+        // The usual count when the memory is too short for a larger one.
+        for count in std::iter::once(selected).chain(automatic.then_some(usual)) {
+            if count < 2 || shared.is_some() { break; }
+            let mut ends = ends.clone();
             let layout = model.blocked_prefill.as_ref().and_then(|p| p.plan.shared_layout(skip, tokens.len(), count, staged.is_some()));
             // What the caches' ends don't hold.
             let mut size = layout.map_or(0, |layout| layout.bytes);
