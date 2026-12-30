@@ -97,7 +97,7 @@ do
 done
 ```
 
-Require equal state, caches, scores and replies from the first check. The measurement alternates the arms in one process and times the usual pass twice. Set `LWIE_FORMS_TOKENS`, `LWIE_FORMS_ARMS` and `LWIE_FORMS_VISITS` to change its lengths, arms and visits.
+Require equal state, caches, scores and replies from the first check. The measurement alternates the arms in one process and times the usual pass twice. Set `LWIE_FORMS_TOKENS`, `LWIE_FORMS_ARMS` and `LWIE_FORMS_VISITS` to change its lengths, arms and visits. `LWIE_FORMS_BLOCKS` sets the blocks that share an expansion.
 
 ## Check paired generation defaults
 

@@ -5,8 +5,9 @@ use crate::{attention_dispatch::MatrixReader, prompt_forms::PromptForms};
 use std::{env, time::Instant};
 
 /// The forms that keep every bit, alone and together.
-const EXACT: [&str; 8] = ["tail_kernels", "last_pass", "device_queries", "recurrent_inputs", "early_commit", "delta_eight", "staged_inputs",
-    "tail_kernels,last_pass,device_queries,recurrent_inputs,early_commit,delta_eight,staged_inputs"];
+const EXACT: [&str; 9] = ["tail_kernels", "last_pass", "device_queries", "recurrent_inputs", "early_commit", "delta_eight", "staged_inputs",
+    "tail_kernels,staged_inputs,added_residuals",
+    "tail_kernels,last_pass,device_queries,recurrent_inputs,early_commit,delta_eight,staged_inputs,added_residuals"];
 
 fn choose(model: &mut NativeModel, names: &str) { model.set_prompt_forms(names.parse::<PromptForms>().unwrap()); }
 
@@ -72,17 +73,19 @@ fn a_padded_tail_keeps_the_bits_of_a_padded_rest() {
 
 /// Milliseconds to the first token with each form, in alternating order.
 /// `LWIE_FORMS_TOKENS`, `LWIE_FORMS_ARMS` (with `;` between arms) and
-/// `LWIE_FORMS_VISITS` replace the defaults. The first visit warms up.
+/// `LWIE_FORMS_VISITS` replace the defaults. `LWIE_FORMS_BLOCKS` sets the blocks
+/// that share an expansion, for every arm. The first visit warms up.
 #[test]
 #[ignore = "measures the GPU; requires exclusive machine access"]
 fn prompt_forms_measure() {
     let text = |name, or: &str| env::var(name).unwrap_or_else(|_| or.into());
     let lengths: Vec<usize> = text("LWIE_FORMS_TOKENS", "10000,20000,50000").split(',').map(|n| n.parse().unwrap()).collect();
-    let all = "tail_kernels,device_queries,recurrent_inputs,early_commit,delta_eight,staged_inputs,padded_tail";
+    let all = "tail_kernels,device_queries,recurrent_inputs,early_commit,delta_eight,staged_inputs,added_residuals,padded_tail";
     let arms = text("LWIE_FORMS_ARMS", &format!("none;{};{all};none", EXACT.join(";")));
     let arms: Vec<&str> = arms.split(';').collect();
     let visits: usize = text("LWIE_FORMS_VISITS", "6").parse().unwrap();
     let (mut model, ids) = load(131_072);
+    model.set_shared_prompt_blocks(text("LWIE_FORMS_BLOCKS", "0").parse().unwrap()).unwrap();
     for n in lengths {
         let ids: Vec<u32> = ids.iter().copied().cycle().take(n).collect();
         let mut times = vec![Vec::new(); arms.len()];

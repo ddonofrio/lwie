@@ -5,7 +5,7 @@ use std::io;
 /// The variable that names the forms of a session: a list with commas, or `none`.
 pub const VARIABLE: &str = "LWIE_PROMPT_FORMS";
 
-/// Which forms a session's FP16 prompts take. The first seven keep every bit.
+/// Which forms a session's FP16 prompts take. The first eight keep every bit.
 /// The last two run the end of a prompt with other arithmetic.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PromptForms {
@@ -21,6 +21,9 @@ pub struct PromptForms {
     pub delta_eight: bool,
     /// The kernels that make the inputs of the next products write their FP16 copy too.
     pub staged_inputs: bool,
+    /// With `staged_inputs`, each product that ends in a residual adds it to the hidden
+    /// state. Nearly twice as many blocks then share an expansion in the same memory.
+    pub added_residuals: bool,
     /// The device starts while the host still encodes.
     pub early_commit: bool,
     /// The up to 15 positions after the last tile leave the blocks of four for that pass.
@@ -56,6 +59,7 @@ impl std::str::FromStr for PromptForms {
                 "recurrent_inputs" => &mut forms.recurrent_inputs,
                 "delta_eight" => &mut forms.delta_eight,
                 "staged_inputs" => &mut forms.staged_inputs,
+                "added_residuals" => &mut forms.added_residuals,
                 "early_commit" => &mut forms.early_commit,
                 "end_pass" => &mut forms.end_pass,
                 "padded_tail" => &mut forms.padded_tail,

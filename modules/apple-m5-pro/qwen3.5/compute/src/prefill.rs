@@ -183,9 +183,14 @@ pub(crate) trait PrefillEncoder: Encoder {
     #[cfg(feature = "prefill-fp16")]
     fn stages_inputs(&self, _stored: usize) -> bool { false }
 
+    /// The next projection adds its output to the plane it is given, which holds the hidden state.
+    #[cfg(feature = "prefill-fp16")]
+    fn add_next_projection(&mut self) -> io::Result<()> { Err(unsupported()) }
+
     /// Add the residual and write the norm before a mixer, in FP32 and as the
     /// input of the next projection. The bindings are hidden, residual, RMS
-    /// weight and norm, which may be the residual. `rows` holds the live
+    /// weight and norm, which may be the residual. A residual that is the hidden
+    /// plane has been added, here and in `stage_ffn_half_norm`. `rows` holds the live
     /// positions and those of the plane, here and below.
     #[cfg(feature = "prefill-fp16")]
     fn stage_mixer_norm(&mut self, _rows: [u32; 2], _slices: [Slice; 4]) -> io::Result<()> { Err(unsupported()) }
@@ -253,6 +258,14 @@ struct Workspace {
     key: Plane,
     value: Plane,
     packed: Slice,
+    /// Whether the products of this block add their residuals, so that only
+    /// `hidden` lives between layers.
+    #[cfg(feature = "prefill-fp16")]
+    adds: bool,
+    /// Bytes of each plane of a further block that lives between layers, where
+    /// some blocks of the prompt add their residuals, or zero.
+    #[cfg(feature = "prefill-fp16")]
+    slot: usize,
 }
 
 impl Workspace {
@@ -292,7 +305,11 @@ impl Workspace {
         let beta = Plane { slice: alpha.at(n), stride: RANK_STRIDE };
         let gates = Plane { slice: beta.at(n), stride: GATE_STRIDE };
         Self { wide_rows, compact_ffn: false, n, storage_n:n, len, hidden, norm, qkv, z, alpha, beta, gates, mixed, projected,
-            gate, up, key, value, packed }
+            gate, up, key, value, packed,
+            #[cfg(feature = "prefill-fp16")]
+            adds: false,
+            #[cfg(feature = "prefill-fp16")]
+            slot: 0 }
     }
 
     #[cfg(feature = "prefill-hybrid")]
@@ -360,16 +377,20 @@ impl Workspace {
     /// Bytes of a further block beside the first one.
     #[cfg(feature = "prefill-fp16")]
     fn beside_len(&self, turn: Turn) -> usize {
+        let planes = 2 * self.storage_n * HIDDEN * 4;
         match turn {
             Turn::Tensor => self.planes_len() + self.storage_n * INTERMEDIATE * 2,
-            Turn::Layer => 2 * self.storage_n * HIDDEN * 4,
+            // Two planes of a narrow block share a slot.
+            Turn::Layer if self.slot != 0 => if self.adds || planes <= self.slot { self.slot } else { 2 * self.slot },
+            Turn::Layer => planes,
         }
     }
 
     /// The workspace of a further block at `base`, and its place for staged
     /// inputs when it has one. The rest belongs to the group's `first` block.
     /// Small projections always pack in its buffer, because no block holds
-    /// them for longer. Between layers only `hidden` and `norm` live.
+    /// them for longer. Between layers only `hidden` and `norm` live, or
+    /// `hidden` alone when the products add their residuals.
     #[cfg(feature = "prefill-fp16")]
     fn beside(&self, base: Slice, first: &Self, turn: Turn) -> (Self, Option<Slice>) {
         let mut work = self.clone();
@@ -379,7 +400,9 @@ impl Workspace {
             work = first.clone();
             (work.n, work.storage_n) = (self.n, self.storage_n);
             work.hidden.slice = base;
-            work.norm.slice = offset(base, self.storage_n * HIDDEN * 4);
+            (work.adds, work.slot) = (self.adds, self.slot);
+            if self.adds && first.adds { return (work, None); }
+            work.norm.slice = offset(base, self.beside_len(turn) / 2);
             return (work, None);
         }
         for plane in [&mut work.hidden, &mut work.norm, &mut work.qkv, &mut work.z, &mut work.alpha, &mut work.beta,
@@ -430,7 +453,11 @@ impl Workspace {
         // One reusable matrix; no extra copy of the complete model.
         len += HIDDEN * INTERMEDIATE / 32 * 34;
         Self { wide_rows, compact_ffn: false, n, storage_n:n, len, hidden, norm, qkv, z, alpha, beta, gates, mixed, projected,
-            gate, up, key, value, packed }
+            gate, up, key, value, packed,
+            #[cfg(feature = "prefill-fp16")]
+            adds: false,
+            #[cfg(feature = "prefill-fp16")]
+            slot: 0 }
     }
 
     #[cfg(feature = "prefill-fp16")]
@@ -549,6 +576,14 @@ impl Workspace {
         let staged = share && !_shifted && e.stages_inputs(self.storage_n);
         #[cfg(feature = "prefill-fp16")]
         let rows = [self.n as u32, self.storage_n as u32];
+        #[cfg(feature = "prefill-fp16")]
+        let adds = self.adds;
+        #[cfg(not(feature = "prefill-fp16"))]
+        let adds = false;
+        // The layout of the blocks counts on it.
+        #[cfg(feature = "prefill-fp16")]
+        if adds && !staged { return Err(io::Error::other("A block cannot add its residuals")); }
+        let residual = if adds { self.hidden } else { self.projected };
         #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
         let recurrent = if share {
             e.recurrent_inputs_destination(|| self.recurrent_source())
@@ -568,7 +603,8 @@ impl Workspace {
                 // The layer before left its residual in the plane of the norm,
                 // which lives between layers. X does not.
                 if staged {
-                    e.stage_mixer_norm(rows, [self.hidden.slice, self.norm.slice, layer.norm, self.norm.slice])?;
+                    let residual = if adds { self.hidden } else { self.norm };
+                    e.stage_mixer_norm(rows, [self.hidden.slice, residual.slice, layer.norm, self.norm.slice])?;
                 }
             }
             match &layer.mixer {
@@ -637,7 +673,9 @@ impl Workspace {
                             &[self.mixed.slice,self.z.slice,w.norm],Some((3,&eps)))?;
                         e.buffer_barrier()?;
                     }
-                    self.project(e,w.output,self.mixed,self.projected,HIDDEN,HIDDEN)?;
+                    #[cfg(feature = "prefill-fp16")]
+                    if adds { e.add_next_projection()?; }
+                    self.project(e, w.output, self.mixed, residual, HIDDEN, HIDDEN)?;
                 }
                 BoundMixer::Attention {weights:w,work}=>{
                     if !last || complete { self.project(e,w.query_gate,self.norm,self.qkv,2*HIDDEN,HIDDEN)?; }
@@ -705,15 +743,18 @@ impl Workspace {
                     if share {
                         e.capture_owner_and_queries(start, index, [key, value, self.mixed.slice])?;
                     }
-                    self.project(e,w.output,self.mixed,self.projected,HIDDEN,HIDDEN)?;
+                    #[cfg(feature = "prefill-fp16")]
+                    if adds { e.add_next_projection()?; }
+                    self.project(e, w.output, self.mixed, residual, HIDDEN, HIDDEN)?;
                 }
             }
             e.buffer_barrier()?;
             #[cfg(feature = "prefill-fp16")]
             let half_norm = !_shifted && share && e.stage_ffn_half_norm([self.n as u32, self.storage_n as u32],
-                [self.hidden.slice, self.projected.slice, layer.post_attention_norm, self.norm.slice])?;
+                [self.hidden.slice, residual.slice, layer.post_attention_norm, self.norm.slice])?;
             #[cfg(not(feature = "prefill-fp16"))]
             let half_norm = false;
+            if adds && !half_norm { return Err(io::Error::other("Missing norm for added residuals")); }
             if !half_norm { self.normalize(e,self.projected,layer.post_attention_norm)?; }
             let mut activation = gate;
             if self.storage_n==4 {
@@ -737,7 +778,9 @@ impl Workspace {
             let layout=if cfg!(all(feature="ffn-down-tile",not(feature="batch-verify"))) {WeightLayout::DownTiles} else {WeightLayout::RowBlocks};
             #[cfg(feature = "prefill-fp16")]
             if staged && !last {
-                self.project_layout(e, layer.ffn_down, activation, self.norm, HIDDEN, INTERMEDIATE, layout)?;
+                if adds { e.add_next_projection()?; }
+                let output = if adds { self.hidden } else { self.norm };
+                self.project_layout(e, layer.ffn_down, activation, output, HIDDEN, INTERMEDIATE, layout)?;
                 e.buffer_barrier()?;
                 continue;
             }
@@ -863,8 +906,19 @@ pub(crate) struct Plan {
     /// Pad the last block of a generation prompt to a tile of 64 positions.
     #[cfg(feature = "prefill-fp16")]
     pub(crate) padded_tail: bool,
+    /// The products add their residuals, in the blocks that can.
+    #[cfg(feature = "prefill-fp16")]
+    pub(crate) added: Option<Added>,
     /// The work space is in pieces (`crate::prompt_space`).
     pub(crate) seated: bool,
+}
+
+/// How the blocks of a prompt add their residuals (`PromptForms::added_residuals`).
+#[cfg(feature = "prefill-fp16")]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Added {
+    /// Whether a last block that fills tiles of 64 positions does too.
+    pub tails: bool,
 }
 
 impl Plan {
@@ -880,6 +934,8 @@ impl Plan {
             leave_rest: false,
             #[cfg(feature = "prefill-fp16")]
             padded_tail: false,
+            #[cfg(feature = "prefill-fp16")]
+            added: None,
             seated: false,
         }
     }
@@ -954,7 +1010,8 @@ impl Plan {
     #[cfg(feature = "prefill-fp16")]
     pub(crate) fn trial(&self) -> Self {
         let first = &self.widths[0];
-        Self { one_tail: self.one_tail, leave_rest: self.leave_rest, padded_tail: self.padded_tail, ..Self::new(first.hidden.slice.buffer, first.wide_rows) }
+        Self { one_tail: self.one_tail, leave_rest: self.leave_rest, padded_tail: self.padded_tail,
+            added: self.added, ..Self::new(first.hidden.slice.buffer, first.wide_rows) }
     }
 
     /// Whether the expanded tensors are in parts (`WEIGHT_PART_BYTES`).
@@ -973,10 +1030,12 @@ impl Plan {
 
     /// The pieces of the memory that `layout` shares between blocks: two
     /// feed-forward tensors, the two halves of the mixer's, and the planes of
-    /// each further block.
+    /// each further block, or each plane where the blocks add their residuals.
     #[cfg(feature = "prefill-fp16")]
     pub(crate) fn shared_pieces(&self, prompt: usize, layout: &SharedLayout) -> Vec<usize> {
-        let block = self.full_for(prompt).beside_len(Turn::Layer);
+        let full = self.full_for(prompt);
+        let planes = if self.adds_in_full(full) { 1 } else { 2 };
+        let block = planes * full.storage_n * HIDDEN * 4;
         let mut pieces = if self.cuts_weights() { vec![WEIGHT_PART_BYTES; CUT_BANK_BYTES / WEIGHT_PART_BYTES] } else {
             if layout.turn == Turn::Tensor { return vec![layout.bytes]; }
             let ffn = 2 * HIDDEN * INTERMEDIATE;
@@ -1009,6 +1068,8 @@ impl Plan {
     #[cfg(feature = "prefill-fp16")]
     pub(crate) fn shared_layout(&self, skip: usize, prompt: usize, count: usize, scratch: bool) -> Option<SharedLayout> {
         let blocks = self.blocks(self.full_for(prompt), skip, prompt);
+        // A block that adds its residuals keeps one plane between layers, not two.
+        let count = if blocks.first().is_some_and(|block| block.work.adds) { (2 * count).max(2) - 1 } else { count };
         let groups = groups(&blocks, count);
         if groups.iter().all(|group| group.len() < 2) { return None; }
         let turns = if self.cuts_weights() { &[Turn::Layer][..] } else { &[Turn::Tensor, Turn::Layer] };
@@ -1021,9 +1082,33 @@ impl Plan {
         }).min_by_key(|layout| layout.bytes)
     }
 
+    /// Whether full blocks like `full` add their residuals.
+    #[cfg(feature = "prefill-fp16")]
+    fn adds_in_full(&self, full: &Workspace) -> bool {
+        self.added.is_some() && (self.cuts_weights() || full.n == HALF_FULL_WIDTH)
+    }
+
     /// The blocks of at least one tile that a prompt runs as after its first
     /// `skip` positions, a multiple of the full block.
     fn blocks(&self, full: &Workspace, skip: usize, prompt: usize) -> Vec<Block> {
+        #[allow(unused_mut)]
+        let mut blocks = self.split(full, skip, prompt);
+        #[cfg(feature = "prefill-fp16")]
+        if let Some(added) = self.added {
+            for Block { work, full: whole, .. } in &mut blocks {
+                work.adds = if *whole { self.adds_in_full(full) } else { added.tails && work.storage_n % 64 == 0 };
+            }
+            // The first block of a group lends its norm to the others.
+            let any = blocks.first().is_some_and(|block| block.work.adds);
+            for block in &mut blocks {
+                block.work.adds &= any;
+                block.work.slot = if any { full.storage_n * HIDDEN * 4 } else { 0 };
+            }
+        }
+        blocks
+    }
+
+    fn split(&self, full: &Workspace, skip: usize, prompt: usize) -> Vec<Block> {
         let mut blocks: Vec<Block> = Vec::new();
         let mut consumed = skip;
         let mut push = |work: Workspace, full: bool| {
@@ -1423,6 +1508,50 @@ mod alias_tests {
             .all(|&n| layout(n, auto_shared_blocks(n, false)).map_or(0, |l| l.bytes) <= 512 << 20));
         assert_eq!(layout(4097, 2).unwrap().turn, Turn::Tensor);
         assert_eq!(layout(10_000, 4).unwrap().turn, Turn::Layer);
+    }
+
+    #[cfg(feature = "prefill-fp16")]
+    #[test]
+    fn blocks_that_add_their_residuals_keep_one_plane_between_layers() {
+        let base = Slice { buffer: 11, byte_offset: 0 };
+        let usual = Plan::new(9, true).with_wide_hybrid(HALF_FULL_WIDTH);
+        for (tails, padded) in [(false, false), (true, false), (true, true)] {
+            let mut plan = Plan::new(9, true).with_wide_hybrid(HALF_FULL_WIDTH);
+            plan.added = Some(Added { tails });
+            (plan.leave_rest, plan.padded_tail) = (padded, padded);
+            for prompt in [8_193, 10_000, 10_017, 30_000, 50_000, 100_000] {
+                for count in [3, 4, 6, 8] {
+                    let layout = plan.shared_layout(0, prompt, count, false).unwrap();
+                    let before = usual.shared_layout(0, prompt, count, false).unwrap();
+                    if layout.turn != Turn::Layer { continue; }
+                    assert_eq!(layout.count, 2 * count - 1);
+                    // The blocks after the full ones may keep two planes.
+                    let more = if padded { 0 } else { 64 << 20 };
+                    assert!(prompt < 20_000 || layout.bytes <= before.bytes + more, "{prompt} {count}");
+                    let mut ends = Vec::new();
+                    for piece in plan.shared_pieces(prompt, &layout) { ends.push(ends.last().unwrap_or(&0) + piece); }
+                    assert_eq!(ends.last(), Some(&layout.bytes));
+                    let blocks = plan.blocks(plan.full_for(prompt), 0, prompt);
+                    for group in groups(&blocks, layout.count) {
+                        let first = &group[0].work;
+                        assert!(first.adds || group.len() == 1);
+                        let mut place = offset(base, layout.blocks);
+                        for block in &group[1..] {
+                            let (work, _) = block.work.beside(place, first, Turn::Layer);
+                            assert_eq!(work.adds, work.norm.slice.buffer == 9);
+                            for plane in [work.hidden, work.norm].into_iter().filter(|p| p.slice.buffer == 11) {
+                                let range = extent(plane, work.storage_n);
+                                assert!(range.start >= place.byte_offset
+                                    && range.end <= place.byte_offset + block.work.beside_len(Turn::Layer));
+                                assert!(ends.iter().all(|&end| end <= range.start || end >= range.end), "{prompt} {count}");
+                            }
+                            place = offset(place, block.work.beside_len(Turn::Layer));
+                        }
+                        assert!(place.byte_offset <= layout.bytes);
+                    }
+                }
+            }
+        }
     }
 
     fn extent(plane: Plane, n: usize) -> Range<usize> {

@@ -732,6 +732,9 @@ impl NativeModel {
         self.prompt_forms = forms;
         if self.half_prefill && forms.delta_eight { unsafe { self.pipelines.try_enable_delta_eight(self.device.0); } }
         if self.half_prefill && forms.staged_inputs { unsafe { self.pipelines.try_enable_staged_inputs(self.device.0); } }
+        if self.half_prefill && forms.staged_inputs && forms.added_residuals {
+            unsafe { self.pipelines.try_enable_added_residuals(self.device.0); }
+        }
         #[cfg(all(feature = "sequences", feature = "kv-fp16"))]
         if self.half_prefill && self.bindings.workspace.sequences() == 1 {
             unsafe {
@@ -1170,7 +1173,13 @@ impl NativeModel {
             let end = !blocked.plan.one_tail && (2..=crate::prefill::MIN_PROMPT - 1)
                 .all(|count| self.ends_in_a_pass(end - count, count));
             let (rest, tail) = (serves && end && forms.leaves_rest(), serves && end && forms.padded_tail);
-            if let Some(blocked) = self.blocked_prefill.as_mut() { (blocked.plan.leave_rest, blocked.plan.padded_tail) = (rest, tail); }
+            let added = serves && forms.staged_inputs && forms.added_residuals && self.bindings.workspace.sequences() == 1
+                && self.pipelines.supports_added_residuals() && self.pipelines.supports_half_ffn_rms();
+            if let Some(blocked) = self.blocked_prefill.as_mut() {
+                let plan = &mut blocked.plan;
+                (plan.leave_rest, plan.padded_tail) = (rest, tail);
+                plan.added = added.then_some(crate::prefill::Added { tails: forms.tail_kernels });
+            }
         }
         #[cfg(feature = "prefill-fp16")]
         if use_blocked && hybrid_route {

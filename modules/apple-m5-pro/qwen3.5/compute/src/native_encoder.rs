@@ -64,6 +64,9 @@ pub(crate) fn entry(kernel: Kernel) -> &'static str {
         Kernel::PrefillDeltaEight => "lwie_prefill_delta_eight",
         Kernel::PrefillStagedNorm => "lwie_prefill_staged_norm",
         Kernel::PrefillStagedOutput => "lwie_prefill_staged_output",
+        Kernel::PrefillAddedNorm => "lwie_prefill_added_norm",
+        Kernel::PrefillAddedFfnNorm => "lwie_prefill_added_ffn_norm",
+        Kernel::PrefillHalfTile64Added => "lwie_prefill_half_tile64_added",
         #[cfg(feature = "prefill-fp16")]
         Kernel::PrefillAttentionBlock => "lwie_prefill_attention_block",
         #[cfg(feature = "prefill-fp16")]
@@ -194,6 +197,9 @@ pub(crate) struct Pipelines {
     /// The norm before a mixer and the output of the recurrence, with FP16 copies.
     #[cfg(feature = "prefill-fp16")]
     staged_inputs: Option<[OwnedMetal; 2]>,
+    /// The product that adds its output to the hidden state, and the norms after it.
+    #[cfg(feature = "prefill-fp16")]
+    added_residuals: Option<[OwnedMetal; 3]>,
     #[cfg(feature = "prefill-fp16")]
     registers: Option<OwnedMetal>,
     #[cfg(feature = "prefill-fp16")]
@@ -280,6 +286,8 @@ impl Pipelines {
             delta_eight: None,
             #[cfg(feature = "prefill-fp16")]
             staged_inputs: None,
+            #[cfg(feature = "prefill-fp16")]
+            added_residuals: None,
             #[cfg(feature = "prefill-fp16")]
             registers: None,
             #[cfg(feature = "prefill-fp16")]
@@ -477,6 +485,19 @@ impl Pipelines {
 
     #[cfg(feature = "prefill-fp16")]
     pub(crate) fn supports_staged_inputs(&self) -> bool { self.staged_inputs.is_some() }
+
+    /// Compile the kernels that add each residual where its product ends.
+    #[cfg(feature = "prefill-fp16")]
+    pub(crate) unsafe fn try_enable_added_residuals(&mut self, device: *const c_void) {
+        if self.added_residuals.is_some() { return; }
+        let compile = |source, kernel, threads| unsafe { Self::compile_alone(device, source, entry(kernel), threads) };
+        let norm = |kernel| compile(include_str!("prefill_staged_inputs.metal"), kernel, crate::residual_rms::THREADS);
+        let tile = || compile(include_str!("prefill_added_tile.metal"), Kernel::PrefillHalfTile64Added, 64);
+        self.added_residuals = (|| Some([norm(Kernel::PrefillAddedNorm)?, norm(Kernel::PrefillAddedFfnNorm)?, tile()?]))();
+    }
+
+    #[cfg(feature = "prefill-fp16")]
+    pub(crate) fn supports_added_residuals(&self) -> bool { self.added_residuals.is_some() && self.supports_staged_inputs() }
 
     /// The entry `name` of a library with `source` alone, in threadgroups of `threads`.
     #[cfg(feature = "prefill-fp16")]
@@ -838,6 +859,12 @@ impl Pipelines {
         #[cfg(feature = "prefill-fp16")]
         if kernel == Kernel::PrefillHalfDeltaFour {
             return self.half.as_ref().and_then(|half| half.delta_four.as_ref()).map_or(ptr::null(), |p| p.0);
+        }
+        #[cfg(feature = "prefill-fp16")]
+        if let Some(i) = [Kernel::PrefillAddedNorm, Kernel::PrefillAddedFfnNorm, Kernel::PrefillHalfTile64Added]
+            .iter().position(|&k| k == kernel)
+        {
+            return self.added_residuals.as_ref().map_or(ptr::null(), |p| p[i].0);
         }
         #[cfg(feature = "prefill-fp16")]
         if matches!(kernel, Kernel::PrefillStagedNorm | Kernel::PrefillStagedOutput) {
