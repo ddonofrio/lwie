@@ -33,6 +33,11 @@ class DocumentationTests(unittest.TestCase):
         self.files['README.md'] += '[Guide](missing.md)\n'
         self.assertIn('missing.md', str(validate(self.files)))
 
+    def test_an_explicit_anchor_resolves(self):
+        page = '<a id="old-name"></a>\n\n## New name\n'
+        self.assertFalse([e for e in validate({'a.md': '[x](b.md#old-name)\n', 'b.md': page}) if 'anchor' in e])
+        self.assertTrue([e for e in validate({'a.md': '[x](b.md#other-name)\n', 'b.md': page}) if 'anchor' in e])
+
     def test_anchor_must_resolve(self):
         self.files['modules/README.md'] = '[Build](DEVELOPMENT.md#wrong)\n'
         self.assertIn('#wrong', str(validate(self.files)))
