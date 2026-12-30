@@ -825,6 +825,7 @@ impl NativeModel {
             device_queries: queries,
             narrow_queries: queries && chosen.narrow_queries,
             recurrent_inputs: inputs,
+            narrow_inputs: inputs && chosen.narrow_inputs && chosen.tail_kernels,
             packed_recurrence: inputs && chosen.packed_recurrence && packs,
             ..chosen
         }

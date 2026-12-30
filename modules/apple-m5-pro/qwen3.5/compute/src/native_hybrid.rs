@@ -1323,8 +1323,8 @@ impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
                 Op::DeviceQueries { groups, inputs, packed, params } =>
                     self.live()?.dispatch_device_query_attention(groups, inputs, packed, &params)?,
                 #[cfg(feature = "sequences")]
-                Op::RecurrentInputs(bindings, ring_start, packed) =>
-                    self.live()?.prepare_recurrent_inputs(bindings, ring_start, packed)?,
+                Op::RecurrentInputs(bindings, start_rows, packed) =>
+                    self.live()?.prepare_recurrent_inputs(bindings, start_rows, packed)?,
                 Op::Layer => {}
                 Op::Barrier => self.live()?.buffer_barrier()?,
             }
@@ -1404,7 +1404,8 @@ impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
 
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
     fn recurrent_inputs_destination(&self, layout: impl FnOnce() -> Option<Slice>) -> Option<Slice> {
-        if !self.recurrent_inputs || !self.full_half_block { return None; }
+        if !self.recurrent_inputs || !self.full_half_block || self.cut { return None; }
+        if self.tail_block && !self.forms.narrow_inputs { return None; }
         #[cfg(test)]
         if !RECURRENT_INPUTS.get().0 { return None; }
         let raw = layout()?;
@@ -1430,12 +1431,12 @@ impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
     }
 
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
-    fn prepare_recurrent_inputs(&mut self, bindings: [Slice; 7], ring_start: u32) -> io::Result<()> {
+    fn prepare_recurrent_inputs(&mut self, bindings: [Slice; 7], start_rows: [u32; 2]) -> io::Result<()> {
         if self.up_gate.is_some() || self.half_activation_source.is_some() || self.gate_half_norm {
             return Err(io::Error::other("Incomplete FP16 feed-forward projection"));
         }
         let packed = self.packed_recurrence[0];
-        self.encoder()?.prepare_recurrent_inputs(bindings, ring_start, packed)?;
+        self.encoder()?.prepare_recurrent_inputs(bindings, start_rows, packed)?;
         self.packed_recurrence[1] = packed;
         // The intermediate rank projections have finished using staged X.
         self.staged_half_input = None;
@@ -1577,6 +1578,8 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
     let prepared_plain_queries = prepared_plain_queries || packs_queries;
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
     let prepares_inputs = forms.recurrent_inputs && model.bindings.workspace.sequences() == 1;
+    #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
+    let forms = crate::prompt_forms::PromptForms { narrow_inputs: forms.narrow_inputs && prepares_inputs, ..forms };
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
     let recurrent_inputs = _plain_prefill && head.is_none() && mode.is_none()
         && (model.prepared_pair.as_ref().is_some_and(|pair| pair.staging.is_some()) || prepares_inputs)

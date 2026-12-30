@@ -245,7 +245,7 @@ pub(crate) trait PrefillEncoder: Encoder {
 
     /// The bindings are raw QKV, alternate QKV, ring, filters, rank and gate weights.
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
-    fn prepare_recurrent_inputs(&mut self, _bindings: [Slice; 7], _ring_start: u32) -> io::Result<()> {
+    fn prepare_recurrent_inputs(&mut self, _bindings: [Slice; 7], _start_rows: [u32; 2]) -> io::Result<()> {
         Err(io::Error::new(io::ErrorKind::Unsupported, "Recurrent preparation is unavailable"))
     }
 }
@@ -571,21 +571,24 @@ impl Workspace {
 
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
     fn recurrent_source(&self) -> Option<Slice> {
-        const RANK_BYTES: usize = HALF_FULL_WIDTH * 64 * size_of::<f32>();
+        let rank_bytes = self.n * 64 * size_of::<f32>();
+        let qkv_bytes = self.n * QKV * size_of::<f32>();
         let raw = self.qkv.slice;
         let up = self.up.slice;
-        if self.n != HALF_FULL_WIDTH || self.storage_n != HALF_FULL_WIDTH
+        // The planes of a narrower block lie in the pieces of a full one, `up` in one of its own.
+        let full = self.n == HALF_FULL_WIDTH;
+        if self.n == 0 || self.n % 64 != 0 || self.n > HALF_FULL_WIDTH || self.storage_n != self.n
             || self.qkv.stride != QKV || self.z.stride != HIDDEN || self.mixed.stride != HIDDEN
             || self.alpha.stride != 64 || self.beta.stride != 64 || self.gates.stride != 64
             || [self.z.slice, up, self.alpha.slice, self.beta.slice, self.gates.slice]
                 .iter().any(|slice| slice.buffer != raw.buffer)
             || self.mixed.slice != up
-            || raw.byte_offset.checked_add(FULL_RECURRENT_QKV_BYTES) != Some(self.z.slice.byte_offset)
-            || self.z.slice.byte_offset.checked_add(FULL_RECURRENT_QKV_BYTES / 2) != Some(up.byte_offset)
-            || up.byte_offset.checked_add(48 * 1024 * 1024) != Some(self.alpha.slice.byte_offset)
-            || self.alpha.slice.byte_offset.checked_add(RANK_BYTES) != Some(self.beta.slice.byte_offset)
-            || self.beta.slice.byte_offset.checked_add(RANK_BYTES) != Some(self.gates.slice.byte_offset)
-            || self.gates.slice.byte_offset.checked_add(RANK_BYTES)? > self.len
+            || raw.byte_offset.checked_add(qkv_bytes) != Some(self.z.slice.byte_offset)
+            || full && self.z.slice.byte_offset.checked_add(qkv_bytes / 2) != Some(up.byte_offset)
+            || up.byte_offset.checked_add(self.n * 24 * 1024) != Some(self.alpha.slice.byte_offset)
+            || self.alpha.slice.byte_offset.checked_add(rank_bytes) != Some(self.beta.slice.byte_offset)
+            || self.beta.slice.byte_offset.checked_add(rank_bytes) != Some(self.gates.slice.byte_offset)
+            || self.gates.slice.byte_offset.checked_add(rank_bytes)? > self.len
         {
             return None;
         }
@@ -722,7 +725,7 @@ impl Workspace {
                             e.check_recurrent_weight_witness(w.qkv, alternate);
                             #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
                             e.prepare_recurrent_inputs([self.qkv.slice, alternate, work.history, w.convolution,
-                                self.alpha.slice, w.dt_bias, w.a], (start % 3) as u32)?;
+                                self.alpha.slice, w.dt_bias, w.a], [(start % 3) as u32, self.n as u32])?;
                             alternate
                         } else {
                             e.dispatch(Kernel::PrefillConv,64,128,
@@ -1702,6 +1705,14 @@ mod alias_tests {
         work.gates.slice.byte_offset = usize::MAX;
         assert!(work.recurrent_source().is_none());
         assert!(Workspace::new_disjoint(0, HALF_FULL_WIDTH, true).recurrent_source().is_none());
+        // A last block that fills tiles of 64, by itself and in the pieces of a full one.
+        let full = Workspace::new(0, HALF_FULL_WIDTH, true);
+        for rows in [64, 1_024, 1_792] {
+            let tail = full.tail(rows);
+            assert_eq!(tail.recurrent_source(), Some(tail.qkv.slice), "{rows}");
+            assert_eq!(tail.within(&full).recurrent_source(), Some(full.qkv.slice), "{rows}");
+        }
+        assert!(full.tail(1_760).recurrent_source().is_none());
     }
 
     #[test]

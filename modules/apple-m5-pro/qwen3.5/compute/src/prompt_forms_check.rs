@@ -5,12 +5,13 @@ use crate::{attention_dispatch::MatrixReader, native_encoder::{trial_dispatch, t
 use std::{env, time::{Duration, Instant}};
 
 /// The forms that keep every bit, alone and together.
-const EXACT: [&str; 10] = ["tail_kernels", "last_pass", "device_queries", "recurrent_inputs", "staged_inputs",
+const EXACT: [&str; 11] = ["tail_kernels", "last_pass", "device_queries", "recurrent_inputs", "staged_inputs",
     "tail_kernels,staged_inputs,added_residuals",
     "tail_kernels,last_pass,device_queries,recurrent_inputs,staged_inputs,added_residuals",
     "recurrent_inputs,packed_recurrence",
     "tail_kernels,last_pass,device_queries,narrow_queries,recurrent_inputs,staged_inputs,added_residuals",
-    "tail_kernels,last_pass,device_queries,narrow_queries,recurrent_inputs,packed_recurrence,staged_inputs,added_residuals"];
+    "tail_kernels,recurrent_inputs,narrow_inputs",
+    "tail_kernels,last_pass,device_queries,narrow_queries,recurrent_inputs,packed_recurrence,narrow_inputs,staged_inputs,added_residuals"];
 
 /// Take the forms `names`, `all` for the served ones. After an `@` come the MiB that the
 /// work space of a long prompt may take outside the caches, and after an `x` the blocks

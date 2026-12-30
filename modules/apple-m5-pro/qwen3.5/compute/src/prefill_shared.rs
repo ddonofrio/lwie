@@ -21,7 +21,7 @@ pub(super) enum Op {
     Dispatch { kernel: Kernel, groups: u32, threads: u32, bindings: Vec<Slice>, inline: Option<(usize, Vec<u8>)> },
     DeviceQueries { groups: u32, inputs: [Slice; 4], packed: Slice, params: [u8; 8] },
     #[cfg(feature = "sequences")]
-    RecurrentInputs([Slice; 7], u32, bool),
+    RecurrentInputs([Slice; 7], [u32; 2], bool),
     /// The start of a layer.
     Layer,
     Barrier,
@@ -69,10 +69,10 @@ impl Target<'_> {
     }
 
     #[cfg(feature = "sequences")]
-    pub(super) fn prepare_recurrent_inputs(&mut self, bindings: [Slice; 7], ring_start: u32, packed: bool) -> io::Result<()> {
+    pub(super) fn prepare_recurrent_inputs(&mut self, bindings: [Slice; 7], start_rows: [u32; 2], packed: bool) -> io::Result<()> {
         match self {
-            Self::Live(e) => e.prepare_recurrent_inputs(bindings, ring_start, packed),
-            Self::Record(ops) => { ops.push(Op::RecurrentInputs(bindings, ring_start, packed)); Ok(()) }
+            Self::Live(e) => e.prepare_recurrent_inputs(bindings, start_rows, packed),
+            Self::Record(ops) => { ops.push(Op::RecurrentInputs(bindings, start_rows, packed)); Ok(()) }
         }
     }
 }

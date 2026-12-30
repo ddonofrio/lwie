@@ -1,7 +1,6 @@
 #include <metal_stdlib>
 using namespace metal;
 
-constant uint width = 2048;
 constant uint channels = 8192;
 constant uint tile_rows = 64;
 constant uint rank_stride = 64;
@@ -22,14 +21,14 @@ kernel void lwie_prefill_recurrent_inputs_owned(device const float *raw_qkv [[bu
     device float *prepared_qkv [[buffer(1)]], device float *ring [[buffer(2)]],
     device const float4 *weights [[buffer(3)]], device float *rank [[buffer(4)]],
     device const float *dt_bias [[buffer(5)]], device const float *decay [[buffer(6)]],
-    constant uint2 &parameters [[buffer(7)]], uint group [[threadgroup_position_in_grid]],
+    constant uint4 &parameters [[buffer(7)]], uint group [[threadgroup_position_in_grid]],
     uint simd [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
     const uint tile = group / 16;
     const uint head = (group % 16) * 4 + simd;
     const uint channel = head * 128 + lane;
     const bool normalize = head < 32;
     const float epsilon = as_type<float>(parameters.x);
-    const uint start = parameters.y;
+    const uint start = parameters.y, width = parameters.z;
     const device float *alpha = rank;
     const device float *beta = rank + width * rank_stride;
     device float2 *gates = (device float2 *)(rank + 2 * width * rank_stride);
