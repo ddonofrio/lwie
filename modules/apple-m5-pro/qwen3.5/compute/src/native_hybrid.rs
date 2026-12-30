@@ -134,7 +134,7 @@ fn stage(kernel: Kernel, inline: Option<(usize, &[u8])>) -> Stage {
     #[cfg(all(feature = "attention-chunked", feature = "kv-fp16"))]
     if kernel == Kernel::AttentionChunksSplitF16Packed { return Stage::Attention; }
     #[cfg(feature = "prefill-fp16")]
-    if matches!(kernel, Kernel::PrefillHalfDeltaTwo | Kernel::PrefillHalfDeltaFour | Kernel::PrefillDeltaEight) { return Stage::DeltaStep; }
+    if matches!(kernel, Kernel::PrefillHalfDeltaTwo | Kernel::PrefillHalfDeltaFour) { return Stage::DeltaStep; }
     #[cfg(feature = "prefill-fp16")]
     if kernel == Kernel::PrefillDictionaryInputs { return Stage::DictionaryInputs; }
     #[cfg(feature = "prefill-fp16")]
@@ -299,28 +299,6 @@ pub(super) struct Seats {
     pub ends: Vec<crate::prompt_space::End>,
 }
 
-/// A committed command. Its memory must outlive it, so it waits when it drops.
-#[cfg(feature = "prefill-fp16")]
-struct Started(Pending);
-
-#[cfg(feature = "prefill-fp16")]
-impl Started {
-    fn wait(&self) -> io::Result<()> {
-        if unsafe { lwie_hybrid_wait(self.0.buffer.0) } != 0 { return Err(io::Error::other("Metal command did not complete")); }
-        Ok(())
-    }
-}
-
-#[cfg(feature = "prefill-fp16")]
-impl Drop for Started {
-    fn drop(&mut self) { let _ = self.wait(); }
-}
-
-/// Dispatches after which the device starts. Those of eight blocks take longer
-/// than the host needs to encode the rest of a prompt.
-#[cfg(feature = "prefill-fp16")]
-const EARLY_DISPATCHES: usize = 256;
-
 struct HybridEncoder<'a> {
     profile: Option<Profile>,
     queue: &'a OwnedMetal,
@@ -351,9 +329,6 @@ struct HybridEncoder<'a> {
     /// The position up to which such a block reads attention with the register reader.
     #[cfg(feature = "prefill-fp16")]
     tail_register_end: usize,
-    /// The command that the device runs while the host encodes the rest.
-    #[cfg(feature = "prefill-fp16")]
-    started: Option<Started>,
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
     recurrent_inputs: bool,
     #[cfg(feature="prefill-fp16")]
@@ -362,6 +337,9 @@ struct HybridEncoder<'a> {
     register_full_end: usize,
     #[cfg(feature = "prefill-fp16")]
     single_register_end: usize,
+    /// The position up to which a session of one sequence packs its queries.
+    #[cfg(feature = "prefill-fp16")]
+    device_query_end: usize,
     #[cfg(feature="prefill-fp16")]
     up_gate: Option<Slice>,
     #[cfg(feature="prefill-fp16")]
@@ -497,11 +475,11 @@ fn block_attention(choice:crate::attention_dispatch::PrefillAttention,kernel:Ker
 
 #[cfg(feature = "prefill-fp16")]
 fn device_query_block(choice: crate::attention_dispatch::PrefillAttention, first: u32, full_end: usize,
-    verified: bool) -> Option<(u32, [u8; 8])> {
+    single_end: usize, verified: bool) -> Option<(u32, [u8; 8])> {
     if !verified || first == 0 { return None; }
     let (block, groups, params) = block_attention(choice, Kernel::PrefillAttentionPairHalf,
         2 * REGISTER_BLOCK_WIDTH as u32, Some((4, &first.to_le_bytes())))?;
-    let selected = register_attention(block, first as usize, REGISTER_BLOCK_WIDTH, full_end, verified);
+    let selected = register_attention_for_block(block, first as usize, REGISTER_BLOCK_WIDTH, full_end, single_end, verified, true);
     (selected == Kernel::PrefillAttentionBlockHalfRegisters).then_some((groups, params))
 }
 
@@ -806,17 +784,6 @@ impl HybridEncoder<'_> {
         n == DIRECT_HALF_POSITIONS || self.tail_block || (self.cut && self.full_half_block)
     }
 
-    /// Hand what is encoded to the device and go on in a new command.
-    fn start_early(&mut self) -> io::Result<()> {
-        if self.profile.is_some() || self.started.is_some() { return Ok(()); }
-        let next = Pending::begin(self.queue)?;
-        let mut first = self.pending.replace(next).ok_or_else(|| io::Error::other("Missing hybrid command"))?;
-        first.end();
-        unsafe { lwie_hybrid_commit(first.buffer.0) };
-        self.started = Some(Started(first));
-        Ok(())
-    }
-
     fn expand_weights(&mut self, tensor: StagedWeights, w: Slice) -> io::Result<()> {
         let StagedWeights { source, layout, m, k } = tensor;
         if let Some(record) = self.record.as_ref() {
@@ -1083,9 +1050,6 @@ impl Encoder for HybridEncoder<'_> {
                     #[cfg(not(test))]
                     let enabled=true;
                     if enabled {
-                        if self.forms.delta_eight && self.pipelines.supports_delta_eight() {
-                            return self.encoder()?.dispatch(Kernel::PrefillDeltaEight,groups/8,threads,bindings,inline);
-                        }
                         if self.full_half_block && self.is_direct(width)
                             && self.pipelines.supports_half_delta_four()
                         {
@@ -1343,12 +1307,7 @@ impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
         if let Some((_, x)) = self.half_slots.as_mut() { *x = inputs; }
         self.staged_half_input = None;
         self.share_half_input = false;
-        let mut dispatches = 0;
         for op in super::prefill_shared::interleave(blocks, turn) {
-            if self.forms.early_commit && self.started.is_none() {
-                dispatches += usize::from(matches!(op, Op::Dispatch { .. }));
-                if dispatches > EARLY_DISPATCHES && op == Op::Barrier { self.start_early()?; }
-            }
             match op {
                 Op::Mark(block, stage) => self.enter((block, stage))?,
                 Op::Weights(tensor, place) => self.expand_weights(tensor, place)?,
@@ -1385,8 +1344,8 @@ impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
         if !DEVICE_Q_TEST.get().0 { return Ok(false); }
 
         let verified = self.pipelines.supports_prefill_registers() && self.pipelines.supports_prefill_device_q();
-        let Some((groups, params)) = device_query_block(self.attention, first, self.register_full_end, verified)
-            else { return Ok(false); };
+        let Some((groups, params)) = device_query_block(self.attention, first, self.register_full_end,
+            self.device_query_end, verified) else { return Ok(false); };
         if self.gate_half_norm || self.up_gate.is_some() || self.half_activation_source.is_some() {
             return Err(io::Error::other("Incomplete FP16 feed-forward projection"));
         }
@@ -1588,22 +1547,27 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
         if sample.get().is_some() { sample.set(Some(model.metal_allocated_bytes())); }
     });
     if mode.is_some() { eprintln!("prefill_host staging_alloc_ms={:.3}",(host_seconds()-started)*1e3); }
+    // One sequence packs its queries at every length, with sampling too: the bits are the same.
+    #[cfg(feature = "prefill-fp16")]
+    let packs_queries = forms.device_queries && model.bindings.workspace.sequences() == 1;
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
     let prepared_plain_queries = head.is_none()
-        && (model.prepared_pair.as_ref().is_some_and(|pair| pair.staging.is_some())
-            || forms.device_queries && model.bindings.workspace.sequences() == 1);
+        && model.prepared_pair.as_ref().is_some_and(|pair| pair.staging.is_some());
     #[cfg(all(feature = "prefill-fp16", feature = "sequences", feature = "sampling"))]
     let prepared_plain_queries = prepared_plain_queries && model.sampling().is_none();
     #[cfg(all(feature = "prefill-fp16", not(feature = "sequences")))]
     let prepared_plain_queries = false;
+    #[cfg(feature = "prefill-fp16")]
+    let prepared_plain_queries = prepared_plain_queries || packs_queries;
+    #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
+    let prepares_inputs = forms.recurrent_inputs && model.bindings.workspace.sequences() == 1;
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
     let recurrent_inputs = _plain_prefill && head.is_none() && mode.is_none()
-        && (model.prepared_pair.as_ref().is_some_and(|pair| pair.staging.is_some())
-            || forms.recurrent_inputs && model.bindings.workspace.sequences() == 1)
+        && (model.prepared_pair.as_ref().is_some_and(|pair| pair.staging.is_some()) || prepares_inputs)
         && model.pipelines.supports_recurrent_inputs() && model.pipelines.supports_half_delta_four()
         && model.prefill_attention != crate::attention_dispatch::PrefillAttention::Query;
     #[cfg(all(feature = "prefill-fp16", feature = "sequences", feature = "sampling"))]
-    let recurrent_inputs = recurrent_inputs && model.sampling().is_none();
+    let recurrent_inputs = recurrent_inputs && (prepares_inputs || model.sampling().is_none());
     #[cfg(all(test, feature = "prefill-fp16", feature = "sequences", feature = "sampling", feature = "mtp", feature = "kv-fp16"))]
     if let Some(extra) = super::prefill_recurrent_inputs_check::coexist_handle(handles.len())? {
         handles.to_mut().push(extra);
@@ -1661,14 +1625,14 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
         forms,
         #[cfg(feature = "prefill-fp16")]
         tail_register_end,
-        #[cfg(feature = "prefill-fp16")]
-        started: None,
         #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
         recurrent_inputs,
         #[cfg(feature = "prefill-fp16")]
         register_full_end,
         #[cfg(feature = "prefill-fp16")]
         single_register_end,
+        #[cfg(feature = "prefill-fp16")]
+        device_query_end: if packs_queries { usize::MAX } else { 0 },
         #[cfg(feature="prefill-fp16")]
         up_gate: None,
         #[cfg(feature="prefill-fp16")]
@@ -1726,8 +1690,6 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
     }
     if let Some(profile)=encoder.profile.take() { return encoder.finish_profiled(profile); }
     encoder.pending.take().ok_or_else(||io::Error::other("Missing hybrid command"))?.finish()?;
-    #[cfg(feature = "prefill-fp16")]
-    if let Some(started) = encoder.started.take() { started.wait()?; }
     Ok(())
 }
 
@@ -1756,14 +1718,14 @@ pub(super) fn profile_step(model:&NativeModel,position:usize,token:u32,mode:Prof
         forms: Default::default(),
         #[cfg(feature = "prefill-fp16")]
         tail_register_end: 0,
-        #[cfg(feature = "prefill-fp16")]
-        started: None,
         #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
         recurrent_inputs: false,
         #[cfg(feature = "prefill-fp16")]
         register_full_end: 0,
         #[cfg(feature = "prefill-fp16")]
         single_register_end: 0,
+        #[cfg(feature = "prefill-fp16")]
+        device_query_end: 0,
         #[cfg(feature="prefill-fp16")]
         up_gate: None,
         #[cfg(feature="prefill-fp16")]
@@ -1903,7 +1865,9 @@ mod block_attention_tests {
             assert_eq!(register_attention_for_block(block, start, width, end, 0, true, true), ordinary);
             assert_eq!(register_attention_for_block(block, start, width, end, start + width - 1, true, true), ordinary);
             assert!(block_attention(Query, Kernel::PrefillAttentionPairHalf, 2 * width as u32, Some((4, &at))).is_none());
-            assert!(device_query_block(Block, start as u32, end, true).is_none());
+            assert!(device_query_block(Block, start as u32, end, 0, true).is_none());
+            assert!(device_query_block(Block, start as u32, end, usize::MAX, true).is_some());
+            assert!(device_query_block(Block, start as u32, end, usize::MAX, false).is_none());
         }
         for start in [49_151, 49_153, 96_257, 98_304, usize::MAX] {
             assert_eq!(register_attention_for_block(ordinary, start, width, usize::MAX, end, true, true), ordinary);
@@ -1946,17 +1910,20 @@ mod block_attention_tests {
     fn device_query_attention_requires_the_qualified_window_and_verified_register_reader() {
         use crate::attention_dispatch::PrefillAttention::{Block, Query};
         for first in (2048..=47104).step_by(2048) {
-            let (groups, params) = device_query_block(Block, first, 49152, true).unwrap();
+            let (groups, params) = device_query_block(Block, first, 49152, 0, true).unwrap();
             assert_eq!(groups, 1024);
             assert_eq!(word(&params, 0), first);
             assert_eq!(word(&params, 1), 2048);
-            assert!(device_query_block(Block, first, 49152, false).is_none());
-            assert!(device_query_block(Query, first, 49152, true).is_none());
+            assert!(device_query_block(Block, first, 49152, 0, false).is_none());
+            assert!(device_query_block(Query, first, 49152, 0, true).is_none());
         }
         for first in [0, 2047, 2049, 22527, 22529, 47105, 49152] {
-            assert!(device_query_block(Block, first, 52000, true).is_none(), "{first}");
+            assert!(device_query_block(Block, first, 52000, 0, true).is_none(), "{first}");
         }
-        assert!(device_query_block(Block, 2048, 4095, true).is_none());
+        assert!(device_query_block(Block, 2048, 4095, 0, true).is_none());
+        // One sequence goes on to the end of the context.
+        for first in (49_152..131_072).step_by(2048) { assert!(device_query_block(Block, first, 0, usize::MAX, true).is_some()); }
+        assert!(device_query_block(Block, 49_153, 0, usize::MAX, true).is_none());
     }
 
     #[test]

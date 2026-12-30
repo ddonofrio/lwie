@@ -65,14 +65,20 @@ pub(crate) fn entry(kernel: Kernel) -> &'static str {
         #[cfg(feature = "prefill-fp16")]
         Kernel::PrefillHalfDeltaFour => "lwie_prefill_half_delta_four",
         #[cfg(feature = "prefill-fp16")]
-        Kernel::PrefillDeltaEight => "lwie_prefill_delta_eight",
         Kernel::PrefillStagedNorm => "lwie_prefill_staged_norm",
+        #[cfg(feature = "prefill-fp16")]
         Kernel::PrefillStagedOutput => "lwie_prefill_staged_output",
+        #[cfg(feature = "prefill-fp16")]
         Kernel::PrefillAddedNorm => "lwie_prefill_added_norm",
+        #[cfg(feature = "prefill-fp16")]
         Kernel::PrefillRecurrentSolve => "lwie_prefill_recurrent_solve",
+        #[cfg(feature = "prefill-fp16")]
         Kernel::PrefillRecurrentScan => "lwie_prefill_recurrent_scan",
+        #[cfg(feature = "prefill-fp16")]
         Kernel::PrefillRecurrentKeep => "lwie_prefill_recurrent_keep",
+        #[cfg(feature = "prefill-fp16")]
         Kernel::PrefillAddedFfnNorm => "lwie_prefill_added_ffn_norm",
+        #[cfg(feature = "prefill-fp16")]
         Kernel::PrefillHalfTile64Added => "lwie_prefill_half_tile64_added",
         #[cfg(feature = "prefill-fp16")]
         Kernel::PrefillAttentionBlock => "lwie_prefill_attention_block",
@@ -198,9 +204,6 @@ pub(crate) struct Pipelines {
     recurrent_inputs: Option<OwnedMetal>,
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
     recurrent_inputs_checked: bool,
-    /// The packed step of the recurrence, once a session asks for it.
-    #[cfg(feature = "prefill-fp16")]
-    delta_eight: Option<OwnedMetal>,
     /// The norm before a mixer and the output of the recurrence, with FP16 copies.
     #[cfg(feature = "prefill-fp16")]
     staged_inputs: Option<[OwnedMetal; 2]>,
@@ -292,8 +295,6 @@ impl Pipelines {
             recurrent_inputs: None,
             #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
             recurrent_inputs_checked: false,
-            #[cfg(feature = "prefill-fp16")]
-            delta_eight: None,
             #[cfg(feature = "prefill-fp16")]
             staged_inputs: None,
             #[cfg(feature = "prefill-fp16")]
@@ -471,19 +472,6 @@ impl Pipelines {
     pub(crate) fn exchange_half_delta_four(&mut self, replacement: Option<OwnedMetal>) -> Option<OwnedMetal> {
         self.half.as_mut().and_then(|half| std::mem::replace(&mut half.delta_four, replacement))
     }
-
-    /// Compile the packed step of the recurrence. Without it the four-row one stays.
-    #[cfg(feature = "prefill-fp16")]
-    pub(crate) unsafe fn try_enable_delta_eight(&mut self, device: *const c_void) {
-        if self.delta_eight.is_none() {
-            self.delta_eight = unsafe {
-                Self::compile_alone(device, include_str!("prefill_delta_eight.metal"), entry(Kernel::PrefillDeltaEight), 128)
-            };
-        }
-    }
-
-    #[cfg(feature = "prefill-fp16")]
-    pub(crate) fn supports_delta_eight(&self) -> bool { self.delta_eight.is_some() }
 
     /// Compile the kernels that stage the inputs of the next products.
     #[cfg(feature = "prefill-fp16")]
@@ -913,8 +901,6 @@ impl Pipelines {
         if matches!(kernel, Kernel::PrefillStagedNorm | Kernel::PrefillStagedOutput) {
             return self.staged_inputs.as_ref().map_or(ptr::null(), |p| p[usize::from(kernel == Kernel::PrefillStagedOutput)].0);
         }
-        #[cfg(feature = "prefill-fp16")]
-        if kernel == Kernel::PrefillDeltaEight { return self.delta_eight.as_ref().map_or(ptr::null(), |p| p.0); }
         #[cfg(feature = "prefill-fp16")]
         if kernel == Kernel::PrefillHalfFfnRms {
             return self.half.as_ref().and_then(|half| half.ffn_rms.as_ref()).map_or(ptr::null(), |p| p.0);

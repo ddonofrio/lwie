@@ -26,29 +26,26 @@ At 10,000 tokens the weights are expanded once, not again for the last block. Th
 | --- | --- | --- |
 | `tail_kernels` | The last block takes the kernels of a full one where it fills tiles of 64 | The same |
 | `last_pass` | The last block of four's rest and the final step run in one exact pass | The same |
-| `device_queries` | One sequence takes the reader of attention that packs its queries, up to 49,152 positions | The same |
+| `device_queries` | One sequence takes the reader of attention that packs its queries, at every full block after the first, with sampling too | The same |
 | `recurrent_inputs` | One sequence takes the kernel that joins the convolution, the norms and the gates, where the caches hold its 64 MiB | The same |
-| `early_commit` | The device starts after 256 dispatches | The same |
-| `delta_eight` | Eight rows of a recurrent head in a SIMD group, with the sums in the order of `simd_sum` | The same, if `simd_sum` adds as a butterfly |
 | `staged_inputs` | The norm before a mixer and the output of the recurrence write the FP16 input of the next product. Z reuses the input of the QKV product | The same |
 | `added_residuals` | With `staged_inputs`, each product that ends in a residual adds it to the hidden state. The norm reads one plane, and a block holds 32 MiB between layers. `n` blocks become `2n - 1` in the same memory | The same |
 | `end_pass` | A rest of up to 15 positions leaves the blocks of four for one exact pass | Those of plain steps |
 | `recurrent_blocks` | With `staged_inputs`, the recurrence takes 16 positions at a time in the matrix units, with FP32 sums. One kernel also makes its values and its gated output | Others: the state differs by rounding |
 | `padded_tail` | One last block, padded to 64, holds every position before the final one. A rest below 16 takes the pass | The same for rests of 0 and 16 to 31. Others change |
 
-**Prediction at 10,000 tokens.** `padded_tail` with `tail_kernels` gains 330 to 400 ms, `last_pass` alone 70 to 90, `delta_eight` up to 100, `recurrent_inputs` 30 to 60 and `staged_inputs` 60 to 80. `added_residuals` gains about 10 ms a block, and at 50,000 tokens about 150 ms of expansions. `early_commit` gains under 5, because the host encodes in less than 1 ms.
+**Prediction at 10,000 tokens.** `padded_tail` with `tail_kernels` gains 330 to 400 ms, `last_pass` alone 70 to 90, `recurrent_inputs` 30 to 60 and `staged_inputs` 60 to 80. `added_residuals` gains about 10 ms a block, and at 50,000 tokens about 150 ms of expansions.
 
 **Prediction for `recurrent_blocks`.** The same kernels take 49.6 ms for 2,048 positions and 30 layers in the Qwen4 module ([QWEN4-76](qwen4-76.md)), so 40 ms for the 24 layers here. They replace the convolution, the gates, the step and the output, 120 ms a block of 2,048 in the profile. So a block gains about 80 ms over the usual pass and 60 to 70 over the other forms. Its falsifier is a gain under 30 ms a block, or a state further from plain steps than that of the usual blocks.
 
-**Falsifier.** A form of the first eight that changes a bit, or any form whose median is not below that of `none` beyond the difference between two arms of `none`.
+**Falsifier.** A form that should keep every bit and changes a bit, or any form whose median is not below that of `none` beyond the difference between two arms of `none`.
 
 [PREFILL-06](prefill-06.md) kept the padded tail for embeddings, because it changed some long replies. So `end_pass` and `padded_tail` need a fidelity run before they serve by default.
 
 ## Evidence
 
-- Code: [native_hybrid.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/native_hybrid.rs), [prefill.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/prefill.rs), [prefill_delta_eight.metal](../../modules/apple-m5-pro/qwen3.5/compute/src/prefill_delta_eight.metal) and [prefill_staged_inputs.metal](../../modules/apple-m5-pro/qwen3.5/compute/src/prefill_staged_inputs.metal)
+- Code: [native_hybrid.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/native_hybrid.rs), [prefill.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/prefill.rs) and [prefill_staged_inputs.metal](../../modules/apple-m5-pro/qwen3.5/compute/src/prefill_staged_inputs.metal)
 - [Device checks and measurement](../../modules/apple-m5-pro/qwen3.5/compute/src/prompt_forms_check.rs)
-- On the processor, with 32 threads as lanes and `simd_sum` as a butterfly, `delta_eight` leaves the state and outputs of the four-row kernel over 70 positions and 16 rows of two heads
 - The block plans and memory layouts pass their tests on Linux in a copy of the crate with its macOS gates open
 
 ## History
@@ -68,6 +65,17 @@ At 10,000 tokens the weights are expanded once, not again for the last block. Th
   | `delta_eight` | +29 |
 
 - 2026-12-30 · Wrote `recurrent_blocks`. On the processor, over 230 made positions in chunks of 130, 64 and 36, its state is within 5.5e-7 of f64 as a share of the root mean square, and its output within 2.2e-4, which is the rounding of FP16.
+- 2026-12-30 · At 50,000 tokens and `49863dfd` the combination took 38,149 and 38,178 ms, the usual pass 40,130 to 40,211 and oMLX 38,405 and 38,412. Two visits, ms:
+
+  | Form | Difference |
+  | --- | ---: |
+  | `device_queries` | -1,145 |
+  | `staged_inputs` | -395 |
+  | `recurrent_inputs` | -285 |
+  | `delta_eight` | +180 |
+
+- 2026-12-30 · Took `delta_eight`, eight rows of a recurrent head in a SIMD group, out of the branch, because it lost at both lengths. Its last source is at `167ffc69`. `early_commit`, which started the device after 256 dispatches, left with it untimed: the host encodes a prompt in less than 1 ms, so it could not gain more.
+- 2026-12-30 · Let `device_queries` go past 49,152 positions. Only the lengths of its first check set that limit. The panel of queries is in the block's own work space, so a longer prompt takes no more memory.
 
 ## Next step
 

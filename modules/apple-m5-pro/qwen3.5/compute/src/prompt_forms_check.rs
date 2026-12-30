@@ -5,9 +5,9 @@ use crate::{attention_dispatch::MatrixReader, prompt_forms::PromptForms};
 use std::{env, time::Instant};
 
 /// The forms that keep every bit, alone and together.
-const EXACT: [&str; 9] = ["tail_kernels", "last_pass", "device_queries", "recurrent_inputs", "early_commit", "delta_eight", "staged_inputs",
+const EXACT: [&str; 7] = ["tail_kernels", "last_pass", "device_queries", "recurrent_inputs", "staged_inputs",
     "tail_kernels,staged_inputs,added_residuals",
-    "tail_kernels,last_pass,device_queries,recurrent_inputs,early_commit,delta_eight,staged_inputs,added_residuals"];
+    "tail_kernels,last_pass,device_queries,recurrent_inputs,staged_inputs,added_residuals"];
 
 fn choose(model: &mut NativeModel, names: &str) { model.set_prompt_forms(names.parse::<PromptForms>().unwrap()); }
 
@@ -42,6 +42,36 @@ fn exact_prompt_forms_leave_the_same_bits() {
                 println!("PROMPT_FORM {reader:?} n={n} forms={names} differ={differ:?} reply_equal={}", usual.1 == form.1);
                 if !differ.is_empty() || usual.1 != form.1 { failures.push(format!("{reader:?} {n} {names}")); }
             }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The same past the 49,152 positions where two sequences stop packing their
+/// queries, past the 98,304 where the register reader ends, and with sampling.
+#[test]
+#[cfg(feature = "sampling")]
+#[ignore = "loads OmniCoder; requires exclusive machine access"]
+fn exact_prompt_forms_leave_the_same_bits_in_long_prompts() {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let (mut model, ids) = load(131_072);
+    let mut failures = Vec::new();
+    for (n, sampled) in [(51_201, false), (51_210, true), (100_000, false), (110_600, false)] {
+        let ids: Vec<u32> = ids.iter().copied().cycle().take(n).collect();
+        let params = crate::sample::Params::recommended(7);
+        // Digests, because two states of this length take several GB.
+        let mut digest = |names: &str| {
+            model.set_sampling(sampled.then_some(params)).unwrap();
+            let (state, reply) = answer(&mut model, &ids, names);
+            let state = state.iter().map(|bytes| { let mut h = DefaultHasher::new(); bytes.hash(&mut h); h.finish() }).collect::<Vec<_>>();
+            (state, reply)
+        };
+        let usual = digest("none");
+        for names in ["device_queries", EXACT[EXACT.len() - 1]] {
+            let form = digest(names);
+            let differ: Vec<_> = usual.0.iter().zip(&form.0).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| i).collect();
+            println!("PROMPT_FORM_LONG n={n} sampled={sampled} forms={names} differ={differ:?} reply_equal={}", usual.1 == form.1);
+            if usual != form { failures.push(format!("{n} {names}")); }
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -118,8 +148,8 @@ fn the_recurrence_in_blocks_is_as_near_to_plain_steps() {
 fn prompt_forms_measure() {
     let text = |name, or: &str| env::var(name).unwrap_or_else(|_| or.into());
     let lengths: Vec<usize> = text("LWIE_FORMS_TOKENS", "10000,20000,50000").split(',').map(|n| n.parse().unwrap()).collect();
-    let all = "tail_kernels,device_queries,recurrent_inputs,early_commit,delta_eight,staged_inputs,added_residuals,padded_tail";
-    let blocks = "tail_kernels,device_queries,early_commit,staged_inputs,added_residuals,recurrent_blocks,padded_tail";
+    let all = "tail_kernels,device_queries,recurrent_inputs,staged_inputs,added_residuals,padded_tail";
+    let blocks = "tail_kernels,device_queries,staged_inputs,added_residuals,recurrent_blocks,padded_tail";
     let arms = text("LWIE_FORMS_ARMS", &format!("none;{};{all};{blocks};none", EXACT.join(";")));
     let arms: Vec<&str> = arms.split(';').collect();
     let visits: usize = text("LWIE_FORMS_VISITS", "6").parse().unwrap();

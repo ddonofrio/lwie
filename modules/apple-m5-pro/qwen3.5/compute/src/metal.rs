@@ -178,8 +178,6 @@ pub enum Kernel { Q8MatVec, PrepareHeads, Attention, Convolution, DeltaInputs, D
     PrefillHalfDeltaTwo,
     #[cfg(feature = "prefill-fp16")]
     PrefillHalfDeltaFour,
-    #[cfg(feature = "prefill-fp16")]
-    PrefillDeltaEight,
     #[cfg(feature="prefill-fp16")]
     PrefillAttentionBlock,
     #[cfg(feature="prefill-fp16")]

@@ -5,7 +5,7 @@ use std::io;
 /// The variable that names the forms of a session: a list with commas, or `none`.
 pub const VARIABLE: &str = "LWIE_PROMPT_FORMS";
 
-/// Which forms a session's FP16 prompts take. The first eight keep every bit.
+/// Which forms a session's FP16 prompts take. The first six keep every bit.
 /// The last three change the rounding.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PromptForms {
@@ -17,15 +17,11 @@ pub struct PromptForms {
     pub device_queries: bool,
     /// A session of one sequence prepares the recurrent inputs of a full block in one kernel.
     pub recurrent_inputs: bool,
-    /// The step of the recurrence keeps eight rows of a head in each SIMD group.
-    pub delta_eight: bool,
     /// The kernels that make the inputs of the next products write their FP16 copy too.
     pub staged_inputs: bool,
     /// With `staged_inputs`, each product that ends in a residual adds it to the hidden
     /// state. Nearly twice as many blocks then share an expansion in the same memory.
     pub added_residuals: bool,
-    /// The device starts while the host still encodes.
-    pub early_commit: bool,
     /// With `staged_inputs`, the recurrence takes 16 positions at a time in the matrix units.
     /// Its sums stay in FP32, and one kernel also makes its values and its output.
     pub recurrent_blocks: bool,
@@ -60,10 +56,8 @@ impl std::str::FromStr for PromptForms {
                 "last_pass" => &mut forms.last_pass,
                 "device_queries" => &mut forms.device_queries,
                 "recurrent_inputs" => &mut forms.recurrent_inputs,
-                "delta_eight" => &mut forms.delta_eight,
                 "staged_inputs" => &mut forms.staged_inputs,
                 "added_residuals" => &mut forms.added_residuals,
-                "early_commit" => &mut forms.early_commit,
                 "recurrent_blocks" => &mut forms.recurrent_blocks,
                 "end_pass" => &mut forms.end_pass,
                 "padded_tail" => &mut forms.padded_tail,

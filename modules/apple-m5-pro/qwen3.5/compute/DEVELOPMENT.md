@@ -90,6 +90,7 @@ Require bit-identical passes, vectors within the tolerance and unchanged generat
 ```sh
 for check in \
   exact_prompt_forms_leave_the_same_bits \
+  exact_prompt_forms_leave_the_same_bits_in_long_prompts \
   a_padded_tail_keeps_the_bits_of_a_padded_rest \
   the_recurrence_in_blocks_is_as_near_to_plain_steps \
   prompt_forms_measure
@@ -98,7 +99,7 @@ do
 done
 ```
 
-Require equal state, caches, scores and replies from the first check. The measurement alternates the arms in one process and times the usual pass twice. Set `LWIE_FORMS_TOKENS`, `LWIE_FORMS_ARMS` and `LWIE_FORMS_VISITS` to change its lengths, arms and visits. `LWIE_FORMS_BLOCKS` sets the blocks that share an expansion.
+Require equal state, caches, scores and replies from the first two checks. The measurement alternates the arms in one process and times the usual pass twice. Set `LWIE_FORMS_TOKENS`, `LWIE_FORMS_ARMS` and `LWIE_FORMS_VISITS` to change its lengths, arms and visits. `LWIE_FORMS_BLOCKS` sets the blocks that share an expansion.
 
 ## Check paired generation defaults
 
