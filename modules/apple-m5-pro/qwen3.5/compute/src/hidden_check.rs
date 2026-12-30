@@ -56,7 +56,7 @@ fn hidden_state_and_drafts_share_a_session_with_a_head() {
     head.set_variants(&[crate::mtp::DraftVocab::Context(16_384)]).unwrap();
     model.set_fp16_prefill(true).unwrap();
     // The plugin's automatic choice with a head.
-    model.set_matrix_reader(MatrixReader::Off).unwrap();
+    model.set_matrix_reader(MatrixReader::drafted()).unwrap();
     for n in [1, 2, 3, 8, 15, 16, 17, 18, 31, 32, 33, 64, 257, 1025, 4097] {
         let prompt = &ids[..n];
         // The reference takes no exact pass and no draft.

@@ -27,9 +27,6 @@ pub struct ExpertForm {
     pub advances: bool,
     /// Stores the output of each expert in BF16.
     pub rounded: bool,
-    /// Runs both products of a tile in one dispatch, eight SIMD groups for a tile, with
-    /// the bits of the two. For short chunks, whose tiles are few.
-    pub joined: bool,
 }
 
 /// How threadgroups share the first product, gate and up.
@@ -46,10 +43,10 @@ pub enum Cut {
 impl ExpertForm {
     /// The first one, the control of the others.
     pub const COPIED: Self =
-        Self { sets: 4, cut: Cut::Copied, out_simds: 8, out_turns: 1, step: 16, narrow: false, scales_once: false, in_scales_once: false, holds: 0, advances: false, rounded: false, joined: false };
+        Self { sets: 4, cut: Cut::Copied, out_simds: 8, out_turns: 1, step: 16, narrow: false, scales_once: false, in_scales_once: false, holds: 0, advances: false, rounded: false };
     /// The first form that reads the rows from where they lie, with the bits of `COPIED`.
     pub const PAIR: Self =
-        Self { sets: 2, cut: Cut::Pair, out_simds: 2, out_turns: 4, step: 16, narrow: true, scales_once: true, in_scales_once: false, holds: 0, advances: false, rounded: false, joined: false };
+        Self { sets: 2, cut: Cut::Pair, out_simds: 2, out_turns: 4, step: 16, narrow: true, scales_once: true, in_scales_once: false, holds: 0, advances: false, rounded: false };
 
     /// The fastest one on whole prompts.
     pub const BEST: Self = Self { step: 32, in_scales_once: true, holds: 32, advances: true, rounded: true, ..Self::PAIR };
@@ -65,13 +62,6 @@ impl ExpertForm {
         }
         if self.advances && self.holds != 32 {
             return Some("An expert form advances with the weights of 32 inputs held");
-        }
-        // The gates of four sets and the scales take more threadgroup memory than the 32 KB there are.
-        if self.joined && self.sets > 2 {
-            return Some("An expert form joins its products with 1 or 2 sets");
-        }
-        if self.joined && (self.cut != Cut::Pair || self.holds != 32 || !self.scales_once || !self.in_scales_once) {
-            return Some("An expert form joins its products as pairs that hold the weights of 32 inputs and decode scales once");
         }
         if ![1, 2, 4].contains(&self.out_turns) {
             return Some("A threadgroup of an expert form takes 1, 2 or 4 turns");
@@ -95,7 +85,7 @@ impl ExpertForm {
             ("OUT_TURNS", self.out_turns as i64),
             // 0 keeps the codes of the second product in registers, as NARROW needs.
             ("NIBBLE_FROM", copied.into()),
-            ("IN_BLOCKS", if self.joined { 1 } else if copied { 4 } else { 16 }), ("OUT_BLOCKS", 64 / (self.out_simds * self.out_turns) as i64),
+            ("IN_BLOCKS", if copied { 4 } else { 16 }), ("OUT_BLOCKS", 64 / (self.out_simds * self.out_turns) as i64),
         ]
     }
 
@@ -105,8 +95,6 @@ impl ExpertForm {
         let second = self.out_simds * 32;
         match self.cut {
             Cut::Copied => [("lwie_prompt_experts_in", 256), ("lwie_prompt_experts_out", second)],
-            // The first kernel takes both products, and the second one never runs.
-            Cut::Pair if self.joined => [("lwie_prompt_tiles_joined", 256), ("lwie_prompt_tiles_out", second)],
             Cut::Pair => [("lwie_prompt_tiles_in", 64), ("lwie_prompt_tiles_out", second)],
             Cut::Both => [("lwie_prompt_tiles_in", 32), ("lwie_prompt_tiles_out", second)],
         }
@@ -122,7 +110,7 @@ impl ExpertForm {
 /// differs from `COPIED` or `PAIR`. `pair-4-out8-turns1-step32` has four sets, eight SIMD
 /// groups and one turn in a threadgroup of the second product, and steps of 32 inputs. `wide` turns `narrow` off,
 /// `each` turns `scales_once` off, `once` turns `in_scales_once` on, `hold32` keeps the weights of 32 inputs, `bf16` rounds the outputs,
-/// `advance` turns `advances` on, and `joined` runs both products in one dispatch.
+/// and `advance` turns `advances` on.
 impl FromStr for ExpertForm {
     type Err = String;
 
@@ -142,7 +130,6 @@ impl FromStr for ExpertForm {
                 "once" => form.in_scales_once = true,
                 "bf16" => form.rounded = true,
                 "advance" => form.advances = true,
-                "joined" => form.joined = true,
                 _ => {
                     if let Some(simds) = part.strip_prefix("out") {
                         form.out_simds = number(simds)?;
@@ -171,13 +158,12 @@ mod tests {
         let form = |name: &str| name.parse::<ExpertForm>();
         assert_eq!(form("copied"), Ok(ExpertForm::COPIED));
         assert_eq!(form("pair-hold32-step32-once-bf16-advance"), Ok(ExpertForm::BEST));
-        assert_eq!(form("pair-hold32-step32-once-bf16-advance-joined"), Ok(ExpertForm { joined: true, ..ExpertForm::BEST }));
         assert_eq!(form("copied-2-bf16"), Ok(ExpertForm { sets: 2, rounded: true, ..ExpertForm::COPIED }));
         assert_eq!(
             form("both-4-out8-turns2-step32-wide-each"),
-            Ok(ExpertForm { sets: 4, cut: Cut::Both, out_simds: 8, out_turns: 2, step: 32, narrow: false, scales_once: false, in_scales_once: false, holds: 0, advances: false, rounded: false, joined: false }),
+            Ok(ExpertForm { sets: 4, cut: Cut::Both, out_simds: 8, out_turns: 2, step: 32, narrow: false, scales_once: false, in_scales_once: false, holds: 0, advances: false, rounded: false }),
         );
-        for wrong in ["", "pairs", "pair-3", "pair-out", "pair-turns3", "pair-step8", "copied-step32", "pair-joined", "both-hold32-once-joined", "pair-4-hold32-once-joined"] {
+        for wrong in ["", "pairs", "pair-3", "pair-out", "pair-turns3", "pair-step8", "copied-step32"] {
             assert!(form(wrong).is_err(), "{wrong}");
         }
     }

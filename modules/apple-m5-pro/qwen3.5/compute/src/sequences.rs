@@ -604,11 +604,13 @@ fn speculate_from_inner(model: &mut NativeModel, prompts: &[&[u32]], firsts: &[u
     #[cfg_attr(not(feature = "mtp"), allow(unused_mut))]
     let mut drafts: Vec<Vec<u32>> = vec![Vec::new(); count];
     let mut use_lookup = vec![true; count];
+    // The readers of this session price its passes.
+    let readers = model.dispatch.attention().readers();
     // Which proposer sequence `s`'s next lane uses and how many tokens the
     // head drafts for it, as the one-sequence loop decides.
     let choose = |guesses: &[u32], lookup_p: f64, head_p: f64, room: usize, context: usize| -> (bool, usize) {
         if !has_head { return (true, 0); }
-        let k = draft_length(DRAFT_MAX.min(MAX_WIDTH - 1), head_p, per_draft, context).min(room);
+        let k = draft_length(readers, DRAFT_MAX.min(MAX_WIDTH - 1), head_p, per_draft, context).min(room);
         let carried = carry(guesses.len(), lookup_p);
         if carried > 0 && pass_rate(carried, lookup_p, 0.0) >= pass_rate(k, head_p, per_draft) { (true, 0) } else { (false, k) }
     };
@@ -659,8 +661,8 @@ fn speculate_from_inner(model: &mut NativeModel, prompts: &[&[u32]], firsts: &[u
             LaneDraft { context: position, available: available.min(space), p,
                 per_proposal: if matrix && !use_lookup[s] { per_grouped } else { 0.0 } }
         }).collect();
-        let plan = if matrix { plan_wide(&lanes, if defer { MAX_WIDTH } else { model.joint_width() }, round) }
-            else { plan_lanes(&lanes) };
+        let plan = if matrix { plan_wide(readers, &lanes, if defer { MAX_WIDTH } else { model.joint_width() }, round) }
+            else { plan_lanes(readers, &lanes) };
         #[cfg(all(test, feature = "mtp", feature = "prefill-fp16", feature = "kv-fp16"))]
         let plan = paired_catch_up_check::plan(&live, &lanes, &mut use_lookup, &guesses, plan, &outputs, max);
         if let Some(h) = head.as_deref_mut() {

@@ -239,6 +239,16 @@ class LocalService(unittest.TestCase):
         body = {'model': 'first', 'max_tokens': 5, 'messages': [{'role': 'user', 'content': 'hello'}]}
         self.assertEqual(self.http('messages', body, key='wrong', code=401)['error']['type'], 'authentication_error')
 
+    def test_an_argument_starts_no_service(self):
+        for word, code, says in (('--help', 0, 'Usage: lwied'), ('--version', 0, 'lwied '),
+                                 ('--port', 2, 'unknown argument --port')):
+            with tempfile.TemporaryDirectory() as home:
+                run = subprocess.run([BIN / 'lwied', word], env=dict(self.env, LWIE_HOME=home),
+                                     capture_output=True, text=True, timeout=4)
+                self.assertEqual(run.returncode, code)
+                self.assertIn(says, run.stderr if code else run.stdout)
+                self.assertEqual(os.listdir(home), [])
+
     def test_the_fan_follows_the_work(self):
         """A socket of the test in place of the helper, whose connections it counts."""
         path = self.home / 'fan.sock'

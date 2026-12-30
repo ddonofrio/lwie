@@ -132,7 +132,7 @@ fn stage(kernel: Kernel, inline: Option<(usize, &[u8])>) -> Stage {
         return Stage::Attention;
     }
     #[cfg(all(feature = "attention-chunked", feature = "kv-fp16"))]
-    if matches!(kernel, Kernel::AttentionChunksRows(_)) { return Stage::Attention; }
+    if kernel == Kernel::AttentionChunksSplitF16Packed { return Stage::Attention; }
     #[cfg(feature = "prefill-fp16")]
     if matches!(kernel, Kernel::PrefillHalfDeltaTwo | Kernel::PrefillHalfDeltaFour) { return Stage::DeltaStep; }
     #[cfg(feature = "prefill-fp16")]
@@ -142,7 +142,7 @@ fn stage(kernel: Kernel, inline: Option<(usize, &[u8])>) -> Stage {
     #[cfg(feature = "prefill-fp16")]
     if kernel == Kernel::PrefillHalfUp { let (m, k) = shape(inline); return Stage::UpActivate(m, k); }
     #[cfg(feature = "speculative")]
-    if matches!(kernel, Kernel::Spec(..)) { let (m, k) = shape(inline); return Stage::Multiply(m, k); }
+    if matches!(kernel, Kernel::Spec(..) | Kernel::SpecRecurrentTwo) { let (m, k) = shape(inline); return Stage::Multiply(m, k); }
     match kernel {
         Kernel::ArgmaxTiles | Kernel::ArgmaxFinal => Stage::Vocab,
         Kernel::PrefillPack => { let (m, k) = shape(inline); Stage::StageWeights(m, k) }

@@ -25,6 +25,12 @@ use tokio::{
 };
 use worker::{Answer, Failure, Kind};
 
+const USAGE: &str = "Usage: lwied
+
+Serves the model that a client loads, until SIGTERM or `lwie stop`. It takes no arguments:
+its settings are in config.json of its folder, which is ~/.lwie or LWIE_HOME.
+`lwie -m MODEL` starts it and loads a model.";
+
 /// Requests that wait for the engine. One more gets HTTP 429.
 const QUEUE: usize = 32;
 
@@ -145,6 +151,18 @@ impl App {
 
 #[tokio::main(worker_threads = 2)]
 async fn main() {
+    // An argument that did nothing would start a service that nobody asked for.
+    if let Some(word) = std::env::args_os().nth(1) {
+        match word.to_str() {
+            Some("-h" | "--help") => println!("{USAGE}"),
+            Some("-V" | "--version") => println!("lwied {}", env!("CARGO_PKG_VERSION")),
+            _ => {
+                eprintln!("lwied: unknown argument {}\n\n{USAGE}", word.display());
+                std::process::exit(2)
+            }
+        }
+        return;
+    }
     if let Err(e) = run().await {
         eprintln!("lwied: {e}");
         std::process::exit(1)

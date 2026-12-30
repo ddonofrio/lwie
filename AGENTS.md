@@ -1,6 +1,6 @@
 # Working on LWIE
 
-**1. Performance by default.** A module qualifies only when loading it with its defaults reproduces the fastest verified configuration for the target hardware with the settings supplied by the independent [model profile](docs/architecture/selection.md). Prove this through the public SDK. This rule applies to every module.
+**1. Performance by default.** A module qualifies only when loading it with its defaults reproduces the fastest verified configuration for the target hardware with the settings supplied by the independent [model profile](docs/architecture/selection.md). Prove this through the public SDK. This rule applies to every module. Every measured net gain with the same output goes in and is on by default, however small, wherever it applies without a loss. A target written in an issue sets a priority and decides no outcome against a measured gain.
 
 2. Start at the [README](README.md) and [development guide](DEVELOPMENT.md). Read the relevant subsystem's README and development guide. For inference changes, follow the [module acceptance criteria](modules/DEVELOPMENT.md).
 3. State the scope, acceptance tests and risks. Write the focused failing test first. Preserve reference inputs, numerical behavior and measured conditions. Obtain maintainer approval before changing any of them.
