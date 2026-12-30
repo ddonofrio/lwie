@@ -372,6 +372,43 @@ impl std::str::FromStr for DraftVocab {
     }
 }
 
+/// Drafts of the head carried by the passes that [`LateTrigger`] decides on.
+pub const LATE_WINDOW: usize = 32;
+/// The share of them accepted below which the head is fed. Measured with the
+/// head's cache empty, it is 0.28 to 0.42 in replies of prose and conversation
+/// and 0.99 in code (MTP-04), so the value may move far without harm.
+pub const LATE_ACCEPTED: f64 = 0.70;
+/// Positions of the prompt for each token still to come, at most. Feeding cost
+/// about 0.05 ms a position and returned 0.2 to 2.5 ms a token, 1 ms in the
+/// middle: from here on a typical reply repays it.
+pub const LATE_POSITIONS: usize = 16;
+
+/// Whether to feed the head the prompt during the reply. The head starts
+/// without it, as most code never needs it: nearly every draft is accepted
+/// there. The first full window of drafts with few accepted decides, and the
+/// decision stands until the prompt is in.
+#[derive(Clone, Debug)]
+pub struct LateTrigger { prompt: usize, carried: usize, accepted: usize, fired: bool }
+
+impl LateTrigger {
+    pub fn new(prompt: usize) -> Self { Self { prompt, carried: 0, accepted: 0, fired: false } }
+
+    /// After a pass that carried `carried` drafts of the head and kept `accepted`.
+    pub fn judge(&mut self, carried: usize, accepted: usize) {
+        if self.carried >= LATE_WINDOW { (self.carried, self.accepted) = (0, 0); }
+        self.carried += carried;
+        self.accepted += accepted;
+    }
+
+    /// Whether to feed now, with at most `left` tokens still to come.
+    pub fn due(&mut self, left: usize) -> bool {
+        self.fired |= self.carried >= LATE_WINDOW
+            && (self.accepted as f64) < LATE_ACCEPTED * self.carried as f64
+            && self.prompt <= LATE_POSITIONS * left;
+        self.fired
+    }
+}
+
 /// Drafts recorded by shadow drafting, offered back as a [`Proposer`] so the
 /// speculative loop can be replayed exactly. `drafts[j]` was drafted right
 /// after output token j was produced and guesses output tokens j + 1, ...
@@ -430,4 +467,53 @@ pub fn acceptance(prompt: &[u32], output: &[u32], drafts: &[Vec<u32>], max_n: us
         replay(prompt, output, &mut recorded, n + 1)
     }).collect::<io::Result<Vec<_>>>()?;
     Ok(Acceptance { matched, loops })
+}
+
+#[cfg(test)]
+mod late_tests {
+    use super::*;
+
+    /// Passes of `accepted` out of `carried` drafts, until the trigger fires.
+    fn passes(trigger: &mut LateTrigger, left: usize, carried: usize, accepted: &[usize]) -> Option<usize> {
+        (0..200).find(|&i| {
+            trigger.judge(carried, accepted[i % accepted.len()]);
+            trigger.due(left)
+        }).map(|i| i + 1)
+    }
+
+    #[test]
+    fn refused_drafts_feed_the_head_after_one_window() {
+        // The prose of the series: 544 of 1,382 drafts, about three a pass.
+        assert_eq!(passes(&mut LateTrigger::new(10_000), 1000, 3, &[1, 0, 3, 1, 1]), Some(LATE_WINDOW.div_ceil(3)));
+        assert!(!LateTrigger::new(10_000).due(1000), "nothing is judged yet");
+    }
+
+    #[test]
+    fn accepted_drafts_never_do() {
+        // Its code: 886 of 895, seven a pass.
+        assert_eq!(passes(&mut LateTrigger::new(10_000), 1000, 7, &[7, 7, 7, 6, 7, 7, 7, 7]), None);
+    }
+
+    #[test]
+    fn a_reply_that_turns_from_code_to_prose_fires_by_its_latest_window() {
+        let mut trigger = LateTrigger::new(10_000);
+        assert_eq!(passes(&mut trigger, 1000, 7, &[7]), None);
+        assert!(passes(&mut trigger, 1000, 3, &[1]).unwrap() <= 2 * LATE_WINDOW.div_ceil(3));
+    }
+
+    #[test]
+    fn too_few_tokens_to_come_leave_the_head_as_it_is() {
+        let prompt = 10_000;
+        let enough = prompt / LATE_POSITIONS;
+        assert_eq!(passes(&mut LateTrigger::new(prompt), enough - 1, 3, &[1]), None);
+        assert!(passes(&mut LateTrigger::new(prompt), enough, 3, &[1]).is_some());
+    }
+
+    #[test]
+    fn a_decision_stands_until_the_prompt_is_in() {
+        let mut trigger = LateTrigger::new(10_000);
+        assert!(passes(&mut trigger, 1000, 3, &[1]).is_some());
+        for _ in 0..20 { trigger.judge(7, 7); }
+        assert!(trigger.due(1));
+    }
 }

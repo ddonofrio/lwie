@@ -98,6 +98,7 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [MTP-01](mtp-01.md) | How does fixed four-token MTP compare with stock draft-mtp? | Inconclusive | `bench-mtp` build |
 | [MTP-02](mtp-02.md) | Which draft vocabulary, catch-up and prompt policy make the adaptive MTP loop pay? | Unrecorded | Compute library only |
 | [MTP-03](mtp-03.md) | Do paired MTP runs leave exact, resumable state at terminal outputs? | Unrecorded | Two lanes with the head |
+| [MTP-04](mtp-04.md) | Does feeding the head during a reply that accepts few drafts keep the gain without its cost? | Open | One request with MTP, prompts of up to 16,384 tokens |
 
 ### Qwen3.5 on Apple M5 Pro · prompt processing
 

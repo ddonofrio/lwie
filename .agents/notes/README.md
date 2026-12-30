@@ -241,6 +241,7 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Give passes of two rows the kernel shapes that win](2026-12-29-qwen35-two-row-shapes.md)
 - [State that every measured gain goes in](2026-12-29-small-gains-rule.md)
 - [Use the shorter recurrent step for 3 to 7 rows](2026-12-29-qwen4-short-recurrent-step.md)
+- [Feed the prediction head of Qwen3.5 during the reply, off until measured](2026-12-30-qwen35-late-head-feed.md)
 - [Read Qwen4 experts ahead at the start of a reply](2026-12-30-qwen4-read-ahead-start.md)
 - [Set one attention reader in the joint-pass checks of Qwen3.5](2026-12-30-qwen35-sequence-check-reader.md)
 - [Share weights between eight blocks in prompts of 10,000 to 50,000 tokens](2026-12-30-qwen35-eight-shared-blocks.md)

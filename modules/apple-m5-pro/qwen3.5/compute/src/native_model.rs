@@ -55,6 +55,11 @@ pub mod sequences;
 #[path = "native_prefix.rs"]
 pub mod prefix;
 
+// The rows a prompt keeps for a head that is fed during the reply.
+#[cfg(all(feature = "mtp", feature = "speculative", feature = "prefill-fp16"))]
+#[path = "native_late.rs"]
+pub mod late;
+
 // Sampling: the session's half of `crate::sample`.
 #[cfg(feature = "sampling")]
 #[path = "native_sampling.rs"]
@@ -236,6 +241,9 @@ pub struct NativeModel {
     speculation: Option<Speculation>,
     #[cfg(all(feature = "prefill-fp16", feature = "speculative"))]
     prefix: prefix::State,
+    /// What a prompt keeps for a head that is fed during the reply.
+    #[cfg(all(feature = "mtp", feature = "speculative", feature = "prefill-fp16"))]
+    late: late::Kept,
     /// Handle of the short prompts' scratch, one of `buffers`.
     #[cfg(feature = "speculative")]
     prompt_slot: usize,
@@ -401,6 +409,8 @@ impl NativeModel {
             speculation: None,
             #[cfg(all(feature = "prefill-fp16", feature = "speculative"))]
             prefix: Default::default(),
+            #[cfg(all(feature = "mtp", feature = "speculative", feature = "prefill-fp16"))]
+            late: Default::default(),
             #[cfg(feature = "speculative")]
             prompt_slot,
             #[cfg(feature = "speculative")]
@@ -898,7 +908,7 @@ impl NativeModel {
     {
         if let Some(blocked) = self.blocked_prefill.as_mut() { blocked.plan.set_stretch(Some(stretch), stretch.width); }
         let (places, ends) = self.seat_prompt(tokens.len(), origin + stretch.end, true)?;
-        hybrid::execute(self, tokens, origin + tokens.len(), dense, head, plain_prefill, from, select, hybrid::Seats { places, ends })
+        hybrid::execute(self, tokens, origin + tokens.len(), dense, head, plain_prefill, hybrid::Work::Prompt { skip: from, select }, hybrid::Seats { places, ends })
     }
 
     /// Choose the blocks of a prompt. Only `reserve` allocates their memory
@@ -1034,8 +1044,12 @@ impl NativeModel {
     fn consume_from(&mut self, tokens: &[u32], skip: usize, head: Option<&FedHead>, plain_prefill: bool)
         -> io::Result<u32>
     {
-        let end = self.advance(tokens, skip, head, plain_prefill, true)?;
-        self.read_selected_token(end)
+        #[cfg(all(feature = "mtp", feature = "speculative", feature = "prefill-fp16"))]
+        self.start_keeping(tokens, skip, head.is_some());
+        let end = self.advance(tokens, skip, head, plain_prefill, true);
+        #[cfg(all(feature = "mtp", feature = "speculative", feature = "prefill-fp16"))]
+        self.stop_keeping(tokens, end.is_ok());
+        self.read_selected_token(end?)
     }
 
     /// Process all provided IDs in order and return the final normalized
@@ -1125,6 +1139,8 @@ impl NativeModel {
         #[cfg(feature = "prefill-fp16")]
         if use_blocked && hybrid_route {
             let stretches = self.stretches(tokens.len(), end);
+            #[cfg(all(feature = "mtp", feature = "speculative"))]
+            if !stretches.is_empty() { self.late.keeping = false; }
             if !stretches.is_empty() { return self.advance_in_stretches(tokens, end, skip, head, _plain_prefill, select, &stretches); }
         }
         #[cfg(feature = "prefill-blocked")]
@@ -1138,7 +1154,7 @@ impl NativeModel {
             if hybrid::profile_mode().is_some() {
                 eprintln!("prefill_host dense_ms={:.3}",(hybrid::host_seconds()-started)*1e3);
             }
-            let result=hybrid::execute(self,tokens,end,&mut dense,head,_plain_prefill,skip,select,
+            let result=hybrid::execute(self,tokens,end,&mut dense,head,_plain_prefill,hybrid::Work::Prompt { skip, select },
                 hybrid::Seats { places, ends: _ends });
             self.hybrid_dense=dense;
             #[cfg(feature = "prefill-fp16")]

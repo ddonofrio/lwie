@@ -19,11 +19,14 @@
 //! Positions. The head's cache slot for absolute position p is `p - origin`.
 //! With origin 0 the head has seen every position; with origin P its cache
 //! starts empty at position P. Rotation always uses the absolute position,
-//! so scores are those of an engine whose head cache started at P.
+//! so scores are those of an engine whose head cache started at P. A head
+//! that may be fed during the reply starts at P too, but leaves the slots
+//! before it free: its slots begin at `shift`, and once the prompt is in them
+//! both numbers return to 0 (`feed_late`).
 use std::{fs::File, path::Path};
 use crate::{
     attention_dispatch::{self as attention, AttentionDispatch, AttentionPath, KvSharing},
-    attention_inputs::{KvSlot, KV_FP16_ENABLED, ROTARY_PAIRS},
+    attention_inputs::{KvSlot, KV_FP16_ENABLED, KV_SLOT_BYTES, ROTARY_PAIRS},
     embedding,
     embedding_table::DeviceRows,
     ffn::{self, FfnDispatch},
@@ -44,6 +47,10 @@ const EPSILON: f32 = 1e-6;
 const PREPARED_VOCAB_PREFIX: u32 = 16_384;
 const WIDTH_BYTES: usize = WIDTH as usize * size_of::<f32>();
 const ROTATION_ROW_BYTES: usize = ROTARY_PAIRS * 2 * size_of::<f32>();
+
+/// The row of `position` in a buffer of final hidden states.
+#[cfg(all(feature = "speculative", feature = "prefill-fp16"))]
+pub(super) fn row(rows: Slice, position: usize) -> Slice { MtpHead::at(rows, position * WIDTH_BYTES) }
 
 /// Offsets inside the `vocab-prune` arena and weights (see `vocab_prune.rs`).
 #[cfg(feature = "vocab-prune")]
@@ -90,6 +97,11 @@ pub struct MtpHead {
     epsilon: [u8; 4],
     capacity: usize,
     origin: usize,
+    /// Slot of the head's caches that holds position `origin`.
+    shift: usize,
+    /// Positions of the prompt fed so far during the reply.
+    #[cfg(feature = "prefill-fp16")]
+    late: usize,
     variants: Vec<DraftVocab>,
     rows: Vec<Option<Q8Dispatch>>,
     /// Lazy catch-up: the first position whose K/V slot no catch-up has
@@ -255,7 +267,9 @@ impl MtpHead {
             eh_proj: Q8Dispatch::new(WIDTH as usize, 2 * WIDTH as usize)?,
             kv: Q8Dispatch::new(crate::qwen35::KV_WIDTH as usize, WIDTH as usize)?,
             epsilon: EPSILON.to_le_bytes(),
-            capacity, origin: 0,
+            capacity, origin: 0, shift: 0,
+            #[cfg(feature = "prefill-fp16")]
+            late: 0,
             variants: Vec::new(), rows: Vec::new(),
             caught: 0, backlog: Vec::new(), ring: BACKLOG_ROWS, seed: false, clock: TailClock::default(), clock_flushes: 0,
             parked: vec![HeadSequence::default(); sequences], subset: DraftSubset::default(), settles: false,
@@ -383,7 +397,7 @@ impl MtpHead {
         let work = *self.plan.work();
         buffer_bytes(&mut self.buffers, work.pending, WIDTH_BYTES)?.fill(0);
         buffer_bytes(&mut self.buffers, work.no_cutoff, 16)?.fill(0xff);
-        self.origin = origin;
+        (self.origin, self.shift) = (origin, 0);
         #[cfg(feature = "sequences")]
         { self.subset.canonical_vocab = None; }
         Ok(())
@@ -395,7 +409,7 @@ impl MtpHead {
 
     fn slot(&self, position: usize) -> io::Result<KvSlot> {
         let local = position.checked_sub(self.origin).ok_or_else(|| bad("Position before the MTP head's origin"))?;
-        KvSlot::new(local, self.capacity).ok_or_else(|| bad("Position outside the MTP head's cache"))
+        KvSlot::new(local + self.shift, self.capacity).ok_or_else(|| bad("Position outside the MTP head's cache"))
     }
 
     /// Whether the selected sequence drafts among `subset.ids`, whose
@@ -493,8 +507,8 @@ impl MtpHead {
         let (w, k) = (self.plan.weights(), self.plan.work());
         self.slot(position)?;
         let mut work = b.workspace.attention(3).ok_or_else(|| bad("Layer 3 is not an attention layer"))?;
-        work.key_cache = self.slice(k.key_cache, base);
-        work.value_cache = self.slice(k.value_cache, base);
+        work.key_cache = Self::at(self.slice(k.key_cache, base), self.shift * KV_SLOT_BYTES);
+        work.value_cache = Self::at(self.slice(k.value_cache, base), self.shift * KV_SLOT_BYTES);
         work.rotation_table = Self::at(work.rotation_table, self.origin * ROTATION_ROW_BYTES);
         let weights = attention::Weights {
             query_gate: self.slice(w.q, base), key: self.slice(w.k, base), value: self.slice(w.v, base),
@@ -1089,6 +1103,37 @@ impl MtpHead {
         Ok(())
     }
 
+    /// Leave the cache's first slots free for the prompt the model just ran
+    /// without the head, if it kept what [`Self::feed_late`] needs. Call it
+    /// after [`Self::follow`], before anything is caught up or drafted.
+    #[cfg(all(feature = "speculative", feature = "prefill-fp16"))]
+    fn waits_for_prompt(&mut self, model: &NativeModel, prompt: &[u32]) -> bool {
+        let waits = self.plan.sequences() == 1 && self.origin == prompt.len() && model.position == prompt.len()
+            && model.late.holds(prompt);
+        self.shift = if waits { self.origin } else { 0 };
+        self.late = 0;
+        waits
+    }
+
+    /// Feed the head the next piece of the prompt, between two cycles of a
+    /// lazy loop. Until the last one, drafts see the reply alone, whose slots
+    /// stay where they are. Then they see everything. Returns whether it was
+    /// the last.
+    #[cfg(all(feature = "speculative", feature = "prefill-fp16"))]
+    fn feed_late(&mut self, model: &mut NativeModel) -> io::Result<bool> {
+        if self.shift == 0 || self.shift != self.origin || self.seed { return Err(bad("The head waits for no prompt")); }
+        let prompt = self.origin;
+        if self.late == 0 {
+            let pending = self.plan.work().pending;
+            buffer_bytes(&mut self.buffers, pending, WIDTH_BYTES)?.fill(0);
+        }
+        (self.origin, self.shift) = (0, 0);
+        let end = model.feed_piece(self, self.late);
+        if !end.as_ref().is_ok_and(|&end| end == prompt) { (self.origin, self.shift) = (prompt, prompt); }
+        self.late = end?;
+        Ok(self.late == prompt)
+    }
+
     /// Backlog ring row of the trunk's final normalized hidden state at `q`.
     fn backlog_row(&self, base: usize, q: usize) -> Slice {
         Self::at(self.slice(self.plan.work().backlog, base), (q % self.ring) * WIDTH_BYTES)
@@ -1266,6 +1311,9 @@ pub struct LoopStats {
     /// those passes would have wasted.
     pub rejected_then_draft: usize,
     pub drafted_after_rejection: usize,
+    /// Tokens emitted before the first piece of the prompt that the head was
+    /// fed during the reply, the pieces and their total wall time.
+    pub late: Option<(usize, usize, f64)>,
 }
 
 /// How the head's cache follows the positions the trunk keeps.
@@ -1306,6 +1354,10 @@ pub enum PrefillHead {
     Empty,
     /// `Feed` for a prompt of at most `AUTO_FEED_MAX` IDs, `Empty` above.
     Auto,
+    /// `Empty`, but the prompt keeps what the head needs, and `stream_mtp`
+    /// feeds it during the reply once few drafts are accepted
+    /// ([`head::LateTrigger`]).
+    Late,
 }
 
 /// The longest prompt `PrefillHead::Auto` feeds to the head. Feeding cost
@@ -1315,13 +1367,14 @@ pub enum PrefillHead {
 pub const AUTO_FEED_MAX: usize = 8192;
 
 impl PrefillHead {
-    /// `LWIE_MTP_PREFILL=auto|feed|empty`, `auto` by default.
+    /// `LWIE_MTP_PREFILL=auto|feed|empty|late`, `auto` by default.
     pub fn from_env() -> io::Result<Self> {
         match std::env::var("LWIE_MTP_PREFILL").as_deref() {
             Ok("auto") | Err(_) => Ok(Self::Auto),
             Ok("feed") => Ok(Self::Feed),
             Ok("empty") => Ok(Self::Empty),
-            Ok(_) => Err(bad("LWIE_MTP_PREFILL must be auto, feed or empty")),
+            Ok("late") => Ok(Self::Late),
+            Ok(_) => Err(bad("LWIE_MTP_PREFILL must be auto, feed, empty or late")),
         }
     }
 
@@ -1369,6 +1422,8 @@ pub fn prefill_with_head_as(model: &mut NativeModel, head: &mut MtpHead, prompt:
         head.reset(model.position)?;
         return model.consume(prompt, Some(head), false);
     }
+    #[cfg(feature = "prefill-fp16")]
+    model.set_late_feed(mode == PrefillHead::Late);
     // Not a plain prompt: paired sessions choose their kernels by this flag.
     let first = model.consume(prompt, None, false)?;
     head.follow(model, first)?;
@@ -1441,6 +1496,8 @@ pub fn stream_mtp(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u32], f
     };
     lookup.propose(MAX_WIDTH - 1, &mut guesses);
     let (mut use_lookup, k) = plan(model, head.draft_cost(), &guesses, from_lookup.0, from_head.0, model.position, left);
+    #[cfg(feature = "prefill-fp16")]
+    let mut late = (lazy && head.waits_for_prompt(model, prompt)).then(|| head::LateTrigger::new(prompt.len()));
     let mut drafts = if lazy {
         head.start_lazy(model)?;
         head.lazy_tail(model, None, id, k)?
@@ -1482,7 +1539,11 @@ pub fn stream_mtp(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u32], f
             source.2 += keep - 1;
             if use_lookup { lookup.feedback(carried, keep - 1); }
         }
-        if carried > 0 && !use_lookup { head.judge_vocab(carried, keep, next); }
+        if carried > 0 && !use_lookup {
+            head.judge_vocab(carried, keep, next);
+            #[cfg(feature = "prefill-fp16")]
+            if let Some(trigger) = late.as_mut() { trigger.judge(carried, keep - 1); }
+        }
         let mut emitted = pass[1..keep].to_vec();
         emitted.push(next);
         head.observe_vocab(model, &emitted)?;
@@ -1527,6 +1588,16 @@ pub fn stream_mtp(model: &mut NativeModel, head: &mut MtpHead, prompt: &[u32], f
             }
         }
         stats.drafted += drafts.len();
+        // One piece of the prompt between two passes. The drafts just made
+        // stand, and the head sees the prompt from the piece that ends it.
+        #[cfg(feature = "prefill-fp16")]
+        if left > 0 && late.as_mut().is_some_and(|trigger| trigger.due(left)) {
+            let started = std::time::Instant::now();
+            if head.feed_late(model)? { late = None; }
+            let (_, pieces, ms) = stats.late.get_or_insert((remaining - left, 0, 0.0));
+            *pieces += 1;
+            *ms += started.elapsed().as_secs_f64() * 1e3;
+        }
     }
     stats.clock = head.clock;
     stats.flushes = head.clock_flushes;
@@ -2119,6 +2190,66 @@ mod prefill_feed_check {
         assert!(model.half_skipped_host_workspace);
         model.set_fp16_prefill(false).unwrap();
         assert_eq!(model.hybrid_dense.len(), super::super::hybrid::WORKSPACE_WORDS);
+    }
+
+    /// A prompt fed to the head during the reply leaves the head's cache of a
+    /// prompt that fed it on its way, the trunk of one that never did, and the
+    /// reply of both. `LWIE_TEST_FEED_LENGTHS` as in the test of the blocks.
+    #[cfg(feature = "prefill-fp16")]
+    #[test]
+    #[ignore = "loads OmniCoder and the MTP head; requires exclusive machine access"]
+    fn a_late_feed_leaves_the_cache_of_a_fed_prompt_and_the_same_reply() {
+        let file = File::open(env::var_os("LWIE_TEST_GGUF").expect("point at OmniCoder Q8_0")).unwrap();
+        let size = file.metadata().unwrap().len();
+        let mut reader = BufReader::new(file);
+        let tokenizer = crate::bpe::ByteBpe::from_gguf(crate::gguf::read_tokenizer(&mut reader, size).unwrap()).unwrap();
+        let text = crate::text::encode(&tokenizer, include_str!("../tests/fixtures/quijote_deep_3000.txt")).unwrap().repeat(5);
+        // Blocks of four and serial steps; a 2,048 block, tiles and a padded
+        // tile; whole blocks and one step; five blocks and a tail.
+        let lengths: Vec<usize> = env::var("LWIE_TEST_FEED_LENGTHS")
+            .map_or(vec![300, 2900, 4097, 10_300], |v| v.split(',').map(|s| s.parse().unwrap()).collect());
+        let generate = 700;
+        let longest = *lengths.iter().max().unwrap();
+        let mut model = NativeModel::load(reader, size, longest + generate + 2 * crate::speculate::MAX_WIDTH).unwrap();
+        model.enable_speculation().unwrap();
+        let mut head = MtpHead::load(&model, env::var_os("LWIE_MTP_GGUF").expect("point at the MTP GGUF")).unwrap();
+        head.set_variants(&[DEFAULT_VOCAB.parse().unwrap()]).unwrap();
+        set(&mut model, Mode::Fp16);
+        for &len in &lengths {
+            let prompt = &text[..len];
+            let start = |model: &mut NativeModel, head: &mut MtpHead, mode: PrefillHead| {
+                model.reset().unwrap();
+                spoil(head);
+                prefill_with_head_as(model, head, prompt, mode).unwrap()
+            };
+            let slots = len * KV_SLOT_BYTES;
+            let first = start(&mut model, &mut head, PrefillHead::Feed);
+            let fed = head_state(&mut head, len);
+            assert_eq!(start(&mut model, &mut head, PrefillHead::Empty), first, "{len}");
+            let plain = trunk(&mut model, len);
+            let (ids, empty) = generate_mtp(&mut model, &mut head, prompt, first, generate, u32::MAX, CatchUp::Lazy).unwrap();
+            assert_eq!(empty.late, None);
+
+            assert_eq!(start(&mut model, &mut head, PrefillHead::Late), first, "{len}");
+            assert!(trunk(&mut model, len) == plain, "{len}: a prompt that keeps its rows changed the trunk");
+            assert!(head.waits_for_prompt(&model, prompt), "{len}: the prompt kept no rows");
+            head.start_lazy(&model).unwrap();
+            head.lazy_tail(&mut model, None, first, 0).unwrap();
+            let mut pieces = 1;
+            while !head.feed_late(&mut model).unwrap() { pieces += 1; }
+            assert!(trunk(&mut model, len) == plain, "{len}: the late feed changed the trunk");
+            let late = head_state(&mut head, len);
+            assert_eq!((head.origin, head.shift), (0, 0));
+            for (name, late, fed) in [("K", &late.0, &fed.0), ("V", &late.1, &fed.1)] {
+                assert!(late[..slots] == fed[..slots], "{len}: the head's {name} differs from a fed prompt's");
+            }
+
+            start(&mut model, &mut head, PrefillHead::Late);
+            let (got, stats) = generate_mtp(&mut model, &mut head, prompt, first, generate, u32::MAX, CatchUp::Lazy).unwrap();
+            println!("LATE_FEED len={len} pieces={pieces} passes={} against {} head={:?} against {:?} late={:?}",
+                stats.total(), empty.total(), stats.head, empty.head, stats.late);
+            assert_eq!(got, ids, "{len}: a draft changed the reply");
+        }
     }
 
     #[test]

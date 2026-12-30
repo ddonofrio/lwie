@@ -290,6 +290,16 @@ pub(super) struct Seats {
     pub ends: Vec<crate::prompt_space::End>,
 }
 
+/// What [`execute`] runs.
+#[derive(Clone)]
+pub(super) enum Work {
+    /// The prompt after its first positions, which the session holds.
+    Prompt { skip: usize, select: bool },
+    /// The head's catch-up on these positions of a prompt that ran without it.
+    #[cfg(all(feature = "mtp", feature = "speculative", feature = "prefill-fp16"))]
+    Late(std::ops::Range<usize>),
+}
+
 struct HybridEncoder<'a> {
     profile: Option<Profile>,
     queue: &'a OwnedMetal,
@@ -1317,7 +1327,12 @@ pub(super) fn plain_single(model: &NativeModel) -> bool {
 }
 
 pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense: &mut [f32],
-    head: Option<&FedHead>, _plain_prefill: bool, skip: usize, select: bool, seats: Seats) -> io::Result<()> {
+    head: Option<&FedHead>, _plain_prefill: bool, work: Work, seats: Seats) -> io::Result<()> {
+    let (skip, select) = match work {
+        Work::Prompt { skip, select } => (skip, select),
+        #[cfg(all(feature = "mtp", feature = "speculative", feature = "prefill-fp16"))]
+        Work::Late(_) => (0, false),
+    };
     #[cfg_attr(not(feature = "prefill-fp16"), allow(unused_mut, unused_variables))]
     let Seats { mut places, mut ends } = seats;
     // The prompt's first position. A resumed prompt keeps the schedule of
@@ -1376,7 +1391,8 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
         };
         let automatic = stretch.is_none() && model.shared_blocks == 0 && usual < selected;
         // The usual count when the memory is too short for a larger one.
-        for count in std::iter::once(selected).chain(automatic.then_some(usual)) {
+        let counts = std::iter::once(selected).chain(automatic.then_some(usual));
+        for count in counts.filter(|_| matches!(work, Work::Prompt { .. })) {
             if count < 2 || shared.is_some() { break; }
             let mut ends = ends.clone();
             let layout = model.blocked_prefill.as_ref().and_then(|p| p.plan.shared_layout(skip, tokens.len(), count, staged.is_some()));
@@ -1438,13 +1454,20 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
         handles.to_mut().push(rows);
     }
     #[cfg_attr(not(all(feature = "prefill-fp16", feature = "speculative")), allow(unused_mut))]
-    let mut replay = crate::prefill::Replay { skip, copies: Vec::new() };
+    let mut replay = crate::prefill::Replay { skip, ..Default::default() };
     // The buffers of the prefix copies close the table.
     #[cfg(all(feature = "prefill-fp16", feature = "speculative"))]
     for (position, handle) in model.prefix.taking() {
         replay.copies.push((position, Slice { buffer: handles.len(), byte_offset: 0 }));
         handles.to_mut().push(handle);
     }
+    #[cfg(all(feature = "mtp", feature = "speculative", feature = "prefill-fp16"))]
+    let kept_rows = model.late.handle().map(|handle| {
+        handles.to_mut().push(handle);
+        Slice { buffer: handles.len() - 1, byte_offset: 0 }
+    });
+    #[cfg(all(feature = "mtp", feature = "speculative", feature = "prefill-fp16"))]
+    if model.late.keeping { replay.rows = kept_rows; }
     #[cfg(feature = "prefill-fp16")]
     let register_full_end = model.blocked_prefill.as_ref()
             .filter(|p| p.plan.has_wide_hybrid(REGISTER_BLOCK_WIDTH))
@@ -1509,6 +1532,22 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
     #[cfg(not(feature = "prefill-fp16"))]
     let whole = true;
     let feed=block_feed(head,base);
+    #[cfg(all(feature = "mtp", feature = "speculative", feature = "prefill-fp16"))]
+    if let Work::Late(piece) = work {
+        let (Some(head), Some(feed), Some(rows)) = (head, feed, kept_rows) else {
+            return Err(io::Error::other("A late feed needs the head and the rows of the prompt"));
+        };
+        let blocks_end = piece.end.min(model.late.blocks_end);
+        if piece.start < blocks_end { plan.encode_late(&mut encoder, &model.bindings, tokens, piece.start..blocks_end, &feed, rows)?; }
+        // The rows of the serial steps are the final normalized ones, and the
+        // pending row holds that of the last block.
+        for position in blocks_end..piece.end {
+            let hidden = if position == blocks_end { feed.pending } else { mtp::row(rows, position - 1) };
+            head.encode_catch_up(&mut encoder, &model.bindings, base, position, &tokens[position..=position], hidden, 0)?;
+        }
+        if let Some(profile) = encoder.profile.take() { return encoder.finish_profiled(profile); }
+        return encoder.pending.take().ok_or_else(|| io::Error::other("Missing hybrid command"))?.finish();
+    }
     let consumed=plan.encode_hybrid(&mut encoder,&model.bindings,origin,tokens,feed.as_ref(),&replay)?;
     if consumed>=tokens.len() { return Err(io::Error::other("Empty hybrid prompt")); }
     for (offset,&id) in tokens[consumed..].iter().enumerate().filter(|_| whole) {
@@ -1520,7 +1559,15 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
             model.dispatch.encode_token(&mut encoder,&model.bindings,position,id)?;
         }
         feed_after(&mut encoder,&model.bindings,head,base)?;
+        #[cfg(all(feature = "mtp", feature = "speculative", feature = "prefill-fp16"))]
+        if let Some(rows) = replay.rows {
+            encoder.buffer_barrier()?;
+            encoder.dispatch(Kernel::MtpCopy, 32, 128, &[model.bindings.workspace.ffn().normalized, mtp::row(rows, position)], None)?;
+            encoder.buffer_barrier()?;
+        }
     }
+    #[cfg(all(feature = "mtp", feature = "speculative", feature = "prefill-fp16"))]
+    if replay.rows.is_some() { model.late.blocks_end = consumed; }
     if let Some(profile)=encoder.profile.take() { return encoder.finish_profiled(profile); }
     encoder.pending.take().ok_or_else(||io::Error::other("Missing hybrid command"))?.finish()
 }

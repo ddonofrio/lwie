@@ -508,7 +508,7 @@ impl Workspace {
     }
 
     fn encode(&self,e:&mut impl PrefillEncoder, b:&Bindings, start:usize, tokens:&[u32],
-              head:Option<&HeadFeed>,_full_block:bool,_copy:Option<Slice>)->io::Result<()> {
+              head:Option<&HeadFeed>,_full_block:bool,_copy:Option<Slice>,_rows:Option<Slice>)->io::Result<()> {
         debug_assert_eq!(tokens.len(),self.n);
         // Without a head the last layer stops at its K/V, the only part of
         // it later decode reads. With one it runs to the output norm.
@@ -633,33 +633,12 @@ impl Workspace {
                         e.buffer_barrier()?;
                     }
                     // Later decode only observes this last layer's cached K/V.
-                    if last && !complete { return Ok(()); }
-                    let paired=self.wide_rows && self.n>=32;
-                    #[cfg(test)]
-                    let paired=paired && std::env::var_os("LWIE_TEST_SINGLE_PREFILL_ATTENTION").is_none();
-                    let attention=match (KV_FP16_ENABLED,paired) {
-                        (true,true)=>Kernel::PrefillAttentionPairHalf,
-                        (false,true)=>Kernel::PrefillAttentionPair,
-                        (true,false)=>Kernel::PrefillAttentionHalf,
-                        (false,false)=>Kernel::PrefillAttention,
-                    };
-                    let inputs = [self.qkv.slice, work.key_cache, work.value_cache, self.mixed.slice];
-                    #[cfg(feature = "prefill-fp16")]
-                    let device_queries = if KV_FP16_ENABLED && paired {
-                        match self.device_query_panel(_full_block, complete) {
-                            Some(packed) => e.attend_with_device_queries(start as u32, inputs, packed)?,
-                            None => false,
-                        }
-                    } else { false };
-                    #[cfg(not(feature = "prefill-fp16"))]
-                    let device_queries = false;
-                    if !device_queries {
-                        // An odd block pairs its last live row with a padding
-                        // row, whose key is the slot of the ID kept for decode.
-                        let rows = if paired { self.n.next_multiple_of(2) } else { self.n };
-                        e.dispatch(attention, (rows * if paired { 2 } else { 4 }) as u32,
-                            128, &inputs, Some((4, &(start as u32).to_le_bytes())))?;
+                    #[cfg(feature = "speculative")]
+                    if let Some(rows) = _rows.filter(|_| last && !complete) {
+                        self.copy_rows(e, self.hidden.slice, offset(rows, start * HIDDEN * 4))?;
                     }
+                    if last && !complete { return Ok(()); }
+                    self.attend(e, work.key_cache, work.value_cache, start, _full_block, complete)?;
                     e.buffer_barrier()?;
                     #[cfg(all(test, feature = "prefill-fp16", feature = "sequences", feature = "sampling", feature = "mtp", feature = "kv-fp16"))]
                     if share {
@@ -675,27 +654,7 @@ impl Workspace {
             #[cfg(not(feature = "prefill-fp16"))]
             let half_norm = false;
             if !half_norm { self.normalize(e,self.projected,layer.post_attention_norm)?; }
-            let mut activation = gate;
-            if self.storage_n==4 {
-                let p=params([INTERMEDIATE as u32,(HIDDEN/32) as u32,HIDDEN as u32,INTERMEDIATE as u32]);
-                e.dispatch(Kernel::FfnFour,(INTERMEDIATE/4) as u32,128,
-                    &[layer.ffn_gate,layer.ffn_up,self.norm.slice,gate.slice],Some((4,&p[..16])))?;
-            } else {
-                let layout=if cfg!(feature="split-ffn") {WeightLayout::SplitRows} else {WeightLayout::RowBlocks};
-                self.project_layout(e,layer.ffn_gate,self.norm,gate,INTERMEDIATE,HIDDEN,layout)?;
-                let fused = !_shifted && self.storage_n == self.n && e.fuse_prefill_up(gate.slice, self.n);
-                self.project_layout(e,layer.ffn_up,self.norm,up,INTERMEDIATE,HIDDEN,layout)?;
-                if fused {
-                    activation = up;
-                } else {
-                    e.dispatch(Kernel::PrefillActivate,(INTERMEDIATE*self.n/128) as u32,128,
-                        &[gate.slice,up.slice],None)?;
-                }
-            }
-            e.buffer_barrier()?;
-            let layout=if cfg!(all(feature="ffn-down-tile",not(feature="batch-verify"))) {WeightLayout::DownTiles} else {WeightLayout::RowBlocks};
-            self.project_layout(e,layer.ffn_down,activation,self.projected,HIDDEN,INTERMEDIATE,layout)?;
-            e.buffer_barrier()?;
+            self.feed_forward(e, layer, gate, up, _shifted)?;
             let next_norm=b.layers().get(index+1).map_or(b.output_norm,|l|l.norm);
             self.normalize(e,self.projected,next_norm)?;
         }
@@ -709,6 +668,116 @@ impl Workspace {
             self.encode_head(e,b,start,tokens,head)?;
         }
         Ok(())
+    }
+
+    /// Attention of the prepared queries in `qkv` over the caches, into `mixed`.
+    fn attend(&self, e: &mut impl PrefillEncoder, key_cache: Slice, value_cache: Slice, start: usize,
+              _full_block: bool, _complete: bool) -> io::Result<()> {
+        let paired=self.wide_rows && self.n>=32;
+        #[cfg(test)]
+        let paired=paired && std::env::var_os("LWIE_TEST_SINGLE_PREFILL_ATTENTION").is_none();
+        let attention=match (KV_FP16_ENABLED,paired) {
+            (true,true)=>Kernel::PrefillAttentionPairHalf,
+            (false,true)=>Kernel::PrefillAttentionPair,
+            (true,false)=>Kernel::PrefillAttentionHalf,
+            (false,false)=>Kernel::PrefillAttention,
+        };
+        let inputs = [self.qkv.slice, key_cache, value_cache, self.mixed.slice];
+        #[cfg(feature = "prefill-fp16")]
+        let device_queries = if KV_FP16_ENABLED && paired {
+            match self.device_query_panel(_full_block, _complete) {
+                Some(packed) => e.attend_with_device_queries(start as u32, inputs, packed)?,
+                None => false,
+            }
+        } else { false };
+        #[cfg(not(feature = "prefill-fp16"))]
+        let device_queries = false;
+        if !device_queries {
+            // An odd block pairs its last live row with a padding
+            // row, whose key is the slot of the ID kept for decode.
+            let rows = if paired { self.n.next_multiple_of(2) } else { self.n };
+            e.dispatch(attention, (rows * if paired { 2 } else { 4 }) as u32,
+                128, &inputs, Some((4, &(start as u32).to_le_bytes())))?;
+        }
+        Ok(())
+    }
+
+    /// The feed-forward projections of `layer` from `norm` into `projected`.
+    fn feed_forward(&self, e: &mut impl PrefillEncoder, layer: &crate::model_bindings::BoundLayer, gate: Plane, up: Plane,
+                    shifted: bool) -> io::Result<()> {
+        let mut activation = gate;
+        if self.storage_n==4 {
+            let p=params([INTERMEDIATE as u32,(HIDDEN/32) as u32,HIDDEN as u32,INTERMEDIATE as u32]);
+            e.dispatch(Kernel::FfnFour,(INTERMEDIATE/4) as u32,128,
+                &[layer.ffn_gate,layer.ffn_up,self.norm.slice,gate.slice],Some((4,&p[..16])))?;
+        } else {
+            let layout=if cfg!(feature="split-ffn") {WeightLayout::SplitRows} else {WeightLayout::RowBlocks};
+            self.project_layout(e,layer.ffn_gate,self.norm,gate,INTERMEDIATE,HIDDEN,layout)?;
+            let fused = !shifted && self.storage_n == self.n && e.fuse_prefill_up(gate.slice, self.n);
+            self.project_layout(e,layer.ffn_up,self.norm,up,INTERMEDIATE,HIDDEN,layout)?;
+            if fused {
+                activation = up;
+            } else {
+                e.dispatch(Kernel::PrefillActivate,(INTERMEDIATE*self.n/128) as u32,128,
+                    &[gate.slice,up.slice],None)?;
+            }
+        }
+        e.buffer_barrier()?;
+        let layout=if cfg!(all(feature="ffn-down-tile",not(feature="batch-verify"))) {WeightLayout::DownTiles} else {WeightLayout::RowBlocks};
+        self.project_layout(e,layer.ffn_down,activation,self.projected,HIDDEN,INTERMEDIATE,layout)?;
+        e.buffer_barrier()?;
+        Ok(())
+    }
+
+    /// Copy the block's rows of `HIDDEN` FP32. Behind a barrier.
+    #[cfg(feature = "speculative")]
+    fn copy_rows(&self, e: &mut impl Encoder, from: Slice, to: Slice) -> io::Result<()> {
+        let words = (self.n * HIDDEN / 4) as u32;
+        e.dispatch(Kernel::SpecCopy, words.div_ceil(256), 256, &[from, to], Some((2, &words.to_le_bytes())))?;
+        e.buffer_barrier()
+    }
+
+    /// Finish the last layer of a block that a prompt left at its K/V, from the
+    /// residual that `rows` kept for every position, and catch the head's cache
+    /// up on it as [`Self::encode_head`] does in a prompt that feeds the head.
+    /// The trunk's caches are only read, and `rows` stay for another prompt.
+    #[cfg(all(feature = "mtp", feature = "speculative"))]
+    fn encode_late(&self, e: &mut impl PrefillEncoder, b: &Bindings, start: usize, tokens: &[u32], head: &HeadFeed,
+                   full_block: bool, rows: Slice) -> io::Result<()> {
+        debug_assert_eq!(tokens.len(), self.n);
+        let layer = b.layers().last().ok_or_else(unsupported)?;
+        let BoundMixer::Attention { weights: w, work } = &layer.mixer else { return Err(unsupported()) };
+        #[cfg(feature = "prefill-hybrid")]
+        let half_ffn = self.compact_ffn && e.use_half_ffn(self.storage_n as u32);
+        #[cfg(not(feature = "prefill-hybrid"))]
+        let half_ffn = false;
+        let (gate, up, shifted) = self.ffn_planes(half_ffn);
+        e.begin_prefill_block(self.n as u32, full_block);
+        #[cfg(feature = "prefill-fp16")]
+        e.begin_layer();
+        self.copy_rows(e, offset(rows, start * HIDDEN * 4), self.hidden.slice)?;
+        let rms = params([1e-6f32.to_bits(), 0]);
+        e.dispatch(Kernel::PrefillRms, self.n as u32, residual_rms::THREADS,
+            &[self.hidden.slice, self.hidden.slice, layer.norm, self.norm.slice], Some((4, &rms[..8])))?;
+        e.buffer_barrier()?;
+        self.project(e, w.query_gate, self.norm, self.qkv, 2 * HIDDEN, HIDDEN)?;
+        e.buffer_barrier()?;
+        // The kernel also prepares whatever the key plane holds. The keys are
+        // in the cache already, and nothing reads the plane.
+        let rope = offset(work.rotation_table, start * ROTARY_PAIRS * 8);
+        e.dispatch(Kernel::PrefillPrepare, (self.n * 20) as u32, 32,
+            &[self.qkv.slice, self.key.slice, w.query_norm, w.key_norm, rope], Some((5, &1e-6f32.to_le_bytes())))?;
+        e.buffer_barrier()?;
+        self.attend(e, work.key_cache, work.value_cache, start, full_block, true)?;
+        e.buffer_barrier()?;
+        self.project(e, w.output, self.mixed, self.projected, HIDDEN, HIDDEN)?;
+        e.buffer_barrier()?;
+        self.normalize(e, self.projected, layer.post_attention_norm)?;
+        self.feed_forward(e, layer, gate, up, shifted)?;
+        self.normalize(e, self.projected, b.output_norm)?;
+        #[cfg(feature = "prefill-fp16")]
+        e.begin_layer();
+        self.encode_head(e, b, start, tokens, head)
     }
 
     /// Catch the head's cache up on this block's positions after the last
@@ -773,6 +842,9 @@ pub(crate) struct Replay {
     pub skip: usize,
     /// Prompt position and destination of each copy, ascending.
     pub copies: Vec<(usize, Slice)>,
+    /// Where every block leaves the residual that enters the last layer, one
+    /// row for each position from zero, for [`Plan::encode_late`].
+    pub rows: Option<Slice>,
 }
 
 impl Replay {
@@ -1009,6 +1081,29 @@ impl Plan {
         self.encode_with_width(e,b,start,tokens,&self.widths[0],head,&Replay::default())
     }
 
+    /// Feed the head the positions `piece` of a prompt that ran without it, by
+    /// the blocks the prompt had there. `piece` starts at a full block and ends
+    /// at one, or where the prompt's blocks end.
+    #[cfg(all(feature = "mtp", feature = "speculative", feature = "prefill-fp16"))]
+    pub(crate) fn encode_late(&self, e: &mut impl PrefillEncoder, b: &Bindings, tokens: &[u32], piece: std::ops::Range<usize>,
+                              head: &HeadFeed, rows: Slice) -> io::Result<()> {
+        let full = self.full_for(tokens.len());
+        if piece.start % full.n != 0 || piece.end >= tokens.len() || self.stretch.is_some() || self.one_tail { return Err(unsupported()); }
+        let seat = |work: &Workspace| if self.seated { work.within(full) } else { work.clone() };
+        let mut end = piece.start;
+        for Block { work, positions, full } in self.blocks(full, piece.start, piece.end + 1) {
+            end = positions.end;
+            seat(&work).encode_late(e, b, positions.start, &tokens[positions], head, full, rows)?;
+        }
+        let small = seat(&self.widths[1]);
+        while end + small.n <= piece.end {
+            small.encode_late(e, b, end, &tokens[end..end + small.n], head, false, rows)?;
+            end += small.n;
+        }
+        // The prompt's blocks end where these do.
+        if end == piece.end { Ok(()) } else { Err(unsupported()) }
+    }
+
     fn encode_with_width(&self,e:&mut impl PrefillEncoder,b:&Bindings,start:usize,
                          tokens:&[u32],full:&Workspace,head:Option<&HeadFeed>,replay:&Replay)->io::Result<usize> {
         if tokens.is_empty() { return Ok(0); }
@@ -1033,13 +1128,14 @@ impl Plan {
                     if index != 0 { place = offset(place, work.beside_len(layout.turn)); }
                     beside.as_ref().map_or(&first, |(work, _)| work)
                         .encode(e, b, start + positions.start, &tokens[positions.clone()], head, *full,
-                            replay.copy_at(positions.end))?;
+                            replay.copy_at(positions.end), replay.rows)?;
                 }
                 e.run_recorded()?;
                 continue;
             }
             for Block { work, positions, full } in group {
-                seat(work).encode(e, b, start + positions.start, &tokens[positions.clone()], head, *full, replay.copy_at(positions.end))?;
+                seat(work).encode(e, b, start + positions.start, &tokens[positions.clone()], head, *full,
+                    replay.copy_at(positions.end), replay.rows)?;
             }
         }
         // The next stretch goes on from here.
@@ -1047,7 +1143,7 @@ impl Plan {
         if self.stretch.is_some_and(|s| s.end < tokens.len()) { return Ok(consumed); }
         let small = seat(&self.widths[1]);
         while consumed + small.n < tokens.len() {
-            small.encode(e, b, start + consumed, &tokens[consumed..consumed + small.n], head, false, None)?;
+            small.encode(e, b, start + consumed, &tokens[consumed..consumed + small.n], head, false, None, replay.rows)?;
             consumed += small.n;
         }
         Ok(consumed)
@@ -1567,7 +1663,7 @@ mod alias_tests {
         };
         let (consumed, whole) = run(&ids, Replay::default());
         for skip in [2048, 4096, 6144] {
-            let (end, rest) = run(&ids, Replay { skip, copies: Vec::new() });
+            let (end, rest) = run(&ids, Replay { skip, ..Replay::default() });
             assert_eq!(end, consumed);
             assert!(!rest.is_empty() && whole.ends_with(&rest));
             // The skipped part is what a shorter prompt runs before its tail.
@@ -1576,7 +1672,7 @@ mod alias_tests {
             assert!(whole.starts_with(&shorter));
         }
         for skip in [1024, 6500, 8192] {
-            let replay = Replay { skip, copies: Vec::new() };
+            let replay = Replay { skip, ..Replay::default() };
             assert!(plan.encode_hybrid(&mut Trace::default(), &b, 0, &ids, None, &replay).is_err());
         }
     }
@@ -1588,7 +1684,7 @@ mod alias_tests {
         let ids: Vec<u32> = (0..6500).collect();
         let run = |plan: &Plan, skip: usize| {
             let mut e = Trace::default();
-            let consumed = plan.encode_hybrid(&mut e, &b, 0, &ids, None, &Replay { skip, copies: Vec::new() }).unwrap();
+            let consumed = plan.encode_hybrid(&mut e, &b, 0, &ids, None, &Replay { skip, ..Replay::default() }).unwrap();
             (consumed, e.0)
         };
         let mut plan = Plan::new(90, true).with_wide_hybrid(2048);
@@ -1611,6 +1707,62 @@ mod alias_tests {
         assert_eq!(run(&plan, 0).1, whole);
     }
 
+    #[cfg(all(feature = "mtp", feature = "speculative", feature = "prefill-fp16"))]
+    #[test]
+    fn a_late_feed_finishes_every_block_as_a_prompt_that_feeds_the_head() {
+        let b = Bindings::new(&crate::test_directory::directory(), 8192, 2 * 1024 * 1024 * 1024).unwrap();
+        let plan = Plan::new(90, true).with_wide_hybrid(2048);
+        let slots = |i: usize| Slice { buffer: 92, byte_offset: i << 26 };
+        let head = HeadFeed { enorm: slots(0), hnorm: slots(1), eh_proj: slots(2), attn_norm: slots(3), key: slots(4), value: slots(5),
+            query_norm: slots(6), key_norm: slots(7), key_cache: slots(8), value_cache: slots(9), pending: slots(10), origin: 0, capacity: 8192 };
+        let rows = Slice { buffer: 91, byte_offset: 0 };
+        let row = |position: usize| Slice { byte_offset: position * HIDDEN * 4, ..rows };
+        // Full blocks alone; with a tile and a padded tile; with a tile and blocks of four; one short block.
+        for len in [4097, 6500, 4096 + 32 + 10, 300] {
+            let ids: Vec<u32> = (0..len as u32).collect();
+            let prompt = |head: Option<&HeadFeed>, rows: Option<Slice>| {
+                let mut e = Trace::default();
+                let end = plan.encode_hybrid(&mut e, &b, 0, &ids, head, &Replay { rows, ..Replay::default() }).unwrap();
+                (end, e.0)
+            };
+            let (end, plain) = prompt(None, None);
+            let (_, keeping) = prompt(None, Some(rows));
+            let (_, fed) = prompt(Some(&head), None);
+            // The prompt's own work is the same, and every row is kept once, in order.
+            let (copies, rest): (Vec<_>, Vec<_>) = keeping.into_iter().partition(|d| d.0 == Kernel::SpecCopy);
+            assert!(rest == plain);
+            let mut kept = 0;
+            for copy in &copies {
+                assert_eq!(copy.3[1], row(kept));
+                kept += u32::from_le_bytes(copy.4[..4].try_into().unwrap()) as usize * 4 / HIDDEN;
+            }
+            assert_eq!(kept, end);
+            // By one full block at a time, then the rest.
+            let mut late = Trace::default();
+            let mut from = 0;
+            while from < end {
+                let to = if from + 2048 <= end { from + 2048 } else { end };
+                plan.encode_late(&mut late, &b, &ids, from..to, &head, rows).unwrap();
+                from = to;
+            }
+            assert!(late.0.iter().all(|d| d.0 != Kernel::PackKvF16 || d.3[2].buffer == 92), "wrote the trunk's cache");
+            // Per block: everything after the attention's K/V, which stay as they are.
+            let starts = |trace: &[(Kernel, u32, u32, Vec<Slice>, Vec<u8>)]| -> Vec<Vec<(Kernel, u32, u32, Vec<Slice>, Vec<u8>)>> {
+                trace.split_inclusive(|d| d.0 == Kernel::PackKvF16 && d.3[2].buffer == 92).map(|block| {
+                    let last = block.iter().rposition(|d| d.0 == Kernel::PrefillPrepare).unwrap();
+                    block[last + 1..].iter().filter(|d| d.0 != Kernel::PackKvF16 || d.3[2].buffer == 92).cloned().collect()
+                }).collect()
+            };
+            let (late_blocks, fed_blocks) = (starts(&late.0), starts(&fed));
+            assert_eq!(late_blocks.len(), copies.len());
+            assert!(late_blocks == fed_blocks, "{len}");
+            // A piece from inside a block is refused, and one with the ID kept for decode.
+            for piece in [1..end, 0..len] {
+                assert!(plan.encode_late(&mut Trace::default(), &b, &ids, piece, &head, rows).is_err());
+            }
+        }
+    }
+
     #[cfg(feature = "speculative")]
     #[test]
     fn copies_hold_every_recurrent_range_at_the_end_of_their_block() {
@@ -1619,7 +1771,7 @@ mod alias_tests {
         let ids: Vec<u32> = (0..6500).collect();
         let run = |copies: Vec<(usize, Slice)>| {
             let mut e = Trace::default();
-            plan.encode_hybrid(&mut e, &b, 0, &ids, None, &Replay { skip: 0, copies }).unwrap();
+            plan.encode_hybrid(&mut e, &b, 0, &ids, None, &Replay { copies, ..Replay::default() }).unwrap();
             e.0
         };
         let to = Slice { buffer: 91, byte_offset: 0 };
