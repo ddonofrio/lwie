@@ -239,3 +239,39 @@ fn first_request_measure() {
         }
     }
 }
+
+/// Milliseconds of the last 16 positions of a prompt by the passes that they run in, each
+/// from a session that holds the positions before them, and of one plain step. A pass that
+/// the reader does not admit falls back to plain steps, so the reader is off.
+/// `LWIE_END_TOKENS` and `LWIE_END_VISITS` replace the defaults.
+#[test]
+#[ignore = "measures the GPU; requires exclusive machine access"]
+fn prompt_end_measure() {
+    let text = |name, or: &str| env::var(name).unwrap_or_else(|_| or.into());
+    let lengths: Vec<usize> = text("LWIE_END_TOKENS", "0,1984,9984,49984").split(',').map(|n| n.parse().unwrap()).collect();
+    let visits: usize = text("LWIE_END_VISITS", "9").parse().unwrap();
+    let (mut model, ids) = load(65_536);
+    model.set_matrix_reader(MatrixReader::Off).unwrap();
+    let cuts: [&[usize]; 8] = [&[16], &[15, 1], &[8, 8], &[12, 4], &[4; 4], &[2; 8], &[8], &[1]];
+    for n in lengths {
+        let ids: Vec<u32> = ids.iter().copied().cycle().take(n + 16 * cuts.len() * (visits + 1)).collect();
+        model.reset().unwrap();
+        if n > 0 { model.greedy(&ids[..n]).unwrap(); }
+        let mut times = [const { Vec::new() }; 8];
+        for visit in 0..=visits {
+            for (cut, times) in cuts.iter().zip(&mut times) {
+                let begin = Instant::now();
+                for &rows in *cut {
+                    let at = model.position();
+                    model.greedy(&ids[at..at + rows]).unwrap();
+                }
+                if visit > 0 { times.push(begin.elapsed().as_secs_f64() * 1e3); }
+            }
+        }
+        for (cut, mut times) in cuts.iter().zip(times) {
+            times.sort_by(f64::total_cmp);
+            println!("PROMPT_END n={n} passes={cut:?} median_ms={:.2} min_ms={:.2} max_ms={:.2}",
+                times[times.len() / 2], times[0], times[times.len() - 1]);
+        }
+    }
+}
