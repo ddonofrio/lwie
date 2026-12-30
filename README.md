@@ -6,7 +6,7 @@ LWIE, pronounced *Louie*, is an inference optimization framework that combines a
 
 Louie began as a small experiment to test a simple hypothesis: could a specialized inference engine extract more performance from a specific model and hardware combination than existing general-purpose engines? What started as an investigation into memory layout and GPU efficiency evolved into a framework for systematically discovering, implementing, and validating inference optimizations.
 
-**Beta · 0.59.3-beta.** [Build, install and verify LWIE on a Mac](docs/install.md). Try the [Rust SDK](sdk/README.md) on Apple M5 Pro. Explore the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
+**Beta · 0.59.4-beta.** [Build, install and verify LWIE on a Mac](docs/install.md). Try the [Rust SDK](sdk/README.md) on Apple M5 Pro. Explore the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
 
 ## Features
 
@@ -97,7 +97,7 @@ The first invocation builds the release binaries. Lwie finds the GGUF, selects i
 
 Multi-token prediction with OmniCoder needs a 259 MB prediction head beside the model. [One script](docs/install.md#5-verify-the-model) creates it, and `./lwie status` says whether it is in use.
 
-To run Qwen4-35B-A3B, follow [its guide](modules/apple-m5-pro/qwen4/guide.md). It covers the model and draft files and the build of its module, which `./lwie` leaves out.
+To run Qwen4-35B-A3B, follow [its guide](modules/apple-m5-pro/qwen4/guide.md). It covers the model and draft files. `./lwie` builds the modules of both models.
 
 Use `./lwie -m /path/to/model.gguf --help` to inspect model-specific controls. Use the [embedded SDK](sdk/README.md) when your application owns the model.
 

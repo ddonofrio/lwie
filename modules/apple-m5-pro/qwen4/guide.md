@@ -60,14 +60,14 @@ Continue only after three `OK`. If you already have a file, put a symbolic link 
 
 ## 3. Build and install
 
-The build script and the `./lwie` launcher leave this module out until it passes its comparison. Build it by name, from the root of a checkout. Use the commit of [step 3 of the installation guide](../../../docs/install.md#3-build-from-the-pinned-source). If you did not follow that guide, get it first.
+From 0.59.4-beta on, the [build script](../../../scripts/build) and the `./lwie` launcher build this module too. The commit below is one version older, so these steps build it by name, from the root of a checkout. Use the commit of [step 3 of the installation guide](../../../docs/install.md#3-build-from-the-pinned-source). If you did not follow that guide, get it first.
 
 ```sh
 mkdir -p "$HOME/src"
 cd "$HOME/src"
 git clone https://github.com/ddonofrio/lwie.git lwie-beta
 cd lwie-beta
-git switch --detach 5c0292e3626ae7d3bcada3b6f83cc95c09b9aa16
+git switch --detach acb3164f7e56c1b67ada913802368dddd2fc0017
 ```
 
 Then build and install.
@@ -161,8 +161,6 @@ The service writes one file of 41 KB in its folder, `$LWIE_HOME`, with a name li
 
 ## JSON, tools and other clients
 
-**These need 0.59.0-beta or later.** The commit of step 3 refuses them.
-
 - **Guaranteed JSON.** `response_format` with `json_object` or `json_schema` holds the answer to JSON or to your schema. The model still reasons freely before it.
 - **Forced tool calls.** `tool_choice` `required` makes the reply one or more calls, and a named function makes it one call of that function. `strict: true` in a function holds the arguments to its parameters.
 - **Anthropic format.** `POST /v1/messages` serves clients such as Claude Code. Their base URL has no `/v1`. [The service's guide](../../../daemon/README.md#anthropic-messages) has the settings and the differences.
@@ -224,9 +222,11 @@ On 2026-12-27, on the Mac mini, with links to the files that were already there:
 - Requests with `top_k` 0, -1 and 1000, with each penalty, and with a `seed` sent twice, which gave the same reply. The refusal of an image, of a penalty of 3 and of `response_format` JSON, which later versions accept.
 - A load with `draft=off` and `memory-ceiling=18000000000` together. The same `seed` gave another reply there than with the defaults.
 
-On 2026-12-29, at the commit of step 3:
+On 2026-12-29, at `5c0292e3`, 0.58.36-beta:
 
 - On the Mac mini, steps 1 to 4 from start to finish, the console too, with links to the files that were already there. The checkout came from the installation guide.
 - On Linux, the downloads of step 2 from the publishers. The three sums matched, and a download that had stopped continued from where it was.
+
+On 2026-12-30 step 3 moved to 0.59.3-beta. On Linux its build ran at that commit. On the Mac mini the steps have not run there yet.
 
 Nobody has run the newer first file of the publisher. Its first 11,006,560 bytes tell whether it has the header of the tested one.

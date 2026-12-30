@@ -43,20 +43,20 @@ The local binaries use the Apple system frameworks and the installed module. Pyt
 
 ## 3. Build from the pinned source
 
-Use a fresh directory. The explicit Git revision fixes the application and module sources. It is 0.58.36-beta. `--locked` uses the committed dependency versions.
+Use a fresh directory. The explicit Git revision fixes the application and module sources. It is 0.59.3-beta. `--locked` uses the committed dependency versions.
 
 ```sh
 mkdir -p "$HOME/src"
 cd "$HOME/src"
 git clone https://github.com/ddonofrio/lwie.git lwie-beta
 cd lwie-beta
-git switch --detach 5c0292e3626ae7d3bcada3b6f83cc95c09b9aa16
+git switch --detach acb3164f7e56c1b67ada913802368dddd2fc0017
 git rev-parse HEAD
 unset CARGO_TARGET_DIR LWIE_MODULE_PATH LWIE_PROFILE_DIR
 ./lwie --help
 ```
 
-On first use the [launcher](../lwie) calls [scripts/build](../scripts/build) if any of the three release artifacts is missing. Expect terminal usage information after compilation. To rebuild after an edit, run the equivalent Cargo command explicitly.
+On first use the [launcher](../lwie) calls [scripts/build](../scripts/build) if any of the three release artifacts is missing. From 0.59.4-beta on, it also builds the [Qwen4 module](../modules/apple-m5-pro/qwen4/guide.md). Expect terminal usage information after compilation. To rebuild after an edit, run the equivalent Cargo command explicitly.
 
 ```sh
 cargo build --target-dir target --release --locked -p lwie-cli -p lwied -p lwie-module-qwen35
@@ -204,12 +204,14 @@ Successful deployment establishes a working SDK and service. Performance accepta
 
 ## Verification record
 
-On 29 December 2026 the whole guide ran on the Mac mini at the pinned commit, 0.58.36-beta, on macOS 27.2.1 with Command Line Tools 27.3 and Rust 1.100.1. Command Line Tools and rustup were already there, and the GGUF was a link to an existing file that passed the checksum.
+On 29 December 2026 the whole guide ran on the Mac mini at `5c0292e3`, 0.58.36-beta, on macOS 27.2.1 with Command Line Tools 27.3 and Rust 1.100.1. Command Line Tools and rustup were already there, and the GGUF was a link to an existing file that passed the checksum.
 
 - The service reached `Ready`, the console and HTTP answered 42, and the SDK example answered 9.
 - `scripts/check` passed 707 Rust tests, with 109 ignored, and 43 and 19 Python tests. The tokenizer check passed.
 - Homebrew stopped at a question, so section 8 now skips it. The corrected line itself has not run on the Mac.
 - The download of the GGUF ran in full on Linux, and its sum matched. The one of the prediction head ran on both.
+
+On 30 December 2026 the guide moved to 0.59.3-beta. Section 3 built at that commit on Linux. The guide has not run from start to finish on the Mac at that commit yet.
 
 The earlier record is of the 0.0.1 base.
 
