@@ -14,7 +14,7 @@ Performance is Louie's highest priority. Its objective is to outperform competin
 
 | Feature | Description | Why it matters |
 |--------|--------|--------|
-| **Embeddings for Free** | Reuses the already loaded model to provide embeddings through an OpenAI-compatible API. Both services share the same process and the same model weights, without loading a second model. The embedding service is available by default and consumes no additional GPU resources while idle. | Many use cases, such as coding assistants and RAG systems, require both text generation and embeddings. Reusing a single model avoids duplicating model weights and allows the available memory to be dedicated to optimizing performance or expanding the context window. |
+| **Embeddings for Free** | Reuses the already loaded model to provide embeddings through an OpenAI-compatible API. Both services share the same process and the same model weights, without loading a second model. The embedding service is on by default with Qwen3.5 models and consumes no additional GPU resources while idle. | Many use cases, such as coding assistants and RAG systems, require both text generation and embeddings. Reusing a single model avoids duplicating model weights and allows the available memory to be dedicated to optimizing performance or expanding the context window. |
 | **Intelligent Prefix Caching** | Reuses previously computed attention and recurrent states when consecutive requests share a common prompt prefix, avoiding redundant processing of cached tokens. | Agentic workflows and multi-turn conversations repeatedly submit large portions of the same context. Reusing previously computed states reduces prefill time and time to first token. |
 | **Concurrent Token Counting** | Provides an independent token-counting mechanism that operates concurrently with inference, using the model's tokenizer without loading additional model weights. | Applications can calculate token budgets, manage context windows, and prepare subsequent requests without waiting for ongoing generation to finish. |
 | **Adaptive Multi-Token Prediction** | Dynamically adjusts the number of speculative tokens proposed according to recent acceptance rates, verifying multiple candidates in a single target-model pass. | Generating multiple accepted tokens per verification pass can increase throughput by amortizing computation and memory access across several output tokens. |
@@ -81,19 +81,23 @@ Every other speed figure in this repository is [being measured again](benchmarks
 
 ## Try a local model
 
-On Apple M5 Pro, install the macOS command line tools and stable Rust. With [OmniCoder-9B Q8_0](profiles/README.md) already on your machine, run these commands from the repository root.
+On Apple M5 Pro with macOS 27, install the command line tools with the macOS 27 SDK, and stable Rust. With [OmniCoder-9B Q8_0](profiles/README.md) already on your machine, run these commands from the repository root.
 
 ```sh
 ./lwie -m omnicoder
 ```
 
-The first invocation builds the release binaries. Lwie finds the GGUF, selects its settings and prints the local [OpenAI-compatible endpoint](daemon/README.md). Use `Ctrl+C` to leave the logs. The daemon keeps the model ready. Reconnect for chat, free model memory or stop the service with the [CLI](cli/README.md).
+The first invocation builds the release binaries. Lwie finds the GGUF, selects its settings and prints the local [OpenAI-compatible endpoint](daemon/README.md). The same service answers clients of the [Anthropic format](daemon/README.md#anthropic-messages). Use `Ctrl+C` to leave the logs. The daemon keeps the model ready. Reconnect for chat, free model memory or stop the service with the [CLI](cli/README.md).
 
 ```sh
 ./lwie --console
 ./lwie eject omnicoder-9b
 ./lwie stop
 ```
+
+Multi-token prediction with OmniCoder needs a 259 MB prediction head beside the model. [One script](docs/install.md#5-verify-the-model) creates it, and `./lwie status` says whether it is in use.
+
+To run Qwen4-35B-A3B, follow [its guide](modules/apple-m5-pro/qwen4/guide.md). It covers the model and draft files and the build of its module, which `./lwie` leaves out.
 
 Use `./lwie -m /path/to/model.gguf --help` to inspect model-specific controls. Use the [embedded SDK](sdk/README.md) when your application owns the model.
 
@@ -103,7 +107,7 @@ An application gives the SDK a GGUF file. Lwie checks the hardware and the actua
 
 At load time, the module arranges the model weights for the selected GPU. Each subsequent request reuses that layout.
 
-During prompt processing, a block of tokens shares the cost of staging the weights. During generation, the module keeps state on the GPU and combines operations to reduce memory traffic. See [how Qwen3.5 runs on Apple M5 Pro](docs/architecture/qwen35-metal.md) for the execution paths, trade-offs and evidence.
+During prompt processing, a block of tokens shares the cost of staging the weights. During generation, the module keeps state on the GPU and combines operations to reduce memory traffic. See [how Qwen3.5 runs on Apple M5 Pro](docs/architecture/qwen35-metal.md) for the execution paths, trade-offs and evidence, and [the Qwen4 module](modules/apple-m5-pro/qwen4/README.md) for the map of its design.
 
 ```mermaid
 flowchart LR
@@ -118,25 +122,28 @@ flowchart LR
     Module --> GPU[Target hardware]
 ```
 
-The first target pairs Qwen3.5 with Apple M5 Pro, starting with OmniCoder-9B Q8_0. The module selects its hardware optimizations automatically. Performance acceptance requires a measured comparison through the SDK and service. A separate model profile supplies the recommended chat template and sampling settings. This lets compatible fine-tunes share one implementation.
+The first target pairs Qwen3.5 with Apple M5 Pro, starting with OmniCoder-9B Q8_0. The second pairs Qwen4-35B-A3B with the same chip. Each module selects its hardware optimizations automatically. Performance acceptance requires a measured comparison through the SDK and service. A separate model profile supplies the recommended chat template and sampling settings. This lets compatible fine-tunes share one implementation.
 
 ## Explore the project
 
 | Start here | For |
 | --- | --- |
 | [Documentation](docs/README.md) | Architecture, model profiles and local inference |
+| [Qwen4 guide](modules/apple-m5-pro/qwen4/guide.md) | Getting, starting and using Qwen4-35B-A3B |
 | [Modules](modules/README.md) | Building and measuring a specialized implementation |
 | [Development](DEVELOPMENT.md) | Making and reviewing a change |
 | [Agent instructions](AGENTS.md) | Working with a coding agent |
 | [Project records](.agents/README.md) | Finding the reasons and checks behind a change |
 | [module-api](module-api/README.md) | Native interface for dynamically loaded modules |
 | [sdk](sdk/README.md) | Embedding the Rust library |
+| [cli](cli/README.md) | Loading a model, chatting and managing the service from a terminal |
 | [profiles](profiles/README.md) | Choosing chat templates and generation defaults |
 | [control](control/README.md) | Managing a local service from an application |
 | [daemon](daemon/README.md) | Serving HTTP and configuring access |
+| [grammar](modules/grammar/README.md) | Holding a reply to a JSON format or to declared function calls |
 | [fan](fan/README.md) | Holding the fan at its maximum while the model works |
 | [benchmarks](benchmarks/README.md) | Recording and reproducing matched measurements |
-| [Checks](scripts/README.md) | Verifying a change locally |
+| [Checks](scripts/README.md) | Verifying a change locally, building, and creating the prediction head |
 | [Review template](.github/PULL_REQUEST_TEMPLATE.md) | Preparing a pull request |
 
 LWIE is distributed under the [GNU Affero General Public License, version 3](LICENSE).
