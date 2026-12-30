@@ -251,3 +251,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Read the weights of four heads in one load from 10,000 positions](2026-12-29-qwen35-packed-weights.md)
 - [Bring the README up to date with the beta, and build Qwen4 with the launcher](2026-12-30-readme-beta.md)
 - [Publish the two series of the beta](2026-12-30-beta-series.md)
+- [Name the MTP settings in the charts and the README](2026-12-30-chart-labels.md)
