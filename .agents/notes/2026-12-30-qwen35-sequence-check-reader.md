@@ -14,7 +14,7 @@ The engine is unchanged.
 
 ## Validation
 
-On the M5 Pro both checks had 0 failures at `1f47895f` with one reader for steps and passes ([results](https://github.com/ddonofrio/lwie/pull/306#issuecomment-8205460702)). This change has not run on a device.
+On the M5 Pro both checks had 0 failures at `1f47895f` with one reader for steps and passes ([results](https://github.com/ddonofrio/lwie/pull/306#issuecomment-8205460702)). With this change both pass on the M5 Pro at `f557714d`, the 3,000-token sequence included, and so do the other joint checks ([results](https://github.com/ddonofrio/lwie/issues/329#issuecomment-8212418667)).
 
 ## Open
 

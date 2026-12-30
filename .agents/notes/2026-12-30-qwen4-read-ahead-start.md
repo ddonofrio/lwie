@@ -20,8 +20,12 @@ A thread that reads a guess writes into slots of the store. They come back only 
 
 ## Validation
 
-At `85bd001a`, before the default: 42 device tests pass, and 80 accepted processes have equal replies. With saved uses three replies of 1,024 tokens take 48.4 ms less in the median, 55.2 from an empty store ([figures](https://github.com/ddonofrio/lwie/issues/107#issuecomment-8209705996), [review](https://github.com/ddonofrio/lwie/issues/107#issuecomment-8210415883)). The change that makes the rule the default has passed the Linux tests, and its macOS code compiles without a warning. It has not run on a device.
+At `85bd001a`, before the default: 42 device tests pass, and 80 accepted processes have equal replies. With saved uses three replies of 1,024 tokens take 48.4 ms less in the median, 55.2 from an empty store ([figures](https://github.com/ddonofrio/lwie/issues/107#issuecomment-8209705996), [review](https://github.com/ddonofrio/lwie/issues/107#issuecomment-8210415883)). With the rule as the default, at `f557714d`:
+
+- The Qwen4 crate passes on the M5 Pro, 380 tests ([results](https://github.com/ddonofrio/lwie/issues/107#issuecomment-8212419450)).
+- After prompts of 10,000 and 12,000 tokens a reply of 1,024 takes 20 to 70 ms less, sooner in 4 of 4 pairs of every row, with the same text ([figures](https://github.com/ddonofrio/lwie/issues/107#issuecomment-8213348123)).
+- With a repeated control, three replies after short prompts take 46.4 ms less, where the control's twin differs by 1.5 ms ([figures](https://github.com/ddonofrio/lwie/issues/107#issuecomment-8213045685)).
 
 ## Open
 
-The device tests with the default, a repeated control, replies of 4,096 tokens, and prompts and contexts of 10,000 tokens or more.
+Replies of 4,096 tokens: two pairs show no gain (+30.9 ms of 72.7 s, the twin -16.7), and eight more are queued ([figures](https://github.com/ddonofrio/lwie/issues/107#issuecomment-8213045685)). Prompts above 12,000 tokens.

@@ -147,4 +147,4 @@ A rule with `first=N` guesses only in the passes that begin within N tokens afte
 
 ## Next step
 
-The queued runs on the Mac: the control twice beside one guess for 128 tokens and two for 256, and replies of 4,096 tokens. They can change `ReadAhead::START`. Then a prompt and a context of 10,000 tokens or more, where the store is smaller and the counts had more wrong guesses.
+Eight more pairs of replies of 4,096 tokens, where two pairs show no gain (+30.9 ms of 72.7 s, the control's twin -16.7). They can change `ReadAhead::START`. The repeated control [confirms two guesses for 256 tokens](https://github.com/ddonofrio/lwie/issues/107#issuecomment-8213045685), and [prompts of 10,000 and 12,000 tokens](https://github.com/ddonofrio/lwie/issues/107#issuecomment-8213348123) gain 20 to 70 ms a reply. Prompts above 12,000 tokens are not timed.

@@ -16,8 +16,8 @@ Blocks of a Qwen3.5 prompt share one FP16 expansion of the weights. Four blocks 
 
 ## Validation
 
-On the M5 Pro, with the head: 80.7 ms less at 10,000 tokens (1.1%) and 210.9 ms less at 50,000 (0.5%), equal bits in state and outputs, and 129 and 271 MB more at the peak in contexts just above the prompt ([issue #264](https://github.com/ddonofrio/lwie/issues/264#issuecomment-8206425112), [review](https://github.com/ddonofrio/lwie/issues/264#issuecomment-8206568111)). Those runs fixed the count. The selection has host tests, which ran on Linux in a copy of the crate, and has not run on a device.
+On the M5 Pro, with the head: 80.7 ms less at 10,000 tokens (1.1%) and 210.9 ms less at 50,000 (0.5%), equal bits in state and outputs, and 129 and 271 MB more at the peak in contexts just above the prompt ([issue #264](https://github.com/ddonofrio/lwie/issues/264#issuecomment-8206425112), [review](https://github.com/ddonofrio/lwie/issues/264#issuecomment-8206568111)). Those runs fixed the count. The selection has host tests, which ran on Linux in a copy of the crate and pass on the M5 Pro at `f557714d`. There the engine's own choice takes the memory of eight blocks at 10,000 and 50,000 tokens, with equal state and outputs, and the checks of stretches pass ([results](https://github.com/ddonofrio/lwie/issues/264#issuecomment-8212419062)).
 
 ## Open
 
-The peak in the default context, one run at 100,000 tokens, and the device checks of the selection.
+The peak in the default context, and one run at 100,000 tokens.
