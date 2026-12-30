@@ -254,3 +254,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Name the MTP settings in the charts and the README](2026-12-30-chart-labels.md)
 - [State which speeds are final](2026-12-30-final-speeds.md)
 - [Apply the review of the README](2026-12-30-readme-review.md)
+- [List the supported models in the README](2026-12-30-readme-supported-models.md)
