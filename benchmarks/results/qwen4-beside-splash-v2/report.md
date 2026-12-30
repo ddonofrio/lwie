@@ -12,7 +12,7 @@
 
 **Refused processes.** The testbed refused the first process of Splash in `depth` twice in the morning, because the GPU reached 99 and 100 °C with the prompt of 129,000 tokens. The third one passed at 96 °C, and the limit and every other condition stayed as they were. The refused processes had read the spare new texts of that length, so the tools made further ones by the same method before the last process.
 
-**Fidelity.** This commit passes [the fidelity protocol](../../qwen4-fidelity.md) through the passes of 16 replies of the served loop: 95.65% to 95.92% of first choices equal those of the reference, and 95.61% in the prompt pass. Splash agrees with itself on 96.44% of them.
+**Fidelity.** This commit passes [the fidelity protocol](../../qwen4-fidelity.md) through the passes of 16 replies of the served loop: 95.65% to 95.92% of first choices equal those of the reference, and 95.61% in the prompt pass. Splash agrees with itself on 96.44% of them. After 32,000 tokens it passes too, over [12 replies](../qwen4-long-context/README.md#the-longer-run-at-32000-tokens): 95.40% of first choices in the replies and 95.32% in the rows of the prompt, against a mark of 94.59% ([figures](fidelity-32k.tsv)).
 
 ## Generation
 

@@ -1,0 +1,17 @@
+
+# 32,000 tokens	scores-more-1	scores-more-2	scores-more-3
+
+GATE: points over the mark, 95%
+arm	route	count	agreement %	mark %	margin	low	high
+neither	replies	first	95.40	94.59	+0.82	+0.22	+1.38
+neither	replies	odds	95.92	95.05	+0.87	+0.53	+1.17
+neither	replies	passes
+neither	prompt rows	first	95.32	94.59	+0.73	+0.20	+1.21
+neither	prompt rows	odds	95.97	95.05	+0.93	+0.58	+1.23
+neither	prompt rows	passes
+
+FIRST CHOICES that differ from those of the arm neither
+arm	route	positions	differ
+
+EFFECTS: points, 97.5% over both routes and 98.75% for one
+form	route	count	effect	low	high
