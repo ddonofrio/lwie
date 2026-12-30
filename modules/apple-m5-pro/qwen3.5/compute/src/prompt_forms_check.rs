@@ -178,3 +178,64 @@ fn prompt_forms_measure() {
         }
     }
 }
+
+/// Milliseconds of the first request of a loaded model, of the next one, of one after a
+/// pause and of one plain step after each, in a new load for every visit: as loaded, with
+/// the work space backed at load, and with it kept resident. `LWIE_FIRST_TOKENS`,
+/// `LWIE_FIRST_ARMS`, `LWIE_FIRST_VISITS`, `LWIE_FIRST_CONTEXT` and `LWIE_FIRST_PAUSE`
+/// (seconds) replace the defaults. The first visit warms the file cache.
+#[test]
+#[ignore = "loads OmniCoder many times; requires exclusive machine access"]
+fn first_request_measure() {
+    let text = |name, or: &str| env::var(name).unwrap_or_else(|_| or.into());
+    let lengths: Vec<usize> = text("LWIE_FIRST_TOKENS", "300,2000,10000").split(',').map(|n| n.parse().unwrap()).collect();
+    let arms = text("LWIE_FIRST_ARMS", "loaded,backed,kept");
+    let arms: Vec<&str> = arms.split(',').collect();
+    let visits: usize = text("LWIE_FIRST_VISITS", "4").parse().unwrap();
+    let context = text("LWIE_FIRST_CONTEXT", "131072").parse().unwrap();
+    let pause = std::time::Duration::from_secs_f64(text("LWIE_FIRST_PAUSE", "10").parse().unwrap());
+    let elapsed = |begin: Instant| begin.elapsed().as_secs_f64() * 1e3;
+    for n in lengths {
+        let mut times = vec![[const { Vec::new() }; 7]; arms.len()];
+        let mut expected = None;
+        for visit in 0..=visits {
+            let mut order: Vec<usize> = (0..arms.len()).collect();
+            if visit % 2 == 1 { order.reverse(); }
+            for arm in order {
+                let begin = Instant::now();
+                let (mut model, ids) = load(context);
+                let load_ms = elapsed(begin);
+                let ids: Vec<u32> = ids.iter().copied().cycle().take(n).collect();
+                let begin = Instant::now();
+                match arms[arm] {
+                    "loaded" => {}
+                    "backed" => assert!(model.ready_workspace(false)),
+                    "kept" => assert!(model.ready_workspace(true)),
+                    name => panic!("no arm {name}"),
+                }
+                let ready_ms = elapsed(begin);
+                let mut row = vec![load_ms + ready_ms];
+                for (request, idle) in [("first", false), ("second", false), ("idle", true)] {
+                    if idle { std::thread::sleep(pause); }
+                    model.reset().unwrap();
+                    let begin = Instant::now();
+                    let token = model.greedy(&ids).unwrap();
+                    let prompt_ms = elapsed(begin);
+                    let begin = Instant::now();
+                    let next = model.greedy(&[token]).unwrap();
+                    let step_ms = elapsed(begin);
+                    println!("FIRST_VISIT n={n} visit={visit} arm={} request={request} load_ms={load_ms:.1} ready_ms={ready_ms:.1} \
+                        prompt_ms={prompt_ms:.2} step_ms={step_ms:.2} bytes={}", arms[arm], model.metal_allocated_bytes());
+                    assert_eq!(*expected.get_or_insert((token, next)), (token, next));
+                    row.extend([prompt_ms, step_ms]);
+                }
+                if visit > 0 { for (all, ms) in times[arm].iter_mut().zip(row) { all.push(ms); } }
+            }
+        }
+        for (arm, times) in arms.iter().zip(times) {
+            let medians = times.map(|mut t| { t.sort_by(f64::total_cmp); t[t.len() / 2] });
+            println!("FIRST n={n} arm={arm} load={:.1} first={:.2} step={:.2} second={:.2} step={:.2} idle={:.2} step={:.2}",
+                medians[0], medians[1], medians[2], medians[3], medians[4], medians[5], medians[6]);
+        }
+    }
+}
