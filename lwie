@@ -6,7 +6,10 @@ case "$(uname -s)" in
   Darwin) suffix=dylib ;;
   *) suffix=so ;;
 esac
-if [ ! -x "$bin/lwie" ] || [ ! -x "$bin/lwied" ] || [ ! -f "$bin/liblwie_module_qwen35.$suffix" ]; then
-  "$root/scripts/build"
-fi
+for file in lwie lwied "liblwie_module_qwen35.$suffix" "liblwie_module_qwen4.$suffix"; do
+  if [ ! -f "$bin/$file" ]; then
+    "$root/scripts/build"
+    break
+  fi
+done
 exec "$bin/lwie" "$@"
