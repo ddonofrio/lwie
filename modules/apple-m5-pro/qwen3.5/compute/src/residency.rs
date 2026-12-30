@@ -40,7 +40,11 @@ unsafe impl Sync for Sets {}
 impl Kept {
     /// Keep the sets of `leases`, whose first request the caller has made.
     pub(super) fn new(leases: Vec<OwnedMetal>) -> io::Result<Self> {
-        Self::with(leases, BEAT, KEPT, &LAST_COMMAND, |lease| unsafe { lwie_metal_residency_request(lease) })
+        // Only while these two are measured.
+        let or = |name, usual: Duration| std::env::var(name).ok().and_then(|ms| ms.parse().ok())
+            .map_or(usual, Duration::from_millis);
+        let (beat, kept) = (or("LWIE_RESIDENT_BEAT_MS", BEAT), or("LWIE_RESIDENT_KEPT_MS", KEPT));
+        Self::with(leases, beat, kept, &LAST_COMMAND, |lease| unsafe { lwie_metal_residency_request(lease) })
     }
 
     fn with(leases: Vec<OwnedMetal>, beat: Duration, kept: Duration, last: &'static AtomicU64,
