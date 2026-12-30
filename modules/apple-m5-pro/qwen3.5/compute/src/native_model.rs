@@ -214,6 +214,8 @@ fn resident_bytes(bindings: &Bindings, device: &OwnedMetal) -> io::Result<u64> {
 pub struct NativeModel {
     // Release the queue-scoped lease before dropping the model's Metal owners.
     _weight_residency: Option<OwnedMetal>,
+    #[cfg(all(feature = "prefill-blocked", feature = "speculative"))]
+    workspace_residency: Option<OwnedMetal>,
     #[cfg(all(feature = "sequences", feature = "sampling"))]
     paired_sampling: Option<paired_sampling::Side>,
     #[cfg(feature="prefill-fp16")]
@@ -382,6 +384,8 @@ impl NativeModel {
         let handles = buffers.iter().map(|object| object.0).collect();
         let mut model = Self {
             _weight_residency: (!lease.is_null()).then_some(OwnedMetal(lease)),
+            #[cfg(all(feature = "prefill-blocked", feature = "speculative"))]
+            workspace_residency: None,
             #[cfg(all(feature = "sequences", feature = "sampling"))]
             paired_sampling: None,
             #[cfg(feature="prefill-fp16")]
@@ -431,6 +435,26 @@ impl NativeModel {
             bindings, dispatch, queue, pipelines, buffers, _table: table, handles, position: 0, poisoned: false };
         model.reset()?;
         Ok(model)
+    }
+
+    /// Have the system back and map the caches and the work space, which the first command
+    /// that binds them would otherwise wait for. With `keep` they stay resident between
+    /// requests, as the weights do. Whether the system took them.
+    #[cfg(all(feature = "prefill-blocked", feature = "speculative"))]
+    pub fn ready_workspace(&mut self, keep: bool) -> bool {
+        self.workspace_residency = None;
+        let weights: std::collections::BTreeSet<_> = self.bindings.uploads().iter().map(|u| u.destination.buffer)
+            .chain(self.bindings.embedding.held_buffers().map(|[rows, _]| rows.buffer))
+            // The mapped token table follows the planned buffers and stays out of wired memory.
+            .chain(self._table.as_ref().map(|_| self.bindings.buffer_lengths().len())).collect();
+        let memory: Vec<_> = self.buffers.iter().enumerate().filter(|(i, _)| !weights.contains(i)).map(|(_, b)| b.0)
+            .chain(self.speculation.as_ref().map(|s| s._buffer.0)).collect();
+        // SAFETY: every handle is a live buffer of this device, which the lease retains.
+        let lease = unsafe { lwie_metal_prepare_weights(self.device.0, self.queue.0, memory.as_ptr(), memory.len()) };
+        let lease = (!lease.is_null()).then_some(OwnedMetal(lease));
+        let ready = lease.is_some();
+        if keep { self.workspace_residency = lease; }
+        ready
     }
 
     /// Positions the session holds, prompt and generation together.
