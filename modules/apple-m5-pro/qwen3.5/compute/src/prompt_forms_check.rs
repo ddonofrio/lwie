@@ -252,7 +252,7 @@ fn an_exact_end_is_as_near_to_plain_steps() {
     let mean = (ratios.iter().map(|r| r.ln()).sum::<f64>() / ratios.len() as f64).exp();
     let most = ratios.iter().copied().fold(0.0, f64::max);
     println!("END_PASS mean_ratio={mean:.3} largest_ratio={most:.3} first_choice usual={} end_pass={} of {}", agree[0], agree[1], ratios.len());
-    assert!(mean <= 1.0 && agree[1] >= agree[0]);
+    assert!(mean <= 1.0 && most <= 1.5 && agree[1] >= agree[0]);
 }
 
 /// How far the recurrent state after a prompt is from that of plain steps, with the
