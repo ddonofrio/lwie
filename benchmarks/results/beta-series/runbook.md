@@ -16,7 +16,7 @@ About 8 hours on the Mac mini: Qwen3.5 beside llama.cpp takes about 6 ([#283](ht
 
 ## Before
 
-1. The [checklist](checklist.md) has no open row, and #305 has passed.
+1. The [checklist](checklist.md) has no open row but those that it names as decided, and #305 has passed.
 2. `pgrep -fl 'lwied|splash|llama|battery|versus|steady|cargo'` shows nothing.
 3. 20 GB of disk are free: the Qwen4 series asks for 16 GiB at its start, and the records of the Qwen3.5 one come before it.
 4. High Power is on, the Mac is on mains power, and `sudo -n true` works.
@@ -69,7 +69,7 @@ alone "$run" pack
 
 ```sh
 cd "$TOOLS"
-export BENCHPY=$REPO/.build/benchmark-venv/bin/python
+export BENCHPY=/private/var/tmp/lwie-beta-venv/bin/python   # NumPy, Matplotlib and jsonschema
 export PROTO=$TOOLS/benchmarks/results/omnicoder-m5-pro-v5/protocol
 export BATTERY=/private/var/tmp/lwie-beta-$(date +%m%d)
 "$BENCHPY" -B -m unittest discover -s "$PROTO"
