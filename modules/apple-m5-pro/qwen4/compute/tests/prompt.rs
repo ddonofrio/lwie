@@ -407,7 +407,7 @@ fn every_form_of_the_kernels_gives_the_same_rows() {
     let first = rows(Forms::NONE);
     compare(Forms::NONE, &first);
     let bits = |rows: &[f32]| rows.iter().map(|value| value.to_bits()).collect::<Vec<_>>();
-    for forms in [Forms::SORT, Forms::GROUPED, Forms::GROUPED | Forms::ONE_SUM, Forms::STATE_SUMS, Forms::GROUPED | Forms::SORT | Forms::STATE_SUMS] {
+    for forms in [Forms::SORT, Forms::GROUPED, Forms::GROUPED | Forms::ONE_SUM, Forms::STATE_SUMS, Forms::STATE_PAIRS, Forms::GROUPED | Forms::SORT | Forms::STATE_SUMS] {
         assert!(bits(&rows(forms).0) == bits(&first.0), "{forms:?}");
     }
     let shared = Forms::ROUTER | Forms::ROUTER_SHARED;

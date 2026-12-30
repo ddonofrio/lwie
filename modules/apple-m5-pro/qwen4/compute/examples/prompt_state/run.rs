@@ -230,6 +230,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
         let form = match name {
             "rows" => own(StateForm::Rows)?,
             "sums" => own(StateForm::Sums)?,
+            "pairs" => own(StateForm::Pairs)?,
             "rounded" => own(StateForm::Rounded)?,
             "joined" => own(StateForm::Joined)?,
             "splash" => Form::Splash(Box::new(Splash::new(&device, library.ok_or("Pass --splash with the path of splash.metallib")?, &rows)?)),
@@ -246,7 +247,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
                 }
                 tuned(StateForm::Rounded, tuning)?
             }
-            _ => return Err(format!("Unknown form {name}. There are rows, sums, rounded, joined and splash").into()),
+            _ => return Err(format!("Unknown form {name}. There are rows, sums, pairs, rounded, joined and splash").into()),
         };
         Ok((name, form))
     }).collect::<Result<Vec<_>, Box<dyn Error>>>()?;
