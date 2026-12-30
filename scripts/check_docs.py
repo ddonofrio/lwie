@@ -45,7 +45,8 @@ def validate(files):
                 errors.append(f'{path}: missing {link}')
             elif url.fragment and target.endswith('.md'):
                 headings = re.findall(r'^#+ +(.+)$', files[target], re.M)
-                if unquote(url.fragment) not in map(slug, headings):
+                named = re.findall(r'<a id="([^"]+)"></a>', files[target])
+                if unquote(url.fragment) not in {*map(slug, headings), *named}:
                     errors.append(f'{path}: missing anchor {link}')
 
     def require(path, target):

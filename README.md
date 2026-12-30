@@ -6,7 +6,7 @@ LWIE, pronounced *Louie*, is an inference optimization framework that combines a
 
 Louie began as a small experiment to test a simple hypothesis: could a specialized inference engine extract more performance from a specific model and hardware combination than existing general-purpose engines? What started as an investigation into memory layout and GPU efficiency evolved into a framework for systematically discovering, implementing, and validating inference optimizations.
 
-**Beta · 0.59.7-beta.** [Build, install and verify LWIE on a Mac](docs/install.md). Try the [Rust SDK](sdk/README.md) on Apple M5 Pro. Explore the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
+**Beta · 0.59.8-beta.** [Build, install and verify LWIE on a Mac](docs/install.md). Try the [Rust SDK](sdk/README.md) on Apple M5 Pro. Explore the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
 
 ## Features
 
@@ -79,7 +79,7 @@ The advantages are particularly evident at longer contexts. In these coding repl
 
 [Full performance report — LWIE vs. llama.cpp](benchmarks/results/omnicoder-m5-pro-v5/report.md) · [Method](benchmarks/results/omnicoder-m5-pro-v5/method.md) · [Reproduction](benchmarks/results/omnicoder-m5-pro-v5/reproduce.md)
 
-Every other speed figure in this repository is [provisional, unless its page says that it was measured on the steady testbed](benchmarks/results/README.md#speed-is-being-measured-again).
+Every other speed figure in this repository is [provisional, unless its page says that it was measured on the steady testbed](benchmarks/results/README.md#which-speeds-are-final).
 
 ## Try a local model
 
