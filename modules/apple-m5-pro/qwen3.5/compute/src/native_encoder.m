@@ -215,6 +215,17 @@ const void *lwie_metal_prepare_weights(const void *raw_device, const void *raw_q
     return NULL;
 }
 
+// Ask again for what a lease holds. Metal lets one request lapse after about two idle seconds.
+void lwie_metal_residency_request(const void *raw_lease) {
+#if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
+    if (@available(macOS 15.0, *)) {
+        @autoreleasepool {
+            [((__bridge LwieWeightResidency *)raw_lease).set requestResidency];
+        }
+    }
+#endif
+}
+
 const void *lwie_metal_shared_buffer(const void *raw_device, size_t length) {
     id<MTLDevice> device = (__bridge id<MTLDevice>)raw_device;
     return (__bridge_retained const void *)[device newBufferWithLength:length

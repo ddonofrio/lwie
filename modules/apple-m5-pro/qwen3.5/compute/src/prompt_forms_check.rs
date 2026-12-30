@@ -1,8 +1,8 @@
 //! Device checks of the prompt forms (`crate::prompt_forms`): the bits that each
 //! one leaves, and its time beside the usual pass in one process.
 use super::{prompt_space_check::{live, load}, *};
-use crate::{attention_dispatch::MatrixReader, prompt_forms::PromptForms};
-use std::{env, time::Instant};
+use crate::{attention_dispatch::MatrixReader, native_encoder::{trial_dispatch, trial_pipeline}, prompt_forms::PromptForms};
+use std::{env, time::{Duration, Instant}};
 
 /// The forms that keep every bit, alone and together.
 const EXACT: [&str; 8] = ["tail_kernels", "last_pass", "device_queries", "recurrent_inputs", "staged_inputs",
@@ -314,44 +314,104 @@ fn prompt_forms_measure() {
     }
 }
 
-/// Milliseconds of the first request of a loaded model, of the next one, of one after a
+/// What fills a pause between two requests: nothing (`sleep`), a request for the residency
+/// of the sets every 500 ms (`ask`), a tiny dispatch every 100 ms on a queue without a
+/// residency set (`gpu`) or on the queue of the model, which has them (`queue`), both of
+/// the first two (`ask+gpu`), or one busy processor core (`spin`).
+struct Filler { queue: OwnedMetal, pipeline: OwnedMetal, word: OwnedMetal }
+
+impl Filler {
+    fn new(model: &NativeModel) -> Self {
+        let source = "#include <metal_stdlib>\nusing namespace metal;\nkernel void lwie_tiny(device uint *word [[buffer(0)]]) { word[0] += 1; }";
+        let device = model.device.0;
+        Self {
+            queue: OwnedMetal(unsafe { lwie_metal_queue(device) }),
+            pipeline: unsafe { trial_pipeline(device, source, "lwie_tiny", 32) }.unwrap(),
+            word: OwnedMetal(unsafe { lwie_metal_shared_buffer(device, 64) }),
+        }
+    }
+
+    fn fill(&self, model: &NativeModel, name: &str, pause: Duration) {
+        extern "C" { fn lwie_metal_residency_request(lease: *const c_void); }
+        let begin = Instant::now();
+        let touch = |queue: &OwnedMetal| {
+            let command = Pending::begin(queue).unwrap();
+            unsafe { trial_dispatch(command.encoder.0, self.pipeline.0, 1, 32, &[self.word.0], &[]) }.unwrap();
+            command.finish().unwrap();
+        };
+        let ask = || for lease in [&model._weight_residency, &model.workspace_residency].into_iter().flatten() {
+            unsafe { lwie_metal_residency_request(lease.0) };
+        };
+        let mut beat = 0;
+        while begin.elapsed() < pause {
+            match name {
+                "sleep" => {}
+                "ask" => if beat % 5 == 0 { ask() },
+                "gpu" => touch(&self.queue),
+                "queue" => touch(&model.queue),
+                "ask+gpu" => { if beat % 5 == 0 { ask() } touch(&self.queue) }
+                "spin" => { while begin.elapsed() < pause { std::hint::spin_loop(); } return; }
+                name => panic!("no filler {name}"),
+            }
+            beat += 1;
+            let next = if name == "sleep" { pause } else { (Duration::from_millis(100) * beat).min(pause) };
+            std::thread::sleep(next.saturating_sub(begin.elapsed()));
+        }
+    }
+}
+
+/// Milliseconds of the first request of a loaded model, of the next one, of one after each
 /// pause and of one plain step after each, in a new load for every visit: as loaded, with
 /// the work space backed at load, and with it kept resident. `LWIE_FIRST_TOKENS`,
-/// `LWIE_FIRST_ARMS`, `LWIE_FIRST_VISITS`, `LWIE_FIRST_CONTEXT` and `LWIE_FIRST_PAUSE`
-/// (seconds) replace the defaults. The first visit warms the file cache.
+/// `LWIE_FIRST_ARMS`, `LWIE_FIRST_VISITS`, `LWIE_FIRST_CONTEXT`, `LWIE_FIRST_PAUSE`
+/// (seconds, a list) and `LWIE_FIRST_FILL` (a list of [`Filler`] names) replace the
+/// defaults. Each load runs every pause with every filler, in the reverse order on odd
+/// visits. A request without a pause comes before each. The first visit warms the file cache.
 #[test]
 #[ignore = "loads OmniCoder many times; requires exclusive machine access"]
 fn first_request_measure() {
-    let text = |name, or: &str| env::var(name).unwrap_or_else(|_| or.into());
-    let lengths: Vec<usize> = text("LWIE_FIRST_TOKENS", "300,2000,10000").split(',').map(|n| n.parse().unwrap()).collect();
-    let arms = text("LWIE_FIRST_ARMS", "loaded,backed,kept");
-    let arms: Vec<&str> = arms.split(',').collect();
-    let visits: usize = text("LWIE_FIRST_VISITS", "4").parse().unwrap();
-    let context = text("LWIE_FIRST_CONTEXT", "131072").parse().unwrap();
-    let pause = std::time::Duration::from_secs_f64(text("LWIE_FIRST_PAUSE", "10").parse().unwrap());
+    let list = |name, or: &str| -> Vec<String> {
+        env::var(name).unwrap_or_else(|_| or.into()).split(',').map(str::to_owned).collect()
+    };
+    let arms = list("LWIE_FIRST_ARMS", "loaded,backed,kept");
+    let visits: usize = list("LWIE_FIRST_VISITS", "4")[0].parse().unwrap();
+    let context = list("LWIE_FIRST_CONTEXT", "131072")[0].parse().unwrap();
+    let fills = list("LWIE_FIRST_FILL", "sleep");
+    let pauses: Vec<(String, f64)> = list("LWIE_FIRST_PAUSE", "10").iter()
+        .flat_map(|s| fills.iter().map(|fill| (fill.clone(), s.parse().unwrap()))).collect();
     let elapsed = |begin: Instant| begin.elapsed().as_secs_f64() * 1e3;
-    for n in lengths {
-        let mut times = vec![[const { Vec::new() }; 7]; arms.len()];
+    for n in list("LWIE_FIRST_TOKENS", "300,2000,10000") {
+        let n: usize = n.parse().unwrap();
+        let mut times = std::collections::BTreeMap::<(usize, String), [Vec<f64>; 2]>::new();
+        let mut loads = vec![Vec::new(); arms.len()];
         let mut expected = None;
         for visit in 0..=visits {
             let mut order: Vec<usize> = (0..arms.len()).collect();
-            if visit % 2 == 1 { order.reverse(); }
+            let mut pauses = pauses.clone();
+            if visit % 2 == 1 { order.reverse(); pauses.reverse(); }
             for arm in order {
                 let begin = Instant::now();
                 let (mut model, ids) = load(context);
                 let load_ms = elapsed(begin);
                 let ids: Vec<u32> = ids.iter().copied().cycle().take(n).collect();
                 let begin = Instant::now();
-                match arms[arm] {
+                match arms[arm].as_str() {
                     "loaded" => {}
                     "backed" => assert!(model.ready_workspace(false)),
                     "kept" => assert!(model.ready_workspace(true)),
                     name => panic!("no arm {name}"),
                 }
                 let ready_ms = elapsed(begin);
-                let mut row = vec![load_ms + ready_ms];
-                for (request, idle) in [("first", false), ("second", false), ("idle", true)] {
-                    if idle { std::thread::sleep(pause); }
+                if visit > 0 { loads[arm].push(load_ms + ready_ms); }
+                let filler = Filler::new(&model);
+                let mut requests = vec![("1-first".to_owned(), None), ("2-second".to_owned(), None)];
+                for (fill, seconds) in &pauses {
+                    requests.push((format!("3-after-{fill}-{seconds}s"), Some((fill, *seconds))));
+                    requests.push(("4-next".to_owned(), None));
+                }
+                requests.pop();
+                for (request, pause) in requests {
+                    if let Some((fill, seconds)) = pause { filler.fill(&model, fill, Duration::from_secs_f64(seconds)); }
                     model.reset().unwrap();
                     let begin = Instant::now();
                     let token = model.greedy(&ids).unwrap();
@@ -362,15 +422,19 @@ fn first_request_measure() {
                     println!("FIRST_VISIT n={n} visit={visit} arm={} request={request} load_ms={load_ms:.1} ready_ms={ready_ms:.1} \
                         prompt_ms={prompt_ms:.2} step_ms={step_ms:.2} bytes={}", arms[arm], model.metal_allocated_bytes());
                     assert_eq!(*expected.get_or_insert((token, next)), (token, next));
-                    row.extend([prompt_ms, step_ms]);
+                    if visit > 0 {
+                        let row = times.entry((arm, request)).or_default();
+                        row[0].push(prompt_ms);
+                        row[1].push(step_ms);
+                    }
                 }
-                if visit > 0 { for (all, ms) in times[arm].iter_mut().zip(row) { all.push(ms); } }
             }
         }
-        for (arm, times) in arms.iter().zip(times) {
-            let medians = times.map(|mut t| { t.sort_by(f64::total_cmp); t[t.len() / 2] });
-            println!("FIRST n={n} arm={arm} load={:.1} first={:.2} step={:.2} second={:.2} step={:.2} idle={:.2} step={:.2}",
-                medians[0], medians[1], medians[2], medians[3], medians[4], medians[5], medians[6]);
+        let median = |t: &mut Vec<f64>| { t.sort_by(f64::total_cmp); t.get(t.len() / 2).copied().unwrap_or(f64::NAN) };
+        for (arm, loads) in arms.iter().zip(&mut loads) { println!("FIRST n={n} arm={arm} load_ms={:.1}", median(loads)); }
+        for ((arm, request), mut row) in times {
+            println!("FIRST n={n} arm={} request={request} prompt_ms={:.2} step_ms={:.2}", arms[arm],
+                median(&mut row[0]), median(&mut row[1]));
         }
     }
 }
