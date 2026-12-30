@@ -9,7 +9,13 @@ const EXACT: [&str; 7] = ["tail_kernels", "last_pass", "device_queries", "recurr
     "tail_kernels,staged_inputs,added_residuals",
     "tail_kernels,last_pass,device_queries,recurrent_inputs,staged_inputs,added_residuals"];
 
-fn choose(model: &mut NativeModel, names: &str) { model.set_prompt_forms(names.parse::<PromptForms>().unwrap()); }
+/// Take the forms `names`, `all` for the served ones. After an `@` come the MiB that the
+/// work space of a long prompt may take outside the caches.
+fn choose(model: &mut NativeModel, names: &str) {
+    let (names, spill) = names.split_once('@').map_or((names, None), |(names, mib)| (names, Some(mib)));
+    match spill { Some(mib) => env::set_var("LWIE_PROMPT_SPILL", mib), None => env::remove_var("LWIE_PROMPT_SPILL") }
+    model.set_prompt_forms(if names == "all" { PromptForms::SERVED } else { names.parse().unwrap() });
+}
 
 /// The state, caches and scores after `ids`, and the first 16 tokens.
 fn answer(model: &mut NativeModel, ids: &[u32], names: &str) -> (Vec<Vec<u8>>, Vec<u32>) {
@@ -77,6 +83,30 @@ fn exact_prompt_forms_leave_the_same_bits_in_long_prompts() {
             if usual != form { failures.push(format!("{n} {names}")); }
         }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The same where more of the work space of a long prompt may leave the caches.
+#[test]
+#[ignore = "loads OmniCoder twice; requires exclusive machine access"]
+fn a_long_prompt_leaves_the_same_bits_with_more_work_space() {
+    let mut failures = Vec::new();
+    for (capacity, n) in [(102_400, 100_000), (131_072, 130_000)] {
+        let (mut model, ids) = load(capacity);
+        let ids: Vec<u32> = ids.iter().copied().cycle().take(n).collect();
+        let mut usual = None;
+        for names in ["none", "all", "all@384", "all@640", "all@900"] {
+            choose(&mut model, names);
+            model.reset().unwrap();
+            let first = model.greedy(&ids).unwrap();
+            let form = (digests(&live(&mut model, n)), first);
+            let usual = usual.get_or_insert(form.clone());
+            let equal = *usual == form;
+            println!("PROMPT_SPILL capacity={capacity} n={n} forms={names} equal={equal}");
+            if !equal { failures.push(format!("{capacity} {names}")); }
+        }
+    }
+    env::remove_var("LWIE_PROMPT_SPILL");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
@@ -153,7 +183,7 @@ fn prompt_forms_measure() {
     let arms = text("LWIE_FORMS_ARMS", &format!("none;{};none", EXACT.join(";")));
     let arms: Vec<&str> = arms.split(';').collect();
     let visits: usize = text("LWIE_FORMS_VISITS", "6").parse().unwrap();
-    let (mut model, ids) = load(131_072);
+    let (mut model, ids) = load(text("LWIE_FORMS_CONTEXT", "131072").parse().unwrap());
     model.set_shared_prompt_blocks(text("LWIE_FORMS_BLOCKS", "0").parse().unwrap()).unwrap();
     for n in lengths {
         let ids: Vec<u32> = ids.iter().copied().cycle().take(n).collect();
@@ -167,7 +197,8 @@ fn prompt_forms_measure() {
                 let begin = Instant::now();
                 let first = model.greedy(&ids).unwrap();
                 let ms = begin.elapsed().as_secs_f64() * 1e3;
-                println!("PROMPT_FORMS_VISIT n={n} visit={visit} forms={} ms={ms:.2} first={first}", arms[arm]);
+                println!("PROMPT_FORMS_VISIT n={n} visit={visit} forms={} ms={ms:.2} first={first} bytes={}", arms[arm],
+                    model.metal_allocated_bytes());
                 if visit > 0 { times[arm].push(ms); }
             }
         }
