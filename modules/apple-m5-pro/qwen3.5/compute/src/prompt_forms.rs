@@ -31,6 +31,13 @@ impl PromptForms {
         staged_inputs: true, added_residuals: true,
     };
 
+    /// The names of the forms that are on, as [`VARIABLE`] takes them.
+    pub fn names(self) -> Vec<&'static str> {
+        [("tail_kernels", self.tail_kernels), ("last_pass", self.last_pass), ("device_queries", self.device_queries),
+            ("recurrent_inputs", self.recurrent_inputs), ("staged_inputs", self.staged_inputs), ("added_residuals", self.added_residuals)]
+            .into_iter().filter_map(|(name, on)| on.then_some(name)).collect()
+    }
+
     /// The choice of the environment, or the served one.
     pub fn from_environment() -> io::Result<Self> {
         std::env::var(VARIABLE).map_or(Ok(Self::SERVED), |names| names.parse())
@@ -67,6 +74,8 @@ mod tests {
         let forms = |names: &str| names.parse::<PromptForms>().unwrap();
         assert_eq!(forms("none"), PromptForms::default());
         assert_eq!(forms("tail_kernels,last_pass,device_queries,recurrent_inputs,staged_inputs,added_residuals"), PromptForms::SERVED);
+        assert_eq!(forms(&PromptForms::SERVED.names().join(",")), PromptForms::SERVED);
+        assert!(forms("none").names().is_empty());
         assert_eq!(forms("last_pass"), PromptForms { last_pass: true, ..Default::default() });
         assert!("".parse::<PromptForms>().is_err() && "tail".parse::<PromptForms>().is_err());
     }

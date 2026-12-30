@@ -77,7 +77,9 @@ At 10,000 tokens the weights are expanded once, not again for the last block. Th
 - 2026-12-30 · Took `delta_eight`, eight rows of a recurrent head in a SIMD group, out of the branch, because it lost at both lengths. Its last source is at `167ffc69`. `early_commit`, which started the device after 256 dispatches, left with it untimed: the host encodes a prompt in less than 1 ms, so it could not gain more.
 - 2026-12-30 · Let `device_queries` go past 49,152 positions. Only the lengths of its first check set that limit. The panel of queries is in the block's own work space, so a longer prompt takes no more memory.
 - 2026-12-30 · Made the six exact forms the default. Each applies only where its condition holds: a last block that fills tiles of 64, two to sixteen steps after it, one sequence, room at the ends of the caches, or no more memory than before.
+- 2026-12-30 · At `19554156` the served forms kept every bit in 154 runs up to 10,016 tokens and in eight from 51,201 to 110,600. They read prompts of 300 to 4,200 tokens 3% to 16% sooner, and one of 100 in the same time.
+- 2026-12-30 · Peer review found no fault that stops them. It asked for the forms in force in the device status, and for checks before a draw, under a rule and in a full context. Those are written, and no device has run them.
 
 ## Next step
 
-Time the served forms from 100 to 100,000 tokens, and run the fidelity comparison of the other three.
+Time the served forms from 10,000 to 100,000 tokens, measure their peak memory, run the checks the review asked for, and run the fidelity comparison of the other three.

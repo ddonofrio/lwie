@@ -743,7 +743,29 @@ impl NativeModel {
         }
     }
 
-    /// Let up to `blocks` neighbouring blocks of later FP16 prompts read one
+    /// The forms that prompts of this session can take: those it chose, without the ones
+    /// whose kernels the device did not get or that several sequences do not take.
+    #[cfg(feature = "prefill-fp16")]
+    pub fn prompt_forms(&self) -> crate::prompt_forms::PromptForms {
+        if !self.half_prefill { return Default::default(); }
+        let (chosen, p) = (self.prompt_forms, &self.pipelines);
+        let single = self.bindings.workspace.sequences() == 1;
+        let staged = chosen.staged_inputs && p.supports_staged_inputs();
+        #[cfg(feature = "sequences")]
+        let inputs = p.supports_recurrent_inputs() && p.supports_half_delta_four();
+        #[cfg(not(feature = "sequences"))]
+        let inputs = false;
+        crate::prompt_forms::PromptForms {
+            staged_inputs: staged,
+            added_residuals: staged && single && chosen.added_residuals && p.supports_added_residuals() && p.supports_half_ffn_rms(),
+            device_queries: single && chosen.device_queries && p.supports_prefill_registers() && p.supports_prefill_device_q(),
+            recurrent_inputs: single && chosen.recurrent_inputs && inputs,
+            ..chosen
+        }
+    }
+
+    /// Let `blocks` neighbouring blocks of later FP16 prompts, or up to `2 * blocks - 1`
+    /// that take no more memory (`PromptForms::added_residuals`), read one
     /// expansion of each weight tensor. Zero selects the count by prompt length
     /// and one turns sharing off. The outputs and the state do not change. A
     /// prompt with several blocks holds more scratch while it runs, and expands

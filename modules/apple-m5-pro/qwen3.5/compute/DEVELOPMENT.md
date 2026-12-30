@@ -91,13 +91,15 @@ Require bit-identical passes, vectors within the tolerance and unchanged generat
 for check in \
   exact_prompt_forms_leave_the_same_bits \
   exact_prompt_forms_leave_the_same_bits_in_long_prompts \
+  exact_prompt_forms_leave_the_same_bits_in_a_full_context \
+  exact_prompt_forms_leave_the_same_bits_before_a_draw_and_under_a_rule \
   prompt_forms_measure
 do
   cargo test --locked --release --lib "$check" -- --ignored --test-threads=1 --nocapture || exit 1
 done
 ```
 
-Require equal state, caches, scores and replies from the first two checks. The measurement alternates the arms in one process and times the usual pass twice. Set `LWIE_FORMS_TOKENS`, `LWIE_FORMS_ARMS` and `LWIE_FORMS_VISITS` to change its lengths, arms and visits. `LWIE_FORMS_BLOCKS` sets the blocks that share an expansion.
+Require equal state, caches, scores and replies from the four bit checks. The measurement alternates the arms in one process and times the usual pass twice. Set `LWIE_FORMS_TOKENS`, `LWIE_FORMS_ARMS` and `LWIE_FORMS_VISITS` to change its lengths, arms and visits. `LWIE_FORMS_BLOCKS` sets the blocks that share an expansion.
 
 ## Check paired generation defaults
 
