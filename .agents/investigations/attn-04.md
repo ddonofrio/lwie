@@ -66,11 +66,25 @@
 
 [The review](https://github.com/ddonofrio/lwie/issues/63#issuecomment-8196782810) finds this sufficient for sessions with a head, by position alone. Sessions without one keep their choice, because a reply of plain steps would pay up to 1.0% below about 50,000 tokens.
 
-**A reply that changes.** With the reader on, one of three code requests of SPLASH-04 (9,313 prompt tokens, seed 7) leaves the reply of the exact reader at output token 459, in [three processes](https://github.com/ddonofrio/lwie/issues/63#issuecomment-8197729205). The same build with the reader off keeps the reply. The greedy request and seed 8 keep theirs with either reader. Of 7 sampled replies 3 part (tokens 459, 504 and 598), and of 38 greedy replies to one request none does, from 10,000 to 110,000 tokens ([the count](https://github.com/ddonofrio/lwie/issues/63#issuecomment-8199903204)). Drafted replies equal the plain ones of the same reader in all 9 cases that ran both. In joint passes 6 of 14 greedy prose replies part as well, and [a pair in one build](https://github.com/ddonofrio/lwie/issues/311#issuecomment-8200727788) shows that the reader is the cause. With the exact reader such a reply already changes with the number of requests, in 3 of 4 cases between 4 and 8. No fidelity score of the parted replies exists yet ([issue #311](https://github.com/ddonofrio/lwie/issues/311)).
+**A reply that changes.** With the reader on, one of three code requests of SPLASH-04 (9,313 prompt tokens, seed 7) leaves the reply of the exact reader at output token 459, in [three processes](https://github.com/ddonofrio/lwie/issues/63#issuecomment-8197729205). The same build with the reader off keeps the reply. The greedy request and seed 8 keep theirs with either reader. Of 7 sampled replies 3 part (tokens 459, 504 and 598), and of 38 greedy replies to one request none does, from 10,000 to 110,000 tokens ([the count](https://github.com/ddonofrio/lwie/issues/63#issuecomment-8199903204)). Drafted replies equal the plain ones of the same reader in all 9 cases that ran both. In joint passes 6 of 14 greedy prose replies part as well, and [a pair in one build](https://github.com/ddonofrio/lwie/issues/311#issuecomment-8200727788) shows that the reader is the cause. With the exact reader such a reply already changes with the number of requests, in 3 of 4 cases between 4 and 8.
+
+**Fidelity: no measurable loss.** Both readers scored the same given text against llama.cpp's logits of the same model file ([one request and four](https://github.com/ddonofrio/lwie/issues/311#issuecomment-8203735170), [eight, and two of 50,000](https://github.com/ddonofrio/lwie/issues/311#issuecomment-8204312569)), by [a rule fixed before the run](https://github.com/ddonofrio/lwie/issues/311#issuecomment-8200771223): the reader leaves or narrows where the 95% interval of a difference lies wholly on the worse side.
+
+| Case | Positions | Same first choice, split to matrix | Overlap of the odds, split to matrix | Difference of overlap, 95% interval in points |
+| --- | ---: | ---: | ---: | --- |
+| One request, 3,000 tokens | 8,192 | 99.951% to 99.963% | 99.9683% to 99.9686% | -0.0006 to +0.0013 |
+| One request, 10,000 | 8,192 | 99.951% to 99.951% | 99.9685% to 99.9688% | -0.0003 to +0.0010 |
+| One request, 50,000 | 8,192 | 99.976% to 99.976% | 99.9674% to 99.9672% | -0.0009 to +0.0006 |
+| One request, 100,000 | 8,192 | 99.976% to 99.976% | 99.9651% to 99.9646% | -0.0024 to +0.0014 |
+| 4 at once, 10,000 | 4,096 | 99.976% to 99.951% | 99.9421% to 99.9425% | -0.0022 to +0.0034 |
+| 8 at once, 10,000 | 8,192 | 99.951% to 99.939% | 99.9349% to 99.9340% | -0.0033 to +0.0014 |
+| 2 at once, 50,000 | 4,096 | 99.902% to 99.902% | 99.9397% to 99.9420% | -0.0009 to +0.0059 |
+
+Every interval includes zero. In first choices the two of 4 and 8 at once end at zero, -0.073 to 0.000 and -0.037 to 0.000 points. Over the 16,384 joint positions the readers choose differently at 4, and llama.cpp sides with the split reader at 3 of them. [The review](https://github.com/ddonofrio/lwie/issues/311#issuecomment-8203758113) finds the evidence sufficient for one request, greedy or sampled, and for 4 at once: a parted reply is another draw at a near tie, with the same odds. It asked for the points of 8 and of 2 at 50,000, which the last two rows are. The text is given, so the run measures the odds of each step and not how a free reply goes on. One code text and one prose text were scored.
 
 **What the ordinary loop pays for a pass** ([issue #327](https://github.com/ddonofrio/lwie/issues/327)). The loop chooses how many tokens to draft from the cost of the reads. It took the reader from an environment variable and not from the session: with a head, the exact reader ran at the price of the matrix one from 2,048 positions. `Readers` now carries the session's own choice to the price. The table fits the passes above: it adds 7.5 ms for five rows at 50,000 positions and 15.0 at 100,000, where 42.1 and 49.6 ms stand against 34.6 at short context. By this arithmetic the choice changes in long contexts and for uncertain drafts. At 100,000 positions and 70% acceptance the loop drafts 4 tokens with the matrix reader and 3 with the exact one, and at 90% it drafts 5 with both.
 
-- **Missing.** The fidelity of the parted replies, and the adaptive loop of ordinary requests with the row costs of this reader. Prose and conversation above 10,000 tokens were not run.
+- **Missing.** Fidelity on a conversation and at 125,000 tokens, and the adaptive loop of ordinary requests with the row costs of this reader. Prose and conversation above 10,000 tokens were not run.
 
 ## History
 
@@ -82,7 +96,8 @@
 - 2026-12-29 · The price of a pass follows the reader of the session.
 - 2026-12-29 · The merge waits for the fidelity run, by [a rule fixed before it](https://github.com/ddonofrio/lwie/issues/311#issuecomment-8200771223). The project's coordinator set it, by delegation of the maintainer.
 - 2026-12-29 · The count is complete for one request: 3 of 7 sampled replies part and no greedy one. The maintainer's decision was taken when 1 of 3 was known.
+- 2026-12-30 · The fidelity run finds no measurable loss for one request, 3,000 to 100,000 tokens, or for 2 to 8 at once. The condition of the merge is met.
 
 ## Next step
 
-The device tests on the M5 Pro at the final commit, before the merge. Then ordinary requests at 10,000, 50,000 and 100,000 tokens, with the depths they choose and their memory. The fidelity run of issue #311 also comes before the merge. It compares both readers with llama.cpp's logits, for one request and for joint ones. Where the 95% interval of the difference lies wholly on the worse side at any length, the reader comes out or gets a narrower condition. [ATTN-05](attn-05.md) looks for a reader that changes none.
+The device tests on the M5 Pro at the final commit, before the merge. Then ordinary requests at 10,000, 50,000 and 100,000 tokens, with the depths they choose and their memory. A conversation and texts of 125,000 tokens join the fidelity run later. [ATTN-05](attn-05.md) looks for a reader that changes none.

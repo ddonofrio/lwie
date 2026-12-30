@@ -14,7 +14,7 @@ The loop of ordinary requests now prices a pass by the reader that the session u
 
 ## Risk
 
-A drafted reply equals the plain steps of its session bit for bit, checked at ten lengths from 1,000 to 100,000 tokens. The last bits of a default session differ from those of the exact reader from 3,000 positions on, so a near tie can go another way than before. Of 7 sampled replies 3 part (tokens 459, 504 and 598), and of 38 greedy replies to one request none does. With several prose requests at once 6 of 14 greedy replies part ([ATTN-04](../investigations/attn-04.md)). `attention_matrix=off` restores the exact reader.
+A drafted reply equals the plain steps of its session bit for bit, checked at ten lengths from 1,000 to 100,000 tokens. The last bits of a default session differ from those of the exact reader from 3,000 positions on, so a near tie can go another way than before. Of 7 sampled replies 3 part (tokens 459, 504 and 598), and of 38 greedy replies to one request none does. With several prose requests at once 6 of 14 greedy replies part ([ATTN-04](../investigations/attn-04.md)). Against llama.cpp's logits the odds of both readers are level for one request from 3,000 to 100,000 tokens and for 2 to 8 at once ([issue #311](https://github.com/ddonofrio/lwie/issues/311)). `attention_matrix=off` restores the exact reader.
 
 ## Validation
 
@@ -22,4 +22,4 @@ Unit tests of the choice and a type check for macOS, on Linux. On a Mac, `hidden
 
 ## Open
 
-The maintainer approved the change on 29 December 2026, when one of three replies was known to part. The device tests on the M5 Pro at the final commit and the fidelity of the reader for one request and for several at once ([issue #311](https://github.com/ddonofrio/lwie/issues/311)) are open. Both come before the merge.
+The maintainer approved the change on 29 December 2026, when one of three replies was known to part. The device tests on the M5 Pro at the final commit come before the merge.

@@ -266,7 +266,7 @@ On the Mac mini, `305662c2`, medians of a chunk of 2,048 rows, two runs. The lib
 - 2026-12-25 · `state_joined` passed the usual gate. Its lanes now pass the products of the values on, which won.
 - 2026-12-25 · `state_joined` passed after prompts of 8,000 and 32,000 tokens and became the default.
 - 2026-12-26 · Timed `state_joined` at 32 to 1,000 tokens. It gains from 256 on and loses nowhere.
-- 2026-12-29 · `state_pairs` and `state_blocks` left the code after [an independent review](https://github.com/ddonofrio/lwie/issues/191#issuecomment-8190712490). `state_joined` does the whole state in 99 ms where the best that this form could reach is a shorter `state_sums`, 232 ms, so no length is left for it. `state_blocks` takes 142 ms in the same run and rounds as `state_joined` does. Its scan stays the faster one, which is a lead for [issue #205](https://github.com/ddonofrio/lwie/issues/205). [The last commit that has them](https://github.com/ddonofrio/lwie/tree/95430c05/modules/apple-m5-pro/qwen4/compute/src/prompt).
+- 2026-12-29 · `state_blocks` left the code after [an independent review](https://github.com/ddonofrio/lwie/issues/191#issuecomment-8190712490). It takes 142 ms where `state_joined` takes 99 in the same run, and rounds as that one does. Its scan stays the faster one, which is a lead for [issue #205](https://github.com/ddonofrio/lwie/issues/205). [The last commit that has it](https://github.com/ddonofrio/lwie/tree/95430c05/modules/apple-m5-pro/qwen4/compute/src/prompt). `state_pairs` stays until short prompts are timed ([issue #319](https://github.com/ddonofrio/lwie/issues/319)).
 
 ## Next step
 
