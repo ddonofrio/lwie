@@ -1137,8 +1137,14 @@ impl Plan {
     #[cfg(feature = "prefill-fp16")]
     pub(crate) fn shared_layout(&self, skip: usize, prompt: usize, count: usize, scratch: bool) -> Option<SharedLayout> {
         let blocks = self.blocks(self.full_for(prompt), skip, prompt);
-        // A block that adds its residuals keeps one plane between layers, not two.
-        let count = if blocks.first().is_some_and(|block| block.work.adds) { (2 * count).max(2) - 1 } else { count };
+        // A block that adds its residuals keeps one plane between layers, not
+        // two, so more of them share an expansion where they take no more memory.
+        let most = |count, bytes: &dyn Fn(&Workspace) -> usize| groups(&blocks, count).iter()
+            .map(|group| group[1..].iter().map(|block| bytes(&block.work)).sum::<usize>()).max().unwrap_or(0);
+        let count = if blocks.first().is_some_and(|block| block.work.adds) {
+            let usual = most(count, &|work| 2 * work.storage_n * HIDDEN * 4);
+            (count..2 * count).rev().find(|&more| most(more, &|work| work.beside_len(Turn::Layer)) <= usual).unwrap_or(count)
+        } else { count };
         let groups = groups(&blocks, count);
         if groups.iter().all(|group| group.len() < 2) { return None; }
         let turns = if self.cuts_weights() { &[Turn::Layer][..] } else { &[Turn::Tensor, Turn::Layer] };
@@ -1593,17 +1599,19 @@ mod alias_tests {
                     let layout = plan.shared_layout(0, prompt, count, false).unwrap();
                     let before = usual.shared_layout(0, prompt, count, false).unwrap();
                     if layout.turn != Turn::Layer { continue; }
-                    assert_eq!(layout.count, 2 * count - 1);
-                    // The blocks after the full ones may keep two planes.
-                    let more = if padded { 0 } else { 64 << 20 };
-                    assert!(prompt < 20_000 || layout.bytes <= before.bytes + more, "{prompt} {count}");
+                    // More blocks share only where they take no more memory. A
+                    // narrow block still takes a whole plane.
+                    assert!(layout.count == count || layout.bytes <= before.bytes, "{prompt} {count}");
+                    assert!(layout.bytes < before.bytes + (32 << 20), "{prompt} {count}");
+                    if padded && prompt >= 50_000 { assert_eq!(layout.count, 2 * count - 1); }
+                    if prompt >= 50_000 { assert!(layout.count >= 2 * count - 2, "{prompt} {count} {}", layout.count); }
                     let mut ends = Vec::new();
                     for piece in plan.shared_pieces(prompt, &layout) { ends.push(ends.last().unwrap_or(&0) + piece); }
                     assert_eq!(ends.last(), Some(&layout.bytes));
                     let blocks = plan.blocks(plan.full_for(prompt), 0, prompt);
                     for group in groups(&blocks, layout.count) {
                         let first = &group[0].work;
-                        assert!(first.adds || group.len() == 1);
+                        assert!(first.adds || group[1..].iter().all(|block| !block.work.adds));
                         let mut place = offset(base, layout.blocks);
                         for block in &group[1..] {
                             let (work, _) = block.work.beside(place, first, Turn::Layer);

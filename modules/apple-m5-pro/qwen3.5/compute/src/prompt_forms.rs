@@ -1,5 +1,6 @@
-//! Forms of the prompt pass that a session can switch one by one, so that one
-//! build can time each of them against the usual pass.
+//! Forms of the prompt pass. A session takes every one that keeps the bits, each
+//! where it applies. A check can switch them one by one, so that one build times
+//! each of them against the pass without any.
 use std::io;
 
 /// The variable that names the forms of a session: a list with commas, or `none`.
@@ -32,15 +33,21 @@ pub struct PromptForms {
 }
 
 impl PromptForms {
+    /// What a session takes unless told otherwise: every form that keeps the bits.
+    pub const SERVED: Self = Self {
+        tail_kernels: true, last_pass: true, device_queries: true, recurrent_inputs: true, staged_inputs: true,
+        added_residuals: true, recurrent_blocks: false, end_pass: false, padded_tail: false,
+    };
+
     /// Whether the blocks leave a remainder of up to 15 positions to the last pass.
     pub fn leaves_rest(self) -> bool { self.end_pass || self.padded_tail }
 
     /// Whether the positions after the blocks run in one pass.
     pub fn joins_steps(self) -> bool { self.last_pass || self.leaves_rest() }
 
-    /// The choice of the environment, or the default without one.
+    /// The choice of the environment, or the served one.
     pub fn from_environment() -> io::Result<Self> {
-        std::env::var(VARIABLE).map_or(Ok(Self::default()), |names| names.parse())
+        std::env::var(VARIABLE).map_or(Ok(Self::SERVED), |names| names.parse())
     }
 }
 
@@ -73,9 +80,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn forms_come_by_name_and_are_off_without_one() {
+    fn forms_come_by_name_and_the_served_ones_keep_the_bits() {
         let forms = |names: &str| names.parse::<PromptForms>().unwrap();
         assert_eq!(forms("none"), PromptForms::default());
+        assert_eq!(forms("tail_kernels,last_pass,device_queries,recurrent_inputs,staged_inputs,added_residuals"), PromptForms::SERVED);
         assert_eq!(forms("last_pass"), PromptForms { last_pass: true, ..Default::default() });
         let both = forms("tail_kernels,padded_tail");
         assert!(both.tail_kernels && both.padded_tail && both.leaves_rest() && both.joins_steps());

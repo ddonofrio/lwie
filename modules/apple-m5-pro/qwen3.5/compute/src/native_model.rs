@@ -2417,6 +2417,8 @@ mod fp16_prefill_checks {
         let ids = crate::text::encode(&tokenizer, include_str!("../tests/fixtures/python_decode_3000.py")).unwrap().repeat(2);
         let cases = [(2048, 0), (2081, 31), (4151, 62)];
         let mut model = NativeModel::load(reader, size, cases.last().unwrap().0 + 4).unwrap();
+        // It counts the kernels of the pass without forms.
+        model.set_prompt_forms(Default::default());
         model.set_fp16_prefill(true).unwrap();
         model.set_prefill_width(2048).unwrap();
         let cooperative = model.pipelines.cooperative_up().expect("FP16 prefill pipelines");
@@ -2565,6 +2567,8 @@ mod head_major_prefill_checks {
         let ids = crate::text::encode(&tokenizer, include_str!("../tests/fixtures/python_decode_3000.py")).unwrap();
         let ids = if check_registers { ids.repeat(LONG.div_ceil(ids.len())) } else { ids };
         let mut model = NativeModel::load(reader, size, capacity).unwrap();
+        // It counts the kernels of the pass without forms.
+        model.set_prompt_forms(Default::default());
         model.set_prefill_attention(PrefillAttention::Block);
         #[cfg(feature = "vocab-prune")]
         assert!(model.bindings.vocab_prune.is_some(),
@@ -2846,6 +2850,8 @@ mod compact_prefill_checks {
         let file = File::open(env::var_os("LWIE_TEST_GGUF").expect("point at OmniCoder Q8_0")).unwrap();
         let size = file.metadata().unwrap().len();
         let mut model = NativeModel::load(BufReader::new(file), size, ids.len() + 8).unwrap();
+        // It counts the kernels of the pass without forms.
+        model.set_prompt_forms(Default::default());
         model.set_fp16_prefill(true).unwrap();
         let setup = model.pipelines.register_setup_attempts;
         let cooperative = model.pipelines.cooperative_up().expect("FP16 prefill pipelines");
@@ -2987,6 +2993,8 @@ mod compact_prefill_checks {
         let file = File::open(env::var_os("LWIE_TEST_GGUF").expect("point at OmniCoder Q8_0")).unwrap();
         let size = file.metadata().unwrap().len();
         let mut model = NativeModel::load(BufReader::new(file), size, ids.len()+4).unwrap();
+        // It counts the kernels of the pass without forms.
+        model.set_prompt_forms(Default::default());
         let loaded = start.elapsed().as_secs_f64()*1000.0;
         assert!(model.dictionary_rows.is_none());
         let configure = std::time::Instant::now();
@@ -3053,6 +3061,8 @@ mod compact_prefill_checks {
         }
 
         let mut model = NativeModel::load(reader, size, 4200).unwrap();
+        // It counts the kernels of the pass without forms.
+        model.set_prompt_forms(Default::default());
         model.set_prefill_width(2048).unwrap();
         set(&mut model, Mode::Half);
         model.set_prefill_attention(crate::attention_dispatch::PrefillAttention::Block);

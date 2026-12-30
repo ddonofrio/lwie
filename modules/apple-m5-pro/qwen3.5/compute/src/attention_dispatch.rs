@@ -863,7 +863,6 @@ mod tests {
         assert!(plan.set_attention_path(AttentionPath::Legacy).is_ok());
     }
 
-    #[cfg(feature = "kv-shared")]
     #[cfg(all(feature = "speculative", feature = "prefill-fp16", feature = "attention-matrix"))]
     #[test]
     fn a_pass_at_the_end_of_a_prompt_takes_the_reader_of_plain_steps() {
@@ -881,6 +880,7 @@ mod tests {
         assert!(plan.as_plain_steps(100, 2).is_none());
     }
 
+    #[cfg(feature = "kv-shared")]
     #[test]
     fn modes_use_the_visible_prefix_including_the_current_token() {
         let auto=KvSharing::auto();
