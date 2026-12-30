@@ -6,7 +6,7 @@ use std::io;
 /// The variable that names the forms of a session: a list with commas, or `none`.
 pub const VARIABLE: &str = "LWIE_PROMPT_FORMS";
 
-/// Which forms a session's FP16 prompts take. The first six keep every bit.
+/// Which forms a session's FP16 prompts take. The first eight keep every bit.
 /// The last three change the rounding.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PromptForms {
@@ -20,6 +20,8 @@ pub struct PromptForms {
     pub narrow_queries: bool,
     /// A session of one sequence prepares the recurrent inputs of a full block in one kernel.
     pub recurrent_inputs: bool,
+    /// With `recurrent_inputs`, that kernel packs q and k for a step with eight rows in a SIMD group.
+    pub packed_recurrence: bool,
     /// The kernels that make the inputs of the next products write their FP16 copy too.
     pub staged_inputs: bool,
     /// With `staged_inputs`, each product that ends in a residual adds it to the hidden
@@ -37,14 +39,14 @@ pub struct PromptForms {
 impl PromptForms {
     /// What a session takes unless told otherwise: every form that keeps the bits.
     pub const SERVED: Self = Self {
-        tail_kernels: true, last_pass: true, device_queries: true, narrow_queries: true, recurrent_inputs: true,
+        tail_kernels: true, last_pass: true, device_queries: true, narrow_queries: true, recurrent_inputs: true, packed_recurrence: true,
         staged_inputs: true, added_residuals: true, recurrent_blocks: false, end_pass: false, padded_tail: false,
     };
 
     /// The names of the forms that are on, as [`VARIABLE`] takes them.
     pub fn names(self) -> Vec<&'static str> {
         [("tail_kernels", self.tail_kernels), ("last_pass", self.last_pass), ("device_queries", self.device_queries), ("narrow_queries", self.narrow_queries),
-            ("recurrent_inputs", self.recurrent_inputs), ("staged_inputs", self.staged_inputs), ("added_residuals", self.added_residuals),
+            ("recurrent_inputs", self.recurrent_inputs), ("packed_recurrence", self.packed_recurrence), ("staged_inputs", self.staged_inputs), ("added_residuals", self.added_residuals),
             ("recurrent_blocks", self.recurrent_blocks), ("end_pass", self.end_pass), ("padded_tail", self.padded_tail)]
             .into_iter().filter_map(|(name, on)| on.then_some(name)).collect()
     }
@@ -74,6 +76,7 @@ impl std::str::FromStr for PromptForms {
                 "device_queries" => &mut forms.device_queries,
                 "narrow_queries" => &mut forms.narrow_queries,
                 "recurrent_inputs" => &mut forms.recurrent_inputs,
+                "packed_recurrence" => &mut forms.packed_recurrence,
                 "staged_inputs" => &mut forms.staged_inputs,
                 "added_residuals" => &mut forms.added_residuals,
                 "recurrent_blocks" => &mut forms.recurrent_blocks,
@@ -94,7 +97,7 @@ mod tests {
     fn forms_come_by_name_and_the_served_ones_keep_the_bits() {
         let forms = |names: &str| names.parse::<PromptForms>().unwrap();
         assert_eq!(forms("none"), PromptForms::default());
-        assert_eq!(forms("tail_kernels,last_pass,device_queries,narrow_queries,recurrent_inputs,staged_inputs,added_residuals"), PromptForms::SERVED);
+        assert_eq!(forms("tail_kernels,last_pass,device_queries,narrow_queries,recurrent_inputs,packed_recurrence,staged_inputs,added_residuals"), PromptForms::SERVED);
         assert_eq!(forms(&PromptForms::SERVED.names().join(",")), PromptForms::SERVED);
         assert!(forms("none").names().is_empty());
         assert_eq!(forms("last_pass"), PromptForms { last_pass: true, ..Default::default() });

@@ -134,7 +134,7 @@ fn stage(kernel: Kernel, inline: Option<(usize, &[u8])>) -> Stage {
     #[cfg(all(feature = "attention-chunked", feature = "kv-fp16"))]
     if kernel == Kernel::AttentionChunksSplitF16Packed { return Stage::Attention; }
     #[cfg(feature = "prefill-fp16")]
-    if matches!(kernel, Kernel::PrefillHalfDeltaTwo | Kernel::PrefillHalfDeltaFour) { return Stage::DeltaStep; }
+    if matches!(kernel, Kernel::PrefillHalfDeltaTwo | Kernel::PrefillHalfDeltaFour | Kernel::PrefillPackedDelta) { return Stage::DeltaStep; }
     #[cfg(feature = "prefill-fp16")]
     if kernel == Kernel::PrefillDictionaryInputs { return Stage::DictionaryInputs; }
     #[cfg(feature = "prefill-fp16")]
@@ -331,6 +331,9 @@ struct HybridEncoder<'a> {
     tail_register_end: usize,
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
     recurrent_inputs: bool,
+    /// Whether the kernel of those inputs packs q and k, and whether the next step reads them so.
+    #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
+    packed_recurrence: [bool; 2],
     #[cfg(feature="prefill-fp16")]
     direct_half_activation: bool,
     #[cfg(feature = "prefill-fp16")]
@@ -1040,6 +1043,12 @@ impl Encoder for HybridEncoder<'_> {
                 return Ok(());
             }
         }
+        #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
+        if kernel == Kernel::PrefillDeltaStep && std::mem::take(&mut self.packed_recurrence[1]) {
+            #[cfg(test)]
+            DELTA_ROUTES.set((DELTA_ROUTES.get().0, DELTA_ROUTES.get().1 + 1));
+            return self.encoder()?.dispatch(Kernel::PrefillPackedDelta, groups / 8, threads, bindings, inline);
+        }
         #[cfg(feature="prefill-fp16")]
         if self.half_slots.is_some() && kernel==Kernel::PrefillDeltaStep && groups==1024 && threads==128 {
             if let Some((4,p))=inline {
@@ -1314,7 +1323,8 @@ impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
                 Op::DeviceQueries { groups, inputs, packed, params } =>
                     self.live()?.dispatch_device_query_attention(groups, inputs, packed, &params)?,
                 #[cfg(feature = "sequences")]
-                Op::RecurrentInputs(bindings, ring_start) => self.live()?.prepare_recurrent_inputs(bindings, ring_start)?,
+                Op::RecurrentInputs(bindings, ring_start, packed) =>
+                    self.live()?.prepare_recurrent_inputs(bindings, ring_start, packed)?,
                 Op::Layer => {}
                 Op::Barrier => self.live()?.buffer_barrier()?,
             }
@@ -1424,7 +1434,9 @@ impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
         if self.up_gate.is_some() || self.half_activation_source.is_some() || self.gate_half_norm {
             return Err(io::Error::other("Incomplete FP16 feed-forward projection"));
         }
-        self.encoder()?.prepare_recurrent_inputs(bindings, ring_start)?;
+        let packed = self.packed_recurrence[0];
+        self.encoder()?.prepare_recurrent_inputs(bindings, ring_start, packed)?;
+        self.packed_recurrence[1] = packed;
         // The intermediate rank projections have finished using staged X.
         self.staged_half_input = None;
         self.share_half_input = false;
@@ -1633,6 +1645,8 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
         tail_register_end,
         #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
         recurrent_inputs,
+        #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
+        packed_recurrence: [forms.packed_recurrence && prepares_inputs && model.pipelines.supports_packed_recurrence(), false],
         #[cfg(feature = "prefill-fp16")]
         register_full_end,
         #[cfg(feature = "prefill-fp16")]
@@ -1726,6 +1740,8 @@ pub(super) fn profile_step(model:&NativeModel,position:usize,token:u32,mode:Prof
         tail_register_end: 0,
         #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
         recurrent_inputs: false,
+        #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
+        packed_recurrence: [false; 2],
         #[cfg(feature = "prefill-fp16")]
         register_full_end: 0,
         #[cfg(feature = "prefill-fp16")]

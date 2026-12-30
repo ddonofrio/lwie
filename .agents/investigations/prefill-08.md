@@ -28,6 +28,7 @@ At 10,000 tokens the weights are expanded once, not again for the last block. Th
 | `last_pass` | The last block of four's rest and the final step run in one exact pass | The same |
 | `device_queries` | One sequence takes the reader of attention that packs its queries, at every full block after the first, with sampling too | The same |
 | `recurrent_inputs` | One sequence takes the kernel that joins the convolution, the norms and the gates, where the caches hold its 64 MiB | The same |
+| `packed_recurrence` | With `recurrent_inputs`, that kernel writes the four elements that a lane reads of q and k side by side. A SIMD group of the step then keeps eight rows, which share what it reads | The same |
 | `staged_inputs` | The norm before a mixer and the output of the recurrence write the FP16 input of the next product. Z reuses the input of the QKV product | The same |
 | `added_residuals` | With `staged_inputs`, each product that ends in a residual adds it to the hidden state. The norm reads one plane, and a block holds 32 MiB between layers. `n` blocks become `2n - 1` in the same memory | The same |
 | `end_pass` | A rest of up to 15 positions leaves the blocks of four for one exact pass | Those of plain steps |
@@ -88,6 +89,9 @@ At 10,000 tokens the weights are expanded once, not again for the last block. Th
 - 2026-12-31 · At `68b871ba` the first request of a loaded model took 113, 106 and 90 ms more than the second at 300, 2,000 and 10,000 tokens. With the caches and the work space in a residency set at load, 12, 9 and 3 ms remained and the load took 106 to 108 ms more. A request after 10 idle seconds took 142 to 176 ms more in every arm.
 - 2026-12-31 · Two causes can explain the idle cost. Metal lets a request for residency lapse after about two seconds, as [QWEN4-58](qwen4-58.md) found, or the device lowers its clock. `first_request_measure` now fills the pause in ways that tell them apart. No device has run them yet.
 - 2026-12-31 · A server keeps the memory of the session and of the head in residency sets from load on. A thread asks for them every 500 ms until 10 minutes after the last command, as in Qwen4. It stays only if the run above shows that it pays.
+- 2026-12-31 · Timed 30 shapes of the serial recurrence on made values. All keep the bits of the served kernel, which took 89.3 ms for a block of 2,048 and 24 layers. Eight rows in a SIMD group with q and k packed took 79.9 ms, and without packing no shape won. The run was outside the testbed.
+- 2026-12-31 · Wrote that shape as `packed_recurrence`. The input kernel writes q and k in the packed order, so packing adds no pass and no read. `delta_eight` had split a row over four lanes and added across them by shuffles. This one keeps 32 lanes a row.
+- 2026-12-31 · The last 16 positions in one exact pass took 91 ms after 9,984 positions. `last_pass` leaves three blocks of four, about 150 ms more by the profile. `end_pass` takes all of them and gives the scores of plain steps. Peer review allows it before the long fidelity run if the scores come no farther from plain steps and 16 replies of 1,024 tokens stay the same.
 
 ## Next step
 

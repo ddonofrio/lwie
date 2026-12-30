@@ -265,7 +265,7 @@ pipelines! {
     #[cfg(feature = "prefill-fp16")]
     Kernel::PrefillHalfWeight | Kernel::PrefillHalfProjection | Kernel::PrefillHalfInput | Kernel::PrefillHalfUp
         | Kernel::PrefillHalfTile64 | Kernel::PrefillHalfTile128x32 | Kernel::PrefillHalfDeltaTwo | Kernel::PrefillHalfDeltaFour
-        | Kernel::PrefillStagedNorm | Kernel::PrefillStagedOutput
+        | Kernel::PrefillStagedNorm | Kernel::PrefillStagedOutput | Kernel::PrefillPackedDelta
         | Kernel::PrefillAddedNorm | Kernel::PrefillAddedFfnNorm | Kernel::PrefillHalfTile64Added
         | Kernel::PrefillRecurrentSolve | Kernel::PrefillRecurrentScan | Kernel::PrefillRecurrentKeep
         | Kernel::PrefillHalfFfnRms | Kernel::PrefillDictionaryInputs | Kernel::PrefillDictionaryScatter

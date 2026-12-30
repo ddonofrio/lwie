@@ -77,6 +77,14 @@ kernel void lwie_prefill_recurrent_inputs_owned(device const float *raw_qkv [[bu
                 gates[row * 32 + head] = prefill_delta_gate(alpha[index], beta[index], dt_bias[head], decay[head]);
             }
         }
+#ifdef LWIE_PACKED_RECURRENCE
+        // The step reads the four elements of q or k that a lane owns as one vector.
+        if (normalize) {
+            *(device float4 *)(prepared_qkv + row * channels + head * 128 + lane * 4) =
+                float4(values[0], values[1], values[2], values[3]);
+            continue;
+        }
+#endif
         #pragma unroll
         for (uint part = 0; part < 4; ++part) destination[part * 32] = values[part];
     }
