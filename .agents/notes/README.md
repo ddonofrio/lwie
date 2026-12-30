@@ -255,3 +255,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [State which speeds are final](2026-12-30-final-speeds.md)
 - [Apply the review of the README](2026-12-30-readme-review.md)
 - [List the supported models in the README](2026-12-30-readme-supported-models.md)
+- [Name the Qwen3.5 family in the README list](2026-12-30-readme-qwen35-family.md)
