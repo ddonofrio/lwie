@@ -51,7 +51,7 @@ fn digests(state: &[Vec<u8>]) -> Vec<u64> {
     state.iter().map(|bytes| { let mut hasher = DefaultHasher::new(); bytes.hash(&mut hasher); hasher.finish() }).collect()
 }
 
-/// Remainders of 0, 1, 15, 16 and 31 after the tiles, tails with an even and an
+/// Remainders of 0, 1, 15, 16, 25 and 31 after the tiles, tails of 1, 3 and 41 tiles, with an even and an
 /// odd number of tiles, and the readers of a session without and with a head.
 #[test]
 #[ignore = "loads OmniCoder; requires exclusive machine access"]
@@ -60,7 +60,7 @@ fn exact_prompt_forms_leave_the_same_bits() {
     let mut failures = Vec::new();
     for reader in [MatrixReader::auto(), MatrixReader::drafted()] {
         model.set_matrix_reader(reader).unwrap();
-        for n in [300, 1_100, 2_049, 2_500, 4_161, 6_176, 9_505, 9_520, 9_530, 9_985, 9_986, 10_000, 10_001, 10_016] {
+        for n in [300, 1_100, 2_049, 2_500, 4_161, 6_176, 8_225, 8_240, 8_289, 8_304, 9_505, 9_520, 9_530, 9_985, 9_986, 10_000, 10_001, 10_016] {
             let usual = answer(&mut model, &ids[..n], "none");
             for names in EXACT {
                 let form = answer(&mut model, &ids[..n], names);
