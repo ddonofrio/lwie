@@ -20,7 +20,7 @@ The stages of LWIE at 10,000 tokens, by block, put the difference in five places
 
 At 10,000 tokens the weights are expanded once, not again for the last block. The profile books the expansions of a layer under the last block of the layer before.
 
-**Forms.** [`PromptForms`](../../modules/apple-m5-pro/qwen3.5/compute/src/prompt_forms.rs) switches each change by name with `LWIE_PROMPT_FORMS`, so one build times them all. Without the variable nothing changes.
+**Forms.** [`PromptForms`](../../modules/apple-m5-pro/qwen3.5/compute/src/prompt_forms.rs) switches each change by name with `LWIE_PROMPT_FORMS`, so one build times them all. The six that keep the bits serve by default. The last three of the table change the rounding and are not in `main`: their source is at `9e64f85a`, and they wait for a fidelity run.
 
 | Form | What it does | Bits |
 | --- | --- | --- |
@@ -29,7 +29,7 @@ At 10,000 tokens the weights are expanded once, not again for the last block. Th
 | `device_queries` | One sequence takes the reader of attention that packs its queries, at every full block after the first, with sampling too | The same |
 | `recurrent_inputs` | One sequence takes the kernel that joins the convolution, the norms and the gates, where the caches hold its 64 MiB | The same |
 | `staged_inputs` | The norm before a mixer and the output of the recurrence write the FP16 input of the next product. Z reuses the input of the QKV product | The same |
-| `added_residuals` | With `staged_inputs`, each product that ends in a residual adds it to the hidden state. The norm reads one plane, and a block holds 32 MiB between layers. `n` blocks become `2n - 1` in the same memory | The same |
+| `added_residuals` | With `staged_inputs`, each product that ends in a residual adds it to the hidden state. The norm reads one plane, and a block holds 32 MiB between layers. `n` blocks become up to `2n - 1`, where that takes no more memory | The same |
 | `end_pass` | A rest of up to 15 positions leaves the blocks of four for one exact pass | Those of plain steps |
 | `recurrent_blocks` | With `staged_inputs`, the recurrence takes 16 positions at a time in the matrix units, with FP32 sums. One kernel also makes its values and its gated output | Others: the state differs by rounding |
 | `padded_tail` | One last block, padded to 64, holds every position before the final one. A rest below 16 takes the pass | The same for rests of 0 and 16 to 31. Others change |
@@ -76,7 +76,8 @@ At 10,000 tokens the weights are expanded once, not again for the last block. Th
 
 - 2026-12-30 · Took `delta_eight`, eight rows of a recurrent head in a SIMD group, out of the branch, because it lost at both lengths. Its last source is at `167ffc69`. `early_commit`, which started the device after 256 dispatches, left with it untimed: the host encodes a prompt in less than 1 ms, so it could not gain more.
 - 2026-12-30 · Let `device_queries` go past 49,152 positions. Only the lengths of its first check set that limit. The panel of queries is in the block's own work space, so a longer prompt takes no more memory.
+- 2026-12-30 · Made the six exact forms the default. Each applies only where its condition holds: a last block that fills tiles of 64, two to sixteen steps after it, one sequence, room at the ends of the caches, or no more memory than before.
 
 ## Next step
 
-Run the device checks, then time each form at 10,000, 20,000 and 50,000 tokens.
+Time the served forms from 100 to 100,000 tokens, and run the fidelity comparison of the other three.

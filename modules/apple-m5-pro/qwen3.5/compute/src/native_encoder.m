@@ -92,23 +92,6 @@ const void *lwie_metal_library_4_1(const void *raw_device, const uint8_t *source
     return NULL;
 }
 
-// The newest language and safe math, for a source that depends on the written order.
-const void *lwie_metal_library_safe(const void *raw_device, const uint8_t *source,
-                                    size_t length, uint8_t *error, size_t capacity) {
-#if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 270000
-    if (@available(macOS 27.0, *)) {
-        @autoreleasepool {
-            MTLCompileOptions *options = [MTLCompileOptions new];
-            options.languageVersion = MTLLanguageVersion4_1;
-            options.mathMode = MTLMathModeSafe;
-            return compile_library(raw_device, source, length, error, capacity, options);
-        }
-    }
-#endif
-    copy_error(error, capacity, @"Safe math with Metal 4.1 needs macOS 27");
-    return NULL;
-}
-
 const void *lwie_metal_pipeline(const void *raw_device, const void *raw_library,
                                 const uint8_t *name, size_t length, uint32_t threads,
                                 uint8_t *error, size_t capacity) {

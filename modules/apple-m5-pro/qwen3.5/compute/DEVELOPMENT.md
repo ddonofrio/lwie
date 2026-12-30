@@ -85,14 +85,12 @@ Require bit-identical passes, vectors within the tolerance and unchanged generat
 
 ## Check the prompt forms
 
-`LWIE_PROMPT_FORMS` switches the [forms of the prompt pass](src/prompt_forms.rs) by name, with commas between them. Set `LWIE_TEST_GGUF` to OmniCoder-9B Q8_0 and run each check alone on an idle Apple M5 Pro.
+`LWIE_PROMPT_FORMS` names the [forms of the prompt pass](src/prompt_forms.rs) that a session takes, with commas between them. Without it a session takes all of them, and `none` takes none. Set `LWIE_TEST_GGUF` to OmniCoder-9B Q8_0 and run each check alone on an idle Apple M5 Pro.
 
 ```sh
 for check in \
   exact_prompt_forms_leave_the_same_bits \
   exact_prompt_forms_leave_the_same_bits_in_long_prompts \
-  a_padded_tail_keeps_the_bits_of_a_padded_rest \
-  the_recurrence_in_blocks_is_as_near_to_plain_steps \
   prompt_forms_measure
 do
   cargo test --locked --release --lib "$check" -- --ignored --test-threads=1 --nocapture || exit 1

@@ -6,8 +6,7 @@ use std::io;
 /// The variable that names the forms of a session: a list with commas, or `none`.
 pub const VARIABLE: &str = "LWIE_PROMPT_FORMS";
 
-/// Which forms a session's FP16 prompts take. The first six keep every bit.
-/// The last three change the rounding.
+/// Which forms a session's FP16 prompts take. Every one keeps the bits.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PromptForms {
     /// The last block runs the kernels of a full one when it fills tiles of 64 positions.
@@ -23,27 +22,14 @@ pub struct PromptForms {
     /// With `staged_inputs`, each product that ends in a residual adds it to the hidden
     /// state. Nearly twice as many blocks then share an expansion in the same memory.
     pub added_residuals: bool,
-    /// With `staged_inputs`, the recurrence takes 16 positions at a time in the matrix units.
-    /// Its sums stay in FP32, and one kernel also makes its values and its output.
-    pub recurrent_blocks: bool,
-    /// The up to 15 positions after the last tile leave the blocks of four for that pass.
-    pub end_pass: bool,
-    /// The last block takes the positions after its tiles too, and pads itself.
-    pub padded_tail: bool,
 }
 
 impl PromptForms {
     /// What a session takes unless told otherwise: every form that keeps the bits.
     pub const SERVED: Self = Self {
-        tail_kernels: true, last_pass: true, device_queries: true, recurrent_inputs: true, staged_inputs: true,
-        added_residuals: true, recurrent_blocks: false, end_pass: false, padded_tail: false,
+        tail_kernels: true, last_pass: true, device_queries: true, recurrent_inputs: true,
+        staged_inputs: true, added_residuals: true,
     };
-
-    /// Whether the blocks leave a remainder of up to 15 positions to the last pass.
-    pub fn leaves_rest(self) -> bool { self.end_pass || self.padded_tail }
-
-    /// Whether the positions after the blocks run in one pass.
-    pub fn joins_steps(self) -> bool { self.last_pass || self.leaves_rest() }
 
     /// The choice of the environment, or the served one.
     pub fn from_environment() -> io::Result<Self> {
@@ -65,9 +51,6 @@ impl std::str::FromStr for PromptForms {
                 "recurrent_inputs" => &mut forms.recurrent_inputs,
                 "staged_inputs" => &mut forms.staged_inputs,
                 "added_residuals" => &mut forms.added_residuals,
-                "recurrent_blocks" => &mut forms.recurrent_blocks,
-                "end_pass" => &mut forms.end_pass,
-                "padded_tail" => &mut forms.padded_tail,
                 _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{VARIABLE} has no form {name:?}"))),
             } = true;
         }
@@ -85,9 +68,6 @@ mod tests {
         assert_eq!(forms("none"), PromptForms::default());
         assert_eq!(forms("tail_kernels,last_pass,device_queries,recurrent_inputs,staged_inputs,added_residuals"), PromptForms::SERVED);
         assert_eq!(forms("last_pass"), PromptForms { last_pass: true, ..Default::default() });
-        let both = forms("tail_kernels,padded_tail");
-        assert!(both.tail_kernels && both.padded_tail && both.leaves_rest() && both.joins_steps());
-        assert!(!forms("last_pass").leaves_rest() && forms("last_pass").joins_steps());
         assert!("".parse::<PromptForms>().is_err() && "tail".parse::<PromptForms>().is_err());
     }
 }
