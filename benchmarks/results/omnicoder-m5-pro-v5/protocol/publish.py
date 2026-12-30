@@ -172,7 +172,9 @@ def report(root):
     rest = [v for v in verdicts if v["result"] != "ahead"]
     if rest and all(v["metric"] in MEMORY for v in rest):
         most = max(rest, key=lambda v: v["lwie"] - v["llama"])
-        lines += [f"LWIE leads every comparison of speed. These are all of memory, where the project accepts up to 1 GB more than the other engine for the speed. Every point is within that limit. The largest difference is {number((most['lwie'] - most['llama']) / 1e9)} GB, at {point(most['case'])}, {NAMES[most['arm']]}.", ""]
+        more = (most["lwie"] - most["llama"]) / 1e9
+        limit = ("Every point is within that limit." if more <= 1 else "Every point is within that limit with the ordinary tolerance of a measurement." if more <= 1.01 else "Not every point is within that limit.")
+        lines += [f"LWIE leads every comparison of speed. These are all of memory, where the project accepts up to 1 GB more than the other engine for the speed. {limit} The largest difference is {more:.3f} GB, at {point(most['case'])}, {NAMES[most['arm']]}.", ""]
     if rest:
         lines += table(["Input", "Arm", "Request", "Metric", "llama.cpp", "LWIE", "Result"],
                        [[point(v["case"]), NAMES[v["arm"]], VISIT_NAMES[v["visit"]], METRICS[v["metric"]][0],

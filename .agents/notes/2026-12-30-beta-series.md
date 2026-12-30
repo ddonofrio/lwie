@@ -13,8 +13,8 @@ The beta closes with one complete series of Qwen3.5 beside llama.cpp (#283) and 
 ## Validation
 
 - Qwen3.5: 192 of 192 processes accepted. LWIE leads every comparison of speed. Its memory is at most 1.00 GB above llama.cpp, with one request of 50,000 tokens in the driver for several requests. The offline rebuild gives the same bytes.
-- Qwen4: LWIE leads every point of speed up to 129,000 tokens. The peak of its process is at most 0.79 GB above Splash. Fidelity passes: 95.65% to 95.92% of the first choices in four replays, and a mark of 94.51%.
-- The GPU reached 99 and 100 °C in the first two tries of Splash's first process with 129,000 tokens, and the testbed refused both. The third passed at 96 °C under the same conditions.
+- Qwen4: LWIE leads every point of speed up to 129,000 tokens. The peak of its process is at most 0.83 GB above Splash. Fidelity passes: 95.65% to 95.92% of the first choices in four replays, and a mark of 94.51%.
+- The GPU reached 100 °C in the first two tries of Splash's first process with 129,000 tokens, and the testbed refused both. The third passed at 96 °C under the same conditions.
 
 ## Open
 

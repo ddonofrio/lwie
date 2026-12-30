@@ -12,7 +12,7 @@ About 8 hours on the Mac mini: Qwen3.5 beside llama.cpp takes about 6 ([#283](ht
 - A process that the [testbed](../../steady.md) refuses runs again and stays in the report.
 - Swap must not grow during the requests of LWIE. The load may move memory of other programs ([#236](https://github.com/ddonofrio/lwie/issues/236)).
 - Never set `LWIE_` variables or `ANTHROPIC_BASE_URL` in the shell of a series.
-- `lwie` on the `PATH` of this Mac is an old build of `~/code/guess/lwie`. Name every program by its whole path.
+- `lwie` on the `PATH` can be an old build. Name every program by its whole path.
 
 ## Before
 

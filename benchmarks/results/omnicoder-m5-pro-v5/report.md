@@ -272,7 +272,7 @@ The first request of each process. With several requests and MTP, LWIE chooses i
 
 ## Points where LWIE does not lead
 
-LWIE leads every comparison of speed. These are all of memory, where the project accepts up to 1 GB more than the other engine for the speed. Every point is within that limit. The largest difference is 1.00 GB, at 50K, several-request driver, LWIE.
+LWIE leads every comparison of speed. These are all of memory, where the project accepts up to 1 GB more than the other engine for the speed. Every point is within that limit with the ordinary tolerance of a measurement. The largest difference is 1.002 GB, at 50K, several-request driver, LWIE.
 
 | Input | Arm | Request | Metric | llama.cpp | LWIE | Result |
 | --- | --- | --- | --- | ---: | ---: | ---: |

@@ -54,7 +54,7 @@ Qwen4-35B-A3B UD-IQ4_XS · LWIE 0.59.3-beta vs. Splash 1.9.1 · 1,024 output tok
 </tr>
 </table>
 
-LWIE is ahead at every measured point of speed, from short prompts to 129,000 tokens. These are selected results, not a claim of superiority on every workload. Splash's process uses less memory in most measured cases, by at most 0.8 GB. This build passes the output fidelity protocol.
+LWIE is ahead at every measured point of speed, from short prompts to 129,000 tokens. These are selected results, not a claim of superiority on every workload. Splash uses less memory in most measured cases: by at most 0.8 GB in the process, and by up to 1.4 GB in the wired memory of the whole Mac. This build passes the output fidelity protocol.
 
 [Full performance report — LWIE vs. Splash](benchmarks/results/qwen4-beside-splash-v2/report.md) · [Method](benchmarks/qwen4-comparison.md#the-short-plan-with-the-default-settings) · [Reproduction](benchmarks/qwen4-comparison.md#run-it)
 
