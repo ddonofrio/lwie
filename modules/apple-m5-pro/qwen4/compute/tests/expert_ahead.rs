@@ -80,8 +80,8 @@ fn the_rule_of_the_next_block_chooses_what_the_replay_chooses() {
             guessed.clear();
             if load.counted {
                 if load.block == 0 {
-                    assert_eq!(planner.begin(&[]), Guesses::Both);
-                    trace.begin(&[]);
+                    assert_eq!(planner.begin(&[], Some(0)), Guesses::Both);
+                    trace.begin(&[], 0);
                 }
                 let rows = guesses(session, load.token..load.token + load.rows, load.block);
                 trace.block(load.block, missed.iter().copied(), &rows, |key| !store.holds(key));
@@ -131,23 +131,23 @@ fn a_rule_has_a_least_weight_a_threshold_and_agreement() {
     let all = |_| true;
 
     let mut planner = rule("same-block:least=0.5");
-    assert_eq!(planner.begin(&[1.0]), Guesses::SameBlock);
+    assert_eq!(planner.begin(&[1.0], Some(0)), Guesses::SameBlock);
     assert!(planner.choose(0, &rows, all).is_empty());
     let mut planner = rule("same-block:least=0.3");
-    planner.begin(&[1.0]);
+    planner.begin(&[1.0], Some(0));
     assert_eq!(planner.choose(0, &rows, all), [7]);
     let mut planner = rule("same-block:least=0.3:likely");
-    planner.begin(&[0.5]);
+    planner.begin(&[0.5], Some(0));
     assert!(planner.choose(0, &rows, all).is_empty());
 
     let mut planner = rule("next-block:most=2");
-    planner.begin(&[1.0]);
+    planner.begin(&[1.0], Some(0));
     assert_eq!(planner.choose(0, &rows, |key| key != 256 + 3), [256 + 4, 256 + 202]);
 
     // What block 1 did not choose in one pass, and what block 0 expects of it in the next.
     let mut planner = rule("agreed");
     for expected in [&[][..], &[256 + 3]] {
-        assert_eq!(planner.begin(&[1.0]), Guesses::Both);
+        assert_eq!(planner.begin(&[1.0], Some(0)), Guesses::Both);
         assert_eq!(planner.choose(0, &rows, all), expected);
         assert!(planner.choose(1, &[guess(Some((3, 0.9)), &[(1, 1.0)])], all).is_empty());
         planner.end(1);
@@ -157,14 +157,25 @@ fn a_rule_has_a_least_weight_a_threshold_and_agreement() {
     let mut planner = rule("next-block:misses=4");
     let mut active = Vec::new();
     for missed in [10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 40, 0] {
-        active.push(planner.begin(&[1.0]) != Guesses::Off);
+        active.push(planner.begin(&[1.0], Some(0)) != Guesses::Off);
         assert_eq!(planner.choose(0, &rows, all).is_empty(), !planner.active());
         planner.end(missed);
     }
     assert!(active[..11].iter().all(|on| *on) && !active[12] && !active[13] && active[14], "{active:?}");
 
-    assert_eq!(Planner::new(None).begin(&[1.0]), Guesses::Off);
-    for wrong in ["", "next", "next-block:most=0", "same-block:least=-1", "same-block:least=x", "agreed:deep=1", "agreed:"] {
+    // A reply starts again as the first one, and has guesses up to its limit only.
+    planner.restart();
+    assert_eq!(planner.begin(&[1.0], None), Guesses::Off);
+    assert_eq!(planner.begin(&[1.0], Some(1000)), Guesses::Both);
+    let mut planner = rule("next-block:first=256");
+    for (after, on) in [(0, true), (255, true), (256, false), (1000, false), (0, true)] {
+        assert_eq!(planner.begin(&[1.0], Some(after)) != Guesses::Off, on, "{after}");
+        assert_eq!(planner.choose(0, &rows, all).is_empty(), !on, "{after}");
+        planner.end(5);
+    }
+
+    assert_eq!(Planner::new(None).begin(&[1.0], Some(0)), Guesses::Off);
+    for wrong in ["", "next", "next-block:most=0", "same-block:least=-1", "same-block:least=x", "next-block:first=0", "next-block:first=x", "agreed:deep=1", "agreed:"] {
         assert!(wrong.parse::<ReadAhead>().is_err(), "{wrong}");
     }
 }
@@ -174,17 +185,17 @@ fn a_trace_gives_back_its_blocks_and_counts_rooms() {
     let mut trace = Trace::default();
     let rows = [guess(Some((7, 0.0)), &[(3, 2.0), (4, 1.0)]), guess(None, &[(4, 1.0), (3, 0.5)])];
     // The guess of a pass for its own block is right in the next one.
-    for missing in [&[][..], &[7], &[7, 9]] {
-        trace.begin(&[1.0, 0.25]);
+    for (pass, missing) in [&[][..], &[7], &[7, 9]].into_iter().enumerate() {
+        trace.begin(&[1.0, 0.25], 4 * pass as u32);
         trace.block(0, missing.iter().copied(), &rows, |key| key != 256 + 4);
         trace.block(1, [256 + 3].into_iter(), &[guess(Some((8, 0.0)), &[])], |_| true);
     }
     let passes = trace.passes().unwrap();
     assert_eq!(passes.len(), 3);
-    assert_eq!(passes[0].0, [1.0, 0.25]);
-    let block = &passes[2].1[0];
+    assert_eq!((passes[0].chances.as_slice(), passes[2].after), (&[1.0, 0.25][..], 8));
+    let block = &passes[2].blocks[0];
     assert_eq!((block.block, &block.missing[..], &block.rows[..], &block.held[..]), (0, &[7, 9][..], &rows[..], &[2, 1][..]));
-    assert_eq!(passes[2].1[1].rows[0].next, None);
+    assert_eq!(passes[2].blocks[1].rows[0].next, None);
 
     let found = count(&passes, ReadAhead::new(Source::SameBlock), 40);
     assert_eq!((found.passes, found.missing, found.waits, found.right, found.waits_left), (3, 6, 5, 2, 4));
@@ -194,6 +205,10 @@ fn a_trace_gives_back_its_blocks_and_counts_rooms() {
     assert_eq!((found.read, found.refused, found.right), (3, 3, 2));
     let found = count(&passes, ReadAhead::new(Source::NextBlock), 8);
     assert_eq!((found.read, found.right, found.waits_left), (3, 3, 2));
+
+    // From token 4 on there is none.
+    let found = count(&passes, ReadAhead { first: Some(4), ..ReadAhead::new(Source::NextBlock) }, 8);
+    assert_eq!((found.read, found.active), (1, 1));
 
     for wrong in [&trace.0[..trace.0.len() - 1], &trace.0[4..], &[u32::MAX, 0, 40, 0, 0, 0]] {
         assert!(Trace(wrong.to_vec()).passes().is_err());
@@ -340,6 +355,32 @@ fn a_guess_waits_in_its_room_until_its_block_asks() {
     drop(gate);
     assert!(own.check(keys[2], &stored[2]));
     assert_eq!(own.ahead.counters().bytes, 2 * EXPERT_BYTES);
+
+    // The end of the rooms drops what is still to be read, and waits for what is being read.
+    let mut own = bench(4, 3);
+    for _ in 0..20 {
+        let gate = own.files.gate().close();
+        own.guess(keys[0]);
+        assert!(own.ahead.end(&own.files, false), "no piece had begun");
+        assert!(!own.ahead.has(keys[0]));
+        drop(gate);
+        keys.iter().for_each(|&key| own.guess(key));
+        assert!(own.ahead.end(&own.files, true) && own.ahead.end(&own.files, false));
+        let started = own.ahead.counters().started;
+        // SAFETY: every read has ended.
+        unsafe {
+            own.ahead.resize(0);
+            // Whoever has the memory now writes to it alone.
+            std::slice::from_raw_parts_mut(own.memory.0, 4 * STAGE_BYTES).fill(7);
+            assert!(std::slice::from_raw_parts(own.memory.0, 4 * STAGE_BYTES).iter().all(|&byte| byte == 7));
+        }
+        own.guess(keys[0]);
+        assert!(!own.ahead.has(keys[0]) && own.ahead.counters().started == started);
+        // SAFETY: there was no room.
+        unsafe { own.ahead.resize(4) };
+        own.guess(keys[1]);
+        assert!(own.check(keys[1], &stored[1]));
+    }
 
     // Without rooms or threads nothing is read ahead.
     let own = bench(0, 3);

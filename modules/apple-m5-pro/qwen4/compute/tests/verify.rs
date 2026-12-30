@@ -76,7 +76,7 @@ fn a_pass_without_a_place_for_its_rows_is_refused() {
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod device {
     use super::expected::{Expected, Found};
-    use super::small::{engine, form, Small, BLOCKS, CAPTURES, VOCABULARY};
+    use super::small::{engine, form, guessing, Small, BLOCKS, CAPTURES, VOCABULARY};
     use super::{PARENTS, TOKENS};
     use lwie_qwen4_metal::check::difference;
     use lwie_qwen4_metal::engine::{Engine, Form, Rounded, Session, Settings};
@@ -585,7 +585,7 @@ mod device {
         let run = |rule: Option<&str>| {
             // The store of a new engine is empty.
             let experts = Options { guesses: Guesses::Both, ..Options::default() };
-            let new = engine(&bench.device, small, Settings { experts, ahead: 32, ..Settings::default() });
+            let new = guessing(&bench.device, small, Settings { experts, ..Settings::default() }, 32);
             let mut own = Bench { device: bench.device.clone(), engine: new };
             own.engine.read_ahead(rule.map(|rule| rule.parse().unwrap())).unwrap();
             own.engine.record_guesses(rule.is_none());
@@ -598,15 +598,18 @@ mod device {
                 own.keep(&mut session, &path(4));
             }
             let trace = own.engine.record_guesses(false);
-            (rows, own.left(&mut session), own.engine.counters().read, own.engine.ahead(), trace)
+            let left = own.left(&mut session);
+            let ends = rule.is_none_or(|rule| rule.contains("first"));
+            assert_eq!(own.engine.guess_rooms(), if ends { 0 } else { 32 }, "{rule:?}");
+            (rows, left, own.engine.counters().read, own.engine.ahead(), trace)
         };
         let (rows, left, read, ahead, trace) = run(None);
         assert!(read > 0 && ahead == AheadCounters::default());
         let passes = trace.unwrap().passes().unwrap();
         assert_eq!(passes.len(), 2 * TEXT.len());
-        assert_eq!(passes.iter().flat_map(|(_, blocks)| blocks).map(|block| block.missing.len() as u64).sum::<u64>(), read);
+        assert_eq!(passes.iter().flat_map(|pass| &pass.blocks).map(|block| block.missing.len() as u64).sum::<u64>(), read);
         let mut used = 0;
-        for rule in ["next-block", "next-block:most=4:likely", "same-block:most=2", "agreed", "same-block:misses=1000"] {
+        for rule in ["next-block", "next-block:most=4:likely", "same-block:most=2", "agreed", "same-block:misses=1000", "next-block:most=4:first=1", "next-block:most=2:first=9"] {
             let (own_rows, own_left, own_read, ahead, _) = run(Some(rule));
             println!("{rule}: {ahead:?} for {own_read} missing experts");
             assert!(own_rows == rows && own_left == left && own_read == read, "{rule}");

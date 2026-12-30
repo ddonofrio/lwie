@@ -7,7 +7,7 @@ use crate::dense::Weights;
 use crate::dense_product::{prepare, DenseProducts, Rows, Shape, MOST_ROWS};
 use crate::embedding::{Embedding, Table, ROW_BYTES};
 use crate::expert_step::{Chain, Conversion, ExpertStep, Finished, Guesses, Matrices, Mechanism, Operands, Options, Output, Pass, ReadAhead, Trace as GuessTrace};
-use crate::expert_store::{model_mark, AheadCounters, Counters, ExpertFiles, Growth, KeepAwake, Reading, Recent, Slots, UsesAtStart, UsesFile, CHUNK, STAGE_BYTES};
+use crate::expert_store::{model_mark, AheadCounters, Counters, ExpertFiles, Growth, KeepAwake, Reading, Recent, Slots, UsesAtStart, UsesFile, CHUNK};
 use crate::gguf::Tensor;
 use crate::memory::{self, EXPERT_BYTES, FEWEST_SLOTS};
 use crate::metal::{now, Command, Device, Kernel, Pipeline, Played, Times, View, HARDWARE};
@@ -71,9 +71,6 @@ pub struct Settings {
     pub register_stages: Vec<Stage>,
     /// What the routes of `experts` can guess limits the rules of [`Engine::read_ahead`].
     pub experts: Options,
-    /// Experts read ahead that can wait for their blocks at once. [`Engine::load`]
-    /// takes their memory from what the store and the texts share.
-    pub ahead: usize,
     /// The file with the uses of earlier replies, which [`Engine::load`] fills the
     /// store by and [`Engine::end_reply`] keeps. Without it, or if the file cannot
     /// be read, the store starts with as many experts of each block.
@@ -87,7 +84,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { keep: 20, wider: None, held: false, captures: DRAFT_BLOCKS.to_vec(), registers: false, register_stages: Vec::new(), experts: Options::default(), ahead: 0, uses: None, awake: Some(Duration::from_micros(100)) }
+        Self { keep: 20, wider: None, held: false, captures: DRAFT_BLOCKS.to_vec(), registers: false, register_stages: Vec::new(), experts: Options::default(), uses: None, awake: Some(Duration::from_micros(100)) }
     }
 }
 
@@ -403,6 +400,8 @@ fn needs_every_score(session: &Session, settings: &Settings) -> bool {
 /// What one text has left behind.
 pub struct Session {
     tokens: u32,
+    /// The tokens at the end of the last prompt.
+    prompt: u32,
     window: Window,
     tape: Tape,
     memory: Memory,
@@ -469,7 +468,7 @@ impl Engine {
     /// # Safety
     /// The weights have the order of the file, and nothing else uses them.
     pub unsafe fn new(
-        device: &Device, weights: &Weights, embedding: Table, trunk: &Trunk<'_>, mut store: Slots, rows: RowStore, settings: Settings,
+        device: &Device, weights: &Weights, embedding: Table, trunk: &Trunk<'_>, store: Slots, rows: RowStore, settings: Settings,
     ) -> io::Result<Self> {
         if trunk.layers.len() <= NGRAM_BLOCK || settings.captures.iter().any(|&block| block + 1 >= trunk.layers.len()) {
             return Err(invalid("The model has too few blocks for the n-gram rows or the captured blocks".into()));
@@ -494,8 +493,6 @@ impl Engine {
             // bits of a row would depend on which experts it misses.
             (experts.registers, experts.conversion) = (true, Conversion::First);
         }
-        // SAFETY: the store comes from its owner, and no pass of this engine has begun.
-        unsafe { store.reserve(settings.ahead)? };
         Ok(Self {
             kernels: Kernels::new(device, weights, embedding, trunk, &settings)?,
             experts: ExpertStep::new(device, &experts)?,
@@ -533,8 +530,6 @@ impl Engine {
     pub fn load(model: Model, tokens: u64, settings: Settings) -> io::Result<Self> {
         let Model { plan, dense, embedding, directory, device, .. } = model;
         let trunk = bind(&directory).map_err(io::Error::other)?.trunk;
-        // The store shares the rest with the texts at every length, so it never takes the rooms back.
-        let plan = plan.beside((settings.ahead * STAGE_BYTES) as u64)?;
         let slots = plan.slots(tokens) as usize;
         let files = ExpertFiles::open(&directory, &trunk, Reading::default())?;
         // A store that can get about as small as the memory of a prompt lends none.
@@ -558,6 +553,7 @@ impl Engine {
         let capture = self.settings.captures.len().max(1) * ROW * FLOAT;
         Ok(Session {
             tokens: 0,
+            prompt: 0,
             window: Window::START,
             tape: Tape::new(self.form.patience),
             memory: Memory::new(&self.device, recurrent)?,
@@ -706,6 +702,7 @@ impl Engine {
         self.make_room(session, u64::from(session.tokens) + tree.rows() as u64)?;
         self.head_rounded = self.kernels.rounded.is_some() && tree.rows() >= self.form.rounded.head;
         self.all_scored = self.form.scored == Scored::All || needs_every_score(session, &self.settings);
+        self.place_guesses(session);
         session.broken = true;
         let _held = self.awake.as_ref().map(KeepAwake::hold);
         let mechanism = if self.form.host_step { Mechanism::HostStep } else { self.experts.mechanism() };
@@ -965,13 +962,30 @@ impl Engine {
         })
     }
 
-    /// Reads experts ahead by a rule from the next pass on, or no longer. The
-    /// tokens stay the same.
+    /// Reads experts ahead by a rule from the end of the next prompt on, or no longer.
+    /// The tokens stay the same. The guesses wait in slots that the prompt had borrowed
+    /// inside the store, and the store has them back once the rule has reached its last
+    /// token, or before the next prompt. After a prompt that borrows none, and in a
+    /// store that lends none, nothing is read ahead.
     pub fn read_ahead(&mut self, rule: Option<ReadAhead>) -> io::Result<()> {
-        if rule.is_some() && self.settings.ahead == 0 {
-            return Err(invalid("The engine has no rooms for experts that are read ahead".into()));
-        }
         self.experts.read_ahead(rule)
+    }
+
+    /// Rooms that the store has now for experts that are read ahead.
+    pub fn guess_rooms(&self) -> usize {
+        self.store.guess_rooms()
+    }
+
+    /// Before a pass: tells the expert step how far the reply is, and gives the store
+    /// the slots of the guesses back once no later pass can have any.
+    fn place_guesses(&mut self, session: &Session) {
+        let after = session.tokens.saturating_sub(session.prompt);
+        if !self.experts.reads_ahead(after) {
+            // If the last guess is still being read, the next pass asks again.
+            // SAFETY: every earlier pass has waited for its commands.
+            unsafe { self.store.end_guesses(false) };
+        }
+        self.experts.place(after, self.store.guess_rooms() > 0);
     }
 
     /// The chance of each row of the next pass to stay in the text, for the rules

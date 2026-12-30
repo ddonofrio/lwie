@@ -26,7 +26,7 @@
 - [The note on read-ahead](../../modules/apple-m5-pro/qwen4/read-ahead.md)
 - Code: [the rules and the count](../../modules/apple-m5-pro/qwen4/compute/src/expert_step/ahead.rs), [the rooms](../../modules/apple-m5-pro/qwen4/compute/src/expert_store/ahead.rs), [the reads](../../modules/apple-m5-pro/qwen4/compute/src/expert_store/files.rs)
 - Tests: [rules, count and rooms](../../modules/apple-m5-pro/qwen4/compute/tests/expert_ahead.rs), [the expert step](../../modules/apple-m5-pro/qwen4/compute/tests/expert_step.rs) and [the whole engine](../../modules/apple-m5-pro/qwen4/compute/tests/verify.rs) with guesses
-- **Missing.** Every figure on today's engine.
+- **Missing.** Every figure of the form that ends after the first tokens.
 
 ## What the recorded routes say
 
@@ -75,7 +75,43 @@ The runs of [issue #131](https://github.com/ddonofrio/lwie/issues/131) then meas
 - **Two thirds of it came from the prompt**, which that engine read in verify passes. Today's engine reads a prompt with [a pass of its own](../../modules/apple-m5-pro/qwen4/prompt-pass.md) that has no guesses, so that part cannot come back as it is. What can remain is the part of the 256 tokens.
 - **Not in these figures:** the price of the rooms, saved uses, today's store that misses fewer experts, and [the small reads that keep the SSD awake](../../modules/apple-m5-pro/qwen4/expert-store.md).
 
-## Plan of the runs on today's engine, fixed before the first
+## Result on today's engine
+
+At `eab6ce4c`, with 16 rooms held all the time and against an engine without rooms. Every reply was equal in all arms.
+
+**Replies of 256 tokens**, 128 processes, 16 pairs for each arm. With the prompt, one guess takes 9.8 to 30.0 ms less and two take 12.1 to 34.4. The rooms alone cost -0.7 to +4.0 ms ([figures](https://github.com/ddonofrio/lwie/issues/107#issuecomment-8197526678), corrected in the next ones).
+
+**Replies of 1,024 tokens**, 48 processes, 8 pairs ([figures](https://github.com/ddonofrio/lwie/issues/107#issuecomment-8204922539)). Median difference in ms:
+
+| Store | Reply | Guesses | Prompt and first 256 tokens | Next 768 | Whole |
+| --- | --- | --- | ---: | ---: | ---: |
+| Empty | first | one | -29.0 | +1.6 | -20.2 |
+| Empty | first | two | -36.6 | +0.4 | -25.9 |
+| Empty | second | one | -9.6 | +2.1 | -11.9 |
+| Empty | second | two | -10.2 | +2.8 | -2.4 |
+| Saved uses | first | one | -16.8 | +7.2 | -7.0 |
+| Saved uses | first | two | -18.2 | +12.4 | -4.0 |
+| Saved uses | second | one | -4.1 | +9.2 | +4.4 |
+| Saved uses | second | two | -6.1 | +14.2 | -1.2 |
+
+- The start gains and the rest gives most of it back. The rest pays for the 16 slots that the store lacks, and for guesses where few are needed.
+- One guess and two have no order between them.
+
+## The form that ends
+
+A rule with `first=N` guesses only in the passes that begin within N tokens after the prompt. Its rooms are slots that the prompt had borrowed and that are free when it ends, and the store has them back after those tokens ([how](../../modules/apple-m5-pro/qwen4/read-ahead.md#the-rooms-are-borrowed-slots)).
+
+| Field | Record |
+| --- | --- |
+| Prediction | The start keeps its 4 to 37 ms, and the next 768 tokens are level with the control |
+| Competing | The loss after the start comes from what the guesses leave behind in the order of replacement or on the SSD. Then it stays when the rooms are back |
+| Falsifier | The tokens after `first` take longer than those of the control in the paired runs, or the start gains less than it did with rooms of its own |
+| Arms | `1x4r`, and `1x4r@next-block:misses=4:first=N` with N of 128, 256 and 512, and with `most=2` at 256. The slots of all arms are the same |
+| Texts | The four pairs of the runs above, and a third reply of the kind of the second. 1,024 tokens, an empty store and saved uses |
+| Figures | The prompt, the tokens up to N and those after, paired within a round. The guesses read, used and late, and `rooms_at_end`, which has to be 0 |
+| Decision | The N and the number of guesses that take least time over the whole reply go on by default, if the third reply loses nothing. A rule that loses there gets a condition or leaves the code |
+
+## Plan of the first runs on today's engine, fixed before them
 
 1. **Tests on the device.** `expert_step`, `verify` and `expert_ahead`. Nothing is timed before all pass.
 2. **Arms.** `1x4r` without `--ahead`, which is the control, and with `--ahead 16`: `1x4r`, `1x4r@next-block:misses=4` and `1x4r@next-block:misses=4:most=2`. The second one gives the price of the rooms. One arm a process, as the slots differ between the first arm and the others.
@@ -92,6 +128,8 @@ The runs of [issue #131](https://github.com/ddonofrio/lwie/issues/131) then meas
 - 2026-12-25 · Issue #131 measured the misses at the start of a process. The plan got the file of uses as its main case, before any run.
 - 2026-12-29 · The Mac timed the branch of the first plan, which wins at the start of a reply. The rules, the rooms and the priority of needed reads moved to today's engine, off by default. There a block has one way less to get a missing expert into its slot, so a guess always waits in its room in the order of the file, as an expert that was just read.
 
+- 2026-12-30 · Timed on today's engine: a gain at the start and a loss after it. A rule can now end after the first tokens, and its rooms are slots that the prompt had borrowed. Not timed.
+
 ## Next step
 
-Run the plan on today's engine.
+The device tests, and then the arms of the form that ends.

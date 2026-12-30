@@ -5,7 +5,7 @@
 mod fixture;
 
 use lwie_qwen4_metal::expert::{arrange, Layout};
-use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots, ABSENT, CHUNK, SLOTS_SOURCE, STAGED, STAGE_BYTES};
+use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots, ABSENT, CHUNK, GUESS_ROOMS, SLOTS_SOURCE, STAGED, STAGE_BYTES};
 use lwie_qwen4_metal::memory::EXPERT_BYTES;
 use lwie_qwen4_metal::metal::Device;
 use lwie_qwen4_metal::routing::store::{Load, Use};
@@ -166,6 +166,25 @@ fn the_device_finds_every_expert_in_tiles() {
             check(&lending, &used);
             lending.take_back(0);
             assert_eq!(lending.lent(), 0);
+            // The second chunk serves guesses, and the first one is a window for a while.
+            lending.lend(2 * CHUNK * SLOT).unwrap();
+            assert!(lending.take_back_for_guesses(1));
+            assert_eq!((lending.guess_rooms(), lending.lent()), (GUESS_ROOMS, 2 * CHUNK));
+            let absent: Vec<u32> = (0..40 * 256).filter(|&key| lending.expert(key).is_none()).take(GUESS_ROOMS + 1).collect();
+            absent.iter().for_each(|&key| lending.guess(key));
+            assert_eq!(lending.ahead().refused, round + 1);
+            lending.take_back(0);
+            assert_eq!(lending.lent(), CHUNK);
+            check(&lending, &used);
+            assert!(lending.lend(1).is_err(), "the guesses are there");
+            assert!(lending.end_guesses(true));
+            assert_eq!((lending.guess_rooms(), lending.lent(), lending.staging().length()), (0, 0, STAGED * STAGE_BYTES));
+            // Without a chunk after the window there are none.
+            lending.lend(CHUNK * SLOT).unwrap();
+            assert!(!lending.take_back_for_guesses(1));
+            assert_eq!((lending.guess_rooms(), lending.lent()), (0, CHUNK));
+            lending.take_back(0);
+            check(&lending, &used);
             // The new experts find an empty slot.
             let ((load, uses), found) = (step(&more), lending.expert(more[0]).is_some());
             assert_eq!(lending.serve(&load, &uses).unwrap().each.len(), if found { 0 } else { more.len() }, "round {round}");

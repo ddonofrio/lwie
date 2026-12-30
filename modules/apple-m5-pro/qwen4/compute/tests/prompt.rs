@@ -7,9 +7,10 @@ mod small;
 
 use lwie_qwen4_metal::check::{difference, Report};
 use lwie_qwen4_metal::engine::{Engine, Form, Prompt, Session, Settings};
-use lwie_qwen4_metal::expert_store::CHUNK;
+use lwie_qwen4_metal::expert_step::{self, Guesses, Mechanism};
+use lwie_qwen4_metal::expert_store::{AheadCounters, CHUNK, GUESS_ROOMS};
 use lwie_qwen4_metal::memory::{extent_bytes, Limits, Parts, Plan, EXPERT_BYTES};
-use lwie_qwen4_metal::metal::{Device, HARDWARE};
+use lwie_qwen4_metal::metal::{Device, View, HARDWARE};
 use lwie_qwen4_metal::prompt::{product, Cut, ExpertForm, Few, Forms, Guess, Options, Probe};
 use lwie_qwen4_metal::reference::{KeyValues, Reference, Run, Stage};
 use lwie_qwen4_metal::routing::{EXPERTS, USED};
@@ -600,6 +601,83 @@ fn a_store_that_grows_later_changes_no_bit() {
     // The work of the pass then starts with the bytes of experts and of the prompt before.
     for _ in 0..2 {
         assert!(usual == read(true, true), "the rows differ inside the store");
+    }
+}
+
+/// The guesses of a reply wait in slots that its prompt had borrowed, and the store has
+/// them back after the first tokens or before the next prompt. No bit changes.
+#[test]
+fn guesses_in_borrowed_slots_change_no_bit() {
+    const MOST: usize = SLOTS + 8 * CHUNK;
+    const FIRST: u32 = 3;
+    let device = Device::open().unwrap();
+    if device.name() != HARDWARE {
+        println!("{} has no matrix units, so no prompt pass", device.name());
+        return;
+    }
+    let text = text();
+    let small = Small::new(&text);
+    let parts = Parts { dense: 0, draft: 0, state: 0, ngram_cache: 0, head: 0, choice: 0, process: 0 };
+    let ceiling = MOST as u64 * EXPERT_BYTES + extent_bytes();
+    let plan = Plan::new(Limits { ceiling, image_reserve: 0, context: 4096, most_slots: MOST as u64, short_saving: 0, stream_draft: false, stream_embedding: false }, parts).unwrap();
+    // The reply does not follow the text, so its experts are new ones.
+    let reply: Vec<u32> = (0..12).map(|i| (i * i * 53 + 7) % VOCABULARY).collect();
+    let run = |rule: Option<&str>, inside: bool, window: usize| {
+        let experts = expert_step::Options { guesses: Guesses::Both, ..expert_step::Options::default() };
+        let mut own = lending(&device, &small, Settings { experts, ..Settings::default() }, 6).with_plan(plan);
+        if own.experts().mechanism() != Mechanism::Spin {
+            return None;
+        }
+        own.read_ahead(rule.map(|rule| rule.parse().unwrap())).unwrap();
+        let options = Options { borrow: true, inside, window, ..OPTIONS };
+        let rooms = if rule.is_some() && inside { GUESS_ROOMS } else { 0 };
+        let mut bits = Vec::new();
+        for (part, tokens) in [(&text[..80], &reply[..2]), (&text[..PROMPT], &reply[..]), (&text[20..60], &reply[3..])] {
+            let mut session = own.session().unwrap();
+            // The first reply ends before its guesses do, and the prompt after it takes the slots.
+            let read = own.prompt_with_answer(&mut session, part, &options, &[]).unwrap();
+            assert_eq!(own.guess_rooms(), rooms, "{rule:?}");
+            // The rows of the window lie before the guesses, which leave them alone.
+            let view = read.window.expect("a prompt has a window");
+            own.lend(view.length());
+            let kept = |view: &View| -> Vec<u32> {
+                // SAFETY: a pass waits for its commands.
+                unsafe { view.read(0, view.length() / 4) }
+            };
+            let before = kept(&view);
+            bits.extend(read.best.iter().flat_map(|one| [one.id, one.score.to_bits()]));
+            for (index, &token) in tokens.iter().enumerate() {
+                own.step(&mut session, token).unwrap();
+                bits.extend(own.hidden().into_iter().map(f32::to_bits));
+                if index == 0 {
+                    assert!(before == kept(&view), "{rule:?}: the window changed");
+                    own.lend(0);
+                }
+            }
+            drop(view);
+            let left = go_on(&mut own, &mut session, &text[..1]);
+            bits.extend([left.hidden, left.captures, left.state].concat().into_iter().map(f32::to_bits));
+            let ended = rule.is_none_or(|rule| rule.contains("first")) && tokens.len() > FIRST as usize + 1;
+            if ended {
+                // Nothing reads ahead now, so the last pass found every read at its end.
+                assert_eq!(own.guess_rooms(), 0, "{rule:?}");
+            }
+            assert_eq!(own.slots(), MOST, "{rule:?}");
+        }
+        Some((bits, own.ahead()))
+    };
+    for window in [100, 1] {
+        let Some((usual, ahead)) = run(None, true, window) else { return };
+        assert_eq!(ahead, AheadCounters::default());
+        for rule in ["next-block:first=3", "next-block:most=2:first=3", "next-block", "same-block:first=3", "agreed:most=2:first=3"] {
+            let (bits, ahead) = run(Some(rule), true, window).unwrap();
+            println!("{rule}, a window of {window}: {ahead:?}");
+            assert!(bits == usual, "{rule}, a window of {window}");
+            assert!(ahead.started > 0 || !rule.starts_with("next-block"), "{rule}: {ahead:?}");
+        }
+        // Without slots inside the store there is nothing to read ahead into.
+        let (bits, ahead) = run(Some("next-block"), false, window).unwrap();
+        assert!(bits == usual && ahead == AheadCounters::default());
     }
 }
 

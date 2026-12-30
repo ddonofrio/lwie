@@ -8,7 +8,7 @@
 use super::files::{ExpertFiles, Guessed, STAGE_BYTES};
 use crate::memory::EXPERT_BYTES;
 use crate::qwen4::EXPERTS;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 /// Takes the room of an expert once its bytes are there, or none if its read
 /// failed. It runs on the thread that ended the read, or on the one that asks.
@@ -80,20 +80,53 @@ impl Rooms {
 }
 
 /// The rooms, one after another. The caller has their memory.
-pub struct Ahead(Arc<Mutex<Rooms>>);
+pub struct Ahead {
+    rooms: Arc<Mutex<Rooms>>,
+    /// The read of a guess has ended.
+    ended: Arc<Condvar>,
+}
 
 impl Ahead {
     pub fn new(rooms: usize) -> Self {
-        let rooms = (0..rooms).map(|_| Room::default()).collect();
-        Self(Arc::new(Mutex::new(Rooms { rooms, counters: AheadCounters::default() })))
+        let own = Rooms { rooms: (0..rooms).map(|_| Room::default()).collect(), counters: AheadCounters::default() };
+        Self { rooms: Arc::new(Mutex::new(own)), ended: Arc::default() }
+    }
+
+    /// Has that many rooms from now on, all free. The counters go on.
+    ///
+    /// # Safety
+    /// [`end`](Self::end) has been true since the last guess, and no kernel reads a room.
+    pub unsafe fn resize(&mut self, rooms: usize) {
+        lock(&self.rooms).rooms = (0..rooms).map(|_| Room::default()).collect();
+    }
+
+    /// Stops every read that no block has asked for, and tells whether none writes to a
+    /// room any more. With `waits` it returns only then. No block waits for a guess.
+    pub fn end(&self, files: &ExpertFiles, waits: bool) -> bool {
+        let reads: Vec<_> = lock(&self.rooms).rooms.iter_mut().filter(|room| matches!(room.state, State::Reading(None)))
+            .filter_map(|room| {
+                room.passed = true;
+                room.read.clone()
+            }).collect();
+        reads.iter().for_each(|read| files.stop(read));
+        let mut all = lock(&self.rooms);
+        loop {
+            if !all.rooms.iter().any(|room| matches!(room.state, State::Reading(_))) {
+                return true;
+            }
+            if !waits {
+                return false;
+            }
+            all = self.ended.wait(all).unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
     }
 
     pub fn rooms(&self) -> usize {
-        lock(&self.0).rooms.len()
+        lock(&self.rooms).rooms.len()
     }
 
     pub fn counters(&self) -> AheadCounters {
-        lock(&self.0).counters
+        lock(&self.rooms).counters
     }
 
     /// Starts to read an expert, unless it is here or no room is free. `memory`
@@ -104,7 +137,7 @@ impl Ahead {
     /// One thread makes the calls of `guess` and [`ask`](Self::ask). An `ask` in
     /// the middle of a `guess` would not find the read that it has to hurry.
     pub unsafe fn guess(&self, files: &ExpertFiles, key: u32, memory: *mut u8, owner: Box<dyn Send + Sync>) {
-        let mut all = lock(&self.0);
+        let mut all = lock(&self.rooms);
         if let Some(room) = all.of(key) {
             room.passed = false;
             return;
@@ -122,7 +155,7 @@ impl Ahead {
         let age = all.counters.started;
         all.rooms[index] = Room { key, state: State::Reading(None), passed: false, age, read: None };
         drop(all);
-        let rooms = self.0.clone();
+        let (rooms, told) = (self.rooms.clone(), self.ended.clone());
         let ended = Box::new(move |result: std::io::Result<()>| {
             let mut all = lock(&rooms);
             let read = result.is_ok();
@@ -142,10 +175,11 @@ impl Ahead {
             if let Some(answer) = asked {
                 answer(read.then_some(index));
             }
+            told.notify_all();
         });
         // SAFETY: the caller's promise. The state keeps others from the room.
         let read = unsafe { files.guess(key, memory.add(index * STAGE_BYTES), owner, ended) };
-        let mut all = lock(&self.0);
+        let mut all = lock(&self.rooms);
         let room = &mut all.rooms[index];
         match read {
             None => room.state = State::Free,
@@ -156,14 +190,14 @@ impl Ahead {
 
     /// Whether a room has the expert or will have it.
     pub fn has(&self, key: u32) -> bool {
-        lock(&self.0).of(key).is_some()
+        lock(&self.rooms).of(key).is_some()
     }
 
     /// Gives the room of an expert to `answer`, at once or when its read ends,
     /// which becomes a needed one. Returns the answer if no room has the expert.
     /// The room stays as it is until [`leave`](Self::leave).
     pub fn ask(&self, files: &ExpertFiles, key: u32, answer: Answer) -> Result<(), Answer> {
-        let mut all = lock(&self.0);
+        let mut all = lock(&self.rooms);
         let Some(index) = all.rooms.iter().position(|room| room.key == key && !matches!(room.state, State::Free)) else {
             return Err(answer);
         };
@@ -193,7 +227,7 @@ impl Ahead {
     /// The block that asked for an expert does not read its room any more, also
     /// if the expert never came. No answer runs after this.
     pub fn leave(&self, key: u32) {
-        if let Some(room) = lock(&self.0).of(key) {
+        if let Some(room) = lock(&self.rooms).of(key) {
             room.passed = true;
             match &mut room.state {
                 State::Used => room.state = State::Free,
@@ -207,7 +241,7 @@ impl Ahead {
     /// those that are still being read stop, and the rooms of the others are free
     /// for later guesses. Until one takes it, a room can still serve its expert.
     pub fn pass(&self, files: &ExpertFiles, block: usize) {
-        let reads: Vec<_> = lock(&self.0).rooms.iter_mut().filter(|room| room.key as usize / EXPERTS as usize == block)
+        let reads: Vec<_> = lock(&self.rooms).rooms.iter_mut().filter(|room| room.key as usize / EXPERTS as usize == block)
             .filter_map(|room| match room.state {
                 State::Reading(None) => {
                     room.passed = true;

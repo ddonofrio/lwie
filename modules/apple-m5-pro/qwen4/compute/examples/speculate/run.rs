@@ -98,10 +98,10 @@ impl Options {
 
     /// Refuses a misspelled option, which would otherwise measure the default.
     fn validate(&self) -> Outcome<()> {
-        const NAMES: [&str; 22] = [
+        const NAMES: [&str; 21] = [
             "--temperature", "--seed", "--arms", "--visits", "--slots", "--image-reserve", "--row", "--rate", "--stops", "--prompts",
             "--check", "--registers", "--replays", "--uses", "--learn", "--awake", "--repeat", "--stream-embedding", "--stream-draft", "--rests",
-            "--ahead", "--guesses",
+            "--guesses",
         ];
         const ALONE: [&str; 5] = ["--check", "--registers", "--learn", "--stream-embedding", "--stream-draft"];
         let mut place = 0;
@@ -283,13 +283,10 @@ pub fn main() -> Outcome<()> {
         model.add_draft(folder)?;
     }
     let (device, mut draft) = (model.device.clone(), model.draft.take());
-    let (ahead, guesses) = (options.number("--ahead")?.unwrap_or(0), options.text("--guesses")?);
-    if ahead == 0 && arms.iter().any(|arm| arm.ahead.is_some()) {
-        return Err("An arm that reads ahead needs --ahead".into());
-    }
-    let written = if ahead > 0 || guesses.is_some() { RouteGuesses::Both } else { RouteGuesses::Off };
+    let guesses = options.text("--guesses")?;
+    let written = if guesses.is_some() || arms.iter().any(|arm| arm.ahead.is_some()) { RouteGuesses::Both } else { RouteGuesses::Off };
     let mut settings = engine::Settings {
-        registers, ahead, uses: options.text("--uses")?.map(PathBuf::from),
+        registers, uses: options.text("--uses")?.map(PathBuf::from),
         experts: expert_step::Options { guesses: written, ..Default::default() }, ..Default::default()
     };
     if let Some(every) = options.number("--awake")? {
@@ -333,7 +330,7 @@ pub fn main() -> Outcome<()> {
                     fs::write(format!("{name}-{index}-{visit}-{}", arm.name), words)?;
                 }
                 let ahead = engine.ahead() - ahead_before;
-                let ahead = json!({ "started": ahead.started, "refused": ahead.refused, "used": ahead.used, "late": ahead.late, "bytes": ahead.bytes });
+                let ahead = json!({ "rooms_at_end": engine.guess_rooms(), "started": ahead.started, "refused": ahead.refused, "used": ahead.used, "late": ahead.late, "bytes": ahead.bytes });
                 if named("--learn") {
                     let start = Instant::now();
                     engine.end_reply()?;

@@ -10,7 +10,7 @@ use lwie_qwen4_metal::check::difference;
 use lwie_qwen4_metal::decode::Format;
 use lwie_qwen4_metal::expert::MATRICES;
 use lwie_qwen4_metal::expert_step::{Chain, Chaining, Conversion, ExpertStep, Finished, Form, Guesses, Matrices, Mechanism, Operands, Options, Output, Pass, Sharing};
-use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots, ABSENT, STAGED};
+use lwie_qwen4_metal::expert_store::{ExpertFiles, Reading, Recent, Slots, ABSENT, STAGED, STAGE_BYTES};
 use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::gguf::{self, Directory, Tensor};
 use lwie_qwen4_metal::memory::EXPERT_BYTES;
@@ -192,7 +192,7 @@ fn read_ahead(bench: &Bench<'_>, options: &Options, cases: &[Case], store: &dyn 
             let (expected, _) = bench.run(&mut step, &mut plain, case, Mechanism::Spin).unwrap();
             let mut store = store();
             // SAFETY: no command uses the store.
-            unsafe { store.reserve(ROOMS).unwrap() };
+            unsafe { store.stage_in(bench.device.buffer((STAGED + ROOMS) * STAGE_BYTES).unwrap().whole()) };
             // The last block first, because the first asks at once.
             let mut missing: Vec<u32> = BLOCKS.iter().zip(&case.expected).rev()
                 .flat_map(|(&block, output)| output.chosen.iter().map(move |expert| (block * 256) as u32 + expert))
@@ -218,6 +218,18 @@ fn read_ahead(bench: &Bench<'_>, options: &Options, cases: &[Case], store: &dyn 
             // SAFETY: every command has ended.
             let tables = [&plain, &store].map(|store| unsafe { store.table().read::<u32>(0, 40 * 256) });
             assert!(tables[0] == tables[1], "{label}");
+
+            // Guesses that are still being read end with their rooms, and the step goes on.
+            let absent: Vec<_> = (0..40 * 256).filter(|&key| store.expert(key).is_none()).take(ROOMS).collect();
+            absent.iter().for_each(|&key| store.guess(key));
+            // SAFETY: every command has ended.
+            unsafe {
+                assert!(store.end_guesses(true) && store.end_guesses(false));
+                assert_eq!((store.guess_rooms(), store.staging().length()), (0, STAGED * STAGE_BYTES), "{label}");
+            }
+            assert!(absent.iter().all(|&key| !store.guessed(key)));
+            let (_, streams) = bench.run(&mut step, &mut store, case, Mechanism::Spin).unwrap();
+            bench.check(&step, &BLOCKS, case, &streams, &label);
         }
     }
     step.read_ahead(None).unwrap();

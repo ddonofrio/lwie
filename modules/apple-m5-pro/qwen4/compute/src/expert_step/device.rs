@@ -415,6 +415,10 @@ pub struct ExpertStep {
     /// None until a rule is set or taken away.
     planner: Option<Planner>,
     chances: Vec<f32>,
+    /// Tokens after the prompt when the next pass begins, and whether the store can take
+    /// guesses then.
+    after: u32,
+    rooms: bool,
     trace: Option<Trace>,
     loses_at: Option<usize>,
     /// For each missing expert, the ticket once its room is free again.
@@ -645,6 +649,8 @@ impl ExpertStep {
             level: options.guesses,
             planner: None,
             chances: Vec::new(),
+            after: 0,
+            rooms: true,
             trace: None,
             loses_at: options.loses_at,
             freed: device.buffer(MOST_USED * 4)?,
@@ -739,6 +745,25 @@ impl ExpertStep {
         self.chances = chances.to_vec();
     }
 
+    /// Tells that a prompt has ended, so the next passes are the first of a reply.
+    pub fn begin_reply(&mut self) {
+        if let Some(planner) = &mut self.planner {
+            planner.restart();
+        }
+    }
+
+    /// Whether the rule can read ahead in a pass that begins `after` tokens behind the
+    /// prompt. Later ones never do again before the next prompt.
+    pub fn reads_ahead(&self, after: u32) -> bool {
+        self.planner.as_ref().and_then(Planner::rule).is_some_and(|rule| rule.reaches(after))
+    }
+
+    /// Where the next pass begins, in tokens after the prompt. Without `rooms` its
+    /// routes guess nothing.
+    pub fn place(&mut self, after: u32, rooms: bool) {
+        (self.after, self.rooms) = (after, rooms);
+    }
+
     /// Records from now on what the routes guess and the blocks miss, and returns
     /// what was recorded before. The routes then write all that they can.
     pub fn record_guesses(&mut self, records: bool) -> Option<Trace> {
@@ -761,7 +786,7 @@ impl ExpertStep {
                 unsafe { scratch.step.whole().bytes_mut().fill(0) };
             }
         }
-        let level = self.planner.as_mut().map_or(self.guesses, |planner| planner.begin(&self.chances));
+        let level = self.planner.as_mut().map_or(self.guesses, |planner| planner.begin(&self.chances, self.rooms.then_some(self.after)));
         self.level = if self.trace.is_some() { self.guesses } else { level };
         Ok(Chain { command: self.device.command()?, running: Vec::new(), pass, mechanism, steps: Vec::new(), reads: 0, waits: 0, served: None })
     }
@@ -1126,7 +1151,7 @@ impl ExpertStep {
         let absent = |key: u32| store.expert(key).is_none();
         if let Some(trace) = &mut self.trace {
             if block == 0 {
-                trace.begin(&self.chances);
+                trace.begin(&self.chances, self.after);
             }
             let missing = pending.map_or(&[][..], |pending| &pending.reads);
             trace.block(block, missing.iter().map(|(_, one)| one.key), &rows, absent);

@@ -11,11 +11,16 @@ use crate::routing::store::{Load, Use};
 use crate::routing::KEYS;
 use std::cell::Cell;
 use std::io;
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Experts that [`Slots::serve`] reads at once. A load with more takes turns.
 pub const STAGED: usize = 8;
+/// Slots that `take_back_for_guesses` keeps, one chunk.
+pub const GUESS_SLOTS: usize = CHUNK;
+/// Rooms for guesses in those slots, after the `STAGED` ones of needed reads.
+pub const GUESS_ROOMS: usize = CHUNK_BYTES / STAGE_BYTES - STAGED;
 /// Experts of each of the two rooms of the first fill.
 const FILL_STAGED: usize = 32;
 const SLOT: usize = EXPERT_BYTES as usize;
@@ -99,9 +104,13 @@ pub struct Slots {
     addresses: Buffer,
     /// For each key, its slot or `ABSENT`.
     table: Buffer,
-    /// `STAGED` rooms of needed reads, and then those of `ahead`.
-    staging: Buffer,
+    /// `STAGED` rooms of needed reads, and then those of `ahead`, if there are any.
+    staging: View,
+    /// The staging memory without rooms for guesses.
+    own_staging: Buffer,
     ahead: Ahead,
+    /// The slots of the store whose memory `staging` is, or none.
+    guess_slots: Range<usize>,
     convert: Convert,
     /// Experts that `encode_staged` got and `publish` has not named yet.
     unpublished: Cell<usize>,
@@ -159,12 +168,15 @@ impl Slots {
         for (address, chunk) in addresses.iter_mut().zip(&chunks) {
             *address = chunk.address()?;
         }
+        let own_staging = device.buffer(STAGED * STAGE_BYTES)?;
         Ok(Self {
             residency: Residency::new(slots, policy),
             addresses: device.buffer_of(&addresses)?,
             table: device.buffer_of(&vec![ABSENT; KEYS])?,
-            staging: device.buffer(STAGED * STAGE_BYTES)?,
+            staging: own_staging.whole(),
+            own_staging,
             ahead: Ahead::new(0),
+            guess_slots: 0..0,
             convert: Convert::new(device)?,
             unpublished: Cell::new(0),
             files: Arc::new(files),
@@ -250,9 +262,9 @@ impl Slots {
                 unsafe { self.name(earlier) };
             }
             // SAFETY: the command that read this room has ended.
-            unsafe { self.read(part, &rooms[at], Box::new(|_| ()))? };
+            unsafe { self.read(part, &rooms[at].whole(), Box::new(|_| ()))? };
             let mut command = self.device.command()?;
-            self.encode(&mut command, part, &rooms[at])?;
+            self.encode(&mut command, part, &rooms[at].whole())?;
             converting[at] = Some((command.commit(), part));
         }
         for (running, part) in converting.into_iter().flatten() {
@@ -339,15 +351,47 @@ impl Slots {
         Ok(each)
     }
 
-    /// Makes rooms for that many guesses, `STAGE_BYTES` each. Those of before are lost.
+    /// Stages every expert in `memory` until [`end_guesses`](Self::end_guesses): the
+    /// first `STAGED` rooms are for needed reads, and all others for guesses.
     ///
     /// # Safety
-    /// No command uses the staging memory, and none is being encoded.
-    pub unsafe fn reserve(&mut self, rooms: usize) -> io::Result<()> {
-        // A guess that is still being read keeps the old buffer.
-        self.staging = self.device.buffer((STAGED + rooms) * STAGE_BYTES)?;
-        self.ahead = Ahead::new(rooms);
-        Ok(())
+    /// No command uses the staging memory, and none is being encoded. Until the end
+    /// nothing else uses `memory`, which starts on a page.
+    pub unsafe fn stage_in(&mut self, memory: View) {
+        assert!(self.ahead.rooms() == 0 && memory.length() >= STAGED * STAGE_BYTES, "a store stages in one memory");
+        // SAFETY: there are no rooms, so no guess is on its way.
+        unsafe { self.ahead.resize(memory.length() / STAGE_BYTES - STAGED) };
+        self.staging = memory;
+    }
+
+    /// Rooms for guesses. Without them `guess` does nothing.
+    pub fn guess_rooms(&self) -> usize {
+        self.ahead.rooms()
+    }
+
+    /// Drops the guesses, and gives their memory back with that of the needed reads.
+    /// The slots that it had are free again. Whether it did: without `waits` it does
+    /// nothing while a read of a guess still writes there.
+    ///
+    /// # Safety
+    /// Every command that names the store has ended, and none is being encoded.
+    pub unsafe fn end_guesses(&mut self, waits: bool) -> bool {
+        if self.ahead.rooms() == 0 {
+            return true;
+        }
+        if !self.ahead.end(&self.files, waits) {
+            return false;
+        }
+        // SAFETY: every read has ended, and by the caller's promise every command.
+        unsafe { self.ahead.resize(0) };
+        self.staging = self.own_staging.whole();
+        let slots = std::mem::take(&mut self.guess_slots);
+        let lent = self.residency.lent();
+        if !slots.is_empty() {
+            // A window can still lie before them.
+            self.residency.take_back(lent.start..slots.start);
+        }
+        true
     }
 
     /// Starts to read an expert that a block may ask for later, if a room is
@@ -356,7 +400,7 @@ impl Slots {
         if self.expert(key).is_some() || self.ahead.rooms() == 0 {
             return;
         }
-        let owner = self.staging.whole();
+        let owner = self.staging.clone();
         // SAFETY: the rooms of the guesses come after those of the needed reads.
         // Only `ahead` writes them, and a kernel reads one between `ask` and `leave`.
         unsafe { self.ahead.guess(&self.files, key, owner.contents().add(STAGED * STAGE_BYTES), Box::new(owner)) };
@@ -396,7 +440,7 @@ impl Slots {
     /// The staging memory: `STAGED` rooms of `STAGE_BYTES`, in the order of the
     /// experts that `read_staged` gets, and then the rooms of the guesses.
     pub fn staging(&self) -> View {
-        self.staging.whole()
+        self.staging.clone()
     }
 
     /// Where the three matrices of an expert start in its room.
@@ -477,7 +521,7 @@ impl Slots {
         self.settled()?;
         let count = self.chunks.last().expect("a store has a chunk").length() / SLOT;
         let left = self.slots() - count;
-        if left < self.front_slots().max(FEWEST_SLOTS as usize + self.residency.lent()) {
+        if left < self.front_slots().max(FEWEST_SLOTS as usize + self.lent()) {
             return Err(invalid(format!("The expert store cannot shrink to {left} slots")));
         }
         let change = self.residency.release(count);
@@ -498,9 +542,9 @@ impl Slots {
         self.front() / SLOT
     }
 
-    /// The first slots that something else has.
+    /// How many slots something else has.
     pub fn lent(&self) -> usize {
-        self.residency.lent()
+        self.residency.lent().len()
     }
 
     /// Gives away the first chunks, enough for `bytes` bytes, until `take_back`. The
@@ -524,15 +568,46 @@ impl Slots {
         front.part(0, count * CHUNK_BYTES)
     }
 
-    /// Takes back what `lend` gave, but for the chunks of its first `kept` bytes.
+    /// Takes back what `lend` gave, but for the chunks of its first `kept` bytes and
+    /// for the slots that the guesses have.
     ///
     /// # Safety
     /// Nothing uses the other bytes again.
     pub unsafe fn take_back(&mut self, kept: usize) {
         let kept = kept.div_ceil(CHUNK_BYTES) * CHUNK;
-        if kept < self.lent() {
-            self.residency.take_back(kept);
+        let (lent, guesses) = (self.residency.lent(), self.guess_slots.clone());
+        let keeps = match (guesses.is_empty(), kept) {
+            (true, _) => 0..kept,
+            (false, 0) => guesses,
+            (false, _) => 0..guesses.end,
+        };
+        if keeps.len() < lent.len() {
+            self.residency.take_back(keeps);
         }
+    }
+
+    /// As `take_back`, but the chunk after those bytes becomes the staging memory, with
+    /// [`GUESS_ROOMS`] rooms for guesses, until [`end_guesses`](Self::end_guesses). After a
+    /// prompt that memory is free, so no expert leaves for it. Whether there was such a
+    /// chunk among those that `lend` gave.
+    ///
+    /// # Safety
+    /// Nothing uses the other bytes again, and every command that names the store has
+    /// ended, and none is being encoded.
+    pub unsafe fn take_back_for_guesses(&mut self, kept: usize) -> bool {
+        let first = kept.div_ceil(CHUNK_BYTES);
+        let lent = self.residency.lent();
+        let room = self.ahead.rooms() == 0 && lent.start == 0 && first * CHUNK + GUESS_SLOTS <= lent.end;
+        if room {
+            let front = self.front.as_ref().expect("the store lent it");
+            let memory = front.part(first * CHUNK_BYTES, CHUNK_BYTES).expect("it is a part of what the store lent");
+            self.guess_slots = first * CHUNK..first * CHUNK + GUESS_SLOTS;
+            // SAFETY: the caller's promise, and the account keeps experts out of these slots.
+            unsafe { self.stage_in(memory) };
+        }
+        // SAFETY: as above.
+        unsafe { self.take_back(kept) };
+        room
     }
 
     /// Moves the experts as the account says.
@@ -633,20 +708,20 @@ impl Slots {
     /// # Safety
     /// No command and no other thread uses `room` during the call, except for
     /// the rooms of experts that have arrived.
-    unsafe fn read(&self, experts: &[Placed], room: &Buffer, arrived: Arrived) -> io::Result<Vec<Duration>> {
+    unsafe fn read(&self, experts: &[Placed], room: &View, arrived: Arrived) -> io::Result<Vec<Duration>> {
         assert!(experts.len() * STAGE_BYTES <= room.length(), "{} experts do not fit in the staging memory", experts.len());
         let keys: Vec<_> = experts.iter().map(|one| one.key).collect();
         // SAFETY: the caller's promise, and Metal starts a buffer on a page.
         unsafe {
-            let start = room.whole().contents();
+            let start = room.contents();
             debug_assert_eq!(start as usize % PAGE, 0);
             self.files.read_each(&keys, start, arrived)
         }
     }
 
-    fn encode(&self, command: &mut Command, experts: &[Placed], room: &Buffer) -> io::Result<()> {
+    fn encode(&self, command: &mut Command, experts: &[Placed], room: &View) -> io::Result<()> {
         for (index, one) in experts.iter().enumerate() {
-            let staged = room.view(index * STAGE_BYTES, STAGE_BYTES)?;
+            let staged = room.part(index * STAGE_BYTES, STAGE_BYTES)?;
             self.convert.encode(command, &staged, self.files.place(one.key), &self.slot(one.slot))?;
         }
         Ok(())

@@ -35,13 +35,21 @@ pub struct ReadAhead {
     pub least: f32,
     /// Guesses only while recent passes miss this many experts or more.
     pub misses: f32,
+    /// Guesses only in the passes that begin before this token after the prompt, which is
+    /// token 0. The engine takes the rooms back after them.
+    pub first: Option<u32>,
     /// Counts a row by the chance that its token stays, not each row alike.
     pub likely: bool,
 }
 
 impl ReadAhead {
     pub const fn new(source: Source) -> Self {
-        Self { source, most: 1, least: 0.0, misses: 0.0, likely: false }
+        Self { source, most: 1, least: 0.0, misses: 0.0, first: None, likely: false }
+    }
+
+    /// Whether a pass that begins `after` tokens behind the prompt can have guesses.
+    pub fn reaches(&self, after: u32) -> bool {
+        self.first.is_none_or(|first| after < first)
     }
 
     /// What the route has to write for this rule.
@@ -74,6 +82,7 @@ impl FromStr for ReadAhead {
                 Some(("most", value)) => rule.most = value.parse().ok().filter(|most| *most > 0).ok_or_else(|| wrong(part))?,
                 Some(("least", value)) => rule.least = number(value)?,
                 Some(("misses", value)) => rule.misses = number(value)?,
+                Some(("first", value)) => rule.first = Some(value.parse().ok().filter(|first| *first > 0).ok_or_else(|| wrong(part))?),
                 None if part == "likely" => rule.likely = true,
                 _ => return Err(wrong(part)),
             }
@@ -103,15 +112,25 @@ impl Planner {
         Self { rule, chances: Vec::new(), unchosen: vec![Vec::new(); BLOCKS], missed: f32::INFINITY, active: false }
     }
 
-    /// Begins a pass, and says what its routes have to write.
-    pub fn begin(&mut self, chances: &[f32]) -> Guesses {
+    /// Forgets what earlier passes missed, so that the first ones of a reply guess.
+    pub fn restart(&mut self) {
+        self.missed = f32::INFINITY;
+    }
+
+    /// Begins a pass `after` tokens behind the prompt, or one that has no rooms for
+    /// guesses, and says what its routes have to write.
+    pub fn begin(&mut self, chances: &[f32], after: Option<u32>) -> Guesses {
         self.chances = chances.to_vec();
-        self.active = self.rule.is_some_and(|rule| self.missed >= rule.misses);
+        self.active = self.rule.is_some_and(|rule| self.missed >= rule.misses && after.is_some_and(|after| rule.reaches(after)));
         // An idle rule keeps no old scores.
         if !self.active {
             self.unchosen.iter_mut().for_each(Vec::clear);
         }
         self.rule.filter(|_| self.active).map_or(Guesses::Off, |rule| rule.guesses())
+    }
+
+    pub fn rule(&self) -> Option<ReadAhead> {
+        self.rule
     }
 
     pub fn active(&self) -> bool {
@@ -206,6 +225,16 @@ const PASS: u32 = u32::MAX;
 /// Stands for no expert.
 const NONE: u32 = u32::MAX;
 
+/// A pass of a trace.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TracedPass {
+    /// Tokens after the prompt when it began.
+    pub after: u32,
+    /// The chance of each row.
+    pub chances: Vec<f32>,
+    pub blocks: Vec<Traced>,
+}
+
 /// A block of a trace.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Traced {
@@ -221,8 +250,8 @@ impl Trace {
     /// Words of a row: its guess and `held`.
     const ROW: usize = 3 + 2 * USED + 1;
 
-    pub fn begin(&mut self, chances: &[f32]) {
-        self.0.extend([PASS, chances.len() as u32]);
+    pub fn begin(&mut self, chances: &[f32], after: u32) {
+        self.0.extend([PASS, chances.len() as u32 + 1, after]);
         self.0.extend(chances.iter().map(|chance| chance.to_bits()));
     }
 
@@ -243,8 +272,7 @@ impl Trace {
         }
     }
 
-    /// Each pass, with the chances of its rows and its blocks.
-    pub fn passes(&self) -> io::Result<Vec<(Vec<f32>, Vec<Traced>)>> {
+    pub fn passes(&self) -> io::Result<Vec<TracedPass>> {
         let mut words = self.0.as_slice();
         let mut take = |count: usize| {
             let (own, rest) = words.split_at_checked(count)
@@ -252,11 +280,13 @@ impl Trace {
             words = rest;
             io::Result::Ok(own)
         };
-        let mut passes: Vec<(Vec<f32>, Vec<Traced>)> = Vec::new();
+        let mut passes: Vec<TracedPass> = Vec::new();
         while let Ok(&[block, count]) = take(2) {
             let list = take(count as usize)?;
             if block == PASS {
-                passes.push((list.iter().map(|word| f32::from_bits(*word)).collect(), Vec::new()));
+                let (after, chances) = list.split_first()
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "The trace has a pass without a place"))?;
+                passes.push(TracedPass { after: *after, chances: chances.iter().map(|word| f32::from_bits(*word)).collect(), blocks: Vec::new() });
                 continue;
             }
             let &[rows, next] = take(2)? else { unreachable!("two words") };
@@ -270,7 +300,7 @@ impl Trace {
                 });
                 held.push(row[Self::ROW - 1]);
             }
-            let (_, blocks) = passes.last_mut()
+            let TracedPass { blocks, .. } = passes.last_mut()
                 .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "The trace has a block before its first pass"))?;
             if block as usize >= BLOCKS || list.iter().any(|&key| key as usize >= KEYS) {
                 return Err(io::Error::new(io::ErrorKind::InvalidData, format!("The trace has no block {block} or no such expert")));
@@ -299,14 +329,17 @@ pub struct Count {
 }
 
 /// Runs a rule over a trace, with so many rooms for the guesses. The rooms follow
-/// the rules of [`crate::expert_store::Ahead`].
-pub fn count(passes: &[(Vec<f32>, Vec<Traced>)], rule: ReadAhead, rooms: usize) -> Count {
+/// the rules of [`crate::expert_store::Ahead`]. A pass at the start of a text begins a reply.
+pub fn count(passes: &[TracedPass], rule: ReadAhead, rooms: usize) -> Count {
     let mut planner = Planner::new(Some(rule));
     let mut total = Count::default();
     // The guesses in the rooms, oldest first, and whether their block has passed.
     let mut held: Vec<(u32, bool)> = Vec::new();
-    for (chances, blocks) in passes {
-        planner.begin(chances);
+    for TracedPass { after, chances, blocks } in passes {
+        if *after == 0 {
+            planner.restart();
+        }
+        planner.begin(chances, Some(*after));
         total.passes += 1;
         total.active += u64::from(planner.active());
         let mut missed = 0;

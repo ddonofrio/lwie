@@ -233,15 +233,15 @@ An arm is the cut of the draft's odds and the children of a row, and the most ro
 
 ## Read experts ahead
 
-`--ahead` makes the rooms for guesses, and an arm names its rule after `@`. [The note](../read-ahead.md) lists the parts of a rule. `--guesses` records what the routes guess and the blocks miss, without reading ahead, and [`read_ahead`](examples/read_ahead.rs) then counts rules over the records on any machine.
+An arm names its rule after `@`. [The note](../read-ahead.md) lists the parts of a rule. `--guesses` records what the routes guess and the blocks miss, without reading ahead, and [`read_ahead`](examples/read_ahead.rs) then counts rules over the records on any machine.
 
 ```sh
-cargo run --release --locked --example speculate -- MODEL-00001-of-00002.gguf DRAFT prompts.txt 256 --seed 1 --ahead 16 --arms 1x4r@next-block:misses=4 > ahead.jsonl
+cargo run --release --locked --example speculate -- MODEL-00001-of-00002.gguf DRAFT prompts.txt 1024 --seed 1 --arms 1x4r@next-block:misses=4:first=256 > ahead.jsonl
 cargo run --release --locked --example speculate -- MODEL-00001-of-00002.gguf DRAFT prompts.txt 1024 --guesses trace > counted.jsonl
 cargo run --release --locked --example read_ahead -- 0 next-block,same-block:most=2,agreed trace-*
 ```
 
-The field `ahead` of each line has the guesses read, used and late. The rooms take memory from the store, so a run without `--ahead` is the control that pays nothing for them.
+The field `ahead` of each line has the guesses read, used and late. The rooms are slots that the prompt had borrowed, so an arm without a rule has the same store and pays nothing for them. `rooms_at_end` is 0 if the store had them back before the reply ended.
 
 ## Run the plain step
 
