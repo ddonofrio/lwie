@@ -366,7 +366,7 @@ z
    </g>
   </g>
   <g id="text_20">
-   <text style="font-weight: 700; font-size: 17px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #182738" x="39.6" y="31.0464" transform="rotate(-0 39.6 31.0464)">First token · Prompts of 4,000 to 129,000 tokens</text>
+   <text style="font-weight: 700; font-size: 14px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #182738" x="39.6" y="31.0464" transform="rotate(-0 39.6 31.0464)">Time to first token (lower is better) · Prompts of 4,000 to 129,000 tokens</text>
   </g>
   <g id="text_21">
    <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: start; fill: #344d63" x="39.6" y="56.448" transform="rotate(-0 39.6 56.448)">Qwen4-35B-A3B · UD-IQ4_XS  /  Mac mini · M5 Pro · 24 GB  /  one request at a time  /  temperature 0</text>
@@ -376,26 +376,26 @@ z
   </g>
   <g id="legend_1">
    <g id="patch_21">
-    <path d="M 279.20625 386.072313 
-L 299.20625 386.072313 
-L 299.20625 379.072313 
-L 279.20625 379.072313 
+    <path d="M 248.635156 386.072313 
+L 268.635156 386.072313 
+L 268.635156 379.072313 
+L 248.635156 379.072313 
 z
 " style="fill: #006a96"/>
    </g>
    <g id="text_23">
-    <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: start" x="307.20625" y="386.072313" transform="rotate(-0 307.20625 386.072313)">Splash 1.9.1</text>
+    <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: start" x="276.635156" y="386.072313" transform="rotate(-0 276.635156 386.072313)">Splash 1.9.1</text>
    </g>
    <g id="patch_22">
-    <path d="M 388.978125 386.072313 
-L 408.978125 386.072313 
-L 408.978125 379.072313 
-L 388.978125 379.072313 
+    <path d="M 358.407031 386.072313 
+L 378.407031 386.072313 
+L 378.407031 379.072313 
+L 358.407031 379.072313 
 z
 " style="fill: #b74b09"/>
    </g>
    <g id="text_24">
-    <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: start" x="416.978125" y="386.072313" transform="rotate(-0 416.978125 386.072313)">LWIE</text>
+    <text style="font-size: 10px; font-family: 'DejaVu Sans'; text-anchor: start" x="386.407031" y="386.072313" transform="rotate(-0 386.407031 386.072313)">LWIE 0.59.3-beta</text>
    </g>
   </g>
  </g>

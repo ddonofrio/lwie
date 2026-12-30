@@ -201,7 +201,7 @@ Not measured.
 
 ## Replies that repeat the request
 
-Three requests give a text and ask for it again with a small change: a file of code (`edit`), a longer one (`edit-long`) and prose (`edit-prose`). Reasoning is off. E has the sampling of the launch and EG temperature 0. An engine can guess the next tokens from the text of the request here, at almost no cost. Splash does so in every such request, and no option turns it off. **These figures stand apart.** They hold for replies that repeat their request and for no others. They are in no other table, and the acceptance does not use them.
+Three requests give a text and ask for it again with a small change: a file of code (`edit`), a longer one (`edit-long`) and prose (`edit-prose`). Reasoning is off. E has temperature 1.0, top-p 0.95, top-k 20 and EG temperature 0. An engine can guess the next tokens from the text of the request here, at almost no cost. Splash does so in every such request, and no option turns it off. **These figures stand apart.** They hold for replies that repeat their request and for no others. They are in no other table, and the acceptance does not use them.
 
 Visits to each request: LWIE 8 in 4 processes, Splash as launched 8 in 4 processes.
 
