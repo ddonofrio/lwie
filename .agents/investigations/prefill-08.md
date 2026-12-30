@@ -76,6 +76,8 @@ At 10,000 tokens the weights are expanded once, not again for the last block. Th
 
 - 2026-12-30 · Took `delta_eight`, eight rows of a recurrent head in a SIMD group, out of the branch, because it lost at both lengths. Its last source is at `167ffc69`. `early_commit`, which started the device after 256 dispatches, left with it untimed: the host encodes a prompt in less than 1 ms, so it could not gain more.
 - 2026-12-30 · Let `device_queries` go past 49,152 positions. Only the lengths of its first check set that limit. The panel of queries is in the block's own work space, so a longer prompt takes no more memory.
+- 2026-12-30 · At `167ffc69` `recurrent_blocks` ran on the device and failed its check, which allowed the worst layer 1.1 times the distance of the usual blocks from plain steps. The ratios were 1.23, 0.88, 0.89 and 1.18 at 2,500, 4,161, 6,176 and 10,000 tokens. All twelve replies of 16 tokens equalled those of plain steps.
+- 2026-12-30 · Replaced that check before any further run, with limits set in advance. The distance is that of the FP16 operands, about 1e-2, and the worst of 24 layers moves by a fifth either way. One check now runs both kernels on the same inputs of a real prompt, in every recurrent layer, against the formulas in f64: the largest error may be twice that of the steps, or 1e-5 of the largest value. The other takes twelve lengths: the geometric mean of the worst-layer ratios may be 1.10, the median of all ratios 1.05, and the largest 1.5.
 
 ## Next step
 

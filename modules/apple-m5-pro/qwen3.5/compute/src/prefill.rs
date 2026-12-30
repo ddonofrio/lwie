@@ -205,6 +205,11 @@ pub(crate) trait PrefillEncoder: Encoder {
     #[cfg(feature = "prefill-fp16")]
     fn solve_recurrence(&mut self, _rows: [u32; 2], _start: u32, _ranges: Recurrence) -> io::Result<()> { Err(unsupported()) }
 
+    /// Keep what the recurrence is about to read: the raw projections, Z, the two gates,
+    /// the ring and the state.
+    #[cfg(all(test, feature = "prefill-fp16", feature = "mtp"))]
+    fn capture_recurrence(&mut self, _start: usize, _layer: usize, _inputs: [Slice; 6]) -> io::Result<()> { Ok(()) }
+
     /// Write the gated output of the recurrence only as the input of the next
     /// projection. The bindings are the output, Z and the norm weight.
     #[cfg(feature = "prefill-fp16")]
@@ -265,6 +270,22 @@ pub(crate) struct Recurrence {
     pub pairs: Slice,
     pub solved: Slice,
     pub mixed: Slice,
+}
+
+#[cfg(feature = "prefill-fp16")]
+impl Recurrence {
+    /// The dispatches for `n` positions in their order, with a barrier after each.
+    /// The gated output goes to `output`, in FP16.
+    pub(crate) fn dispatches(&self, n: u32, output: Slice) -> [(Kernel, u32, u32, Vec<Slice>); 3] {
+        let r = self;
+        [
+            (Kernel::PrefillRecurrentSolve, n.div_ceil(16) * 16, 128,
+                vec![r.history, r.qkv, r.alpha, r.beta, r.convolution, r.a, r.dt_bias, r.pairs, r.solved]),
+            (Kernel::PrefillRecurrentScan, HIDDEN as u32 / 128, 256,
+                vec![r.state, r.pairs, r.solved, r.qkv, r.history, r.convolution, r.norm, r.z, output]),
+            (Kernel::PrefillRecurrentKeep, QKV as u32 / 512, 128, vec![r.qkv, r.history]),
+        ]
+    }
 }
 
 /// Bytes of a solved block of 16 positions for one value head.
@@ -675,6 +696,9 @@ impl Workspace {
                     self.project(e, w.alpha, self.norm, self.alpha, RANK, HIDDEN)?;
                     self.project(e, w.beta, self.norm, self.beta, RANK, HIDDEN)?;
                     e.buffer_barrier()?;
+                    #[cfg(all(test, feature = "prefill-fp16", feature = "mtp"))]
+                    e.capture_recurrence(start, index, [self.qkv.slice, self.z.slice, self.alpha.slice, self.beta.slice,
+                        work.history, work.state])?;
                     if solves {
                         #[cfg(feature = "prefill-fp16")]
                         {

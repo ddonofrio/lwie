@@ -92,6 +92,7 @@ for check in \
   exact_prompt_forms_leave_the_same_bits \
   exact_prompt_forms_leave_the_same_bits_in_long_prompts \
   a_padded_tail_keeps_the_bits_of_a_padded_rest \
+  the_recurrence_in_blocks_follows_the_formulas_as_the_steps_do \
   the_recurrence_in_blocks_is_as_near_to_plain_steps \
   prompt_forms_measure
 do

@@ -22,6 +22,9 @@ pub use table_file::ModelSource;
 #[path = "table_check.rs"]
 mod table_check;
 #[cfg(all(test, feature = "mtp", feature = "prefill-fp16"))]
+#[path = "recurrent_blocks_check.rs"]
+mod recurrent_blocks_check;
+#[cfg(all(test, feature = "mtp", feature = "prefill-fp16"))]
 #[path = "prompt_forms_check.rs"]
 mod prompt_forms_check;
 #[cfg(all(test, feature = "prefill-fp16", feature = "mtp"))]
