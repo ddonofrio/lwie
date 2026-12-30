@@ -195,6 +195,18 @@ def side_by_side(charts, only=None):
     return tables.table(["Figure", "Request", "Splash", "Splash 1.9.1", "LWIE", "LWIE against Splash", "Standing", "Processes", "Replies"], body, right=(3, 4, 5, 7, 8)) if body else []
 
 
+def kinds_of_text(rows):
+    """The rate after the long prompts, with every reply and with those that are new text. Both readings are of the same replies."""
+    body = []
+    for words, own in (("every reply", rows), ("new text", [row for row in rows if (row.get("repeated") or 0) < tables.NEW_TEXT])):
+        for prompt, sides in points(own, "generation", "length-long")[0].items():
+            shown = [f"{one['median']:.1f} ({one['low']:.1f} to {one['high']:.1f}), {one['visits']}" if one["visits"] else "none" for one in sides.values()]
+            stands = standing(sides, SPLASH, "generation") if all(one["processes"] >= ROUNDS for one in sides.values()) else "too few replies"
+            body.append([f"{LONG[prompt]:,}", words, *shown, stands])
+    body.sort(key=lambda line: int(line[0].replace(",", "")))
+    return tables.table(["Tokens of the prompt", "Replies counted", "Splash 1.9.1, tokens/s", "LWIE, tokens/s", "Standing"], body, right=(0,))
+
+
 def swap(processes):
     """The swap in use around every process, in the order of the run."""
     shown = lambda size: "–" if size is None else f"{size / (1 << 20):,.0f}"  # noqa: E731
@@ -235,6 +247,12 @@ def make(found, title, folder, about=None):
             text += [f"**{words}** · [CSV](charts/{name}.csv) · [SVG](charts/{name}.svg)", "", f"![{section}. {words}](charts/{name}.png)", ""]
             if group == "second-turn" and found.get("turns"):
                 text += [found["turns"], ""]
+    if any((group == "length-long") for _, group in charts):
+        text += ["## New and repeated text after long prompts", "", f"At temperature 0 a reply can repeat itself or its prompt, and a draft guesses such text almost whole. A reply is new text if under half of its runs of {tables.RUN} words came before. This rule was fixed before the series. It sorts each engine's replies by their own text, so the two columns need not hold the same prompts. A cell has the median, the lowest and the highest median of a process, and the replies.", "", *kinds_of_text(found["counted"]), ""]
+    if work := tables.work_part(found):
+        text += ["## Cycles, experts and slots", "", *work, ""]
+    if found["fidelity"]:
+        text += ["## Fidelity", "", *tables.fidelity_part(found["fidelity"], found["work"]), ""]
     if gaps:
         text += ["## Charts that are missing", "", *(f"- {one}." for one in gaps), ""]
     if behind := side_by_side(charts, "Splash ahead"):

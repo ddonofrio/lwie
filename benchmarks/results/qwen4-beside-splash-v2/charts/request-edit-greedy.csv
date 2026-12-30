@@ -1,0 +1,7 @@
+prompt,engine,median,lowest_process,highest_process,processes,visits,computed
+edit,Splash 1.9.1,3.8760,3.8490,3.8831,4,8,0
+edit,LWIE,1.5658,1.5609,1.5722,4,8,0
+edit-long,Splash 1.9.1,6.1376,6.1092,6.1929,4,8,0
+edit-long,LWIE,2.5856,2.5774,2.6045,4,8,0
+edit-prose,Splash 1.9.1,2.7281,2.7051,2.7778,4,8,0
+edit-prose,LWIE,1.2366,1.2348,1.2413,4,8,0

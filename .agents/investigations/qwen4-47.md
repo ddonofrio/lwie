@@ -49,7 +49,9 @@ Expected precision, from the baseline: 64 visits show a difference of 2 to 3 tok
 
 - 2026-12-27 · Ran `depth`, `main` with its four added blocks, `repeat` and the fidelity passes. The rule on swap was not loosened after the result.
 - 2026-12-28 · Ran the short final series with the default settings, commit `b2469a75`: 24 counted processes and 382 replies, none refused. LWIE is behind only in memory: 0.81 to 0.96 GB more on short prompts, 0.99 at 32,000 tokens, 0.39 at 100,000. The second turns were repeated on `7fdbea4a8`, which keeps the model's own tokens for a reply that comes back as text. [Report](../../benchmarks/results/qwen4-beside-splash/report.md).
+- 2026-12-29 · Prepared the series of the beta: eight replies at 100,000 and 129,000 tokens and at the second turns, the counts of LWIE from its control socket, the fidelity of the measured commit on the usual texts and after 32,000 tokens, and new text apart from repeated text by a rule set before the run. [Plan](../../benchmarks/results/qwen4-beside-splash-v2/plan.json).
+- 2026-12-30 · Ran the series of the beta on `49b680a8`. LWIE is ahead at every point of speed up to 129,000 tokens, and fidelity passes. Its process peaks at most 0.83 GB above Splash's. [Report](../../benchmarks/results/qwen4-beside-splash-v2/report.md).
 
 ## Next step
 
-None for this version. The fidelity of the final build was argued from the code and not scored, so score it when the target model's code changes.
+None for this comparison. A later version needs a new series.

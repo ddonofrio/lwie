@@ -43,6 +43,10 @@ changes() { # ARM  What an arm of `forms` changes
     joined) echo +state_joined ;;
     unjoined) echo -state_joined ;;
     router) echo +router_rounded ;;
+    four) echo +four_lists ;;
+    state) echo +state_rounded ;;
+    state_four) echo +state_rounded+four_lists ;;
+    three) echo +state_rounded+four_lists+router_rounded ;;
     rounded) echo +rounded_blocks ;;
     both) echo +state_joined+rounded_blocks ;;
     *) echo "Unknown arm $1" >&2; return 1 ;;
@@ -59,6 +63,8 @@ case "$1" in
   more-texts) "$PYTHON" "$here/more.py" texts "$E" "$LONG" "$OUT/texts" ;;
   # The same twelve after 8,000 tokens, in batches mid-1 to mid-3.
   mid-texts) "$PYTHON" "$here/more.py" texts "$E" "$LONG" "$OUT/texts" 8000 mid ;;
+  # The same twelve after 4,000 tokens, in batches near-1 to near-3.
+  near-texts) "$PYTHON" "$here/more.py" texts "$E" "$LONG" "$OUT/texts" 4000 near ;;
   # One batch by both routes, in three forms. Its dumps go at the end, so that the
   # disk holds one batch at a time.
   more)
