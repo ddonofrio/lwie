@@ -159,13 +159,20 @@ These figures are of the engine alone on the Mac mini, on 2026-12-25 ([issue #13
 
 The service writes one file of 41 KB in its folder, `$LWIE_HOME`, with a name like `qwen4-….uses`. It counts which experts the replies used, so that the next load puts those in memory first and the first reply starts faster. **It holds no text, but it tells roughly what kind of text the replies were.** Delete the file to forget them, or keep none with `expert-uses=off`.
 
+## JSON, tools and other clients
+
+**These need 0.59.0-beta or later.** The commit of step 3 refuses them.
+
+- **Guaranteed JSON.** `response_format` with `json_object` or `json_schema` holds the answer to JSON or to your schema. The model still reasons freely before it.
+- **Forced tool calls.** `tool_choice` `required` makes the reply one or more calls, and a named function makes it one call of that function. `strict: true` in a function holds the arguments to its parameters.
+- **Anthropic format.** `POST /v1/messages` serves clients such as Claude Code. Their base URL has no `/v1`. [The service's guide](../../../daemon/README.md#anthropic-messages) has the settings and the differences.
+
+An output limit can still cut a reply short, and it then finishes with `length`. [Declared output](../../../daemon/README.md#declared-output) has examples, and [its rules](../../grammar/README.md#schemas) say which parts of a schema are held.
+
 ## Limits
 
 - **Text only.** A request with an image is refused.
 - **One request at a time.** Others wait in the [service's queue](../../../daemon/README.md#lifetime-and-capacity).
-- **No guaranteed JSON.** `response_format` with `json_object` or `json_schema` is refused. Ask for JSON in the message instead, and check the reply. [Issue #157](https://github.com/ddonofrio/lwie/issues/157) proposes the guarantee.
-- **No forced tool call.** Tools work with `tool_choice` `auto` or `none`. `required` and a named function are refused. `strict` in a tool has no effect, so check the arguments of a call.
-- **No Anthropic format.** `POST /v1/messages` does not exist, so an application that speaks only that format cannot connect. [Issue #158](https://github.com/ddonofrio/lwie/issues/158) proposes it. Use the chat or responses address.
 - **No stored responses.** `/v1/responses` does not keep a reply, so `previous_response_id` is refused. Send the whole conversation.
 - **Sampling.** `top_p` and `min_p` go from 0 to 1, the presence and frequency penalties from -2 to 2. `top_k` 0 means no limit.
 - **No embeddings.** The embeddings address lists no model.
@@ -214,7 +221,7 @@ The copy of the draft that the engine's tests read on the Mac mini has the sum a
 On 2026-12-27, on the Mac mini, with links to the files that were already there:
 
 - Steps 3 and 4: the build, the installation, `--help`, the load, `lwie status`, requests over HTTP with and without a stream, `eject` and `stop`. The console was not opened.
-- Requests with `top_k` 0, -1 and 1000, with each penalty, and with a `seed` sent twice, which gave the same reply. The refusal of an image, of `response_format` JSON and of a penalty of 3.
+- Requests with `top_k` 0, -1 and 1000, with each penalty, and with a `seed` sent twice, which gave the same reply. The refusal of an image, of a penalty of 3 and of `response_format` JSON, which later versions accept.
 - A load with `draft=off` and `memory-ceiling=18000000000` together. The same `seed` gave another reply there than with the defaults.
 
 On 2026-12-29, at the commit of step 3:
