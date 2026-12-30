@@ -6,13 +6,40 @@
 
 **Less time to the first token. More tokens per second.**
 
-LWIE, pronounced *Louie*, is a native inference engine specialized for each combination of model architecture and hardware. At load time, the module arranges the model weights for the selected GPU. Each subsequent request reuses that layout.
+LWIE, pronounced *Louie*, is an inference optimization framework that combines a modular inference engine, an AI agent-assisted development methodology, and a reproducible testing system. I designed it to enable you to adapt and optimize the engine for your specific combination of model and hardware, experimentally validate each improvement, and, if you wish, share your optimizations with the community through my GitHub repository.
 
-During prompt processing, a block of tokens shares the cost of staging the weights. During generation, the module keeps state on the GPU and combines operations to reduce memory traffic. See [how Qwen3.5 runs on Apple M5 Pro](docs/architecture/qwen35-metal.md) for the execution paths, trade-offs and evidence.
+Louie began as a small experiment to test a simple hypothesis: could a specialized inference engine extract more performance from a specific model and hardware combination than existing general-purpose engines? What started as an investigation into memory layout and GPU efficiency evolved into a framework for systematically discovering, implementing, and validating inference optimizations.
 
 **Beta · 0.59.3-beta.** [Build, install and verify LWIE on a Mac](docs/install.md). Try the [Rust SDK](sdk/README.md) on Apple M5 Pro. Explore the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
 
+## Features
+
+Performance is Louie's highest priority. Its objective is to outperform competing inference engines in every performance benchmark. For this reason, Louie also incorporates features specifically designed to contribute to overall performance and resource efficiency, such as the following:
+
+| Feature | Description | Why it matters |
+|--------|--------|--------|
+| **Embeddings for Free** | Reuses the already loaded model to provide embeddings through an OpenAI-compatible API. Both services share the same process and the same model weights, without loading a second model. The embedding service is available by default and consumes no additional GPU resources while idle. | Many use cases, such as coding assistants and RAG systems, require both text generation and embeddings. Reusing a single model avoids duplicating model weights and allows the available memory to be dedicated to optimizing performance or expanding the context window. |
+| **Intelligent Prefix Caching** | Reuses previously computed attention and recurrent states when consecutive requests share a common prompt prefix, avoiding redundant processing of cached tokens. | Agentic workflows and multi-turn conversations repeatedly submit large portions of the same context. Reusing previously computed states reduces prefill time and time to first token. |
+| **Concurrent Token Counting** | Provides an independent token-counting mechanism that operates concurrently with inference, using the model's tokenizer without loading additional model weights. | Applications can calculate token budgets, manage context windows, and prepare subsequent requests without waiting for ongoing generation to finish. |
+| **Adaptive Multi-Token Prediction** | Dynamically adjusts the number of speculative tokens proposed according to recent acceptance rates, verifying multiple candidates in a single target-model pass. | Generating multiple accepted tokens per verification pass can increase throughput by amortizing computation and memory access across several output tokens. |
+| **Automatic Module Selection** | Automatically selects a compatible execution module based on the detected hardware, model architecture, and actual model tensors. | Users benefit from specialized implementations without manually selecting hardware-specific execution paths or configuring architecture-specific optimizations. |
+| **Persistent Model Residency** | Keeps prepared model weights, optimized memory layouts, and GPU pipelines resident across successive requests. | Avoids repeated model loading, weight rearrangement, and GPU pipeline initialization, reducing request latency and amortizing initialization costs. |
+
+All these features follow a common design principle: maximizing the utilization of available resources, avoiding redundant work, and dedicating as much computational capacity and memory as possible to inference. The following benchmarks demonstrate how this approach translates into real-world performance.
+
 ## Performance
+
+Performance evaluation is an integral part of Louie's development methodology. Every optimization is evaluated through a documented and reproducible experimental framework, with particular attention to measurement accuracy, output fidelity, and the comparability of results across inference engines.
+
+### Methodology
+
+**Experimental methodology.** Benchmarks are conducted under controlled hardware and thermal conditions, monitoring GPU temperature and clock frequency to minimize measurement variability. Engine versions, configurations, experimental conditions, raw measurements, and reproduction procedures are documented.
+
+[Benchmark methodology](benchmarks/README.md) · [Controlled testing environment](benchmarks/steady.md)
+
+**Validation methodology.** Performance improvements are evaluated alongside output correctness and fidelity. Repeated measurements, controlled comparisons, and predefined acceptance criteria provide the experimental basis for validating each optimization.
+
+[Research methodology](modules/research.md) · [Qwen4 fidelity protocol](benchmarks/qwen4-fidelity.md)
 
 Selected examples from the published benchmarks on Apple M5 Pro (Mac mini, 24 GiB unified memory). The full reports contain all results, measurement conditions, raw data and limitations.
 
@@ -77,6 +104,10 @@ Use `./lwie -m /path/to/model.gguf --help` to inspect model-specific controls. U
 ## How Lwie runs a model
 
 An application gives the SDK a GGUF file. Lwie checks the hardware and the actual tensors, then chooses a compatible module before loading the weights. The module owns everything from the layout of those weights to the last kernel dispatched to the GPU.
+
+At load time, the module arranges the model weights for the selected GPU. Each subsequent request reuses that layout.
+
+During prompt processing, a block of tokens shares the cost of staging the weights. During generation, the module keeps state on the GPU and combines operations to reduce memory traffic. See [how Qwen3.5 runs on Apple M5 Pro](docs/architecture/qwen35-metal.md) for the execution paths, trade-offs and evidence.
 
 ```mermaid
 flowchart LR
