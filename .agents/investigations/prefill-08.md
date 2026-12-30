@@ -79,7 +79,10 @@ At 10,000 tokens the weights are expanded once, not again for the last block. Th
 - 2026-12-30 · Made the six exact forms the default. Each applies only where its condition holds: a last block that fills tiles of 64, two to sixteen steps after it, one sequence, room at the ends of the caches, or no more memory than before.
 - 2026-12-30 · At `19554156` the served forms kept every bit in 154 runs up to 10,016 tokens and in eight from 51,201 to 110,600. They read prompts of 300 to 4,200 tokens 3% to 16% sooner, and one of 100 in the same time.
 - 2026-12-30 · Peer review found no fault that stops them. It asked for the forms in force in the device status, and for checks before a draw, under a rule and in a full context. Those are written, and no device has run them.
+- 2026-12-30 · At `19554156` the served forms read 10,000 tokens in 6,676 ms against 6,999, 20,000 in 13,406 against 14,024, 50,000 in 37,999 against 40,087, 80,000 in 67,970 against 72,185 and 100,000 in 93,247 against 97,703. No length loses.
+- 2026-12-30 · At `cad3d0e8` the eight runs before a draw and under a rule kept every bit.
+- 2026-12-30 · The first request of a loaded model took 95 to 176 ms more than the second at 10,000 tokens. It is the first to bind the caches and the work space. The measurement `first_request_measure` is at `a9dcfe62`, outside this change.
 
 ## Next step
 
-Time the served forms from 10,000 to 100,000 tokens, measure their peak memory, run the checks the review asked for, and run the fidelity comparison of the other three.
+Measure the peak memory of the served forms, run the full-context check, find what the first request waits for, and run the fidelity comparison of the other three.
