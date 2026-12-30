@@ -22,6 +22,9 @@ pub use table_file::ModelSource;
 #[path = "table_check.rs"]
 mod table_check;
 #[cfg(all(test, feature = "mtp", feature = "prefill-fp16"))]
+#[path = "recurrent_blocks_check.rs"]
+mod recurrent_blocks_check;
+#[cfg(all(test, feature = "mtp", feature = "prefill-fp16"))]
 #[path = "prompt_forms_check.rs"]
 mod prompt_forms_check;
 #[cfg(all(test, feature = "prefill-fp16", feature = "mtp"))]
@@ -755,6 +758,12 @@ impl NativeModel {
     pub fn set_prompt_forms(&mut self, forms: crate::prompt_forms::PromptForms) {
         self.prompt_forms = forms;
         if self.half_prefill && forms.staged_inputs { unsafe { self.pipelines.try_enable_staged_inputs(self.device.0); } }
+        if self.half_prefill && forms.staged_inputs && forms.recurrent_blocks {
+            // Without it the recurrence goes on step by step.
+            let _ready = unsafe { self.pipelines.try_enable_recurrent_blocks(self.device.0) };
+            #[cfg(test)]
+            _ready.unwrap();
+        }
         if self.half_prefill && forms.staged_inputs && forms.added_residuals {
             unsafe { self.pipelines.try_enable_added_residuals(self.device.0); }
         }
@@ -1141,6 +1150,14 @@ impl NativeModel {
         dispatch.attention().as_plain_steps(start, count)
     }
 
+    #[cfg(feature = "prefill-fp16")]
+    fn ends_in_a_pass(&self, _start: usize, _count: usize) -> bool {
+        #[cfg(feature = "speculative")]
+        return Self::prompt_end_pass(&self.dispatch, _start, _count).is_some();
+        #[cfg(not(feature = "speculative"))]
+        false
+    }
+
     /// Whether a prompt of `count` IDs runs in exact passes: it is short and
     /// a pass reads attention with the arithmetic of plain steps.
     #[cfg(feature = "speculative")]
@@ -1205,13 +1222,19 @@ impl NativeModel {
         #[cfg(all(feature = "prefill-blocked", not(feature = "prefill-hybrid")))]
         let hybrid_route=false;
         #[cfg(feature = "prefill-fp16")]
-        if use_blocked {
+        if let Some(blocked) = self.blocked_prefill.as_ref().filter(|_| use_blocked) {
             let forms = self.prompt_forms;
             let serves = hybrid_route && select && head.is_none() && self.half_prefill;
+            // The pass can end a prompt only if it reads attention as plain steps do.
+            let end = !blocked.plan.one_tail && (2..=crate::prefill::MIN_PROMPT - 1)
+                .all(|count| self.ends_in_a_pass(end - count, count));
+            let (rest, tail) = (serves && end && forms.leaves_rest(), serves && end && forms.padded_tail);
             let added = serves && forms.staged_inputs && forms.added_residuals && self.bindings.workspace.sequences() == 1
                 && self.pipelines.supports_added_residuals() && self.pipelines.supports_half_ffn_rms();
             if let Some(blocked) = self.blocked_prefill.as_mut() {
-                blocked.plan.added = added.then_some(crate::prefill::Added { tails: forms.tail_kernels });
+                let plan = &mut blocked.plan;
+                (plan.leave_rest, plan.padded_tail) = (rest, tail);
+                plan.added = added.then_some(crate::prefill::Added { tails: forms.tail_kernels });
             }
         }
         #[cfg(feature = "prefill-fp16")]

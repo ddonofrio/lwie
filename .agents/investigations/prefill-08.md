@@ -20,7 +20,7 @@ The stages of LWIE at 10,000 tokens, by block, put the difference in five places
 
 At 10,000 tokens the weights are expanded once, not again for the last block. The profile books the expansions of a layer under the last block of the layer before.
 
-**Forms.** [`PromptForms`](../../modules/apple-m5-pro/qwen3.5/compute/src/prompt_forms.rs) switches each change by name with `LWIE_PROMPT_FORMS`, so one build times them all. The six that keep the bits serve by default. The last three of the table change the rounding and are not in `main`: their source is at `9e64f85a`, and they wait for a fidelity run.
+**Forms.** [`PromptForms`](../../modules/apple-m5-pro/qwen3.5/compute/src/prompt_forms.rs) switches each change by name with `LWIE_PROMPT_FORMS`, so one build times them all. Without the variable nothing changes.
 
 | Form | What it does | Bits |
 | --- | --- | --- |
@@ -29,7 +29,7 @@ At 10,000 tokens the weights are expanded once, not again for the last block. Th
 | `device_queries` | One sequence takes the reader of attention that packs its queries, at every full block after the first, with sampling too | The same |
 | `recurrent_inputs` | One sequence takes the kernel that joins the convolution, the norms and the gates, where the caches hold its 64 MiB | The same |
 | `staged_inputs` | The norm before a mixer and the output of the recurrence write the FP16 input of the next product. Z reuses the input of the QKV product | The same |
-| `added_residuals` | With `staged_inputs`, each product that ends in a residual adds it to the hidden state. The norm reads one plane, and a block holds 32 MiB between layers. `n` blocks become up to `2n - 1`, where that takes no more memory | The same |
+| `added_residuals` | With `staged_inputs`, each product that ends in a residual adds it to the hidden state. The norm reads one plane, and a block holds 32 MiB between layers. `n` blocks become `2n - 1` in the same memory | The same |
 | `end_pass` | A rest of up to 15 positions leaves the blocks of four for one exact pass | Those of plain steps |
 | `recurrent_blocks` | With `staged_inputs`, the recurrence takes 16 positions at a time in the matrix units, with FP32 sums. One kernel also makes its values and its gated output | Others: the state differs by rounding |
 | `padded_tail` | One last block, padded to 64, holds every position before the final one. A rest below 16 takes the pass | The same for rests of 0 and 16 to 31. Others change |
@@ -82,6 +82,9 @@ At 10,000 tokens the weights are expanded once, not again for the last block. Th
 - 2026-12-30 · At `19554156` the served forms read 10,000 tokens in 6,676 ms against 6,999, 20,000 in 13,406 against 14,024, 50,000 in 37,999 against 40,087, 80,000 in 67,970 against 72,185 and 100,000 in 93,247 against 97,703. No length loses.
 - 2026-12-30 · At `cad3d0e8` the eight runs before a draw and under a rule kept every bit.
 - 2026-12-30 · The first request of a loaded model took 95 to 176 ms more than the second at 10,000 tokens. It is the first to bind the caches and the work space. The measurement `first_request_measure` is at `a9dcfe62`, outside this change.
+- 2026-12-30 · At `167ffc69` `recurrent_blocks` ran on the device and failed its check, which allowed the worst layer 1.1 times the distance of the usual blocks from plain steps. The ratios were 1.23, 0.88, 0.89 and 1.18 at 2,500, 4,161, 6,176 and 10,000 tokens. All twelve replies of 16 tokens equalled those of plain steps.
+- 2026-12-30 · Replaced that check before any further run, with limits set in advance. The distance is that of the FP16 operands, about 1e-2, and the worst of 24 layers moves by a fifth either way. One check now runs both kernels on the same inputs of a real prompt, in every recurrent layer, against the formulas in f64: the largest error may be twice that of the steps, or 1e-5 of the largest value. The other takes twelve lengths: the geometric mean of the worst-layer ratios may be 1.10, the median of all ratios 1.05, and the largest 1.5.
+- 2026-12-30 · Moved the two forms onto `main` with the six exact ones, for the run that decides them. They stay off.
 
 ## Next step
 
