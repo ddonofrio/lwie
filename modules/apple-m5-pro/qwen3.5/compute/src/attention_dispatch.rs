@@ -396,6 +396,7 @@ thread_local! {
     pub(crate) static SHORT_PAIR_TEST: std::cell::Cell<(bool, usize)> = const { std::cell::Cell::new((true, 0)) };
 }
 
+#[derive(Clone)]
 pub struct AttentionDispatch {
     query: Q8Dispatch,
     kv: Q8Dispatch,
@@ -455,6 +456,24 @@ impl AttentionDispatch {
         cfg!(feature = "attention-chunked") && self.path == AttentionPath::Chunked
             && self.matrix.chunked_rows(start, rows) == rows
             && (start..start + rows).all(|at| self.matrix.chunked_rows(at, 1) == 1)
+    }
+
+    /// The dispatch with which one pass over `rows` rows from `start` reads
+    /// attention as plain steps do, or `None` if there is none. The matrix
+    /// reader gives a row the same bits at every width, so the choice of each
+    /// row must agree and nothing else.
+    #[cfg(all(feature = "speculative", feature = "prefill-fp16"))]
+    pub(crate) fn as_plain_steps(&self, start: usize, rows: usize) -> Option<Self> {
+        if !cfg!(feature = "attention-chunked") || self.path != AttentionPath::Chunked { return None; }
+        let chunked = |row: usize| self.matrix.chunked_rows(start + row, 1) == 1;
+        // A pass splits a lane in parts, and each reads its first rows with the chunked reader.
+        let agrees = (0..rows).step_by(ATTENTION_MAX_ROWS).all(|part| {
+            let width = ATTENTION_MAX_ROWS.min(rows - part);
+            let first = self.matrix.chunked_rows(start + part, width);
+            (0..width).all(|row| chunked(part + row) == (row < first))
+        });
+        if agrees { return Some(self.clone()); }
+        (0..rows).all(chunked).then(|| Self { matrix: MatrixReader::Off, ..self.clone() })
     }
 
     #[cfg(feature = "speculative")]
@@ -845,6 +864,23 @@ mod tests {
     }
 
     #[cfg(feature = "kv-shared")]
+    #[cfg(all(feature = "speculative", feature = "prefill-fp16", feature = "attention-matrix"))]
+    #[test]
+    fn a_pass_at_the_end_of_a_prompt_takes_the_reader_of_plain_steps() {
+        let mut plan = AttentionDispatch::new(8192, 1e-6).unwrap();
+        plan.set_attention_path(AttentionPath::Chunked).unwrap();
+        let matrix = |plan: &AttentionDispatch, start, rows| plan.as_plain_steps(start, rows).unwrap().matrix;
+        // Plain steps without a head never take the matrix reader, and lanes do.
+        plan.set_matrix_reader(MatrixReader::auto()).unwrap();
+        assert_eq!(matrix(&plan, 100, 16), MatrixReader::auto());
+        for start in [2040, 2047, 5000] { assert_eq!(matrix(&plan, start, 16), MatrixReader::Off); }
+        // With one, the position alone decides.
+        plan.set_matrix_reader(MatrixReader::drafted()).unwrap();
+        for start in [100, 2990, 5000] { assert_eq!(matrix(&plan, start, 16), MatrixReader::drafted()); }
+        plan.set_attention_path(AttentionPath::Legacy).unwrap();
+        assert!(plan.as_plain_steps(100, 2).is_none());
+    }
+
     #[test]
     fn modes_use_the_visible_prefix_including_the_current_token() {
         let auto=KvSharing::auto();

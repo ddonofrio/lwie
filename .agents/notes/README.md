@@ -256,3 +256,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Apply the review of the README](2026-12-30-readme-review.md)
 - [List the supported models in the README](2026-12-30-readme-supported-models.md)
 - [Name the Qwen3.5 family in the README list](2026-12-30-readme-qwen35-family.md)
+- [Switch the forms of the prompt pass one by one](2026-12-30-prompt-forms.md)

@@ -61,6 +61,8 @@ pub(crate) fn entry(kernel: Kernel) -> &'static str {
         #[cfg(feature = "prefill-fp16")]
         Kernel::PrefillHalfDeltaFour => "lwie_prefill_half_delta_four",
         #[cfg(feature = "prefill-fp16")]
+        Kernel::PrefillDeltaEight => "lwie_prefill_delta_eight",
+        #[cfg(feature = "prefill-fp16")]
         Kernel::PrefillAttentionBlock => "lwie_prefill_attention_block",
         #[cfg(feature = "prefill-fp16")]
         Kernel::PrefillAttentionBlockHalf => "lwie_prefill_attention_block_half",
@@ -184,6 +186,9 @@ pub(crate) struct Pipelines {
     recurrent_inputs: Option<OwnedMetal>,
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
     recurrent_inputs_checked: bool,
+    /// The packed step of the recurrence, once a session asks for it.
+    #[cfg(feature = "prefill-fp16")]
+    delta_eight: Option<OwnedMetal>,
     #[cfg(feature = "prefill-fp16")]
     registers: Option<OwnedMetal>,
     #[cfg(feature = "prefill-fp16")]
@@ -266,6 +271,8 @@ impl Pipelines {
             recurrent_inputs: None,
             #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
             recurrent_inputs_checked: false,
+            #[cfg(feature = "prefill-fp16")]
+            delta_eight: None,
             #[cfg(feature = "prefill-fp16")]
             registers: None,
             #[cfg(feature = "prefill-fp16")]
@@ -438,6 +445,33 @@ impl Pipelines {
         self.half.as_mut().and_then(|half| std::mem::replace(&mut half.delta_four, replacement))
     }
 
+    /// Compile the packed step of the recurrence. Without it the four-row one stays.
+    #[cfg(feature = "prefill-fp16")]
+    pub(crate) unsafe fn try_enable_delta_eight(&mut self, device: *const c_void) {
+        if self.delta_eight.is_none() {
+            self.delta_eight = unsafe {
+                Self::compile_alone(device, include_str!("prefill_delta_eight.metal"), entry(Kernel::PrefillDeltaEight))
+            };
+        }
+    }
+
+    #[cfg(feature = "prefill-fp16")]
+    pub(crate) fn supports_delta_eight(&self) -> bool { self.delta_eight.is_some() }
+
+    /// The entry `name` of a library with `source` alone, in threadgroups of 128.
+    #[cfg(feature = "prefill-fp16")]
+    unsafe fn compile_alone(device: *const c_void, source: &str, name: &str) -> Option<OwnedMetal> {
+        let mut error = [0; 1024];
+        let library = OwnedMetal(unsafe {
+            lwie_metal_library(device, source.as_ptr(), source.len(), error.as_mut_ptr(), error.len())
+        });
+        if library.0.is_null() { return None; }
+        let pipeline = OwnedMetal(unsafe {
+            lwie_metal_pipeline(device, library.0, name.as_ptr(), name.len(), 128, error.as_mut_ptr(), error.len())
+        });
+        (!pipeline.0.is_null()).then_some(pipeline)
+    }
+
     /// Prepare the optional owner before requests. Keep failure local to this path.
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
     pub(crate) unsafe fn try_enable_recurrent_inputs(&mut self, device: *const c_void) {
@@ -450,17 +484,7 @@ impl Pipelines {
 
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
     unsafe fn compile_recurrent_inputs(device: *const c_void, source: &str) -> Option<OwnedMetal> {
-        let mut error = [0; 1024];
-        let library = OwnedMetal(unsafe {
-            lwie_metal_library(device, source.as_ptr(), source.len(), error.as_mut_ptr(), error.len())
-        });
-        if library.0.is_null() { return None; }
-        let name = "lwie_prefill_recurrent_inputs_owned";
-        let pipeline = OwnedMetal(unsafe {
-            lwie_metal_pipeline(device, library.0, name.as_ptr(), name.len(), 128,
-                error.as_mut_ptr(), error.len())
-        });
-        (!pipeline.0.is_null()).then_some(pipeline)
+        unsafe { Self::compile_alone(device, source, "lwie_prefill_recurrent_inputs_owned") }
     }
 
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
@@ -795,6 +819,8 @@ impl Pipelines {
         if kernel == Kernel::PrefillHalfDeltaFour {
             return self.half.as_ref().and_then(|half| half.delta_four.as_ref()).map_or(ptr::null(), |p| p.0);
         }
+        #[cfg(feature = "prefill-fp16")]
+        if kernel == Kernel::PrefillDeltaEight { return self.delta_eight.as_ref().map_or(ptr::null(), |p| p.0); }
         #[cfg(feature = "prefill-fp16")]
         if kernel == Kernel::PrefillHalfFfnRms {
             return self.half.as_ref().and_then(|half| half.ffn_rms.as_ref()).map_or(ptr::null(), |p| p.0);

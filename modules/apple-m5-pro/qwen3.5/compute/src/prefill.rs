@@ -173,8 +173,8 @@ pub(crate) trait PrefillEncoder: Encoder {
     #[cfg(feature = "prefill-fp16")]
     fn begin_layer(&mut self) {}
 
-    /// Whether full blocks narrower than 2,048 positions run the kernels of
-    /// one that wide.
+    /// Whether the block that began runs the kernels of a full one of 2,048
+    /// positions at its own width.
     #[cfg(feature = "prefill-fp16")]
     fn has_full_kernels(&self) -> bool { false }
 
@@ -513,8 +513,13 @@ impl Workspace {
         // Without a head the last layer stops at its K/V, the only part of
         // it later decode reads. With one it runs to the output norm.
         let complete=head.is_some();
+        e.begin_prefill_block(self.n as u32, self.storage_n as u32, _full_block);
         #[cfg(feature="prefill-fp16")]
-        let share = _full_block && !complete && self.storage_n == self.n && (self.n == HALF_FULL_WIDTH || e.has_full_kernels());
+        let full_kernels = e.has_full_kernels();
+        #[cfg(feature="prefill-fp16")]
+        let share = !complete && (full_kernels || (_full_block && self.storage_n == self.n && self.n == HALF_FULL_WIDTH));
+        #[cfg(not(feature="prefill-fp16"))]
+        let full_kernels = false;
         #[cfg(not(feature="prefill-fp16"))]
         let share = false;
         // Fixed for this physical block. Do not select a layout per layer.
@@ -523,7 +528,6 @@ impl Workspace {
         #[cfg(not(feature = "prefill-hybrid"))]
         let half_ffn = false;
         let (gate, up, _shifted) = self.ffn_planes(half_ffn);
-        e.begin_prefill_block(self.n as u32, _full_block);
         #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
         let recurrent = if share {
             e.recurrent_inputs_destination(|| self.recurrent_source())
@@ -670,7 +674,7 @@ impl Workspace {
             }
             e.buffer_barrier()?;
             #[cfg(feature = "prefill-fp16")]
-            let half_norm = !_shifted && share && e.stage_ffn_half_norm(self.n as u32,
+            let half_norm = !_shifted && share && e.stage_ffn_half_norm([self.n as u32, self.storage_n as u32],
                 [self.hidden.slice, self.projected.slice, layer.post_attention_norm, self.norm.slice])?;
             #[cfg(not(feature = "prefill-fp16"))]
             let half_norm = false;
@@ -683,7 +687,8 @@ impl Workspace {
             } else {
                 let layout=if cfg!(feature="split-ffn") {WeightLayout::SplitRows} else {WeightLayout::RowBlocks};
                 self.project_layout(e,layer.ffn_gate,self.norm,gate,INTERMEDIATE,HIDDEN,layout)?;
-                let fused = !_shifted && self.storage_n == self.n && e.fuse_prefill_up(gate.slice, self.n);
+                let fused = !_shifted && (self.storage_n == self.n || full_kernels)
+                    && e.fuse_prefill_up(gate.slice, self.storage_n);
                 self.project_layout(e,layer.ffn_up,self.norm,up,INTERMEDIATE,HIDDEN,layout)?;
                 if fused {
                     activation = up;
@@ -810,6 +815,12 @@ pub(crate) struct Plan {
     /// Pad the whole remainder of a prompt into one block. Its operands round
     /// differently from two blocks, so it serves embeddings only.
     pub(crate) one_tail: bool,
+    /// Leave a remainder of up to 15 positions to the caller, not to blocks of four.
+    #[cfg(feature = "prefill-fp16")]
+    pub(crate) leave_rest: bool,
+    /// Pad the last block of a generation prompt to a tile of 64 positions.
+    #[cfg(feature = "prefill-fp16")]
+    pub(crate) padded_tail: bool,
     /// The work space is in pieces (`crate::prompt_space`).
     pub(crate) seated: bool,
 }
@@ -823,6 +834,10 @@ impl Plan {
             #[cfg(feature = "prefill-fp16")]
             stretch: None,
             one_tail: false,
+            #[cfg(feature = "prefill-fp16")]
+            leave_rest: false,
+            #[cfg(feature = "prefill-fp16")]
+            padded_tail: false,
             seated: false,
         }
     }
@@ -897,7 +912,7 @@ impl Plan {
     #[cfg(feature = "prefill-fp16")]
     pub(crate) fn trial(&self) -> Self {
         let first = &self.widths[0];
-        Self { one_tail: self.one_tail, ..Self::new(first.hidden.slice.buffer, first.wide_rows) }
+        Self { one_tail: self.one_tail, leave_rest: self.leave_rest, padded_tail: self.padded_tail, ..Self::new(first.hidden.slice.buffer, first.wide_rows) }
     }
 
     /// Whether the expanded tensors are in parts (`WEIGHT_PART_BYTES`).
@@ -921,10 +936,13 @@ impl Plan {
     pub(crate) fn shared_pieces(&self, prompt: usize, layout: &SharedLayout) -> Vec<usize> {
         let block = self.full_for(prompt).beside_len(Turn::Layer);
         let mut pieces = if self.cuts_weights() { vec![WEIGHT_PART_BYTES; CUT_BANK_BYTES / WEIGHT_PART_BYTES] } else {
-            if layout.turn == Turn::Tensor || layout.blocks != LAYER_BANK_BYTES { return vec![layout.bytes]; }
+            if layout.turn == Turn::Tensor { return vec![layout.bytes]; }
             let ffn = 2 * HIDDEN * INTERMEDIATE;
             let mixer = (LAYER_BANK_BYTES - 2 * ffn) / 2;
-            vec![ffn, ffn, mixer, mixer]
+            let mut bank = vec![ffn, ffn, mixer, mixer];
+            // The room for prepared recurrent inputs.
+            if layout.blocks > layout.bank { bank.push(layout.blocks - layout.bank); }
+            bank
         };
         let mut left = layout.bytes - layout.blocks;
         while left > 0 {
@@ -980,6 +998,14 @@ impl Plan {
             let mut work = full.tail(rest.next_multiple_of(TILE));
             work.n = rest;
             push(work, false);
+            return blocks;
+        }
+        #[cfg(feature = "prefill-fp16")]
+        if self.padded_tail && rest >= MIN_PADDED_TAIL {
+            let mut work = full.tail(rest.next_multiple_of(2 * TILE).min(full.n));
+            work.n = rest;
+            push(work, false);
+            if let Some(stretch) = self.stretch { blocks.retain(|block| block.positions.end <= stretch.end); }
             return blocks;
         }
         // Keep the remaining complete 32-position tiles in a single block
@@ -1045,6 +1071,8 @@ impl Plan {
         // The next stretch goes on from here.
         #[cfg(feature = "prefill-fp16")]
         if self.stretch.is_some_and(|s| s.end < tokens.len()) { return Ok(consumed); }
+        #[cfg(feature = "prefill-fp16")]
+        if self.leave_rest { return Ok(consumed); }
         let small = seat(&self.widths[1]);
         while consumed + small.n < tokens.len() {
             small.encode(e, b, start + consumed, &tokens[consumed..consumed + small.n], head, false, None)?;
@@ -1217,6 +1245,30 @@ mod tests {
                 assert!(Workspace::new(9,n,true).len<=p.bytes());
             }
         }
+    }
+
+    #[cfg(feature = "prefill-fp16")]
+    #[test]
+    fn a_padded_tail_takes_every_position_after_the_full_blocks() {
+        let mut plan = Plan::new(9, true).with_wide_hybrid(HALF_FULL_WIDTH);
+        (plan.leave_rest, plan.padded_tail) = (true, true);
+        for prompt in 2050..=2 * HALF_FULL_WIDTH + 80 {
+            let blocks = plan.blocks(plan.full_for(prompt), 0, prompt);
+            let rest = (prompt - 2) % HALF_FULL_WIDTH + 1;
+            let end = blocks.last().unwrap().positions.end;
+            assert_eq!(blocks.iter().map(|b| b.positions.len()).sum::<usize>(), end);
+            if rest < MIN_PADDED_TAIL {
+                // The pass at the end holds the rest and the last position.
+                assert!(blocks.last().unwrap().full && prompt - end == rest + 1);
+                continue;
+            }
+            let tail = &blocks.last().unwrap().work;
+            assert_eq!((prompt - end, tail.n), (1, rest));
+            assert!(tail.storage_n % 64 == 0 && tail.storage_n >= rest && tail.storage_n <= HALF_FULL_WIDTH && tail.len <= plan.bytes());
+        }
+        plan.padded_tail = false;
+        let last = |prompt| plan.blocks(plan.full_for(prompt), 0, prompt).last().unwrap().positions.end;
+        assert_eq!([last(10_000), last(20_000)], [9_984, 19_999]);
     }
 
     #[cfg(feature="prefill-hybrid")]

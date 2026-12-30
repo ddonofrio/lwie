@@ -134,7 +134,7 @@ fn stage(kernel: Kernel, inline: Option<(usize, &[u8])>) -> Stage {
     #[cfg(all(feature = "attention-chunked", feature = "kv-fp16"))]
     if kernel == Kernel::AttentionChunksSplitF16Packed { return Stage::Attention; }
     #[cfg(feature = "prefill-fp16")]
-    if matches!(kernel, Kernel::PrefillHalfDeltaTwo | Kernel::PrefillHalfDeltaFour) { return Stage::DeltaStep; }
+    if matches!(kernel, Kernel::PrefillHalfDeltaTwo | Kernel::PrefillHalfDeltaFour | Kernel::PrefillDeltaEight) { return Stage::DeltaStep; }
     #[cfg(feature = "prefill-fp16")]
     if kernel == Kernel::PrefillDictionaryInputs { return Stage::DictionaryInputs; }
     #[cfg(feature = "prefill-fp16")]
@@ -290,6 +290,28 @@ pub(super) struct Seats {
     pub ends: Vec<crate::prompt_space::End>,
 }
 
+/// A committed command. Its memory must outlive it, so it waits when it drops.
+#[cfg(feature = "prefill-fp16")]
+struct Started(Pending);
+
+#[cfg(feature = "prefill-fp16")]
+impl Started {
+    fn wait(&self) -> io::Result<()> {
+        if unsafe { lwie_hybrid_wait(self.0.buffer.0) } != 0 { return Err(io::Error::other("Metal command did not complete")); }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "prefill-fp16")]
+impl Drop for Started {
+    fn drop(&mut self) { let _ = self.wait(); }
+}
+
+/// Dispatches after which the device starts. Those of eight blocks take longer
+/// than the host needs to encode the rest of a prompt.
+#[cfg(feature = "prefill-fp16")]
+const EARLY_DISPATCHES: usize = 256;
+
 struct HybridEncoder<'a> {
     profile: Option<Profile>,
     queue: &'a OwnedMetal,
@@ -312,6 +334,17 @@ struct HybridEncoder<'a> {
     record: Option<std::cell::RefCell<Vec<Op>>>,
     #[cfg(feature = "prefill-fp16")]
     full_half_block: bool,
+    /// The current block is a last one that runs the kernels of a full one.
+    #[cfg(feature = "prefill-fp16")]
+    tail_block: bool,
+    #[cfg(feature = "prefill-fp16")]
+    forms: crate::prompt_forms::PromptForms,
+    /// The position up to which such a block reads attention with the register reader.
+    #[cfg(feature = "prefill-fp16")]
+    tail_register_end: usize,
+    /// The command that the device runs while the host encodes the rest.
+    #[cfg(feature = "prefill-fp16")]
+    started: Option<Started>,
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
     recurrent_inputs: bool,
     #[cfg(feature="prefill-fp16")]
@@ -753,8 +786,21 @@ thread_local! {
 #[cfg(feature = "prefill-fp16")]
 impl HybridEncoder<'_> {
     /// Whether a block of `n` positions keeps FP16 results between products:
-    /// one of 2,048, or a full block of a later stretch.
-    fn is_direct(&self, n: u32) -> bool { n == DIRECT_HALF_POSITIONS || (self.cut && self.full_half_block) }
+    /// one of 2,048, a full block of a later stretch, or a last one that fills tiles.
+    fn is_direct(&self, n: u32) -> bool {
+        n == DIRECT_HALF_POSITIONS || self.tail_block || (self.cut && self.full_half_block)
+    }
+
+    /// Hand what is encoded to the device and go on in a new command.
+    fn start_early(&mut self) -> io::Result<()> {
+        if self.profile.is_some() || self.started.is_some() { return Ok(()); }
+        let next = Pending::begin(self.queue)?;
+        let mut first = self.pending.replace(next).ok_or_else(|| io::Error::other("Missing hybrid command"))?;
+        first.end();
+        unsafe { lwie_hybrid_commit(first.buffer.0) };
+        self.started = Some(Started(first));
+        Ok(())
+    }
 
     fn expand_weights(&mut self, tensor: StagedWeights, w: Slice) -> io::Result<()> {
         let StagedWeights { source, layout, m, k } = tensor;
@@ -869,18 +915,24 @@ impl Encoder for HybridEncoder<'_> {
         true
     }
 
-    fn begin_prefill_block(&mut self, positions: u32, _full: bool) {
+    fn begin_prefill_block(&mut self, positions: u32, _stored: u32, _full: bool) {
         #[cfg(feature = "prefill-fp16")]
-        { self.full_half_block = _full && (self.cut || positions == crate::prefill::HALF_FULL_WIDTH as u32); }
+        {
+            let full = _full && (self.cut || positions == crate::prefill::HALF_FULL_WIDTH as u32);
+            // The fused up projection writes tiles of 64 positions.
+            self.tail_block = self.forms.tail_kernels && !full && self.direct_half_activation
+                && self.half_slots.is_some() && _stored % 64 == 0;
+            self.full_half_block = full || self.tail_block;
+        }
         if let Some(profile) = self.profile.as_mut() {
             profile.block = (profile.block.0 + 1, positions);
         }
     }
 
     #[cfg(feature = "prefill-fp16")]
-    fn stage_ffn_half_norm(&mut self, n: u32, [hidden, residual, rms, source]: [Slice; 4]) -> io::Result<bool> {
+    fn stage_ffn_half_norm(&mut self, [n, stored]: [u32; 2], [hidden, residual, rms, source]: [Slice; 4]) -> io::Result<bool> {
         let Some((_, x)) = self.half_slots else { return Ok(false); };
-        if !self.full_half_block || !self.direct_half_activation || !self.is_direct(n)
+        if !self.full_half_block || !self.direct_half_activation || !self.is_direct(stored)
             || !self.pipelines.supports_half_ffn_rms()
         {
             return Ok(false);
@@ -900,7 +952,7 @@ impl Encoder for HybridEncoder<'_> {
         self.encoder()?.dispatch(Kernel::PrefillHalfFfnRms, n, crate::residual_rms::THREADS,
             &[hidden, residual, rms, x], inline)?;
         self.encoder()?.buffer_barrier()?;
-        self.staged_half_input = Some(HalfInput { source, positions: n, columns: WIDTH, stride: WIDTH });
+        self.staged_half_input = Some(HalfInput { source, positions: stored, columns: WIDTH, stride: WIDTH });
         self.share_half_input = false;
         self.gate_half_norm = true;
         #[cfg(test)]
@@ -961,7 +1013,9 @@ impl Encoder for HybridEncoder<'_> {
             if let Some((block, groups, params)) = block_attention(self.attention, kernel, groups, inline) {
                 let (first, n) = (word(&params, 0) as usize, word(&params, 1) as usize);
                 let narrow = self.cut && self.full_half_block && block == Kernel::PrefillAttentionBlockHalf
-                    && first + n <= self.single_register_end && self.pipelines.supports_prefill_registers();
+                    && first + n <= self.single_register_end
+                    || self.tail_block && block == Kernel::PrefillAttentionBlockHalf && first + n <= self.tail_register_end;
+                let narrow = narrow && self.pipelines.supports_prefill_registers();
                 let block = if narrow { Kernel::PrefillAttentionBlockHalfRegisters } else { block };
                 let block = register_attention_for_block(block, word(&params, 0) as usize,
                     word(&params, 1) as usize, self.register_full_end, self.single_register_end,
@@ -991,6 +1045,9 @@ impl Encoder for HybridEncoder<'_> {
                     #[cfg(not(test))]
                     let enabled=true;
                     if enabled {
+                        if self.forms.delta_eight && self.pipelines.supports_delta_eight() {
+                            return self.encoder()?.dispatch(Kernel::PrefillDeltaEight,groups/8,threads,bindings,inline);
+                        }
                         if self.full_half_block && self.is_direct(width)
                             && self.pipelines.supports_half_delta_four()
                         {
@@ -1165,7 +1222,7 @@ impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
     }
 
     #[cfg(feature = "prefill-fp16")]
-    fn has_full_kernels(&self) -> bool { self.cut }
+    fn has_full_kernels(&self) -> bool { self.tail_block || (self.cut && self.full_half_block) }
 
     #[cfg(feature = "prefill-fp16")]
     fn begin_layer(&mut self) {
@@ -1184,7 +1241,12 @@ impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
         if let Some((_, x)) = self.half_slots.as_mut() { *x = inputs; }
         self.staged_half_input = None;
         self.share_half_input = false;
+        let mut dispatches = 0;
         for op in super::prefill_shared::interleave(blocks, turn) {
+            if self.forms.early_commit && self.started.is_none() {
+                dispatches += usize::from(matches!(op, Op::Dispatch { .. }));
+                if dispatches > EARLY_DISPATCHES && op == Op::Barrier { self.start_early()?; }
+            }
             match op {
                 Op::Mark(block, stage) => self.enter((block, stage))?,
                 Op::Weights(tensor, place) => self.expand_weights(tensor, place)?,
@@ -1272,12 +1334,12 @@ impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
         if !RECURRENT_INPUTS.get().0 { return None; }
         let raw = layout()?;
         let (weights, inputs) = self.half_slots?;
-        let owner = self.handles.get(weights.buffer)?;
-        let blocked = self.handles.get(raw.buffer)?;
-        let input_owner = self.handles.get(inputs.buffer)?;
-        if weights.byte_offset != 0 || owner == blocked || owner == input_owner {
-            return None;
-        }
+        // A slot whose pieces are all at the ends of the caches has no buffer.
+        let same = |slice: Slice| -> Option<bool> {
+            let [a, b] = [*self.handles.get(weights.buffer)?, *self.handles.get(slice.buffer)?];
+            Some(slice.buffer == weights.buffer || (!a.is_null() && a == b))
+        };
+        if weights.byte_offset != 0 || same(raw)? || same(inputs)? { return None; }
         // QKV's FP16 expansion fills this prefix of W in both the dense and
         // dictionary paths. QKV, Z and rank have finished their reads. Its
         // consumer uses this temporary before the next O weight expansion.
@@ -1333,6 +1395,9 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
     let mut handles=fed_handles(&model.handles,head);
     #[cfg(feature="prefill-fp16")]
     let mut half_slots=None;
+    // The usual pass serves everything but the prompt of a request.
+    #[cfg(feature = "prefill-fp16")]
+    let forms = if select && head.is_none() && model.half_prefill { model.prompt_forms } else { Default::default() };
     #[cfg(feature = "prefill-fp16")]
     let mut shared = None;
     #[cfg(feature="prefill-fp16")]
@@ -1367,6 +1432,11 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
             }
         }
         half_slots=Some((Slice{buffer:base,byte_offset:0},Slice{buffer:base+1,byte_offset:0}));
+        // Room for prepared recurrent inputs, where the caches hold it.
+        #[cfg(feature = "sequences")]
+        let prepares = forms.recurrent_inputs && !ends.is_empty() && !model.blocked_prefill.as_ref().is_some_and(|p| p.plan.cuts_weights());
+        #[cfg(not(feature = "sequences"))]
+        let prepares = false;
         let usual = crate::prefill::auto_shared_blocks(tokens.len(), model.is_tight());
         let stretch = model.blocked_prefill.as_ref().and_then(|p| p.plan.stretch);
         let selected = match (stretch, model.shared_blocks) {
@@ -1376,16 +1446,18 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
         };
         let automatic = stretch.is_none() && model.shared_blocks == 0 && usual < selected;
         // The usual count when the memory is too short for a larger one.
-        for count in std::iter::once(selected).chain(automatic.then_some(usual)) {
+        let counts = std::iter::once(selected).chain(automatic.then_some(usual));
+        for (count, room) in counts.flat_map(|count| [(count, true), (count, false)]).filter(|&(_, room)| prepares || !room) {
             if count < 2 || shared.is_some() { break; }
             let mut ends = ends.clone();
-            let layout = model.blocked_prefill.as_ref().and_then(|p| p.plan.shared_layout(skip, tokens.len(), count, staged.is_some()));
+            let layout = model.blocked_prefill.as_ref().and_then(|p| p.plan.shared_layout(skip, tokens.len(), count, staged.is_some() || room));
             // What the caches' ends don't hold.
             let mut size = layout.map_or(0, |layout| layout.bytes);
             let mut seated = places.clone();
             if let Some(layout) = layout.filter(|_| !ends.is_empty()) {
                 let pieces = model.blocked_prefill.as_ref().map_or(Vec::new(), |p| p.plan.shared_pieces(tokens.len(), &layout));
                 size = seated.seat(&mut ends, Slice { buffer: handles.len(), byte_offset: 0 }, &pieces, handles.len());
+                if room && size != 0 { continue; }
             }
             let limit = unsafe { lwie_metal_max_buffer(model.device.0) };
             // Without room, every block expands its own weights. The device's
@@ -1416,14 +1488,16 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
     if mode.is_some() { eprintln!("prefill_host staging_alloc_ms={:.3}",(host_seconds()-started)*1e3); }
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
     let prepared_plain_queries = head.is_none()
-        && model.prepared_pair.as_ref().is_some_and(|pair| pair.staging.is_some());
+        && (model.prepared_pair.as_ref().is_some_and(|pair| pair.staging.is_some())
+            || forms.device_queries && model.bindings.workspace.sequences() == 1);
     #[cfg(all(feature = "prefill-fp16", feature = "sequences", feature = "sampling"))]
     let prepared_plain_queries = prepared_plain_queries && model.sampling().is_none();
     #[cfg(all(feature = "prefill-fp16", not(feature = "sequences")))]
     let prepared_plain_queries = false;
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
     let recurrent_inputs = _plain_prefill && head.is_none() && mode.is_none()
-        && model.prepared_pair.as_ref().is_some_and(|pair| pair.staging.is_some())
+        && (model.prepared_pair.as_ref().is_some_and(|pair| pair.staging.is_some())
+            || forms.recurrent_inputs && model.bindings.workspace.sequences() == 1)
         && model.pipelines.supports_recurrent_inputs() && model.pipelines.supports_half_delta_four()
         && model.prefill_attention != crate::attention_dispatch::PrefillAttention::Query;
     #[cfg(all(feature = "prefill-fp16", feature = "sequences", feature = "sampling"))]
@@ -1460,6 +1534,8 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
         Some(stretch) => if single_register { origin + stretch.end } else { 0 },
         None => single_register_end(register_full_end, model.capacity(), single_register),
     };
+    #[cfg(feature = "prefill-fp16")]
+    let tail_register_end = if single_register { usize::MAX } else { LAST_REGISTER_BLOCK + REGISTER_BLOCK_WIDTH };
     let mut encoder=HybridEncoder {
         profile:mode.map(|mode| Profile {mode,block:(0,0),label:((0,0),Stage::Other),used:false,started:host_seconds(),
             committed:Vec::new()}),
@@ -1477,6 +1553,14 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
             && (!cfg!(test) || std::env::var_os("LWIE_TEST_UNFUSED_HALF_ACTIVATE").is_none()),
         #[cfg(feature = "prefill-fp16")]
         full_half_block: false,
+        #[cfg(feature = "prefill-fp16")]
+        tail_block: false,
+        #[cfg(feature = "prefill-fp16")]
+        forms,
+        #[cfg(feature = "prefill-fp16")]
+        tail_register_end,
+        #[cfg(feature = "prefill-fp16")]
+        started: None,
         #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
         recurrent_inputs,
         #[cfg(feature = "prefill-fp16")]
@@ -1511,6 +1595,19 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
     let feed=block_feed(head,base);
     let consumed=plan.encode_hybrid(&mut encoder,&model.bindings,origin,tokens,feed.as_ref(),&replay)?;
     if consumed>=tokens.len() { return Err(io::Error::other("Empty hybrid prompt")); }
+    #[cfg(all(feature = "prefill-fp16", feature = "speculative"))]
+    let pass = NativeModel::prompt_end_pass(&model.dispatch, origin + consumed, tokens.len() - consumed);
+    #[cfg(all(feature = "prefill-fp16", feature = "speculative"))]
+    let consumed = match pass.filter(|_| whole && forms.joins_steps()) {
+        Some(plan) => {
+            let normalized = model.bindings.workspace.ffn().normalized;
+            crate::speculate::Scratch::prompt(model.prompt_slot)
+                .encode_prompt(&mut encoder, &model.bindings, &plan, origin + consumed, &tokens[consumed..], normalized)?;
+            model.dispatch.encode_selection(&mut encoder, &model.bindings)?;
+            tokens.len()
+        }
+        None => consumed,
+    };
     for (offset,&id) in tokens[consumed..].iter().enumerate().filter(|_| whole) {
         let position=origin+consumed+offset;
         feed_before(&mut encoder,&model.bindings,head,base,position,id)?;
@@ -1522,7 +1619,10 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
         feed_after(&mut encoder,&model.bindings,head,base)?;
     }
     if let Some(profile)=encoder.profile.take() { return encoder.finish_profiled(profile); }
-    encoder.pending.take().ok_or_else(||io::Error::other("Missing hybrid command"))?.finish()
+    encoder.pending.take().ok_or_else(||io::Error::other("Missing hybrid command"))?.finish()?;
+    #[cfg(feature = "prefill-fp16")]
+    if let Some(started) = encoder.started.take() { started.wait()?; }
+    Ok(())
 }
 
 /// One plain greedy step at `position`, profiled as `execute` profiles a
@@ -1544,6 +1644,14 @@ pub(super) fn profile_step(model:&NativeModel,position:usize,token:u32,mode:Prof
         direct_half_activation: false,
         #[cfg(feature = "prefill-fp16")]
         full_half_block: false,
+        #[cfg(feature = "prefill-fp16")]
+        tail_block: false,
+        #[cfg(feature = "prefill-fp16")]
+        forms: Default::default(),
+        #[cfg(feature = "prefill-fp16")]
+        tail_register_end: 0,
+        #[cfg(feature = "prefill-fp16")]
+        started: None,
         #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
         recurrent_inputs: false,
         #[cfg(feature = "prefill-fp16")]

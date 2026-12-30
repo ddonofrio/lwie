@@ -24,6 +24,8 @@ pub mod attention_inputs;
 pub mod attention_dispatch;
 
 pub mod recurrent_dispatch;
+#[cfg(feature = "prefill-fp16")]
+pub mod prompt_forms;
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod native_encoder;

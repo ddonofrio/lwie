@@ -1,0 +1,80 @@
+//! Forms of the prompt pass that a session can switch one by one, so that one
+//! build can time each of them against the usual pass.
+use std::io;
+
+/// The variable that names the forms of a session: a list with commas, or `none`.
+pub const VARIABLE: &str = "LWIE_PROMPT_FORMS";
+
+/// Which forms a session's FP16 prompts take. The first six keep every bit.
+/// The last two run the end of a prompt with other arithmetic.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PromptForms {
+    /// The last block runs the kernels of a full one when it fills tiles of 64 positions.
+    pub tail_kernels: bool,
+    /// The steps after the last block, the final one among them, run in one exact pass.
+    pub last_pass: bool,
+    /// A session of one sequence packs the queries of its attention first.
+    pub device_queries: bool,
+    /// A session of one sequence prepares the recurrent inputs of a full block in one kernel.
+    pub recurrent_inputs: bool,
+    /// The step of the recurrence keeps eight rows of a head in each SIMD group.
+    pub delta_eight: bool,
+    /// The device starts while the host still encodes.
+    pub early_commit: bool,
+    /// The up to 15 positions after the last tile leave the blocks of four for that pass.
+    pub end_pass: bool,
+    /// The last block takes the positions after its tiles too, and pads itself.
+    pub padded_tail: bool,
+}
+
+impl PromptForms {
+    /// Whether the blocks leave a remainder of up to 15 positions to the last pass.
+    pub fn leaves_rest(self) -> bool { self.end_pass || self.padded_tail }
+
+    /// Whether the positions after the blocks run in one pass.
+    pub fn joins_steps(self) -> bool { self.last_pass || self.leaves_rest() }
+
+    /// The choice of the environment, or the default without one.
+    pub fn from_environment() -> io::Result<Self> {
+        std::env::var(VARIABLE).map_or(Ok(Self::default()), |names| names.parse())
+    }
+}
+
+impl std::str::FromStr for PromptForms {
+    type Err = io::Error;
+
+    fn from_str(names: &str) -> io::Result<Self> {
+        let mut forms = Self::default();
+        if names == "none" { return Ok(forms); }
+        for name in names.split(',') {
+            *match name {
+                "tail_kernels" => &mut forms.tail_kernels,
+                "last_pass" => &mut forms.last_pass,
+                "device_queries" => &mut forms.device_queries,
+                "recurrent_inputs" => &mut forms.recurrent_inputs,
+                "delta_eight" => &mut forms.delta_eight,
+                "early_commit" => &mut forms.early_commit,
+                "end_pass" => &mut forms.end_pass,
+                "padded_tail" => &mut forms.padded_tail,
+                _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{VARIABLE} has no form {name:?}"))),
+            } = true;
+        }
+        Ok(forms)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forms_come_by_name_and_are_off_without_one() {
+        let forms = |names: &str| names.parse::<PromptForms>().unwrap();
+        assert_eq!(forms("none"), PromptForms::default());
+        assert_eq!(forms("last_pass"), PromptForms { last_pass: true, ..Default::default() });
+        let both = forms("tail_kernels,padded_tail");
+        assert!(both.tail_kernels && both.padded_tail && both.leaves_rest() && both.joins_steps());
+        assert!(!forms("last_pass").leaves_rest() && forms("last_pass").joins_steps());
+        assert!("".parse::<PromptForms>().is_err() && "tail".parse::<PromptForms>().is_err());
+    }
+}
