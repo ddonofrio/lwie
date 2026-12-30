@@ -34,6 +34,37 @@ extern "C" {
     fn lwie_metal_release(object: *const c_void);
 }
 
+/// One kernel of a library of its own, for a measurement.
+///
+/// # Safety
+/// `device` is a live MTLDevice.
+#[cfg(all(test, feature = "prefill-fp16", feature = "speculative"))]
+pub(crate) unsafe fn trial_pipeline(device: *const c_void, source: &str, name: &str, threads: u32) -> io::Result<OwnedMetal> {
+    let mut error = [0_u8; 1024];
+    let library = OwnedMetal(unsafe { lwie_metal_library(device, source.as_ptr(), source.len(), error.as_mut_ptr(), error.len()) });
+    if library.0.is_null() { return Err(setup_error("Trial library", &error)); }
+    let pipeline = OwnedMetal(unsafe {
+        lwie_metal_pipeline(device, library.0, name.as_ptr(), name.len(), threads, error.as_mut_ptr(), error.len())
+    });
+    if pipeline.0.is_null() { return Err(setup_error("Trial pipeline", &error)); }
+    Ok(pipeline)
+}
+
+/// Encode one dispatch of a trial kernel, `inline` after the whole `buffers`.
+///
+/// # Safety
+/// Every handle is live, and the encoder is open.
+#[cfg(all(test, feature = "prefill-fp16", feature = "speculative"))]
+pub(crate) unsafe fn trial_dispatch(encoder: *const c_void, pipeline: *const c_void, groups: u32, threads: u32,
+    buffers: &[*const c_void], inline: &[u8]) -> io::Result<()> {
+    let bindings: Vec<_> = buffers.iter().map(|&buffer| Binding { buffer, offset: 0 }).collect();
+    match unsafe { lwie_metal_dispatch(encoder, pipeline, groups, threads, bindings.as_ptr(), bindings.len(),
+        inline.as_ptr(), inline.len()) } {
+        0 => Ok(()),
+        code => Err(io::Error::other(format!("Trial dispatch refused: {code}"))),
+    }
+}
+
 /// The Metal entry point of a kernel, in the library that serves it.
 #[allow(dead_code)] // Only the optional libraries and the tests ask by kernel.
 pub(crate) fn entry(kernel: Kernel) -> &'static str {
