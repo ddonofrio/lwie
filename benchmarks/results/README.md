@@ -30,6 +30,7 @@ The speed reports and charts of Qwen3.5 were withdrawn that day, because their r
 - [Prompts of Qwen4 in LWIE](qwen4-prompt/README.md) gives the first token from 40 to 99,000 tokens, before and after the faster kernels, the time of each stage, and the agreement with Splash by the prompt route.
 - [New prompts of Qwen4 and their rows on the SSD](qwen4-prompt-rows/README.md) gives the first token of a text that was not read before, with and without what hides the wait for its n-gram rows.
 - [Qwen4 after prompts of 8,000 and 32,000 tokens](qwen4-long-context/README.md) gives the agreement with Splash there, of replies and of the prompt's own rows, and the time and memory of passes up to 97,000 tokens.
+- [Dense products with a whole head in each threadgroup](qwen4-dense-heads/README.md) keeps the program behind the times of QWEN4-73.
 - [Dense products of a Qwen4 prompt](qwen4-prompt-products/README.md) gives the time of each form beside Splash's kernels, and what the fastest saves in whole prompts.
 - [The reused start of a Qwen4 prompt](qwen4-prefix-reuse/README.md) gives the first token of a second turn beside a whole prompt, what the copies of the state cost generation, and the check of their bits.
 - [Qwen4's memory beside Splash's](qwen4-memory/README.md) gives the peak of a request up to 32,000 tokens, before and after three tables stay in their files, and the rate of both forms.

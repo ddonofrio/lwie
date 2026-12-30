@@ -25,9 +25,9 @@ About 8 hours on the Mac mini: Qwen3.5 beside llama.cpp takes about 6 ([#283](ht
 
 ```sh
 export REPO=$HOME/code/lwie TOOLS=$HOME/lwie-beta-series-tools
-git -C "$REPO" fetch origin main claude/project-thread-9rr010
+git -C "$REPO" fetch origin main
 export FROZEN=$(git -C "$REPO" rev-parse origin/main)
-git -C "$REPO" worktree add --detach "$TOOLS" origin/claude/project-thread-9rr010
+git -C "$REPO" worktree add --detach "$TOOLS" origin/main
 alone() { lockf -kt 0 "/private/tmp/lwie-native-$UID.lock" /usr/bin/caffeinate -i "$@"; }
 ```
 
