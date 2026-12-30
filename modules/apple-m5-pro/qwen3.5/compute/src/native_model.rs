@@ -732,6 +732,12 @@ impl NativeModel {
         self.prompt_forms = forms;
         if self.half_prefill && forms.delta_eight { unsafe { self.pipelines.try_enable_delta_eight(self.device.0); } }
         if self.half_prefill && forms.staged_inputs { unsafe { self.pipelines.try_enable_staged_inputs(self.device.0); } }
+        if self.half_prefill && forms.staged_inputs && forms.recurrent_blocks {
+            // Without it the recurrence goes on step by step.
+            let _ready = unsafe { self.pipelines.try_enable_recurrent_blocks(self.device.0) };
+            #[cfg(test)]
+            _ready.unwrap();
+        }
         if self.half_prefill && forms.staged_inputs && forms.added_residuals {
             unsafe { self.pipelines.try_enable_added_residuals(self.device.0); }
         }

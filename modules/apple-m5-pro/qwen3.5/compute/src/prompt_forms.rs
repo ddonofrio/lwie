@@ -6,7 +6,7 @@ use std::io;
 pub const VARIABLE: &str = "LWIE_PROMPT_FORMS";
 
 /// Which forms a session's FP16 prompts take. The first eight keep every bit.
-/// The last two run the end of a prompt with other arithmetic.
+/// The last three change the rounding.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PromptForms {
     /// The last block runs the kernels of a full one when it fills tiles of 64 positions.
@@ -26,6 +26,9 @@ pub struct PromptForms {
     pub added_residuals: bool,
     /// The device starts while the host still encodes.
     pub early_commit: bool,
+    /// With `staged_inputs`, the recurrence takes 16 positions at a time in the matrix units.
+    /// Its sums stay in FP32, and one kernel also makes its values and its output.
+    pub recurrent_blocks: bool,
     /// The up to 15 positions after the last tile leave the blocks of four for that pass.
     pub end_pass: bool,
     /// The last block takes the positions after its tiles too, and pads itself.
@@ -61,6 +64,7 @@ impl std::str::FromStr for PromptForms {
                 "staged_inputs" => &mut forms.staged_inputs,
                 "added_residuals" => &mut forms.added_residuals,
                 "early_commit" => &mut forms.early_commit,
+                "recurrent_blocks" => &mut forms.recurrent_blocks,
                 "end_pass" => &mut forms.end_pass,
                 "padded_tail" => &mut forms.padded_tail,
                 _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{VARIABLE} has no form {name:?}"))),

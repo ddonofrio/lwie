@@ -195,6 +195,16 @@ pub(crate) trait PrefillEncoder: Encoder {
     #[cfg(feature = "prefill-fp16")]
     fn stage_mixer_norm(&mut self, _rows: [u32; 2], _slices: [Slice; 4]) -> io::Result<()> { Err(unsupported()) }
 
+    /// Whether the recurrence takes blocks of positions.
+    #[cfg(feature = "prefill-fp16")]
+    fn solves_recurrence(&self) -> bool { false }
+
+    /// Run the convolution, the recurrence and its gated output in blocks of
+    /// positions, from absolute position `start`. The output is the input of
+    /// the next projection, which names `mixed`.
+    #[cfg(feature = "prefill-fp16")]
+    fn solve_recurrence(&mut self, _rows: [u32; 2], _start: u32, _ranges: Recurrence) -> io::Result<()> { Err(unsupported()) }
+
     /// Write the gated output of the recurrence only as the input of the next
     /// projection. The bindings are the output, Z and the norm weight.
     #[cfg(feature = "prefill-fp16")]
@@ -236,6 +246,30 @@ pub(crate) trait PrefillEncoder: Encoder {
 }
 
 impl PrefillEncoder for crate::native_encoder::MetalEncoder<'_> {}
+
+/// What the recurrence in blocks reads and writes. `pairs` and `solved` are its
+/// scratch: the keys and queries as FP16 parts, and the factors of the blocks.
+#[cfg(feature = "prefill-fp16")]
+#[derive(Clone, Copy)]
+pub(crate) struct Recurrence {
+    pub qkv: Slice,
+    pub z: Slice,
+    pub alpha: Slice,
+    pub beta: Slice,
+    pub history: Slice,
+    pub state: Slice,
+    pub convolution: Slice,
+    pub a: Slice,
+    pub dt_bias: Slice,
+    pub norm: Slice,
+    pub pairs: Slice,
+    pub solved: Slice,
+    pub mixed: Slice,
+}
+
+/// Bytes of a solved block of 16 positions for one value head.
+#[cfg(feature = "prefill-fp16")]
+const SOLVED_BYTES: usize = 2304;
 
 #[derive(Clone)]
 struct Workspace {
@@ -544,6 +578,14 @@ impl Workspace {
             tokens, norm.map(|weights| (weights, self.norm.slice)))
     }
 
+    /// The scratch of the recurrence in blocks: the plane of its output, which
+    /// goes to X, then the keys and values of the attention layers.
+    #[cfg(feature = "prefill-fp16")]
+    fn recurrence_scratch(&self) -> [Slice; 2] {
+        const { assert!(SOLVED_BYTES * HIDDEN / 128 / 16 <= 2 * KEY_VALUE * size_of::<f32>()) };
+        [self.mixed.slice, self.key.slice]
+    }
+
     fn normalize(&self,e:&mut impl Encoder, residual:Plane, weights:Slice) -> io::Result<()> {
         let p=params([1e-6f32.to_bits(),1]);
         e.dispatch(Kernel::PrefillRms,self.n as u32,residual_rms::THREADS,
@@ -575,6 +617,10 @@ impl Workspace {
         #[cfg(feature = "prefill-fp16")]
         let staged = share && !_shifted && e.stages_inputs(self.storage_n);
         #[cfg(feature = "prefill-fp16")]
+        let solves = staged && self.n >= 32 && e.solves_recurrence();
+        #[cfg(not(feature = "prefill-fp16"))]
+        let solves = false;
+        #[cfg(feature = "prefill-fp16")]
         let rows = [self.n as u32, self.storage_n as u32];
         #[cfg(feature = "prefill-fp16")]
         let adds = self.adds;
@@ -585,7 +631,7 @@ impl Workspace {
         if adds && !staged { return Err(io::Error::other("A block cannot add its residuals")); }
         let residual = if adds { self.hidden } else { self.projected };
         #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
-        let recurrent = if share {
+        let recurrent = if share && !solves {
             e.recurrent_inputs_destination(|| self.recurrent_source())
         } else {
             None
@@ -629,53 +675,63 @@ impl Workspace {
                     self.project(e, w.alpha, self.norm, self.alpha, RANK, HIDDEN)?;
                     self.project(e, w.beta, self.norm, self.beta, RANK, HIDDEN)?;
                     e.buffer_barrier()?;
-                    let p=params([self.n as u32,(start%3) as u32]);
-                    let eps=1e-6f32.to_le_bytes();
-                    let prepared = if let Some(alternate) = recurrent {
-                        #[cfg(all(test, feature = "prefill-fp16", feature = "sequences"))]
-                        e.check_recurrent_weight_witness(w.qkv, alternate);
-                        #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
-                        e.prepare_recurrent_inputs([self.qkv.slice, alternate, work.history, w.convolution,
-                            self.alpha.slice, w.dt_bias, w.a], (start % 3) as u32)?;
-                        alternate
-                    } else {
-                        e.dispatch(Kernel::PrefillConv,64,128,
-                            &[self.qkv.slice,work.history,w.convolution],Some((3,&p[..8])))?;
-                        e.buffer_barrier()?;
-                        e.dispatch(Kernel::PrefillDeltaInputs,(self.n*32) as u32,32,
-                            &[self.qkv.slice,self.alpha.slice,self.beta.slice,w.dt_bias,w.a,self.gates.slice],Some((6,&eps)))?;
-                        e.buffer_barrier()?;
-                        self.qkv.slice
-                    };
-                    e.dispatch(Kernel::PrefillDeltaStep,1024,128,
-                        &[prepared,self.gates.slice,work.state,self.mixed.slice],Some((4,&p[..4])))?;
-                    e.buffer_barrier()?;
-                    #[cfg(all(test, feature = "prefill-fp16", feature = "sequences", feature = "sampling", feature = "mtp", feature = "kv-fp16"))]
-                    if share {
-                        e.capture_owner_and_queries(start, index, [work.history, work.state, self.mixed.slice])?;
-                    }
-                    // The next block may run this layer before this block runs
-                    // the next one, so each layer copies its own state.
-                    #[cfg(feature = "speculative")]
-                    if let Some((to, ranges)) = copy.as_mut() {
-                        for (range, at) in ranges.by_ref().take(2) {
-                            let words = (range.byte_len / 16) as u32;
-                            e.dispatch(Kernel::SpecCopy, words.div_ceil(256), 256, &[range.start, offset(*to, at)],
-                                Some((2, &words.to_le_bytes())))?;
+                    if solves {
+                        #[cfg(feature = "prefill-fp16")]
+                        {
+                            let [pairs, solved] = self.recurrence_scratch();
+                            e.solve_recurrence(rows, start as u32, Recurrence {
+                                qkv: self.qkv.slice, z: self.z.slice, alpha: self.alpha.slice, beta: self.beta.slice,
+                                history: work.history, state: work.state, convolution: w.convolution, a: w.a, dt_bias: w.dt_bias,
+                                norm: w.norm, pairs, solved, mixed: self.mixed.slice,
+                            })?;
+                            #[cfg(feature = "speculative")]
+                            copy_state(e, &mut copy)?;
+                            if adds { e.add_next_projection()?; }
+                            self.project(e, w.output, self.mixed, residual, HIDDEN, HIDDEN)?;
                         }
-                    }
-                    #[cfg(feature = "prefill-fp16")]
-                    if staged { e.stage_recurrent_output(rows, [self.mixed.slice, self.z.slice, w.norm])?; }
-                    #[cfg(not(feature = "prefill-fp16"))]
-                    let staged = false;
-                    if !staged {
-                        e.dispatch(Kernel::PrefillDeltaOutput,(self.n*32) as u32,32,
-                            &[self.mixed.slice,self.z.slice,w.norm],Some((3,&eps)))?;
+                    } else {
+                        let p=params([self.n as u32,(start%3) as u32]);
+                        let eps=1e-6f32.to_le_bytes();
+                        let prepared = if let Some(alternate) = recurrent {
+                            #[cfg(all(test, feature = "prefill-fp16", feature = "sequences"))]
+                            e.check_recurrent_weight_witness(w.qkv, alternate);
+                            #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
+                            e.prepare_recurrent_inputs([self.qkv.slice, alternate, work.history, w.convolution,
+                                self.alpha.slice, w.dt_bias, w.a], (start % 3) as u32)?;
+                            alternate
+                        } else {
+                            e.dispatch(Kernel::PrefillConv,64,128,
+                                &[self.qkv.slice,work.history,w.convolution],Some((3,&p[..8])))?;
+                            e.buffer_barrier()?;
+                            e.dispatch(Kernel::PrefillDeltaInputs,(self.n*32) as u32,32,
+                                &[self.qkv.slice,self.alpha.slice,self.beta.slice,w.dt_bias,w.a,self.gates.slice],Some((6,&eps)))?;
+                            e.buffer_barrier()?;
+                            self.qkv.slice
+                        };
+                        e.dispatch(Kernel::PrefillDeltaStep,1024,128,
+                            &[prepared,self.gates.slice,work.state,self.mixed.slice],Some((4,&p[..4])))?;
                         e.buffer_barrier()?;
+                        #[cfg(all(test, feature = "prefill-fp16", feature = "sequences", feature = "sampling", feature = "mtp", feature = "kv-fp16"))]
+                        if share {
+                            e.capture_owner_and_queries(start, index, [work.history, work.state, self.mixed.slice])?;
+                        }
+                        // The next block may run this layer before this block runs
+                        // the next one, so each layer copies its own state.
+                        #[cfg(feature = "speculative")]
+                        copy_state(e, &mut copy)?;
+                        #[cfg(feature = "prefill-fp16")]
+                        if staged { e.stage_recurrent_output(rows, [self.mixed.slice, self.z.slice, w.norm])?; }
+                        #[cfg(not(feature = "prefill-fp16"))]
+                        let staged = false;
+                        if !staged {
+                            e.dispatch(Kernel::PrefillDeltaOutput,(self.n*32) as u32,32,
+                                &[self.mixed.slice,self.z.slice,w.norm],Some((3,&eps)))?;
+                            e.buffer_barrier()?;
+                        }
+                        #[cfg(feature = "prefill-fp16")]
+                        if adds { e.add_next_projection()?; }
+                        self.project(e, w.output, self.mixed, residual, HIDDEN, HIDDEN)?;
                     }
-                    #[cfg(feature = "prefill-fp16")]
-                    if adds { e.add_next_projection()?; }
-                    self.project(e, w.output, self.mixed, residual, HIDDEN, HIDDEN)?;
                 }
                 BoundMixer::Attention {weights:w,work}=>{
                     if !last || complete { self.project(e,w.query_gate,self.norm,self.qkv,2*HIDDEN,HIDDEN)?; }
@@ -882,6 +938,19 @@ pub(crate) fn recurrent_copy(b: &Bindings) -> impl Iterator<Item = (crate::decod
         end = (at + range.byte_len).next_multiple_of(256);
         (range, at)
     })
+}
+
+/// Copy the two ranges of the next recurrent layer, when the block takes a copy.
+#[cfg(feature = "speculative")]
+fn copy_state(e: &mut impl Encoder, copy: &mut Option<(Slice, impl Iterator<Item = (crate::decode_workspace::Range, usize)>)>)
+    -> io::Result<()>
+{
+    let Some((to, ranges)) = copy.as_mut() else { return Ok(()) };
+    for (range, at) in ranges.by_ref().take(2) {
+        let words = (range.byte_len / 16) as u32;
+        e.dispatch(Kernel::SpecCopy, words.div_ceil(256), 256, &[range.start, offset(*to, at)], Some((2, &words.to_le_bytes())))?;
+    }
+    Ok(())
 }
 
 /// Bytes of one copy.

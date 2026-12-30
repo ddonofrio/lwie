@@ -138,6 +138,13 @@ fn stage(kernel: Kernel, inline: Option<(usize, &[u8])>) -> Stage {
     #[cfg(feature = "prefill-fp16")]
     if kernel == Kernel::PrefillDictionaryInputs { return Stage::DictionaryInputs; }
     #[cfg(feature = "prefill-fp16")]
+    match kernel {
+        Kernel::PrefillRecurrentSolve => return Stage::DeltaInputs,
+        Kernel::PrefillRecurrentScan => return Stage::DeltaStep,
+        Kernel::PrefillRecurrentKeep => return Stage::Convolution,
+        _ => {}
+    }
+    #[cfg(feature = "prefill-fp16")]
     if kernel == Kernel::PrefillDictionaryScatter { return Stage::DictionaryScatter; }
     #[cfg(feature = "prefill-fp16")]
     if kernel == Kernel::PrefillHalfUp { let (m, k) = shape(inline); return Stage::UpActivate(m, k); }
@@ -1279,6 +1286,37 @@ impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
         let rows = [n, crate::residual_rms::THREADS];
         if hidden == residual { return self.stage_input(Kernel::PrefillAddedNorm, rows, stored, norm, &[hidden, rms, norm]); }
         self.stage_input(Kernel::PrefillStagedNorm, rows, stored, norm, &[hidden, residual, rms, norm])
+    }
+
+    #[cfg(feature = "prefill-fp16")]
+    fn solves_recurrence(&self) -> bool {
+        self.forms.recurrent_blocks && self.pipelines.supports_recurrent_blocks()
+    }
+
+    #[cfg(feature = "prefill-fp16")]
+    fn solve_recurrence(&mut self, [n, stored]: [u32; 2], start: u32, r: crate::prefill::Recurrence) -> io::Result<()> {
+        const BLOCK: u32 = 16;
+        let (_, x) = self.half_slots.ok_or_else(|| io::Error::other("Missing room for staged inputs"))?;
+        if self.gate_half_norm || self.up_gate.is_some() || self.half_activation_source.is_some() || self.staged_only || n < 3 {
+            return Err(io::Error::other("Incomplete FP16 projection"));
+        }
+        const WIDTH: u32 = crate::qwen35::WIDTH as u32;
+        let chunk = [n, start % 3].map(u32::to_le_bytes);
+        let solve = [r.history, r.qkv, r.alpha, r.beta, r.convolution, r.a, r.dt_bias, r.pairs, r.solved];
+        let scan = [r.state, r.pairs, r.solved, r.qkv, r.history, r.convolution, r.norm, r.z, x];
+        for (kernel, groups, threads, bindings) in [
+            (Kernel::PrefillRecurrentSolve, n.div_ceil(BLOCK) * 16, 128, &solve[..]),
+            (Kernel::PrefillRecurrentScan, WIDTH / 128, 256, &scan[..]),
+            (Kernel::PrefillRecurrentKeep, crate::qwen35::RECURRENT_QKV as u32 / 512, 128, &[r.qkv, r.history]),
+        ] {
+            let inline = Some((bindings.len(), chunk.as_flattened()));
+            self.observe(kernel, groups, inline)?;
+            self.encoder()?.dispatch(kernel, groups, threads, bindings, inline)?;
+            self.encoder()?.buffer_barrier()?;
+        }
+        self.staged_half_input = Some(HalfInput { source: r.mixed, positions: stored, columns: WIDTH, stride: WIDTH });
+        (self.share_half_input, self.staged_only) = (true, true);
+        Ok(())
     }
 
     #[cfg(feature = "prefill-fp16")]
