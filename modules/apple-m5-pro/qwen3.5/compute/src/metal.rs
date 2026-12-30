@@ -9,6 +9,7 @@ pub const Q8_MATVEC_ENTRY: &str = "lwie_q8_matvec";
 pub const Q8_SIMD_WIDTH: u32 = 32;
 const ROWS_PER_GROUP: u32 = 4;
 
+#[derive(Clone)]
 pub struct Q8Dispatch {
     pub threadgroups: u32,
     pub threads_per_group: u32,
@@ -154,6 +155,11 @@ pub enum Kernel { Q8MatVec, PrepareHeads, Attention, Convolution, DeltaInputs, D
     PrefillHalfProjection,
     #[cfg(feature="prefill-fp16")] PrefillHalfTile64,
     #[cfg(feature="prefill-fp16")] PrefillHalfFfnRms,
+    #[cfg(feature = "prefill-fp16")] PrefillStagedNorm,
+    #[cfg(feature = "prefill-fp16")] PrefillStagedOutput,
+    #[cfg(feature = "prefill-fp16")] PrefillAddedNorm,
+    #[cfg(feature = "prefill-fp16")] PrefillAddedFfnNorm,
+    #[cfg(feature = "prefill-fp16")] PrefillHalfTile64Added,
     #[cfg(feature="prefill-fp16")] PrefillHalfTile128x32,
     #[cfg(feature="prefill-fp16")]
     PrefillHalfWeight,
@@ -385,10 +391,10 @@ pub(crate) const SPEC_ENTRIES: [[&str; 6]; 4] = [
 /// Adapter contract for a serial Metal compute encoder. Set only the supplied
 /// bindings, dispatch the exact geometry and propagate any backend error.
 pub trait Encoder {
-    /// Begin a prefill block with `positions` input rows. The plan sets
-    /// `full` only when the input fills a configured block.
+    /// Begin a prefill block with `positions` input rows, whose planes hold
+    /// `stored`. The plan sets `full` only when the input fills a configured block.
     #[cfg(feature = "prefill-blocked")]
-    fn begin_prefill_block(&mut self, _positions: u32, _full: bool) {}
+    fn begin_prefill_block(&mut self, _positions: u32, _stored: u32, _full: bool) {}
 
     /// Return true when the next full up projection will also produce
     /// the activation, in the up plane ready for the down projection.
@@ -396,9 +402,10 @@ pub trait Encoder {
     fn fuse_prefill_up(&mut self, _gate: Slice, _positions: usize) -> bool { false }
 
     /// Stage the full feed-forward norm directly into the half input.
-    /// The bindings are hidden, residual, RMS weight and logical norm.
+    /// The bindings are hidden, residual, RMS weight and logical norm. `rows`
+    /// holds the live positions and those of the plane.
     #[cfg(feature = "prefill-fp16")]
-    fn stage_ffn_half_norm(&mut self, _n: u32, _rows: [Slice; 4]) -> io::Result<bool> {
+    fn stage_ffn_half_norm(&mut self, _rows: [u32; 2], _slices: [Slice; 4]) -> io::Result<bool> {
         Ok(false)
     }
 

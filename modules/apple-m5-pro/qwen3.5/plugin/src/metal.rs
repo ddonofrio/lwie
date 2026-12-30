@@ -314,7 +314,8 @@ impl State {
     pub fn status(&self) -> Value {
         json!({"context":self.model.capacity(),"position":self.model.position(),
             "metal_bytes":self.model.metal_allocated_bytes(),"speculation":self.speculation,
-            "prefix_snapshot_bytes":self.model.prefix_snapshot_bytes()})
+            "prefix_snapshot_bytes":self.model.prefix_snapshot_bytes(),
+            "prompt_forms":self.model.prompt_forms().names()})
     }
 
     /// Set the session controls of a request, except the attention reader,

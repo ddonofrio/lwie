@@ -1,0 +1,82 @@
+//! Forms of the prompt pass. A session takes every one that keeps the bits, each
+//! where it applies. A check can switch them one by one, so that one build times
+//! each of them against the pass without any.
+use std::io;
+
+/// The variable that names the forms of a session: a list with commas, or `none`.
+pub const VARIABLE: &str = "LWIE_PROMPT_FORMS";
+
+/// Which forms a session's FP16 prompts take. Every one keeps the bits.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PromptForms {
+    /// The last block runs the kernels of a full one when it fills tiles of 64 positions.
+    pub tail_kernels: bool,
+    /// The steps after the last block, the final one among them, run in one exact pass.
+    pub last_pass: bool,
+    /// A session of one sequence packs the queries of its attention first.
+    pub device_queries: bool,
+    /// A session of one sequence prepares the recurrent inputs of a full block in one kernel.
+    pub recurrent_inputs: bool,
+    /// The kernels that make the inputs of the next products write their FP16 copy too.
+    pub staged_inputs: bool,
+    /// With `staged_inputs`, each product that ends in a residual adds it to the hidden
+    /// state. Nearly twice as many blocks then share an expansion in the same memory.
+    pub added_residuals: bool,
+}
+
+impl PromptForms {
+    /// What a session takes unless told otherwise: every form that keeps the bits.
+    pub const SERVED: Self = Self {
+        tail_kernels: true, last_pass: true, device_queries: true, recurrent_inputs: true,
+        staged_inputs: true, added_residuals: true,
+    };
+
+    /// The names of the forms that are on, as [`VARIABLE`] takes them.
+    pub fn names(self) -> Vec<&'static str> {
+        [("tail_kernels", self.tail_kernels), ("last_pass", self.last_pass), ("device_queries", self.device_queries),
+            ("recurrent_inputs", self.recurrent_inputs), ("staged_inputs", self.staged_inputs), ("added_residuals", self.added_residuals)]
+            .into_iter().filter_map(|(name, on)| on.then_some(name)).collect()
+    }
+
+    /// The choice of the environment, or the served one.
+    pub fn from_environment() -> io::Result<Self> {
+        std::env::var(VARIABLE).map_or(Ok(Self::SERVED), |names| names.parse())
+    }
+}
+
+impl std::str::FromStr for PromptForms {
+    type Err = io::Error;
+
+    fn from_str(names: &str) -> io::Result<Self> {
+        let mut forms = Self::default();
+        if names == "none" { return Ok(forms); }
+        for name in names.split(',') {
+            *match name {
+                "tail_kernels" => &mut forms.tail_kernels,
+                "last_pass" => &mut forms.last_pass,
+                "device_queries" => &mut forms.device_queries,
+                "recurrent_inputs" => &mut forms.recurrent_inputs,
+                "staged_inputs" => &mut forms.staged_inputs,
+                "added_residuals" => &mut forms.added_residuals,
+                _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{VARIABLE} has no form {name:?}"))),
+            } = true;
+        }
+        Ok(forms)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forms_come_by_name_and_the_served_ones_keep_the_bits() {
+        let forms = |names: &str| names.parse::<PromptForms>().unwrap();
+        assert_eq!(forms("none"), PromptForms::default());
+        assert_eq!(forms("tail_kernels,last_pass,device_queries,recurrent_inputs,staged_inputs,added_residuals"), PromptForms::SERVED);
+        assert_eq!(forms(&PromptForms::SERVED.names().join(",")), PromptForms::SERVED);
+        assert!(forms("none").names().is_empty());
+        assert_eq!(forms("last_pass"), PromptForms { last_pass: true, ..Default::default() });
+        assert!("".parse::<PromptForms>().is_err() && "tail".parse::<PromptForms>().is_err());
+    }
+}

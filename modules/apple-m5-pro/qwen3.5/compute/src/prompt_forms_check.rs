@@ -1,0 +1,180 @@
+//! Device checks of the prompt forms (`crate::prompt_forms`): the bits that each
+//! one leaves, and its time beside the usual pass in one process.
+use super::{prompt_space_check::{live, load}, *};
+use crate::{attention_dispatch::MatrixReader, prompt_forms::PromptForms};
+use std::{env, time::Instant};
+
+/// The forms that keep every bit, alone and together.
+const EXACT: [&str; 7] = ["tail_kernels", "last_pass", "device_queries", "recurrent_inputs", "staged_inputs",
+    "tail_kernels,staged_inputs,added_residuals",
+    "tail_kernels,last_pass,device_queries,recurrent_inputs,staged_inputs,added_residuals"];
+
+fn choose(model: &mut NativeModel, names: &str) { model.set_prompt_forms(names.parse::<PromptForms>().unwrap()); }
+
+/// The state, caches and scores after `ids`, and the first 16 tokens.
+fn answer(model: &mut NativeModel, ids: &[u32], names: &str) -> (Vec<Vec<u8>>, Vec<u32>) {
+    choose(model, names);
+    model.reset().unwrap();
+    let mut reply = vec![model.greedy(ids).unwrap()];
+    let state = live(model, ids.len());
+    while reply.len() < 16 { reply.push(model.greedy(&reply[reply.len() - 1..]).unwrap()); }
+    (state, reply)
+}
+
+fn differing(a: &[Vec<u8>], b: &[Vec<u8>]) -> Vec<usize> {
+    a.iter().zip(b).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| i).collect()
+}
+
+/// A digest of each range, because two states of a long prompt take several GB.
+fn digests(state: &[Vec<u8>]) -> Vec<u64> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    state.iter().map(|bytes| { let mut hasher = DefaultHasher::new(); bytes.hash(&mut hasher); hasher.finish() }).collect()
+}
+
+/// Remainders of 0, 1, 15, 16 and 31 after the tiles, tails with an even and an
+/// odd number of tiles, and the readers of a session without and with a head.
+#[test]
+#[ignore = "loads OmniCoder; requires exclusive machine access"]
+fn exact_prompt_forms_leave_the_same_bits() {
+    let (mut model, ids) = load(65_536);
+    let mut failures = Vec::new();
+    for reader in [MatrixReader::auto(), MatrixReader::drafted()] {
+        model.set_matrix_reader(reader).unwrap();
+        for n in [300, 1_100, 2_049, 2_500, 4_161, 6_176, 9_985, 9_986, 10_000, 10_001, 10_016] {
+            let usual = answer(&mut model, &ids[..n], "none");
+            for names in EXACT {
+                let form = answer(&mut model, &ids[..n], names);
+                let differ = differing(&usual.0, &form.0);
+                println!("PROMPT_FORM {reader:?} n={n} forms={names} differ={differ:?} reply_equal={}", usual.1 == form.1);
+                if !differ.is_empty() || usual.1 != form.1 { failures.push(format!("{reader:?} {n} {names}")); }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The same past the 49,152 positions where two sequences stop packing their
+/// queries, past the 98,304 where the register reader ends, and with sampling.
+#[test]
+#[cfg(feature = "sampling")]
+#[ignore = "loads OmniCoder; requires exclusive machine access"]
+fn exact_prompt_forms_leave_the_same_bits_in_long_prompts() {
+    let (mut model, ids) = load(131_072);
+    let mut failures = Vec::new();
+    for (n, sampled) in [(51_201, false), (51_210, true), (100_000, false), (110_600, false)] {
+        let ids: Vec<u32> = ids.iter().copied().cycle().take(n).collect();
+        let params = crate::sample::Params::recommended(7);
+        let mut digest = |names: &str| {
+            model.set_sampling(sampled.then_some(params)).unwrap();
+            let (state, reply) = answer(&mut model, &ids, names);
+            (digests(&state), reply)
+        };
+        let usual = digest("none");
+        for names in ["device_queries", EXACT[EXACT.len() - 1]] {
+            let form = digest(names);
+            let differ: Vec<_> = usual.0.iter().zip(&form.0).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| i).collect();
+            println!("PROMPT_FORM_LONG n={n} sampled={sampled} forms={names} differ={differ:?} reply_equal={}", usual.1 == form.1);
+            if usual != form { failures.push(format!("{n} {names}")); }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The same before a draw and under a rule, which take other routes to the first
+/// token, after a last pass of 2 rows and of 16.
+#[test]
+#[cfg(feature = "sampling")]
+#[ignore = "loads OmniCoder; requires exclusive machine access"]
+fn exact_prompt_forms_leave_the_same_bits_before_a_draw_and_under_a_rule() {
+    use crate::sample::{Params, Rule};
+    /// Every other token can come.
+    struct Even;
+    impl Rule for Even {
+        fn admitted(&mut self, _reply: &[u32]) -> io::Result<Option<Vec<u32>>> {
+            Ok(Some(vec![0x5555_5555; (VOCABULARY as usize).div_ceil(32)]))
+        }
+    }
+    let (mut model, ids) = load(65_536);
+    let mut failures = Vec::new();
+    for ruled in [false, true] {
+        let drawn = Params::recommended(7);
+        let params = if ruled { Params { temperature: 0.0, top_k: 1, top_p: 1.0, min_p: 0.0, ..drawn } } else { drawn };
+        for (n, rows) in [(4_162, 2), (4_176, 16)] {
+            let mut run = |names: &str| {
+                model.set_sampling(Some(params)).unwrap();
+                if ruled { model.set_rule(Box::new(Even), n).unwrap(); }
+                answer(&mut model, &ids[..n], names)
+            };
+            let usual = run("none");
+            assert!(!ruled || usual.1.iter().all(|id| id % 2 == 0), "the rule did not hold");
+            for names in ["last_pass", EXACT[EXACT.len() - 1]] {
+                let form = run(names);
+                let differ = differing(&usual.0, &form.0);
+                println!("PROMPT_FORM_DRAWN ruled={ruled} n={n} rows={rows} forms={names} differ={differ:?} reply_equal={}", usual.1 == form.1);
+                if !differ.is_empty() || usual.1 != form.1 { failures.push(format!("{ruled} {n} {names}")); }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The same where the prompt and its reply fill the context, so that the ends of the
+/// caches have no room: a small context, and the longest one.
+#[test]
+#[ignore = "loads OmniCoder twice; requires exclusive machine access"]
+fn exact_prompt_forms_leave_the_same_bits_in_a_full_context() {
+    let mut failures = Vec::new();
+    for capacity in [10_240, 131_072] {
+        let (mut model, ids) = load(capacity);
+        let ids: Vec<u32> = ids.iter().copied().cycle().take(capacity - 16).collect();
+        let mut run = |names: &str| {
+            let (state, reply) = answer(&mut model, &ids, names);
+            (digests(&state), reply, model.metal_allocated_bytes())
+        };
+        let usual = run("none");
+        let form = run(EXACT[EXACT.len() - 1]);
+        let differ: Vec<_> = (0..usual.0.len()).filter(|&i| usual.0[i] != form.0[i]).collect();
+        println!("PROMPT_FORM_FULL n={} differ={differ:?} reply_equal={} bytes={} usual_bytes={}",
+            ids.len(), usual.1 == form.1, form.2, usual.2);
+        if !differ.is_empty() || usual.1 != form.1 { failures.push(capacity.to_string()); }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Milliseconds to the first token with each form, in alternating order.
+/// `LWIE_FORMS_TOKENS`, `LWIE_FORMS_ARMS` (with `;` between arms) and
+/// `LWIE_FORMS_VISITS` replace the defaults. `LWIE_FORMS_BLOCKS` sets the blocks
+/// that share an expansion, for every arm. The first visit warms up.
+#[test]
+#[ignore = "measures the GPU; requires exclusive machine access"]
+fn prompt_forms_measure() {
+    let text = |name, or: &str| env::var(name).unwrap_or_else(|_| or.into());
+    let lengths: Vec<usize> = text("LWIE_FORMS_TOKENS", "10000,20000,50000").split(',').map(|n| n.parse().unwrap()).collect();
+    let arms = text("LWIE_FORMS_ARMS", &format!("none;{};none", EXACT.join(";")));
+    let arms: Vec<&str> = arms.split(';').collect();
+    let visits: usize = text("LWIE_FORMS_VISITS", "6").parse().unwrap();
+    let (mut model, ids) = load(131_072);
+    model.set_shared_prompt_blocks(text("LWIE_FORMS_BLOCKS", "0").parse().unwrap()).unwrap();
+    for n in lengths {
+        let ids: Vec<u32> = ids.iter().copied().cycle().take(n).collect();
+        let mut times = vec![Vec::new(); arms.len()];
+        for visit in 0..=visits {
+            let mut order: Vec<usize> = (0..arms.len()).collect();
+            if visit % 2 == 1 { order.reverse(); }
+            for arm in order {
+                choose(&mut model, arms[arm]);
+                model.reset().unwrap();
+                let begin = Instant::now();
+                let first = model.greedy(&ids).unwrap();
+                let ms = begin.elapsed().as_secs_f64() * 1e3;
+                println!("PROMPT_FORMS_VISIT n={n} visit={visit} forms={} ms={ms:.2} first={first}", arms[arm]);
+                if visit > 0 { times[arm].push(ms); }
+            }
+        }
+        for (names, mut times) in arms.iter().zip(times) {
+            times.sort_by(f64::total_cmp);
+            println!("PROMPT_FORMS n={n} forms={names} median_ms={:.2} min_ms={:.2} max_ms={:.2}",
+                times[times.len() / 2], times[0], times[times.len() - 1]);
+        }
+    }
+}

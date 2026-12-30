@@ -110,6 +110,7 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | [PREFILL-05](prefill-05.md) | Do a first-layer dictionary and multi-row delta kernels remove repeated recurrent work? | Unrecorded | Recurrent layers during prefill |
 | [PREFILL-06](prefill-06.md) | Which routes shorten short prompts, for generation with equal outputs and for embeddings within tolerance? | Confirmed | Prompts below about 1,000 positions |
 | [PREFILL-07](prefill-07.md) | Why do five device checks of the prompt path fail? | Confirmed | Device checks on Apple M5 Pro |
+| [PREFILL-08](prefill-08.md) | Why does oMLX read a prompt sooner than LWIE? | Open | Prompts of 10,000 tokens and more |
 
 ### Qwen4 on Apple M5 Pro
 

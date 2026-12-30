@@ -38,6 +38,8 @@ fn dedicated_four_row_prefill_preserves_pair_readiness_carry_and_tails() {
     assert!(model.pipelines.supports_half_delta_four());
     assert!(model.prepare_plain_pair().unwrap());
     assert_eq!([model.position_of(0), model.position_of(1)], [Some(0), Some(0)]);
+    // It counts the kernels of the pass without forms.
+    model.set_prompt_forms(Default::default());
     let ready_metal = model.metal_allocated_bytes();
     for (width, offset, n, half, counts) in [
         (2048, OFFSET, 2305, true, [(48, 0), (24, 24)]),

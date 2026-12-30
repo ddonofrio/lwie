@@ -22,6 +22,9 @@ pub use table_file::ModelSource;
 #[path = "table_check.rs"]
 mod table_check;
 #[cfg(all(test, feature = "mtp", feature = "prefill-fp16"))]
+#[path = "prompt_forms_check.rs"]
+mod prompt_forms_check;
+#[cfg(all(test, feature = "prefill-fp16", feature = "mtp"))]
 #[path = "prompt_space_check.rs"]
 mod prompt_space_check;
 
@@ -222,6 +225,8 @@ pub struct NativeModel {
     dictionary_rows: Option<hybrid::DictionaryRows>,
     #[cfg(feature="prefill-fp16")]
     prefill_attention:crate::attention_dispatch::PrefillAttention,
+    #[cfg(feature = "prefill-fp16")]
+    prompt_forms: crate::prompt_forms::PromptForms,
     #[cfg(feature="prefill-hybrid")]
     hybrid_enabled: bool,
     #[cfg(feature="prefill-hybrid")]
@@ -385,6 +390,8 @@ impl NativeModel {
             shared_blocks: 0,
             #[cfg(feature = "prefill-fp16")]
             dictionary_rows: None,
+            #[cfg(feature = "prefill-fp16")]
+            prompt_forms: crate::prompt_forms::PromptForms::from_environment()?,
             #[cfg(feature="prefill-fp16")]
             prefill_attention:crate::attention_dispatch::PrefillAttention::default(),
             #[cfg(feature="prefill-hybrid")]
@@ -714,10 +721,51 @@ impl NativeModel {
         if enabled && cfg!(feature = "kv-fp16") {
             unsafe { self.pipelines.try_enable_prefill_registers(self.device.0, self.queue.0); }
         }
+        #[cfg(feature = "prefill-fp16")]
+        self.set_prompt_forms(self.prompt_forms);
         Ok(())
     }
 
-    /// Let up to `blocks` neighbouring blocks of later FP16 prompts read one
+    /// Choose the forms of later FP16 prompts (`prompt_forms`).
+    #[cfg(feature = "prefill-fp16")]
+    pub fn set_prompt_forms(&mut self, forms: crate::prompt_forms::PromptForms) {
+        self.prompt_forms = forms;
+        if self.half_prefill && forms.staged_inputs { unsafe { self.pipelines.try_enable_staged_inputs(self.device.0); } }
+        if self.half_prefill && forms.staged_inputs && forms.added_residuals {
+            unsafe { self.pipelines.try_enable_added_residuals(self.device.0); }
+        }
+        #[cfg(all(feature = "sequences", feature = "kv-fp16"))]
+        if self.half_prefill && self.bindings.workspace.sequences() == 1 {
+            unsafe {
+                if forms.device_queries { self.pipelines.try_enable_prefill_device_q(self.device.0, self.queue.0); }
+                if forms.recurrent_inputs { self.pipelines.try_enable_recurrent_inputs(self.device.0); }
+            }
+        }
+    }
+
+    /// The forms that prompts of this session can take: those it chose, without the ones
+    /// whose kernels the device did not get or that several sequences do not take.
+    #[cfg(feature = "prefill-fp16")]
+    pub fn prompt_forms(&self) -> crate::prompt_forms::PromptForms {
+        if !self.half_prefill { return Default::default(); }
+        let (chosen, p) = (self.prompt_forms, &self.pipelines);
+        let single = self.bindings.workspace.sequences() == 1;
+        let staged = chosen.staged_inputs && p.supports_staged_inputs();
+        #[cfg(feature = "sequences")]
+        let inputs = p.supports_recurrent_inputs() && p.supports_half_delta_four();
+        #[cfg(not(feature = "sequences"))]
+        let inputs = false;
+        crate::prompt_forms::PromptForms {
+            staged_inputs: staged,
+            added_residuals: staged && single && chosen.added_residuals && p.supports_added_residuals() && p.supports_half_ffn_rms(),
+            device_queries: single && chosen.device_queries && p.supports_prefill_registers() && p.supports_prefill_device_q(),
+            recurrent_inputs: single && chosen.recurrent_inputs && inputs,
+            ..chosen
+        }
+    }
+
+    /// Let `blocks` neighbouring blocks of later FP16 prompts, or up to `2 * blocks - 1`
+    /// that take no more memory (`PromptForms::added_residuals`), read one
     /// expansion of each weight tensor. Zero selects the count by prompt length
     /// and one turns sharing off. The outputs and the state do not change. A
     /// prompt with several blocks holds more scratch while it runs, and expands
@@ -1059,6 +1107,14 @@ impl NativeModel {
         Ok(bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect())
     }
 
+    /// The attention with which the last `count` positions of a prompt, from
+    /// `start`, run in one exact pass, or `None` if they take plain steps.
+    #[cfg(all(feature = "prefill-fp16", feature = "speculative"))]
+    fn prompt_end_pass(dispatch: &DecodeDispatch, start: usize, count: usize) -> Option<crate::attention_dispatch::AttentionDispatch> {
+        if !(2..=crate::speculate::PROMPT_WIDTH).contains(&count) { return None; }
+        dispatch.attention().as_plain_steps(start, count)
+    }
+
     /// Whether a prompt of `count` IDs runs in exact passes: it is short and
     /// a pass reads attention with the arithmetic of plain steps.
     #[cfg(feature = "speculative")]
@@ -1122,6 +1178,16 @@ impl NativeModel {
         let hybrid_route=self.hybrid_enabled && tokens.len()>=hybrid::min_prompt(!select && self.uses_half_operands());
         #[cfg(all(feature = "prefill-blocked", not(feature = "prefill-hybrid")))]
         let hybrid_route=false;
+        #[cfg(feature = "prefill-fp16")]
+        if use_blocked {
+            let forms = self.prompt_forms;
+            let serves = hybrid_route && select && head.is_none() && self.half_prefill;
+            let added = serves && forms.staged_inputs && forms.added_residuals && self.bindings.workspace.sequences() == 1
+                && self.pipelines.supports_added_residuals() && self.pipelines.supports_half_ffn_rms();
+            if let Some(blocked) = self.blocked_prefill.as_mut() {
+                blocked.plan.added = added.then_some(crate::prefill::Added { tails: forms.tail_kernels });
+            }
+        }
         #[cfg(feature = "prefill-fp16")]
         if use_blocked && hybrid_route {
             let stretches = self.stretches(tokens.len(), end);
@@ -2353,6 +2419,8 @@ mod fp16_prefill_checks {
         let ids = crate::text::encode(&tokenizer, include_str!("../tests/fixtures/python_decode_3000.py")).unwrap().repeat(2);
         let cases = [(2048, 0), (2081, 31), (4151, 62)];
         let mut model = NativeModel::load(reader, size, cases.last().unwrap().0 + 4).unwrap();
+        // It counts the kernels of the pass without forms.
+        model.set_prompt_forms(Default::default());
         model.set_fp16_prefill(true).unwrap();
         model.set_prefill_width(2048).unwrap();
         let cooperative = model.pipelines.cooperative_up().expect("FP16 prefill pipelines");
@@ -2501,6 +2569,8 @@ mod head_major_prefill_checks {
         let ids = crate::text::encode(&tokenizer, include_str!("../tests/fixtures/python_decode_3000.py")).unwrap();
         let ids = if check_registers { ids.repeat(LONG.div_ceil(ids.len())) } else { ids };
         let mut model = NativeModel::load(reader, size, capacity).unwrap();
+        // It counts the kernels of the pass without forms.
+        model.set_prompt_forms(Default::default());
         model.set_prefill_attention(PrefillAttention::Block);
         #[cfg(feature = "vocab-prune")]
         assert!(model.bindings.vocab_prune.is_some(),
@@ -2782,6 +2852,8 @@ mod compact_prefill_checks {
         let file = File::open(env::var_os("LWIE_TEST_GGUF").expect("point at OmniCoder Q8_0")).unwrap();
         let size = file.metadata().unwrap().len();
         let mut model = NativeModel::load(BufReader::new(file), size, ids.len() + 8).unwrap();
+        // It counts the kernels of the pass without forms.
+        model.set_prompt_forms(Default::default());
         model.set_fp16_prefill(true).unwrap();
         let setup = model.pipelines.register_setup_attempts;
         let cooperative = model.pipelines.cooperative_up().expect("FP16 prefill pipelines");
@@ -2923,6 +2995,8 @@ mod compact_prefill_checks {
         let file = File::open(env::var_os("LWIE_TEST_GGUF").expect("point at OmniCoder Q8_0")).unwrap();
         let size = file.metadata().unwrap().len();
         let mut model = NativeModel::load(BufReader::new(file), size, ids.len()+4).unwrap();
+        // It counts the kernels of the pass without forms.
+        model.set_prompt_forms(Default::default());
         let loaded = start.elapsed().as_secs_f64()*1000.0;
         assert!(model.dictionary_rows.is_none());
         let configure = std::time::Instant::now();
@@ -2989,6 +3063,8 @@ mod compact_prefill_checks {
         }
 
         let mut model = NativeModel::load(reader, size, 4200).unwrap();
+        // It counts the kernels of the pass without forms.
+        model.set_prompt_forms(Default::default());
         model.set_prefill_width(2048).unwrap();
         set(&mut model, Mode::Half);
         model.set_prefill_attention(crate::attention_dispatch::PrefillAttention::Block);

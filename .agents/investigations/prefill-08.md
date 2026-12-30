@@ -1,0 +1,88 @@
+# PREFILL-08 · Why does oMLX read a prompt sooner than LWIE?
+
+**Status.** Open · **Stage.** Prototype · **Scope.** Prompts of 10,000 tokens and more, Qwen3.5 (OmniCoder 9B Q8_0) on Apple M5 Pro · **Opened.** 2026-12-30
+
+## Reason
+
+At 10,000 tokens oMLX gives its first token after 6,310 ms and LWIE after 6,952. The difference is the target of this entry.
+
+## Explanation
+
+The stages of LWIE at 10,000 tokens, by block, put the difference in five places. The figures are from the measuring machine, branch `claude/project-thread-nj20oc` at `50b6cc50`.
+
+| Place | LWIE | Cause, read in the code |
+| --- | ---: | --- |
+| The last 16 tokens | 324 ms | A rest of 1 to 15 positions after the tiles of 32 runs in blocks of four and plain steps. 10,000 tokens leave 15, the worst case |
+| The block of 1,792 before them | About 100 ms over the trend of the full blocks | Only a block of 2,048 has the fused up projection, the half norm, the four-row recurrence and the register reader of attention |
+| The step of the recurrence | 90 ms a block, oMLX 66 to 69 with its gates | Four rows in a SIMD group and a sum over 32 lanes. The kernel of mlx-lm that oMLX runs has eight rows and four lanes a row |
+| The copies that round the inputs of the products to FP16 | 17 ms a block | Each product reads its input again to convert it. MLX has none |
+| The expansion of the weights to FP16 | 78 ms for each group of blocks, 317 at 50,000 tokens | Eight blocks share one at most, four in a session with a head, because each further block holds 64 MiB between layers |
+
+At 10,000 tokens the weights are expanded once, not again for the last block. The profile books the expansions of a layer under the last block of the layer before.
+
+**Forms.** [`PromptForms`](../../modules/apple-m5-pro/qwen3.5/compute/src/prompt_forms.rs) switches each change by name with `LWIE_PROMPT_FORMS`, so one build times them all. The six that keep the bits serve by default. The last three of the table change the rounding and are not in `main`: their source is at `9e64f85a`, and they wait for a fidelity run.
+
+| Form | What it does | Bits |
+| --- | --- | --- |
+| `tail_kernels` | The last block takes the kernels of a full one where it fills tiles of 64 | The same |
+| `last_pass` | The last block of four's rest and the final step run in one exact pass | The same |
+| `device_queries` | One sequence takes the reader of attention that packs its queries, at every full block after the first, with sampling too | The same |
+| `recurrent_inputs` | One sequence takes the kernel that joins the convolution, the norms and the gates, where the caches hold its 64 MiB | The same |
+| `staged_inputs` | The norm before a mixer and the output of the recurrence write the FP16 input of the next product. Z reuses the input of the QKV product | The same |
+| `added_residuals` | With `staged_inputs`, each product that ends in a residual adds it to the hidden state. The norm reads one plane, and a block holds 32 MiB between layers. `n` blocks become up to `2n - 1`, where that takes no more memory | The same |
+| `end_pass` | A rest of up to 15 positions leaves the blocks of four for one exact pass | Those of plain steps |
+| `recurrent_blocks` | With `staged_inputs`, the recurrence takes 16 positions at a time in the matrix units, with FP32 sums. One kernel also makes its values and its gated output | Others: the state differs by rounding |
+| `padded_tail` | One last block, padded to 64, holds every position before the final one. A rest below 16 takes the pass | The same for rests of 0 and 16 to 31. Others change |
+
+**Prediction at 10,000 tokens.** `padded_tail` with `tail_kernels` gains 330 to 400 ms, `last_pass` alone 70 to 90, `recurrent_inputs` 30 to 60 and `staged_inputs` 60 to 80. `added_residuals` gains about 10 ms a block, and at 50,000 tokens about 150 ms of expansions.
+
+**Prediction for `recurrent_blocks`.** The same kernels take 49.6 ms for 2,048 positions and 30 layers in the Qwen4 module ([QWEN4-76](qwen4-76.md)), so 40 ms for the 24 layers here. They replace the convolution, the gates, the step and the output, 120 ms a block of 2,048 in the profile. So a block gains about 80 ms over the usual pass and 60 to 70 over the other forms. Its falsifier is a gain under 30 ms a block, or a state further from plain steps than that of the usual blocks.
+
+**Falsifier.** A form that should keep every bit and changes a bit, or any form whose median is not below that of `none` beyond the difference between two arms of `none`.
+
+[PREFILL-06](prefill-06.md) kept the padded tail for embeddings, because it changed some long replies. So `end_pass` and `padded_tail` need a fidelity run before they serve by default.
+
+## Evidence
+
+- Code: [native_hybrid.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/native_hybrid.rs), [prefill.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/prefill.rs) and [prefill_staged_inputs.metal](../../modules/apple-m5-pro/qwen3.5/compute/src/prefill_staged_inputs.metal)
+- [Device checks and measurement](../../modules/apple-m5-pro/qwen3.5/compute/src/prompt_forms_check.rs)
+- The block plans and memory layouts pass their tests on Linux in a copy of the crate with its macOS gates open
+
+## History
+
+- 2026-12-30 · Opened with the stage profile, and wrote the forms. No device has timed them.
+- 2026-12-30 · At 50,000 tokens the measuring machine gave LWIE 40,059 ms and oMLX 38,412. Full blocks make 1,133 ms of the difference and the end of the prompt 595.
+- 2026-12-30 · At 10,000 tokens and `49863dfd` the exact forms kept every bit in 176 runs. The combination took 6,534 ms and the usual pass 7,001. `delta_eight` lost 29 ms, so it leaves the combination. Median of four visits, ms:
+
+  | Form | Difference |
+  | --- | ---: |
+  | `padded_tail` | -265 |
+  | `last_pass` | -83 |
+  | `recurrent_inputs` | -62 |
+  | `staged_inputs` | -60 |
+  | `device_queries` | -51 |
+  | `tail_kernels` | -47 |
+  | `delta_eight` | +29 |
+
+- 2026-12-30 · Wrote `recurrent_blocks`. On the processor, over 230 made positions in chunks of 130, 64 and 36, its state is within 5.5e-7 of f64 as a share of the root mean square, and its output within 2.2e-4, which is the rounding of FP16.
+- 2026-12-30 · At 50,000 tokens and `49863dfd` the combination took 38,149 and 38,178 ms, the usual pass 40,130 to 40,211 and oMLX 38,405 and 38,412. Two visits, ms:
+
+  | Form | Difference |
+  | --- | ---: |
+  | `device_queries` | -1,145 |
+  | `staged_inputs` | -395 |
+  | `recurrent_inputs` | -285 |
+  | `delta_eight` | +180 |
+
+- 2026-12-30 · Took `delta_eight`, eight rows of a recurrent head in a SIMD group, out of the branch, because it lost at both lengths. Its last source is at `167ffc69`. `early_commit`, which started the device after 256 dispatches, left with it untimed: the host encodes a prompt in less than 1 ms, so it could not gain more.
+- 2026-12-30 · Let `device_queries` go past 49,152 positions. Only the lengths of its first check set that limit. The panel of queries is in the block's own work space, so a longer prompt takes no more memory.
+- 2026-12-30 · Made the six exact forms the default. Each applies only where its condition holds: a last block that fills tiles of 64, two to sixteen steps after it, one sequence, room at the ends of the caches, or no more memory than before.
+- 2026-12-30 · At `19554156` the served forms kept every bit in 154 runs up to 10,016 tokens and in eight from 51,201 to 110,600. They read prompts of 300 to 4,200 tokens 3% to 16% sooner, and one of 100 in the same time.
+- 2026-12-30 · Peer review found no fault that stops them. It asked for the forms in force in the device status, and for checks before a draw, under a rule and in a full context. Those are written, and no device has run them.
+- 2026-12-30 · At `19554156` the served forms read 10,000 tokens in 6,676 ms against 6,999, 20,000 in 13,406 against 14,024, 50,000 in 37,999 against 40,087, 80,000 in 67,970 against 72,185 and 100,000 in 93,247 against 97,703. No length loses.
+- 2026-12-30 · At `cad3d0e8` the eight runs before a draw and under a rule kept every bit.
+- 2026-12-30 · The first request of a loaded model took 95 to 176 ms more than the second at 10,000 tokens. It is the first to bind the caches and the work space. The measurement `first_request_measure` is at `a9dcfe62`, outside this change.
+
+## Next step
+
+Measure the peak memory of the served forms, run the full-context check, find what the first request waits for, and run the fidelity comparison of the other three.

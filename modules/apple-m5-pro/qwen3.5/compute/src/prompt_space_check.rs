@@ -7,7 +7,7 @@ use crate::{attention_inputs::KV_SLOT_BYTES, decode_workspace::Persistent};
 /// Room for the pieces of 96 MiB after the longest prompt.
 const CAPACITY: usize = 65_536;
 
-fn live(model: &mut NativeModel, positions: usize) -> Vec<Vec<u8>> {
+pub(super) fn live(model: &mut NativeModel, positions: usize) -> Vec<Vec<u8>> {
     let mut ranges: Vec<_> = model.bindings.workspace.persistent().iter().flat_map(|p| match *p {
         Persistent::Recurrent { history, state } => [(history.start, history.byte_len), (state.start, state.byte_len)],
         Persistent::Attention { key, value } => [key, value].map(|r| (r.start, positions * KV_SLOT_BYTES)),
@@ -31,7 +31,7 @@ fn answer(model: &mut NativeModel, head: Option<&mut mtp::MtpHead>, ids: &[u32],
 }
 
 /// The model with room for `capacity` positions, and 12,000 IDs of code.
-fn load(capacity: usize) -> (NativeModel, Vec<u32>) {
+pub(super) fn load(capacity: usize) -> (NativeModel, Vec<u32>) {
     let file = File::open(env::var_os("LWIE_TEST_GGUF").expect("point at OmniCoder Q8_0")).unwrap();
     let size = file.metadata().unwrap().len();
     let mut reader = BufReader::new(file);

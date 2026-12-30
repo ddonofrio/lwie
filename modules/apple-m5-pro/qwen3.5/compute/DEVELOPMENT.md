@@ -83,6 +83,24 @@ done
 
 Require bit-identical passes, vectors within the tolerance and unchanged generated IDs. The measurement prints the median time of each route by prompt size. Keep `SHORT_PROMPT` at the largest size where the passes win. Only embeddings take the padded tail and FP16 operands below 257 IDs, because both change some generated tokens. Compare generation with `main` over 1,024 tokens after any change to its routes. The long measurement runs the former route twice; the difference between those two is the noise.
 
+## Check the prompt forms
+
+`LWIE_PROMPT_FORMS` names the [forms of the prompt pass](src/prompt_forms.rs) that a session takes, with commas between them. Without it a session takes all of them, and `none` takes none. Set `LWIE_TEST_GGUF` to OmniCoder-9B Q8_0 and run each check alone on an idle Apple M5 Pro.
+
+```sh
+for check in \
+  exact_prompt_forms_leave_the_same_bits \
+  exact_prompt_forms_leave_the_same_bits_in_long_prompts \
+  exact_prompt_forms_leave_the_same_bits_in_a_full_context \
+  exact_prompt_forms_leave_the_same_bits_before_a_draw_and_under_a_rule \
+  prompt_forms_measure
+do
+  cargo test --locked --release --lib "$check" -- --ignored --test-threads=1 --nocapture || exit 1
+done
+```
+
+Require equal state, caches, scores and replies from the four bit checks. The measurement alternates the arms in one process and times the usual pass twice. Set `LWIE_FORMS_TOKENS`, `LWIE_FORMS_ARMS` and `LWIE_FORMS_VISITS` to change its lengths, arms and visits. `LWIE_FORMS_BLOCKS` sets the blocks that share an expansion.
+
 ## Check paired generation defaults
 
 Set `LWIE_TEST_GGUF` to OmniCoder-9B Q8_0. Run the three device checks sequentially on an idle Apple M5 Pro with the standard features.
