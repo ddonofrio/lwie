@@ -104,6 +104,26 @@ At most four drafts per verification. Where the two replies part, both count up 
 
 [CSV](data/results/figures/acceptance.csv) · [SVG](data/results/figures/acceptance.svg)
 
+## One setting alone
+
+The four charts of the front page, with the values of the charts above.
+
+![Prefill speed · MTP off](data/results/figures/prefill-mtp-off.png)
+
+[CSV](data/results/figures/prefill-mtp-off.csv) · [SVG](data/results/figures/prefill-mtp-off.svg)
+
+![Generation speed · MTP on](data/results/figures/generation-mtp-on.png)
+
+[CSV](data/results/figures/generation-mtp-on.csv) · [SVG](data/results/figures/generation-mtp-on.svg)
+
+![Full-request speedup · MTP off](data/results/figures/speedup-mtp-off.png)
+
+[CSV](data/results/figures/speedup-mtp-off.csv) · [SVG](data/results/figures/speedup-mtp-off.svg)
+
+![Full-request speedup · MTP on](data/results/figures/speedup-mtp-on.png)
+
+[CSV](data/results/figures/speedup-mtp-on.csv) · [SVG](data/results/figures/speedup-mtp-on.svg)
+
 ## Speed in numbers
 
 The first request of each process. With several requests and MTP, LWIE chooses its drafts. `level` marks points where the ranges of the two engines meet.

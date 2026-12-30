@@ -9,7 +9,7 @@ from pathlib import Path
 from cases import DEFAULT, FOUND, LONG, LWIE, LWIE_MTP, STOCK, STOCK_MTP
 from archive import pack, unpack
 from battery import STOCK_REV, inputs
-from charts import BARS, LINES
+from charts import BARS, LINES, PANELS, SINGLES
 from release import checksums, compare
 from results import ACCEPTED, BETTER, NAMES, Index, generate
 from tools.metrics import require
@@ -17,7 +17,7 @@ from tools.validate import read, write
 
 ISSUE = "https://github.com/ddonofrio/lwie/issues/283"
 WHERE = "benchmarks/results/omnicoder-m5-pro-v5"
-SECTION = ("### OmniCoder-9B beside llama.cpp", "### Qwen4-35B-A3B beside Splash")
+SECTION = ("### Qwen3.5 (OmniCoder-9B) — LWIE vs. llama.cpp", "Every other speed figure")
 VISIT_NAMES = dict(first="First request", second="Second request, without a pause")
 METRICS = dict(total_ns=("Request time", "s", 1e9), ttft_ns=("First token", "s", 1e9), prefill_tps=("Prefill", "tokens/s", 1),
                generation_tps=("Generation", "tokens/s", 1), prompt_peak=("Memory in the prompt, peak", "GiB", 2**30),
@@ -27,6 +27,7 @@ MEMORY = ("prompt_peak", "reply_held", "reply_peak")
 # The measured commit went into main with an equal tree, under this name.
 IN_MAIN = {"a06dd3ecc85647f79e7cf04eb647d4d9f9c8a6b4": "4ca53c7dc41a200b47c72791f9947141989edd6e"}
 TITLES = {spec[0]: spec[1] for spec in (*LINES, *BARS)}
+TITLES |= {name: f"{TITLES[whole]} · {PANELS[panel][0]}" for name, whole, panel in SINGLES}
 # Evidence -------------------------------------------------------------------
 
 # What other programs did on the Mac before a process. Their names stay on the Mac.
@@ -155,6 +156,10 @@ def report(root):
     for spec in (*LINES, *BARS):
         lines += figure(spec[0], NOTES.get(spec[0], ""))
 
+    lines += ["## One setting alone", "", "The four charts of the front page, with the values of the charts above.", ""]
+    for name, _, _ in SINGLES:
+        lines += [f"![{TITLES[name]}](data/results/figures/{name}.png)", "", f"[CSV](data/results/figures/{name}.csv) · [SVG](data/results/figures/{name}.svg)", ""]
+
     pairs = ((LWIE, STOCK, "MTP off"), (LWIE_MTP, STOCK_MTP, "MTP on, four drafts"), (DEFAULT, STOCK_MTP, "LWIE as an application loads it, beside llama.cpp with MTP"))
     lines += ["## Speed in numbers", "", "The first request of each process. With several requests and MTP, LWIE chooses its drafts. `level` marks points where the ranges of the two engines meet.", ""]
     for arm, rival, title in pairs:
@@ -234,37 +239,35 @@ def report(root):
 
 # README ---------------------------------------------------------------------
 
-FRONT = (("generation", "Generation speed"), ("prefill", "Prefill speed"), ("speedup", "Full-request speedup"),
-         ("several-generation", "Several requests at once"), ("texts-generation", "Prose and conversation"),
-         ("memory-prompt", "Memory while the prompt is read"), ("memory-reply", "Memory while the reply is written"))
-
-
 def front(root):
-    """The part of the repository README about this model, from its heading to the next one."""
+    """The part of the repository README about this model: four charts in a table, each with its values at the longest prompt."""
     summary = read(root / "data/results/summary.json")
     index = Index(summary)
     dates = " to ".join(dict.fromkeys((summary["dates"][0], summary["dates"][-1])))
-    arms = (STOCK, LWIE, STOCK_MTP, LWIE_MTP, DEFAULT)
-    row = lambda name, metric, use: [number(index.value(name, a, metric) / METRICS[metric][2]) for a in use]
+    value = lambda arm, metric: index.value(f"long-code-{LONG}-x1", arm, metric)
+    at = f"at {LONG // 1000}K"
+
+    def faster(arm, rival, metric, digits=1):
+        own, other = value(arm, metric), value(rival, metric)
+        return f"{number(own, digits)} vs. {number(other, digits)} tokens/s {at} ({100 * (own / other - 1):+.1f}%)"
+
+    captions = {
+        "prefill-mtp-off": f"Prefill without MTP: {faster(LWIE, STOCK, 'prefill_tps')}.",
+        "generation-mtp-on": f"Generation with MTP: {faster(DEFAULT, STOCK_MTP, 'generation_tps')} with LWIE's default load.",
+        "speedup-mtp-off": f"Full-request speedup without MTP: {value(LWIE, 'speedup'):.2f}× {at}.",
+        "speedup-mtp-on": f"Full-request speedup with MTP: LWIE's default load {value(DEFAULT, 'speedup'):.2f}× vs. llama.cpp {value(STOCK_MTP, 'speedup'):.2f}× {at}, relative to llama.cpp without MTP.",
+    }
+    cells = [f'<td width="50%" valign="top"><img src="{WHERE}/data/results/figures/{name}.png" alt="{captions[name]}" width="100%"><br>{captions[name]}</td>' for name, _, _ in SINGLES]
     lines = [SECTION[0], "",
-             f"**LWIE {summary['version']} and llama.cpp, side by side.** OmniCoder-9B Q8_0 on a Mac mini with Apple M5 Pro and 24 GiB · 1,024 output tokens · first request after loading · two rounds, {dates}, [High Power mode, fan at its maximum]({WHERE}/method.md#starting-condition)", "",
-             f"[Full report]({WHERE}/report.md) · [Method]({WHERE}/method.md) · [Reproduction]({WHERE}/reproduce.md) · {revision(summary)} · [llama.cpp {STOCK_REV[:8]}](https://github.com/ggml-org/llama.cpp/commit/{STOCK_REV})", "",
-             "**One request, seconds to complete.** MTP is multi-token prediction with four drafts. The default load of LWIE chooses its drafts. The coding prompts accept nearly every draft.", ""]
-    names = [*(f"sweep-code-{n}-x1" for n in (10_000, 50_000, 110_000)), f"long-code-{LONG}-x1"]
-    lines += table(["Prompt", *(NAMES[a] for a in arms)], [[size(n), *row(n, "total_ns", arms)] for n in names])
-    lines += ["**Several requests of 10K at once**, in the benchmark driver. The LWIE service answers one request at a time.", ""]
-    rows = [[f"{n} · {what}", *row(f"scale-code-10000-x{n}", metric, arms[:4])] for metric, what in (("total_ns", "all complete (s)"), ("generation_tps", "generation (tokens/s)")) for n in (2, 4, 8)]
-    rows += [[f"{n} of prose · generation (tokens/s)", "—", "—", *row(f"prose-prose-10000-x{n}", "generation_tps", arms[2:4])] for n in (2, 4, 8)]
-    lines += table(["Requests", *(NAMES[a] for a in arms[:4])], rows)
-    for name, title in FRONT:
-        base = f"{WHERE}/data/results/figures/{name}"
-        anchor = TITLES[name].lower().replace(",", "").replace(" ", "-")
-        lines += [f"#### {title}", "", f"![{TITLES[name]}]({base}.png)", "", f"[CSV]({base}.csv) · [Report]({WHERE}/report.md#{anchor})", ""]
+             f"OmniCoder-9B Q8_0 · LWIE {summary['version']} vs. llama.cpp {STOCK_REV[:8]} · coding prompts of 10K to {LONG // 1000}K tokens · 1,024 output tokens · {dates}.", "",
+             "<table>", *(line for i in range(0, len(cells), 2) for line in ("<tr>", *cells[i:i + 2], "</tr>")), "</table>", "",
+             "The advantages are particularly evident at longer contexts. The coding prompt accepts nearly every draft; the full report also covers prose, memory, variability and parallel requests.", "",
+             f"[Full performance report — LWIE vs. llama.cpp]({WHERE}/report.md) · [Method]({WHERE}/method.md) · [Reproduction]({WHERE}/reproduce.md)", ""]
     return "\n".join(lines)
 
 
 def replace_section(text, section):
-    start, end = f"\n{SECTION[0]}\n", f"\n{SECTION[1]}\n"
+    start, end = f"\n{SECTION[0]}\n", f"\n{SECTION[1]}"
     require(text.count(start) == text.count(end) == 1, "README section limits")
     return text[:text.index(start) + 1] + section + text[text.index(end):]
 

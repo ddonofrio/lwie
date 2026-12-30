@@ -60,22 +60,22 @@ These are selected results, not a claim of superiority on every workload. Splash
 
 ### Qwen3.5 (OmniCoder-9B) — LWIE vs. llama.cpp
 
-OmniCoder-9B Q8_0 · LWIE 0.41.0-alpha vs. llama.cpp 7b923e60 · coding prompts of 10K to 110K tokens · 1,024 output tokens · 2026-12-26.
+OmniCoder-9B Q8_0 · LWIE 0.59.3-beta vs. llama.cpp 7b923e60 · coding prompts of 10K to 125K tokens · 1,024 output tokens · 2026-12-30.
 
 <table>
 <tr>
-<td width="50%" valign="top"><img src="benchmarks/results/omnicoder-m5-pro-v4/data/results/figures/first/04-single-request-prefill-mtp-off.png" alt="Prefill without MTP: 949.80 vs. 565.68 tokens/s at 110K (+67.9%)." width="100%"><br>Prefill without MTP: 949.80 vs. 565.68 tokens/s at 110K (+67.9%).</td>
-<td width="50%" valign="top"><img src="benchmarks/results/omnicoder-m5-pro-v4/data/results/figures/first/01-single-request-generation-mtp-on.png" alt="Generation with MTP: 54.15 vs. 41.88 tokens/s at 110K (+29.3%)." width="100%"><br>Generation with MTP: 54.15 vs. 41.88 tokens/s at 110K (+29.3%).</td>
+<td width="50%" valign="top"><img src="benchmarks/results/omnicoder-m5-pro-v5/data/results/figures/prefill-mtp-off.png" alt="Prefill without MTP: 907.6 vs. 531.0 tokens/s at 125K (+70.9%)." width="100%"><br>Prefill without MTP: 907.6 vs. 531.0 tokens/s at 125K (+70.9%).</td>
+<td width="50%" valign="top"><img src="benchmarks/results/omnicoder-m5-pro-v5/data/results/figures/generation-mtp-on.png" alt="Generation with MTP: 98.8 vs. 39.2 tokens/s at 125K (+152.2%) with LWIE's default load." width="100%"><br>Generation with MTP: 98.8 vs. 39.2 tokens/s at 125K (+152.2%) with LWIE's default load.</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="benchmarks/results/omnicoder-m5-pro-v4/data/results/figures/first/03-full-request-speedup-mtp-off.png" alt="Full-request speedup without MTP: 1.52× at 110K." width="100%"><br>Full-request speedup without MTP: 1.52× at 110K.</td>
-<td width="50%" valign="top"><img src="benchmarks/results/omnicoder-m5-pro-v4/data/results/figures/first/03-full-request-speedup-mtp-on.png" alt="Full-request speedup with MTP: LWIE 1.67× vs. llama.cpp 1.03× at 110K, relative to llama.cpp without MTP." width="100%"><br>Full-request speedup with MTP: LWIE 1.67× vs. llama.cpp 1.03× at 110K, relative to llama.cpp without MTP.</td>
+<td width="50%" valign="top"><img src="benchmarks/results/omnicoder-m5-pro-v5/data/results/figures/speedup-mtp-off.png" alt="Full-request speedup without MTP: 1.56× at 125K." width="100%"><br>Full-request speedup without MTP: 1.56× at 125K.</td>
+<td width="50%" valign="top"><img src="benchmarks/results/omnicoder-m5-pro-v5/data/results/figures/speedup-mtp-on.png" alt="Full-request speedup with MTP: LWIE's default load 1.96× vs. llama.cpp 1.01× at 125K, relative to llama.cpp without MTP." width="100%"><br>Full-request speedup with MTP: LWIE's default load 1.96× vs. llama.cpp 1.01× at 125K, relative to llama.cpp without MTP.</td>
 </tr>
 </table>
 
 The advantages are particularly evident at longer contexts. The coding prompt accepts nearly every draft; the full report also covers prose, memory, variability and parallel requests.
 
-[Full performance report — LWIE vs. llama.cpp](benchmarks/results/omnicoder-m5-pro-v4/report.md) · [Method](benchmarks/results/omnicoder-m5-pro-v4/method.md) · [Reproduction](benchmarks/results/omnicoder-m5-pro-v4/reproduce.md)
+[Full performance report — LWIE vs. llama.cpp](benchmarks/results/omnicoder-m5-pro-v5/report.md) · [Method](benchmarks/results/omnicoder-m5-pro-v5/method.md) · [Reproduction](benchmarks/results/omnicoder-m5-pro-v5/reproduce.md)
 
 Every other speed figure in this repository is [being measured again](benchmarks/results/README.md#speed-is-being-measured-again).
 

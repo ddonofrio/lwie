@@ -34,6 +34,8 @@ LINES = (
     ("memory-reply", "Memory while the reply is written, peak", "reply_peak", "Wired memory (GiB)", GIB, LENGTHS, INPUT),
     ("several-memory", "Several requests, peak memory of the reply", "reply_peak", "Wired memory (GiB)", GIB, SCALE, ASKED),
 )
+# The charts of the front page: one setting of a line chart alone. Name, line chart and panel
+SINGLES = (("prefill-mtp-off", "prefill", 0), ("generation-mtp-on", "generation", 1), ("speedup-mtp-off", "speedup", 0), ("speedup-mtp-on", "speedup", 1))
 BARS = (
     ("pair-generation", "Two 50K requests at once, total generation", "generation_tps", "Tokens per second", 1, PAIR, "Requests at once, 50K each", PANELS),
     ("pair-prefill", "Two 50K requests at once, prefill", "prefill_tps", "Tokens per second", 1, PAIR, "Requests at once, 50K each", PANELS),
@@ -93,12 +95,12 @@ def apart(ends, gap):
     return ends
 
 
-def line(index, summary, spec, out):
+def line(index, summary, spec, out, panels=PANELS):
     name, title, metric, unit, scale, cases, axis = spec
-    fig, axs = frame(title, summary, 2)
+    fig, axs = frame(title, summary, len(panels))
     rows, top, low = [], 0, 1e99
     drawn = []
-    for ax, (panel, arms) in zip(axs, PANELS):
+    for ax, (panel, arms) in zip(axs, panels):
         ends = []
         for arm in arms:
             seen = points(index, cases, axis, arm, metric, scale)
@@ -160,5 +162,8 @@ def draw(summary, out):
     index = Index(summary)
     for spec in LINES:
         line(index, summary, spec, out)
+    for name, whole, panel in SINGLES:
+        spec = next(s for s in LINES if s[0] == whole)
+        line(index, summary, (name, f"{spec[1]} · {PANELS[panel][0]}", *spec[2:]), out, PANELS[panel:panel + 1])
     for spec in BARS:
         bar(index, summary, spec, out)
