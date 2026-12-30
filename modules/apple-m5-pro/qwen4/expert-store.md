@@ -104,7 +104,7 @@ The first column has every form of [QWEN4-56](../../../.agents/investigations/qw
 
 `Operands::output` says for each block whether the step adds a row into the four streams or writes it as it is for the next mix to add. Adding is as fast up to 8 rows.
 
-`Options::chaining` sets which blocks take the single dispatch. `Resident`, the default, gives it to those that miss no expert, and `Never` keeps the two passes. A chained dispatch for the missing experts too was slower with many misses ([QWEN4-36](../../../.agents/investigations/qwen4-36.md)).
+`Options::chaining` sets which blocks take the single dispatch. `Resident` is the default, because `Always` was slower with many misses. `Always` also runs the missing experts that way, in a dispatch beside that of the resident ones. `Never` keeps the two passes.
 
 A missing expert is handled in one of two ways:
 
@@ -113,7 +113,7 @@ A missing expert is handled in one of two ways:
 | `Spin` | The threadgroups of a missing expert wait in `step_in` for a memory cell while the others compute. The host follows the records, reads the expert into the staging memory and writes the cell. The threadgroups convert the expert into its slot, name it in the table and multiply. A block that misses nothing never waits for the host |
 | `HostStep` | The host waits for each route. The resident experts run meanwhile, and the missing ones in a command that the host commits after the read |
 
-Both ways convert an expert before its products. A row then has the same bits whether its experts were in memory or not, whichever way its block took. Products with the bytes as the file has them round in another way ([QWEN4-36](../../../.agents/investigations/qwen4-36.md)).
+Both ways take `Options::conversion`. `First` is the default and does what the table says. A row then has the same bits whether its experts were in memory or not, whichever way its block took. With `Later`, the threadgroups multiply with the bytes as the file has them, and more threadgroups convert the expert beside down. That is no faster here and rounds in another way.
 
 While a kernel runs, a plain pointer can read old bytes after the host has rewritten them. On the M5 Pro that happened in more than 98% of the vectors of the load test. So the kernels read the staging memory only through the same memory scope as the cell.
 

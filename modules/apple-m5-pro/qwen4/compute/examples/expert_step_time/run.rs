@@ -1,6 +1,6 @@
 use lwie_qwen4_metal::dense::{Layout, Weights};
 use lwie_qwen4_metal::dense_product::{prepare, Rows};
-use lwie_qwen4_metal::expert_step::{Chaining, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Output, Pass, Sharing};
+use lwie_qwen4_metal::expert_step::{Chaining, Conversion, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Output, Pass, Sharing};
 use lwie_qwen4_metal::expert_store::{ExpertFiles, KeepAwake, Reading, Recent, Slots};
 use lwie_qwen4_metal::files::ModelFiles;
 use lwie_qwen4_metal::gguf::{self, Directory, Tensor};
@@ -251,6 +251,7 @@ fn resident(setup: &Setup<'_>, bench: &Bench<'_>, session: &Session, all_rows: &
         options(Mechanism::HostStep),
         Options { one_buffer: Some(one_buffer.clone()), ..options(Mechanism::Spin) },
         Options { chaining: Chaining::Never, ..options(Mechanism::Spin) },
+        Options { chaining: Chaining::Always, ..options(Mechanism::Spin) },
         Options { scratches: 1, ..options(Mechanism::Spin) },
         shared(false, false, false), shared(true, false, false), shared(false, true, false), shared(false, false, true), shared(true, true, false),
         Options { sharing: Sharing { spread: false, ..Sharing::default() }, ..options(Mechanism::Spin) },
@@ -259,18 +260,18 @@ fn resident(setup: &Setup<'_>, bench: &Bench<'_>, session: &Session, all_rows: &
         ("spin", 0, Way::Whole), ("the passes alone", 0, Way::PassesAlone), ("spin, choice and sum apart", 1, Way::Whole),
         ("host step", 2, Way::Whole), ("spin again", 0, Way::Whole),
         ("the passes alone over one buffer", ONE_BUFFER, Way::PassesAlone), ("the passes alone again", 0, Way::PassesAlone),
-        ("spin, two passes", 4, Way::Whole), ("the two passes alone", 4, Way::PassesAlone),
-        ("spin, one scratch", 5, Way::Whole),
-        (NOT_SHARED, 6, Way::Whole), ("spin, only each row added alone", 7, Way::Whole), ("spin, only lanes added for four rows at once", 8, Way::Whole),
-        ("spin, only the router in slices of four rows", 9, Way::Whole), ("spin, no slices", 10, Way::Whole),
+        ("spin, two passes", 4, Way::Whole), ("the two passes alone", 4, Way::PassesAlone), ("spin, always chained", 5, Way::Whole),
+        ("spin, one scratch", 6, Way::Whole),
+        (NOT_SHARED, 7, Way::Whole), ("spin, only each row added alone", 8, Way::Whole), ("spin, only lanes added for four rows at once", 9, Way::Whole),
+        ("spin, only the router in slices of four rows", 10, Way::Whole), ("spin, no slices", 11, Way::Whole),
         ("with the mix", 0, Way::Mixed(Norm::Once, Output::Streams)),
-        ("with the mix, no rows shared", 6, Way::Mixed(Norm::Once, Output::Streams)),
+        ("with the mix, no rows shared", 7, Way::Mixed(Norm::Once, Output::Streams)),
         ("with the mix, normed before", 0, Way::Mixed(Norm::Before, Output::Streams)),
         ("with the mix, normed before with a plain row", 0, Way::Mixed(Norm::Before, Output::Row)),
-        ("with the mix, normed before with a plain row, no rows shared", 6, Way::Mixed(Norm::Before, Output::Row)),
+        ("with the mix, normed before with a plain row, no rows shared", 7, Way::Mixed(Norm::Before, Output::Row)),
         ("with the mix, scales before with a plain row", 0, Way::Mixed(Norm::Given, Output::Row)),
         ("with the mix again", 0, Way::Mixed(Norm::Once, Output::Streams)),
-        ("spin, router in 16 threadgroups a slice", 11, Way::Whole),
+        ("spin, router in 16 threadgroups a slice", 12, Way::Whole),
     ];
     if chosen.iter().any(|&arm| arm >= arms.len()) {
         return Err("There is no such arm".into());
@@ -354,10 +355,13 @@ struct Misses {
 fn missing(setup: &Setup<'_>, bench: &Bench<'_>, sessions: &[Session], slots: usize, misses: &Misses) -> Result<(), Box<dyn Error>> {
     let (last, session) = (sessions.len() - 1, sessions.last().expect("there is a sequence"));
     let arms = [
-        ("spin", Mechanism::Spin, Chaining::Resident),
-        ("spin, two passes", Mechanism::Spin, Chaining::Never),
-        ("host step", Mechanism::HostStep, Chaining::Resident),
-        (NOT_SHARED, Mechanism::Spin, Chaining::Resident),
+        ("spin", Mechanism::Spin, Conversion::First, Chaining::Resident),
+        ("spin, converts later", Mechanism::Spin, Conversion::Later, Chaining::Resident),
+        ("spin, two passes", Mechanism::Spin, Conversion::First, Chaining::Never),
+        ("host step", Mechanism::HostStep, Conversion::First, Chaining::Resident),
+        ("spin, always chained", Mechanism::Spin, Conversion::First, Chaining::Always),
+        ("spin, always chained, converts later", Mechanism::Spin, Conversion::Later, Chaining::Always),
+        (NOT_SHARED, Mechanism::Spin, Conversion::First, Chaining::Resident),
     ];
     let places = if misses.arms.is_empty() { (0..arms.len()).collect() } else { misses.arms.clone() };
     let chosen: Vec<_> = places.iter().flat_map(|&place| misses.keeps.iter().map(move |&keep| (place, keep))).collect();
@@ -367,9 +371,9 @@ fn missing(setup: &Setup<'_>, bench: &Bench<'_>, sessions: &[Session], slots: us
         let (mut wholes, mut missed) = (vec![Vec::new(); chosen.len()], Vec::new());
         for at in (0..chosen.len()).chain((0..chosen.len()).rev()) {
             let (turn, keep) = chosen[at];
-            let (name, mechanism, chaining) = *arms.get(turn).ok_or("There is no such arm")?;
+            let (name, mechanism, conversion, chaining) = *arms.get(turn).ok_or("There is no such arm")?;
             let sharing = if name == NOT_SHARED { Sharing::NONE } else { Sharing::default() };
-            let options = Options { mechanism: Some(mechanism), chaining, sharing, ..Options::default() };
+            let options = Options { mechanism: Some(mechanism), conversion, chaining, sharing, ..Options::default() };
             let mut step = ExpertStep::new(setup.device, &options)?;
             let mut store = setup.store(slots)?;
             for load in replay.loads.iter().filter(|load| !load.counted) {
