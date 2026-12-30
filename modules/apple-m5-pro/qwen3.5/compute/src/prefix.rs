@@ -23,6 +23,8 @@ pub struct Schedule {
     pub attention: PrefillAttention,
     /// Late blocks may use the register reader reserved for plain prompts.
     pub single_register: bool,
+    /// The recurrence takes blocks of positions, which round differently.
+    pub recurrent_blocks: bool,
 }
 
 /// What one prompt does with the copies held for the previous one.
