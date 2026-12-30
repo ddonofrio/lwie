@@ -43,6 +43,12 @@ pub struct ReadAhead {
 }
 
 impl ReadAhead {
+    /// Tokens after the prompt within which the default rule guesses.
+    pub const START_TOKENS: u32 = 256;
+    /// The default rule of an engine. It reads ahead at the start of a reply, where the
+    /// store misses most, and makes no guess after that (QWEN4-49).
+    pub const START: Self = Self { most: 2, misses: 4.0, first: Some(Self::START_TOKENS), ..Self::new(Source::NextBlock) };
+
     pub const fn new(source: Source) -> Self {
         Self { source, most: 1, least: 0.0, misses: 0.0, first: None, likely: false }
     }

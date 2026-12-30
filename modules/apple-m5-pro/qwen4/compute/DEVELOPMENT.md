@@ -233,10 +233,10 @@ An arm is the cut of the draft's odds and the children of a row, and the most ro
 
 ## Read experts ahead
 
-An arm names its rule after `@`. [The note](../read-ahead.md) lists the parts of a rule. `--guesses` records what the routes guess and the blocks miss, without reading ahead, and [`read_ahead`](examples/read_ahead.rs) then counts rules over the records on any machine.
+The engine reads ahead by `ReadAhead::START`. `speculate` sets the rule of each arm instead: an arm names it after `@`, and one without a rule reads nothing ahead. [The note](../read-ahead.md) lists the parts of a rule. `--guesses` records what the routes guess and the blocks miss, without reading ahead, and [`read_ahead`](examples/read_ahead.rs) then counts rules over the records on any machine.
 
 ```sh
-cargo run --release --locked --example speculate -- MODEL-00001-of-00002.gguf DRAFT prompts.txt 1024 --seed 1 --arms 1x4r@next-block:misses=4:first=256 > ahead.jsonl
+cargo run --release --locked --example speculate -- MODEL-00001-of-00002.gguf DRAFT prompts.txt 1024 --seed 1 --arms 1x4r@next-block:most=2:misses=4:first=256 > ahead.jsonl
 cargo run --release --locked --example speculate -- MODEL-00001-of-00002.gguf DRAFT prompts.txt 1024 --guesses trace > counted.jsonl
 cargo run --release --locked --example read_ahead -- 0 next-block,same-block:most=2,agreed trace-*
 ```

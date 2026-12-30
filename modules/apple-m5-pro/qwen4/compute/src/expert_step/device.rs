@@ -753,9 +753,10 @@ impl ExpertStep {
     }
 
     /// Whether the rule can read ahead in a pass that begins `after` tokens behind the
-    /// prompt. Later ones never do again before the next prompt.
+    /// prompt. Later ones never do again before the next prompt. `HostStep` never does,
+    /// so it takes no slots for guesses.
     pub fn reads_ahead(&self, after: u32) -> bool {
-        self.planner.as_ref().and_then(Planner::rule).is_some_and(|rule| rule.reaches(after))
+        self.mechanism == Mechanism::Spin && self.planner.as_ref().and_then(Planner::rule).is_some_and(|rule| rule.reaches(after))
     }
 
     /// Where the next pass begins, in tokens after the prompt. Without `rooms` its

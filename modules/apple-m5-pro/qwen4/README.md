@@ -14,7 +14,7 @@ This module is in [beta](../../../DEVELOPMENT.md#version-stages), like the rest 
 - [The recurrent step](recurrent-step.md) · How the rows of a tree share one read of the recurrent state
 - [Expert routing](routing.md) · How widely the experts are used, and what a store with fewer slots than experts reads
 - [The expert store](expert-store.md) · How the engine holds the experts in memory and reads a missing one
-- [Reading experts ahead](read-ahead.md) · How the engine guesses the next missing experts at the start of a reply. Off until that form is timed
+- [Reading experts ahead](read-ahead.md) · How the engine guesses the next missing experts at the start of a reply
 - [The speculation loop](speculation.md) · Which guesses the target checks and why the text stays exact
 - [Which guesses are worth their time](guessing.md) · Rows, drafts, copied and leftover guesses, scored on recorded replies with modeled times
 - [What a verify row costs by its place](row-price.md) · New experts of a second child and of a deeper row, and what two prices gain

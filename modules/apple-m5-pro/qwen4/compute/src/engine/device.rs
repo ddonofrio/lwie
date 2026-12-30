@@ -70,7 +70,10 @@ pub struct Settings {
     /// The same for these stages alone, to tell their share of a difference.
     pub register_stages: Vec<Stage>,
     /// What the routes of `experts` can guess limits the rules of [`Engine::read_ahead`].
+    /// They guess at least what `ahead` needs.
     pub experts: Options,
+    /// The rule that reads experts ahead, until [`Engine::read_ahead`] sets another.
+    pub ahead: Option<ReadAhead>,
     /// The file with the uses of earlier replies, which [`Engine::load`] fills the
     /// store by and [`Engine::end_reply`] keeps. Without it, or if the file cannot
     /// be read, the store starts with as many experts of each block.
@@ -84,7 +87,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { keep: 20, wider: None, held: false, captures: DRAFT_BLOCKS.to_vec(), registers: false, register_stages: Vec::new(), experts: Options::default(), uses: None, awake: Some(Duration::from_micros(100)) }
+        Self { keep: 20, wider: None, held: false, captures: DRAFT_BLOCKS.to_vec(), registers: false, register_stages: Vec::new(), experts: Options::default(), ahead: Some(ReadAhead::START), uses: None, awake: Some(Duration::from_micros(100)) }
     }
 }
 
@@ -468,7 +471,7 @@ impl Engine {
     /// # Safety
     /// The weights have the order of the file, and nothing else uses them.
     pub unsafe fn new(
-        device: &Device, weights: &Weights, embedding: Table, trunk: &Trunk<'_>, store: Slots, rows: RowStore, settings: Settings,
+        device: &Device, weights: &Weights, embedding: Table, trunk: &Trunk<'_>, store: Slots, rows: RowStore, mut settings: Settings,
     ) -> io::Result<Self> {
         if trunk.layers.len() <= NGRAM_BLOCK || settings.captures.iter().any(|&block| block + 1 >= trunk.layers.len()) {
             return Err(invalid("The model has too few blocks for the n-gram rows or the captured blocks".into()));
@@ -487,15 +490,20 @@ impl Engine {
             prepare(weights, &arranged)?;
             parts::prepare(device, weights.view(trunk.output)?, Shape::of(trunk.output).inputs)?;
         }
+        if let Some(rule) = settings.ahead {
+            settings.experts.guesses = settings.experts.guesses.max(rule.guesses());
+        }
         let mut experts = settings.experts.clone();
         if settings.in_registers(Stage::Experts) {
             // An expert in the order of the file adds up in another order, so the
             // bits of a row would depend on which experts it misses.
             (experts.registers, experts.conversion) = (true, Conversion::First);
         }
+        let mut experts = ExpertStep::new(device, &experts)?;
+        experts.read_ahead(settings.ahead)?;
         Ok(Self {
             kernels: Kernels::new(device, weights, embedding, trunk, &settings)?,
-            experts: ExpertStep::new(device, &experts)?,
+            experts,
             form: Form::default(),
             room: None,
             lent: 0,

@@ -1,6 +1,6 @@
 # QWEN4-49 · Which experts are worth reading before a block of Qwen4 asks for them?
 
-**Status.** Open · **Stage.** Integrated, off · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, one sequence, the speculation loop · **Opened.** 2026-12-24
+**Status.** Confirmed · **Stage.** On by default · **Scope.** Qwen4-35B-A3B UD-IQ4_XS on Apple M5 Pro, one sequence, the speculation loop · **Opened.** 2026-12-24
 
 ## Reason
 
@@ -26,7 +26,7 @@
 - [The note on read-ahead](../../modules/apple-m5-pro/qwen4/read-ahead.md)
 - Code: [the rules and the count](../../modules/apple-m5-pro/qwen4/compute/src/expert_step/ahead.rs), [the rooms](../../modules/apple-m5-pro/qwen4/compute/src/expert_store/ahead.rs), [the reads](../../modules/apple-m5-pro/qwen4/compute/src/expert_store/files.rs)
 - Tests: [rules, count and rooms](../../modules/apple-m5-pro/qwen4/compute/tests/expert_ahead.rs), [the expert step](../../modules/apple-m5-pro/qwen4/compute/tests/expert_step.rs) and [the whole engine](../../modules/apple-m5-pro/qwen4/compute/tests/verify.rs) with guesses
-- **Missing.** Every figure of the form that ends after the first tokens.
+- **Missing.** Two equal arms beside each other, replies of 4,096 tokens, long prompts and contexts, and a session whose replies change their kind each time.
 
 ## What the recorded routes say
 
@@ -111,6 +111,20 @@ A rule with `first=N` guesses only in the passes that begin within N tokens afte
 | Figures | The prompt, the tokens up to N and those after, paired within a round. The guesses read, used and late, and `rooms_at_end`, which has to be 0 |
 | Decision | The N and the number of guesses that take least time over the whole reply go on by default, if the third reply loses nothing. A rule that loses there gets a condition or leaves the code |
 
+**Result**, 80 processes at `85bd001a`, all accepted, no reply differs and `rooms_at_end` is 0 ([figures](https://github.com/ddonofrio/lwie/issues/107#issuecomment-8209705996), [review](https://github.com/ddonofrio/lwie/issues/107#issuecomment-8210415883)). Median of 8 pairs in ms for three replies of 1,024 tokens together, and how many came sooner:
+
+| Arm | Empty store | Saved uses |
+| --- | ---: | ---: |
+| One guess, 128 tokens | -51.8 (8) | -31.2 (5) |
+| One guess, 256 tokens | -37.9 (8) | -38.6 (6) |
+| One guess, 512 tokens | -45.5 (7) | -41.9 (7) |
+| **Two guesses, 256 tokens** | **-55.2 (8)** | **-48.4 (6)** |
+
+- **Two guesses in 256 tokens go on by default.** The first reply ends 20.8 and 21.8 ms sooner (8 of 8 with either store), the second 15.8 and 7.1, and the third is level (-2.3 and -1.8).
+- **The loss after the start is gone:** -2.9 to +2.9 ms after 256 tokens, where the form with rooms of its own lost 12.4 and 14.2 with saved uses.
+- In one row of four the start gains 7 ms less than it did with rooms of its own. The review does not read that as a failure, because it compares two separate series.
+- The four arms are a few ms apart and no arm was repeated, so the order between them is not shown.
+
 ## Plan of the first runs on today's engine, fixed before them
 
 1. **Tests on the device.** `expert_step`, `verify` and `expert_ahead`. Nothing is timed before all pass.
@@ -129,7 +143,8 @@ A rule with `first=N` guesses only in the passes that begin within N tokens afte
 - 2026-12-29 · The Mac timed the branch of the first plan, which wins at the start of a reply. The rules, the rooms and the priority of needed reads moved to today's engine, off by default. There a block has one way less to get a missing expert into its slot, so a guess always waits in its room in the order of the file, as an expert that was just read.
 
 - 2026-12-30 · Timed on today's engine: a gain at the start and a loss after it. A rule can now end after the first tokens, and its rooms are slots that the prompt had borrowed. Not timed.
+- 2026-12-30 · The form that ends is timed. It keeps the gain and loses nothing after it, and the review finds that sufficient. Two guesses in the first 256 tokens are on by default.
 
 ## Next step
 
-The device tests, and then the arms of the form that ends.
+The queued runs on the Mac: the control twice beside one guess for 128 tokens and two for 256, and replies of 4,096 tokens. They can change `ReadAhead::START`. Then a prompt and a context of 10,000 tokens or more, where the store is smaller and the counts had more wrong guesses.

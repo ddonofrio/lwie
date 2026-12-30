@@ -2,7 +2,9 @@
 
 [Back to the module](README.md) · Investigation [QWEN4-49](../../../.agents/investigations/qwen4-49.md) · [Issue #107](https://github.com/ddonofrio/lwie/issues/107) · [The expert store](expert-store.md)
 
-A block that needs an expert outside the store waits for the SSD. Read-ahead guesses such an expert and reads it earlier. It pays at the start of a reply and costs time later, so a rule can end after the first tokens, and the store then has the memory of the guesses back. **No rule is on by default until this form is timed.** Held for the whole reply, the guesses took 4 to 37 ms off the prompt and the first 256 tokens and, with saved uses, added 7 to 14 ms to the next 768 ([figures](https://github.com/ddonofrio/lwie/issues/107#issuecomment-8204922539)).
+A block that needs an expert outside the store waits for the SSD. Read-ahead guesses such an expert and reads it earlier. It pays at the start of a reply and costs time later, so a rule can end after the first tokens, and the store then has the memory of the guesses back.
+
+**On by default:** `next-block:most=2:misses=4:first=256`, two guesses for each block in the first 256 tokens while passes miss four experts or more. With saved uses, a first reply of 1,024 tokens ends 21.8 ms sooner (0.3%), a second one of another kind 7.1 ms sooner, and a third of the same kind is level. The text is the same ([figures](https://github.com/ddonofrio/lwie/issues/107#issuecomment-8209705996)). Held for the whole reply, the guesses took 4 to 37 ms off the prompt and the first 256 tokens and, with saved uses, added 7 to 14 ms to the next 768 ([figures](https://github.com/ddonofrio/lwie/issues/107#issuecomment-8204922539)).
 
 ## Guesses
 
@@ -57,6 +59,6 @@ A guess for the next pass keeps its room for a cycle, so `same-block` would need
 
 ## Settings and counters
 
-`Engine::read_ahead` sets the rule from the end of the next prompt on. The routes write guesses only if the engine was made with `Options::guesses`. `Engine::guess_rooms` tells how many rooms there are now. `Engine::ahead` counts the guesses that began to be read, were refused for lack of a room, were used, and were still being read when their block asked, and the bytes read. The counters of the store keep an expert among the missing ones when a guess serves it.
+`Settings::ahead` has the rule of a new engine, [`ReadAhead::START`](compute/src/expert_step/ahead.rs) by default, and `None` turns it off. `ReadAhead::START_TOKENS` is its last token. `Engine::read_ahead` sets another rule from the end of the next prompt on. The routes write what `Settings::ahead` needs, or more if `Options::guesses` says so. An engine whose kernels do not wait for the host reads nothing ahead and gives no slots to guesses. `Engine::guess_rooms` tells how many rooms there are now. `Engine::ahead` counts the guesses that began to be read, were refused for lack of a room, were used, and were still being read when their block asked, and the bytes read. The counters of the store keep an expert among the missing ones when a guess serves it.
 
 `Engine::record_guesses` keeps the scores and the missing experts of each pass. [The development guide](compute/DEVELOPMENT.md#read-experts-ahead) has the commands that record them and count rules over them. The count takes every read as ended in time, so it is the most that a rule can avoid.

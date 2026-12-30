@@ -102,6 +102,20 @@ fn the_rule_of_the_next_block_chooses_what_the_replay_chooses() {
     }
 }
 
+/// What an engine does without being told: two guesses for each block, while the passes at
+/// the start of a reply miss experts.
+#[test]
+fn the_default_rule_ends_with_the_start_of_a_reply() {
+    let rule = ReadAhead::START;
+    assert_eq!(rule, "next-block:most=2:misses=4:first=256".parse().unwrap());
+    assert!(rule.reaches(0) && rule.reaches(ReadAhead::START_TOKENS - 1) && !rule.reaches(ReadAhead::START_TOKENS));
+    let mut planner = Planner::new(Some(rule));
+    assert_eq!(planner.begin(&[], Some(0)), Guesses::Both);
+    assert_eq!(planner.begin(&[], Some(ReadAhead::START_TOKENS)), Guesses::Off);
+    // Without rooms, as after a prompt that lends none, it guesses nothing.
+    assert_eq!(planner.begin(&[], None), Guesses::Off);
+}
+
 fn guess(same: Option<(u32, f32)>, next: &[(u32, f32)]) -> Guess {
     // The other places have experts of no weight.
     let next = (!next.is_empty()).then(|| std::array::from_fn(|place| next.get(place).copied().unwrap_or((200 + place as u32, -99.0))));

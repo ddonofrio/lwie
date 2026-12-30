@@ -20,7 +20,8 @@
 //!                      to leave out the small reads of `--awake`.
 //!                      `@` and a rule after all that read experts ahead, as in
 //!                      `1x4@next-block:misses=4:first=256`, which stops after 256 tokens.
-//!                      The rules are those of `expert_step::ReadAhead`. An arm without one
+//!                      The rules are those of `expert_step::ReadAhead`. The engine's own,
+//!                      `next-block:most=2:misses=4:first=256`, needs its name too. An arm without one
 //!                      runs the routes without guesses, also beside arms that have one.
 //!     --replays N      Cycles that a profile runs again, 128 by default.
 //!     --uses FILE      Fills the store by the uses of earlier replies.
