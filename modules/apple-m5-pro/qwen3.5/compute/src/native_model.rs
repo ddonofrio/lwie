@@ -1261,11 +1261,13 @@ impl NativeModel {
             let end = !blocked.plan.one_tail && (2..=crate::prefill::MIN_PROMPT - 1)
                 .all(|count| self.ends_in_a_pass(end - count, count));
             let (rest, tail) = (serves && end && forms.leaves_rest(), serves && end && forms.padded_tail);
-            let added = serves && forms.staged_inputs && forms.added_residuals && self.bindings.workspace.sequences() == 1
+            let single = self.bindings.workspace.sequences() == 1;
+            let added = serves && forms.staged_inputs && forms.added_residuals && single
                 && self.pipelines.supports_added_residuals() && self.pipelines.supports_half_ffn_rms();
             if let Some(blocked) = self.blocked_prefill.as_mut() {
                 let plan = &mut blocked.plan;
                 (plan.leave_rest, plan.padded_tail) = (rest, tail);
+                plan.padded_tiles = serves && forms.tail_kernels && forms.padded_tiles && single;
                 plan.added = added.then_some(crate::prefill::Added { tails: forms.tail_kernels });
             }
         }

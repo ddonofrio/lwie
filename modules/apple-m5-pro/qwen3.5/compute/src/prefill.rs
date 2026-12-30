@@ -245,7 +245,7 @@ pub(crate) trait PrefillEncoder: Encoder {
 
     /// The bindings are raw QKV, alternate QKV, ring, filters, rank and gate weights.
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
-    fn prepare_recurrent_inputs(&mut self, _bindings: [Slice; 7], _start_rows: [u32; 2]) -> io::Result<()> {
+    fn prepare_recurrent_inputs(&mut self, _bindings: [Slice; 7], _start_rows: [u32; 3]) -> io::Result<()> {
         Err(io::Error::new(io::ErrorKind::Unsupported, "Recurrent preparation is unavailable"))
     }
 }
@@ -518,10 +518,11 @@ impl Workspace {
     #[cfg(feature = "prefill-fp16")]
     fn device_query_panel(&self, full: bool, feeds_head: bool) -> Option<Slice> {
         let packed = self.z.slice;
-        let bytes = HIDDEN * self.n * 2;
+        let bytes = HIDDEN * self.storage_n * 2;
         // The encoder chooses among the narrower blocks.
         (!feeds_head && self.wide_rows && self.n <= HALF_FULL_WIDTH
-            && (full || self.n < HALF_FULL_WIDTH) && self.n.is_multiple_of(64) && self.storage_n == self.n
+            && (full || self.n < HALF_FULL_WIDTH) && self.storage_n == self.n.next_multiple_of(64)
+            && !(full && self.n != self.storage_n)
             && self.qkv.slice == self.gate.slice && self.mixed.slice == self.up.slice
             && packed == self.qkv.at(self.storage_n)
             && packed.buffer == self.mixed.slice.buffer
@@ -571,13 +572,13 @@ impl Workspace {
 
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
     fn recurrent_source(&self) -> Option<Slice> {
-        let rank_bytes = self.n * 64 * size_of::<f32>();
-        let qkv_bytes = self.n * QKV * size_of::<f32>();
+        let rank_bytes = self.storage_n * 64 * size_of::<f32>();
+        let qkv_bytes = self.storage_n * QKV * size_of::<f32>();
         let raw = self.qkv.slice;
         let up = self.up.slice;
         // The planes of a narrower block lie in the pieces of a full one, `up` in one of its own.
         let full = self.n == HALF_FULL_WIDTH;
-        if self.n == 0 || self.n % 64 != 0 || self.n > HALF_FULL_WIDTH || self.storage_n != self.n
+        if self.n < TILE || self.n.next_multiple_of(64) != self.storage_n || self.storage_n > HALF_FULL_WIDTH
             || self.qkv.stride != QKV || self.z.stride != HIDDEN || self.mixed.stride != HIDDEN
             || self.alpha.stride != 64 || self.beta.stride != 64 || self.gates.stride != 64
             || [self.z.slice, up, self.alpha.slice, self.beta.slice, self.gates.slice]
@@ -585,7 +586,7 @@ impl Workspace {
             || self.mixed.slice != up
             || raw.byte_offset.checked_add(qkv_bytes) != Some(self.z.slice.byte_offset)
             || full && self.z.slice.byte_offset.checked_add(qkv_bytes / 2) != Some(up.byte_offset)
-            || up.byte_offset.checked_add(self.n * 24 * 1024) != Some(self.alpha.slice.byte_offset)
+            || up.byte_offset.checked_add(self.storage_n * 24 * 1024) != Some(self.alpha.slice.byte_offset)
             || self.alpha.slice.byte_offset.checked_add(rank_bytes) != Some(self.beta.slice.byte_offset)
             || self.beta.slice.byte_offset.checked_add(rank_bytes) != Some(self.gates.slice.byte_offset)
             || self.gates.slice.byte_offset.checked_add(rank_bytes)? > self.len
@@ -725,7 +726,8 @@ impl Workspace {
                             e.check_recurrent_weight_witness(w.qkv, alternate);
                             #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
                             e.prepare_recurrent_inputs([self.qkv.slice, alternate, work.history, w.convolution,
-                                self.alpha.slice, w.dt_bias, w.a], [(start % 3) as u32, self.n as u32])?;
+                                self.alpha.slice, w.dt_bias, w.a],
+                                [(start % 3) as u32, self.n as u32, self.storage_n as u32])?;
                             alternate
                         } else {
                             e.dispatch(Kernel::PrefillConv,64,128,
@@ -1003,6 +1005,9 @@ pub(crate) struct Plan {
     /// Pad the last block of a generation prompt to a tile of 64 positions.
     #[cfg(feature = "prefill-fp16")]
     pub(crate) padded_tail: bool,
+    /// Pad the last tiles to 64 positions, and take a rest of 16 to 31 into them.
+    #[cfg(feature = "prefill-fp16")]
+    pub(crate) padded_tiles: bool,
     /// The products add their residuals, in the blocks that can.
     #[cfg(feature = "prefill-fp16")]
     pub(crate) added: Option<Added>,
@@ -1031,6 +1036,8 @@ impl Plan {
             leave_rest: false,
             #[cfg(feature = "prefill-fp16")]
             padded_tail: false,
+            #[cfg(feature = "prefill-fp16")]
+            padded_tiles: false,
             #[cfg(feature = "prefill-fp16")]
             added: None,
             seated: false,
@@ -1107,7 +1114,7 @@ impl Plan {
     #[cfg(feature = "prefill-fp16")]
     pub(crate) fn trial(&self) -> Self {
         let first = &self.widths[0];
-        Self { one_tail: self.one_tail, leave_rest: self.leave_rest, padded_tail: self.padded_tail,
+        Self { one_tail: self.one_tail, padded_tiles: self.padded_tiles, leave_rest: self.leave_rest, padded_tail: self.padded_tail,
             added: self.added, ..Self::new(first.hidden.slice.buffer, first.wide_rows) }
     }
 
@@ -1234,6 +1241,17 @@ impl Plan {
         if self.padded_tail && rest >= MIN_PADDED_TAIL {
             let mut work = full.tail(rest.next_multiple_of(2 * TILE).min(full.n));
             work.n = rest;
+            push(work, false);
+            if let Some(stretch) = self.stretch { blocks.retain(|block| block.positions.end <= stretch.end); }
+            return blocks;
+        }
+        // The kernels of a full block write tiles of 64 positions. Padding keeps the bits of
+        // the live ones, as in a padded rest of 16 to 31, which joins the block.
+        #[cfg(feature = "prefill-fp16")]
+        if self.padded_tiles && rest >= TILE {
+            let live = if rest % TILE >= MIN_PADDED_TAIL { rest } else { rest / TILE * TILE };
+            let mut work = full.tail(live.next_multiple_of(2 * TILE).min(full.n));
+            work.n = live;
             push(work, false);
             if let Some(stretch) = self.stretch { blocks.retain(|block| block.positions.end <= stretch.end); }
             return blocks;
@@ -1501,6 +1519,26 @@ mod tests {
         assert_eq!([last(10_000), last(20_000)], [9_984, 19_999]);
     }
 
+    #[cfg(feature = "prefill-fp16")]
+    #[test]
+    fn padded_tiles_leave_the_same_positions_to_the_steps() {
+        let usual = Plan::new(9, true).with_wide_hybrid(HALF_FULL_WIDTH);
+        let mut plan = Plan::new(9, true).with_wide_hybrid(HALF_FULL_WIDTH);
+        plan.padded_tiles = true;
+        for prompt in (300..=600).chain(2050..=2 * HALF_FULL_WIDTH + 80).chain([30_000, 80_000]) {
+            let blocks = |plan: &Plan| plan.blocks(plan.full_for(prompt), 0, prompt);
+            let (before, after) = (blocks(&usual), blocks(&plan));
+            assert_eq!(before.last().unwrap().positions.end, after.last().unwrap().positions.end, "{prompt}");
+            let last = &after.last().unwrap().work;
+            if (prompt - 1) % plan.full_for(prompt).n < TILE { continue; }
+            assert!(last.storage_n % 64 == 0 && (0..64).contains(&(last.storage_n - last.n)), "{prompt}");
+            assert!(last.storage_n <= HALF_FULL_WIDTH && last.len <= plan.bytes(), "{prompt}");
+        }
+        // 41 tiles after 14 full blocks, and a rest of 15.
+        let blocks = plan.blocks(plan.full_for(30_000), 0, 30_000);
+        assert_eq!((blocks.len(), blocks[14].work.n, blocks[14].work.storage_n), (15, 1_312, 1_344));
+    }
+
     #[cfg(feature="prefill-hybrid")]
     #[test]
     fn only_the_fp16_route_widens_and_only_for_a_prompt_that_fills_the_wide_block() {
@@ -1690,9 +1728,9 @@ mod alias_tests {
         assert_eq!(work.recurrent_source(), Some(work.qkv.slice));
         work.len = packed.byte_offset;
         assert_eq!(work.recurrent_source(), Some(work.qkv.slice));
-        work.n -= 1;
+        work.n -= 64;
         assert!(work.recurrent_source().is_none());
-        work.n += 1;
+        work.n += 64;
         work.storage_n += 32;
         assert!(work.recurrent_source().is_none());
         work.storage_n -= 32;
@@ -1712,7 +1750,12 @@ mod alias_tests {
             assert_eq!(tail.recurrent_source(), Some(tail.qkv.slice), "{rows}");
             assert_eq!(tail.within(&full).recurrent_source(), Some(full.qkv.slice), "{rows}");
         }
-        assert!(full.tail(1_760).recurrent_source().is_none());
+        // Tiles of 32 leave the last 64 half empty.
+        let mut padded = full.tail(1_344);
+        padded.n = 1_312;
+        assert_eq!(padded.within(&full).recurrent_source(), Some(full.qkv.slice));
+        padded.n = 1_280;
+        assert!(padded.recurrent_source().is_none() && full.tail(1_760).recurrent_source().is_none());
     }
 
     #[test]

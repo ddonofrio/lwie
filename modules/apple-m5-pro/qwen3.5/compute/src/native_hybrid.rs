@@ -1431,7 +1431,7 @@ impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
     }
 
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
-    fn prepare_recurrent_inputs(&mut self, bindings: [Slice; 7], start_rows: [u32; 2]) -> io::Result<()> {
+    fn prepare_recurrent_inputs(&mut self, bindings: [Slice; 7], start_rows: [u32; 3]) -> io::Result<()> {
         if self.up_gate.is_some() || self.half_activation_source.is_some() || self.gate_half_norm {
             return Err(io::Error::other("Incomplete FP16 feed-forward projection"));
         }

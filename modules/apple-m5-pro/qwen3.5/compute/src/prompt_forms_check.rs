@@ -5,13 +5,15 @@ use crate::{attention_dispatch::MatrixReader, native_encoder::{trial_dispatch, t
 use std::{env, time::{Duration, Instant}};
 
 /// The forms that keep every bit, alone and together.
-const EXACT: [&str; 11] = ["tail_kernels", "last_pass", "device_queries", "recurrent_inputs", "staged_inputs",
+const EXACT: [&str; 13] = ["tail_kernels", "last_pass", "device_queries", "recurrent_inputs", "staged_inputs",
     "tail_kernels,staged_inputs,added_residuals",
     "tail_kernels,last_pass,device_queries,recurrent_inputs,staged_inputs,added_residuals",
     "recurrent_inputs,packed_recurrence",
     "tail_kernels,last_pass,device_queries,narrow_queries,recurrent_inputs,staged_inputs,added_residuals",
     "tail_kernels,recurrent_inputs,narrow_inputs",
-    "tail_kernels,last_pass,device_queries,narrow_queries,recurrent_inputs,packed_recurrence,narrow_inputs,staged_inputs,added_residuals"];
+    "tail_kernels,padded_tiles",
+    "tail_kernels,last_pass,device_queries,narrow_queries,recurrent_inputs,packed_recurrence,narrow_inputs,staged_inputs,added_residuals",
+    "tail_kernels,padded_tiles,last_pass,device_queries,narrow_queries,recurrent_inputs,packed_recurrence,narrow_inputs,staged_inputs,added_residuals"];
 
 /// Take the forms `names`, `all` for the served ones. After an `@` come the MiB that the
 /// work space of a long prompt may take outside the caches, and after an `x` the blocks
@@ -58,7 +60,7 @@ fn exact_prompt_forms_leave_the_same_bits() {
     let mut failures = Vec::new();
     for reader in [MatrixReader::auto(), MatrixReader::drafted()] {
         model.set_matrix_reader(reader).unwrap();
-        for n in [300, 1_100, 2_049, 2_500, 4_161, 6_176, 9_985, 9_986, 10_000, 10_001, 10_016] {
+        for n in [300, 1_100, 2_049, 2_500, 4_161, 6_176, 9_505, 9_520, 9_530, 9_985, 9_986, 10_000, 10_001, 10_016] {
             let usual = answer(&mut model, &ids[..n], "none");
             for names in EXACT {
                 let form = answer(&mut model, &ids[..n], names);
