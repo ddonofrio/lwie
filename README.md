@@ -1,4 +1,4 @@
-# <img src="docs/assets/little-whale-logo.png" width="48" height="48" align="absmiddle" alt="Little Whale"> LWIE (Little Whale Inference Engine)
+# <img src="docs/assets/little-whale-logo.png" width="96" height="96" align="absmiddle" alt="Little Whale"> LWIE (Little Whale Inference Engine)
 
 **Less time to the first token. More tokens per second.**
 
