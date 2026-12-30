@@ -9,9 +9,9 @@ from pathlib import Path
 from cases import DEFAULT, FOUND, LONG, LWIE, LWIE_MTP, STOCK, STOCK_MTP
 from archive import pack, unpack
 from battery import STOCK_REV, inputs
-from charts import BARS, LINES, PANELS, SINGLES
+from charts import BARS, LINES, SINGLES, single_title
 from release import checksums, compare
-from results import ACCEPTED, BETTER, NAMES, Index, generate
+from results import ACCEPTED, BETTER, Index, generate, name_of
 from tools.metrics import require
 from tools.validate import read, write
 
@@ -27,7 +27,7 @@ MEMORY = ("prompt_peak", "reply_held", "reply_peak")
 # The measured commit went into main with an equal tree, under this name.
 IN_MAIN = {"a06dd3ecc85647f79e7cf04eb647d4d9f9c8a6b4": "4ca53c7dc41a200b47c72791f9947141989edd6e"}
 TITLES = {spec[0]: spec[1] for spec in (*LINES, *BARS)}
-TITLES |= {name: f"{TITLES[whole]} · {PANELS[panel][0]}" for name, whole, panel in SINGLES}
+TITLES |= {name: single_title(whole, panel) for name, whole, panel in SINGLES}
 # Evidence -------------------------------------------------------------------
 
 # What other programs did on the Mac before a process. Their names stay on the Mac.
@@ -102,6 +102,10 @@ def point(name):
     return size(name) + (", several-request driver" if name in ("pair-code-50000-x1", "scale-code-10000-x1") else "")
 
 
+def called(arm, case):
+    return name_of(arm, FOUND[case].single)
+
+
 def shown(row, metric, digits=2):
     stat = row["stats"][metric]
     return number(stat["middle"] / METRICS[metric][2], digits)
@@ -119,7 +123,7 @@ def figure(name, note=""):
 
 NOTES = {
     "generation": "The last point is a prompt of 125K, and the coding prompts accept nearly every draft.",
-    "speedup": "1× is llama.cpp with MTP off.",
+    "speedup": "The time of the whole request beside llama.cpp without MTP, which is 1. Twice the speed is 2.",
     "several-generation": "Several requests at once run in the [benchmark driver](method.md#several-requests-at-once). The LWIE service answers one request at a time.",
     "memory-prompt": "The wired memory of the Mac above its level before the process.",
     "acceptance": "At most four drafts per verification. Where the two replies part, both count up to there.",
@@ -153,6 +157,12 @@ def report(root):
         lines += ["**Rehearsal on synthetic values. No number here is a measurement.**", ""]
     lines += [f"OmniCoder-9B Q8_0 on a Mac mini with Apple M5 Pro and 24 GiB, {summary['system']}. Both engines ran side by side, two mirrored rounds, {summary['processes']} processes, {dates}. Every reply has 1,024 tokens. Each value is the midpoint of the two rounds, and its line joins both.", "",
               f"[Method](method.md) · [Reproduction](reproduce.md) · [Evidence](#evidence) · [Issue #283]({ISSUE}) · {revision(summary)} · [llama.cpp {STOCK_REV[:8]}](https://github.com/ggml-org/llama.cpp/commit/{STOCK_REV})", ""]
+    lines += ["**The names in the charts.** MTP is multi-token prediction: an engine guesses the next tokens, called drafts, and checks them in one pass.", "",
+              *table(["Name", "What runs"], [
+                  ["llama.cpp, LWIE", "Each engine without MTP"],
+                  ["llama.cpp · MTP, 4 drafts", "llama.cpp with four drafts in each pass"],
+                  ["LWIE · MTP, 4 drafts", "LWIE held to the same four drafts, to compare the engines alone"],
+                  ["LWIE · adaptive MTP", "LWIE chooses the number of drafts, from the prediction head and from repeated text. It is the default when an application loads LWIE with a prediction head, and the way the several-request driver runs"]], 2)]
     for spec in (*LINES, *BARS):
         lines += figure(spec[0], NOTES.get(spec[0], ""))
 
@@ -160,8 +170,8 @@ def report(root):
     for name, _, _ in SINGLES:
         lines += [f"![{TITLES[name]}](data/results/figures/{name}.png)", "", f"[CSV](data/results/figures/{name}.csv) · [SVG](data/results/figures/{name}.svg)", ""]
 
-    pairs = ((LWIE, STOCK, "MTP off"), (LWIE_MTP, STOCK_MTP, "MTP on, four drafts"), (DEFAULT, STOCK_MTP, "LWIE as an application loads it, beside llama.cpp with MTP"))
-    lines += ["## Speed in numbers", "", "The first request of each process. With several requests and MTP, LWIE chooses its drafts. `level` marks points where the ranges of the two engines meet.", ""]
+    pairs = ((LWIE, STOCK, "MTP off"), (LWIE_MTP, STOCK_MTP, "MTP on. Four drafts in both engines, and adaptive MTP in LWIE where the several-request driver runs"), (DEFAULT, STOCK_MTP, "LWIE with adaptive MTP, as an application loads it, beside llama.cpp with MTP and four drafts"))
+    lines += ["## Speed in numbers", "", "The first request of each process. `level` marks points where the ranges of the two engines meet.", ""]
     for arm, rival, title in pairs:
         lines += [f"**{title}**", "", *comparison(summary, verdicts, arm, rival, SPEED)]
     lines += ["## Memory in numbers", ""]
@@ -174,16 +184,16 @@ def report(root):
         most = max(rest, key=lambda v: v["lwie"] - v["llama"])
         more = (most["lwie"] - most["llama"]) / 1e9
         limit = ("Every point is within that limit." if more <= 1 else "Every point is within that limit with the ordinary tolerance of a measurement." if more <= 1.01 else "Not every point is within that limit.")
-        lines += [f"LWIE leads every comparison of speed. These are all of memory, where the project accepts up to 1 GB more than the other engine for the speed. {limit} The largest difference is {more:.3f} GB, at {point(most['case'])}, {NAMES[most['arm']]}.", ""]
+        lines += [f"LWIE leads every comparison of speed. These are all of memory, where the project accepts up to 1 GB more than the other engine for the speed. {limit} The largest difference is {more:.3f} GB, at {point(most['case'])}, {called(most['arm'], most['case'])}.", ""]
     if rest:
         lines += table(["Input", "Arm", "Request", "Metric", "llama.cpp", "LWIE", "Result"],
-                       [[point(v["case"]), NAMES[v["arm"]], VISIT_NAMES[v["visit"]], METRICS[v["metric"]][0],
+                       [[point(v["case"]), called(v["arm"], v["case"]), VISIT_NAMES[v["visit"]], METRICS[v["metric"]][0],
                          *(f"{number(v[k] / METRICS[v['metric']][2])} {METRICS[v['metric']][1]}" for k in ("llama", "lwie")), v["result"]] for v in rest], 4)
     else:
         lines += [f"None of the {len(verdicts):,} [comparisons](data/results/verdicts.json).", ""]
 
     lines += ["## Second request", "", "Measured at 10K and 110K only.", ""]
-    rows = [[size(r["case"]), NAMES[r["arm"]], *(cell for m in ("total_ns", "generation_tps") for cell in (shown(index.rows[r["case"], r["arm"], "first"], m), shown(r, m)))]
+    rows = [[size(r["case"]), called(r["arm"], r["case"]), *(cell for m in ("total_ns", "generation_tps") for cell in (shown(index.rows[r["case"], r["arm"], "first"], m), shown(r, m)))]
             for r in summary["results"] if r["visit"] == "second"]
     lines += table(["Input", "Arm", "First (s)", "Second (s)", "First (tokens/s)", "Second (tokens/s)"], rows, 2)
 
@@ -191,9 +201,9 @@ def report(root):
     exact = [r for r in summary["results"] if FOUND[r["case"]].group in ("sweep", "pair", "scale")]
     require(not any(p is not None for r in exact for v in r["parts_at"] for p in v), "Equal code replies")
     lines += ["Every reply to the coding prompts of 10K to 110K equals the stock reference, token by token. The others part here, by the rounding of each engine or of a joint pass:", ""]
-    rows = [[point(r["case"]), NAMES[r["arm"]], "first study", str(i + 1), str(n + 1), str(p)] for r in summary["results"] if r["group"] == "text" and r["visit"] == "first"
+    rows = [[point(r["case"]), called(r["arm"], r["case"]), "first study", str(i + 1), str(n + 1), str(p)] for r in summary["results"] if r["group"] == "text" and r["visit"] == "first"
             for i, v in enumerate(r["parts_at"]) for n, p in enumerate(v) if p is not None]
-    rows += [[point(r["case"]), NAMES[r["arm"]], f"{NAMES[FOUND[r['case']].arms[0]]}, round 1", str(r["round"]), str(n + 1), str(p)] for r in summary["apart"]
+    rows += [[point(r["case"]), called(r["arm"], r["case"]), f"{called(FOUND[r['case']].arms[0], r['case'])}, round 1", str(r["round"]), str(n + 1), str(p)] for r in summary["apart"]
              for n, p in enumerate(r["parts_at"]) if p is not None]
     lines += table(["Input", "Arm", "Compared with", "Round", "Request", "First different token"], rows, 3) if rows else ["No reply parts.", ""]
 
@@ -202,7 +212,7 @@ def report(root):
     for r in summary["results"]:
         if ACCEPTED in r["stats"] and r["visit"] == "first" and FOUND[r["case"]].single:
             d = r["drafts"][0]
-            rows.append([size(r["case"]), NAMES[r["arm"]], *(f"{d[k]:,}" for k in ("verifications", "proposed", "accepted")),
+            rows.append([size(r["case"]), called(r["arm"], r["case"]), *(f"{d[k]:,}" for k in ("verifications", "proposed", "accepted")),
                          number(r["stats"][ACCEPTED]["middle"]), "all" if r["shared_tokens"] is None else f"first {r['shared_tokens']}"])
     lines += table(["Input", "Arm", "Verifications", "Proposed", "Accepted", "Accepted per verification", "Tokens counted"], rows, 2)
 
@@ -211,21 +221,21 @@ def report(root):
     for metric in BETTER:
         apart = sorted(((r["stats"][metric]["high"] - r["stats"][metric]["low"]) / r["stats"][metric]["middle"], r["case"], r["arm"])
                        for r in summary["results"] if r["visit"] == "first")
-        rows.append([METRICS[metric][0], str(len(apart)), f"{apart[len(apart) // 2][0]:.1%}", f"{apart[-1][0]:.1%}", f"{NAMES[apart[-1][2]]}, {point(apart[-1][1])}"])
+        rows.append([METRICS[metric][0], str(len(apart)), f"{apart[len(apart) // 2][0]:.1%}", f"{apart[-1][0]:.1%}", f"{called(apart[-1][2], apart[-1][1])}, {point(apart[-1][1])}"])
     lines += table(["Metric", "Points", "Median", "Largest", "Largest at"], rows)
 
     lines += ["## The machine", "", f"High Power mode, fan at its maximum, {summary['compiler']}. Lowest and highest value over the accepted requests.", ""]
     forms = (("start_c", "{:.0f}"), ("mhz", "{:,.0f}"), ("clock_share", "{:.0%}"), ("gpu_c_max", "{:.0f}"), ("rpm_min", "{:,.0f}"))
     lines += table(["Engine", "Request", "Requests", "GPU at the start (°C)", "GPU clock (MHz)", "Covered by the clock", "Hottest GPU (°C)", "Slowest fan (rpm)"],
                    [[r["engine"], VISIT_NAMES[r["visit"]], str(r["requests"]), *(" to ".join(form.format(v) for v in r[k]) for k, form in forms)] for r in summary["machine"]], 2)
-    swapped = Counter(NAMES[r["arm"]] for r in summary["swapped"])
+    swapped = Counter(called(r["arm"], r["case"]) for r in summary["swapped"])
     lines += [("Processes in which the Mac wrote memory to its disk: " + ", ".join(f"{who} {n}" for who, n in sorted(swapped.items())) + ".") if swapped
               else "The Mac wrote no memory to its disk during a process.", ""]
     lines += ["## Refused processes", ""]
     if summary["refused"]:
         lines += ["These broke the [measuring rule](../../steady.md) and ran again.", ""]
         lines += table(["Input", "Arm", "Round", "Reason", "Request, refused / counted (s)", "Generation, refused / counted (tokens/s)"],
-                       [[point(r["case"]), NAMES[r["arm"]], str(r["round"]), "; ".join(r["reasons"]),
+                       [[point(r["case"]), called(r["arm"], r["case"]), str(r["round"]), "; ".join(r["reasons"]),
                          *(f"{number(r[m] / scale)} / {number(index.value(r['case'], r['arm'], m) / scale)}" for m, scale in (("total_ns", 1e9), ("generation_tps", 1)))]
                         for r in summary["refused"]], 4)
     else:
@@ -254,16 +264,17 @@ def front(root):
         return f"{number(own, digits)} vs. {number(other, digits)} tokens/s {at} ({100 * (own / other - 1):+.1f}%)"
 
     captions = {
-        "prefill-mtp-off": f"Prefill without MTP: {faster(LWIE, STOCK, 'prefill_tps')}.",
-        "generation-mtp-on": f"Generation with MTP: {faster(DEFAULT, STOCK_MTP, 'generation_tps')} with LWIE's default load.",
-        "speedup-mtp-off": f"Full-request speedup without MTP: {value(LWIE, 'speedup'):.2f}× {at}.",
-        "speedup-mtp-on": f"Full-request speedup with MTP: LWIE's default load {value(DEFAULT, 'speedup'):.2f}× vs. llama.cpp {value(STOCK_MTP, 'speedup'):.2f}× {at}, relative to llama.cpp without MTP.",
+        "prefill-mtp-off": f"Prompt reading (prefill) without MTP: {faster(LWIE, STOCK, 'prefill_tps')}.",
+        "generation-mtp-on": f"Generation with MTP: {faster(DEFAULT, STOCK_MTP, 'generation_tps')}, LWIE with adaptive MTP (its default) vs. llama.cpp with 4 drafts.",
+        "speedup-mtp-off": f"Full-request speedup without MTP: {value(LWIE, 'speedup'):.2f}× llama.cpp {at}.",
+        "speedup-mtp-on": f"Full-request speedup with MTP: LWIE with adaptive MTP {value(DEFAULT, 'speedup'):.2f}× vs. llama.cpp with 4 drafts {value(STOCK_MTP, 'speedup'):.2f}× {at}, relative to llama.cpp without MTP.",
     }
     cells = [f'<td width="50%" valign="top"><img src="{WHERE}/data/results/figures/{name}.png" alt="{captions[name]}" width="100%"><br>{captions[name]}</td>' for name, _, _ in SINGLES]
     lines = [SECTION[0], "",
              f"OmniCoder-9B Q8_0 · LWIE {summary['version']} vs. llama.cpp {STOCK_REV[:8]} · coding prompts of 10K to {LONG // 1000}K tokens · 1,024 output tokens · {dates}.", "",
              "<table>", *(line for i in range(0, len(cells), 2) for line in ("<tr>", *cells[i:i + 2], "</tr>")), "</table>", "",
-             "The advantages are particularly evident at longer contexts. The coding prompt accepts nearly every draft; the full report also covers prose, memory, variability and parallel requests.", "",
+             "MTP is multi-token prediction: the engine guesses the next tokens, called drafts, and checks them in one pass. **Adaptive MTP** is LWIE's default with a prediction head: it chooses the number of drafts. **MTP, 4 drafts** holds LWIE to the same four drafts as llama.cpp, to compare the engines alone.", "",
+             "The advantages are particularly evident at longer contexts. In these coding replies nearly every draft is accepted, which favors MTP in both engines; the full report also covers prose, memory, variability and parallel requests.", "",
              f"[Full performance report — LWIE vs. llama.cpp]({WHERE}/report.md) · [Method]({WHERE}/method.md) · [Reproduction]({WHERE}/reproduce.md)", ""]
     return "\n".join(lines)
 

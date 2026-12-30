@@ -4,6 +4,15 @@ OmniCoder-9B Q8_0 on a Mac mini with Apple M5 Pro and 24 GiB, macOS 27.2.1 (26B1
 
 [Method](method.md) · [Reproduction](reproduce.md) · [Evidence](#evidence) · [Issue #283](https://github.com/ddonofrio/lwie/issues/283) · [LWIE 49b680a8](https://github.com/ddonofrio/lwie/commit/49b680a86861cdd20a98cfbd6f7a500315b8183f) · [llama.cpp 7b923e60](https://github.com/ggml-org/llama.cpp/commit/7b923e60af99239b876f33c192b736623ab573cf)
 
+**The names in the charts.** MTP is multi-token prediction: an engine guesses the next tokens, called drafts, and checks them in one pass.
+
+| Name | What runs |
+| --- | --- |
+| llama.cpp, LWIE | Each engine without MTP |
+| llama.cpp · MTP, 4 drafts | llama.cpp with four drafts in each pass |
+| LWIE · MTP, 4 drafts | LWIE held to the same four drafts, to compare the engines alone |
+| LWIE · adaptive MTP | LWIE chooses the number of drafts, from the prediction head and from repeated text. It is the default when an application loads LWIE with a prediction head, and the way the several-request driver runs |
+
 ## Generation speed
 
 The last point is a prompt of 125K, and the coding prompts accept nearly every draft.
@@ -20,7 +29,7 @@ The last point is a prompt of 125K, and the coding prompts accept nearly every d
 
 ## Full-request speedup
 
-1× is llama.cpp with MTP off.
+The time of the whole request beside llama.cpp without MTP, which is 1. Twice the speed is 2.
 
 ![Full-request speedup](data/results/figures/speedup.png)
 
@@ -108,25 +117,25 @@ At most four drafts per verification. Where the two replies part, both count up 
 
 The four charts of the front page, with the values of the charts above.
 
-![Prefill speed · MTP off](data/results/figures/prefill-mtp-off.png)
+![Prefill speed without MTP](data/results/figures/prefill-mtp-off.png)
 
 [CSV](data/results/figures/prefill-mtp-off.csv) · [SVG](data/results/figures/prefill-mtp-off.svg)
 
-![Generation speed · MTP on](data/results/figures/generation-mtp-on.png)
+![Generation speed with MTP](data/results/figures/generation-mtp-on.png)
 
 [CSV](data/results/figures/generation-mtp-on.csv) · [SVG](data/results/figures/generation-mtp-on.svg)
 
-![Full-request speedup · MTP off](data/results/figures/speedup-mtp-off.png)
+![Full-request speedup without MTP](data/results/figures/speedup-mtp-off.png)
 
 [CSV](data/results/figures/speedup-mtp-off.csv) · [SVG](data/results/figures/speedup-mtp-off.svg)
 
-![Full-request speedup · MTP on](data/results/figures/speedup-mtp-on.png)
+![Full-request speedup with MTP](data/results/figures/speedup-mtp-on.png)
 
 [CSV](data/results/figures/speedup-mtp-on.csv) · [SVG](data/results/figures/speedup-mtp-on.svg)
 
 ## Speed in numbers
 
-The first request of each process. With several requests and MTP, LWIE chooses its drafts. `level` marks points where the ranges of the two engines meet.
+The first request of each process. `level` marks points where the ranges of the two engines meet.
 
 **MTP off**
 
@@ -151,7 +160,7 @@ The first request of each process. With several requests and MTP, LWIE chooses i
 | 10K × 8 | 128.09 | 105.89 | -17.3% | 1,065.01 | 1,407.70 | +32.2% | 154.50 | 166.83 | +8.0% |
 | 125K | 289.55 | 185.28 | -36.0% | 530.99 | 907.64 | +70.9% | 18.89 | 21.51 | +13.8% |
 
-**MTP on, four drafts**
+**MTP on. Four drafts in both engines, and adaptive MTP in LWIE where the several-request driver runs**
 
 | Input | llama.cpp · Request time (s) | LWIE · Request time (s) | Change | llama.cpp · Prefill (tokens/s) | LWIE · Prefill (tokens/s) | Change | llama.cpp · Generation (tokens/s) | LWIE · Generation (tokens/s) | Change |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -179,7 +188,7 @@ The first request of each process. With several requests and MTP, LWIE chooses i
 | 10K × 8 prose | 169.38 | 101.72 | -39.9% | 975.87 | 1,410.53 | +44.5% | 93.64 | 181.84 | +94.2% |
 | 125K | 286.62 | 170.29 | -40.6% | 479.86 | 790.60 | +64.8% | 39.16 | 83.99 | +114.5% |
 
-**LWIE as an application loads it, beside llama.cpp with MTP**
+**LWIE with adaptive MTP, as an application loads it, beside llama.cpp with MTP and four drafts**
 
 | Input | llama.cpp · Request time (s) | LWIE · Request time (s) | Change | llama.cpp · Prefill (tokens/s) | LWIE · Prefill (tokens/s) | Change | llama.cpp · Generation (tokens/s) | LWIE · Generation (tokens/s) | Change |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -223,7 +232,7 @@ The first request of each process. With several requests and MTP, LWIE chooses i
 | 10K × 8 | 11.93 | 12.58 | +5.5% | 11.82 | 11.93 | +1.0% | 12.03 | 12.37 | +2.8% |
 | 125K | 12.74 | 12.57 | -1.3% | 12.63 | 12.34 | -2.3% | 12.74 | 12.45 | -2.3% |
 
-**MTP on, four drafts**
+**MTP on. Four drafts in both engines, and adaptive MTP in LWIE where the several-request driver runs**
 
 | Input | llama.cpp · Memory in the prompt, peak (GiB) | LWIE · Memory in the prompt, peak (GiB) | Change | llama.cpp · Memory in the reply, held (GiB) | LWIE · Memory in the reply, held (GiB) | Change | llama.cpp · Memory in the reply, peak (GiB) | LWIE · Memory in the reply, peak (GiB) | Change |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -251,7 +260,7 @@ The first request of each process. With several requests and MTP, LWIE chooses i
 | 10K × 8 prose | 13.10 | 13.61 | +3.9% | 13.04 | 13.25 | +1.6% | 13.15 | 13.47 | +2.4% |
 | 125K | 13.84 | 12.69 | -8.3% | 13.74 | 13.29 | -3.3% | 13.85 | 13.29 | -4.0% |
 
-**LWIE as an application loads it, beside llama.cpp with MTP**
+**LWIE with adaptive MTP, as an application loads it, beside llama.cpp with MTP and four drafts**
 
 | Input | llama.cpp · Memory in the prompt, peak (GiB) | LWIE · Memory in the prompt, peak (GiB) | Change | llama.cpp · Memory in the reply, held (GiB) | LWIE · Memory in the reply, held (GiB) | Change | llama.cpp · Memory in the reply, peak (GiB) | LWIE · Memory in the reply, peak (GiB) | Change |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -279,31 +288,31 @@ LWIE leads every comparison of speed. These are all of memory, where the project
 | 60K | LWIE | First request | Memory in the prompt, peak | 12.74 GiB | 12.66 GiB | level |
 | 110K | LWIE | First request | Memory in the prompt, peak | 12.69 GiB | 12.71 GiB | level |
 | 50K, several-request driver | LWIE | First request | Memory in the prompt, peak | 10.22 GiB | 11.15 GiB | behind |
-| 50K, several-request driver | LWIE · MTP | First request | Memory in the prompt, peak | 11.12 GiB | 11.10 GiB | level |
+| 50K, several-request driver | LWIE · adaptive MTP | First request | Memory in the prompt, peak | 11.12 GiB | 11.10 GiB | level |
 | 50K × 2 | LWIE | First request | Memory in the prompt, peak | 11.84 GiB | 12.50 GiB | behind |
 | 50K × 2 | LWIE | First request | Memory in the reply, held | 11.72 GiB | 11.86 GiB | behind |
 | 50K × 2 | LWIE | First request | Memory in the reply, peak | 11.82 GiB | 11.96 GiB | behind |
-| 50K × 2 | LWIE · MTP | First request | Memory in the prompt, peak | 12.86 GiB | 12.96 GiB | behind |
+| 50K × 2 | LWIE · adaptive MTP | First request | Memory in the prompt, peak | 12.86 GiB | 12.96 GiB | behind |
 | 10K, several-request driver | LWIE | First request | Memory in the prompt, peak | 8.98 GiB | 9.56 GiB | behind |
 | 10K × 2 | LWIE | First request | Memory in the prompt, peak | 9.44 GiB | 10.04 GiB | behind |
 | 10K × 2 | LWIE | First request | Memory in the reply, held | 9.31 GiB | 9.40 GiB | behind |
 | 10K × 2 | LWIE | First request | Memory in the reply, peak | 9.41 GiB | 9.49 GiB | behind |
-| 10K × 2 | LWIE · MTP | First request | Memory in the prompt, peak | 10.23 GiB | 10.19 GiB | level |
+| 10K × 2 | LWIE · adaptive MTP | First request | Memory in the prompt, peak | 10.23 GiB | 10.19 GiB | level |
 | 10K × 4 | LWIE | First request | Memory in the prompt, peak | 10.25 GiB | 10.88 GiB | behind |
 | 10K × 4 | LWIE | First request | Memory in the reply, peak | 10.27 GiB | 10.38 GiB | behind |
-| 10K × 4 | LWIE · MTP | First request | Memory in the prompt, peak | 11.19 GiB | 11.42 GiB | behind |
-| 10K × 4 | LWIE · MTP | First request | Memory in the reply, peak | 11.16 GiB | 11.16 GiB | level |
+| 10K × 4 | LWIE · adaptive MTP | First request | Memory in the prompt, peak | 11.19 GiB | 11.42 GiB | behind |
+| 10K × 4 | LWIE · adaptive MTP | First request | Memory in the reply, peak | 11.16 GiB | 11.16 GiB | level |
 | 10K × 8 | LWIE | First request | Memory in the prompt, peak | 11.93 GiB | 12.58 GiB | behind |
 | 10K × 8 | LWIE | First request | Memory in the reply, held | 11.82 GiB | 11.93 GiB | behind |
 | 10K × 8 | LWIE | First request | Memory in the reply, peak | 12.03 GiB | 12.37 GiB | behind |
-| 10K × 8 | LWIE · MTP | First request | Memory in the prompt, peak | 13.10 GiB | 13.55 GiB | behind |
-| 10K × 8 | LWIE · MTP | First request | Memory in the reply, held | 13.03 GiB | 13.25 GiB | behind |
-| 10K × 8 | LWIE · MTP | First request | Memory in the reply, peak | 13.15 GiB | 13.29 GiB | behind |
-| 10K × 2 prose | LWIE · MTP | First request | Memory in the prompt, peak | 10.18 GiB | 10.16 GiB | level |
-| 10K × 4 prose | LWIE · MTP | First request | Memory in the prompt, peak | 11.33 GiB | 11.37 GiB | level |
-| 10K × 8 prose | LWIE · MTP | First request | Memory in the prompt, peak | 13.10 GiB | 13.61 GiB | behind |
-| 10K × 8 prose | LWIE · MTP | First request | Memory in the reply, held | 13.04 GiB | 13.25 GiB | behind |
-| 10K × 8 prose | LWIE · MTP | First request | Memory in the reply, peak | 13.15 GiB | 13.47 GiB | behind |
+| 10K × 8 | LWIE · adaptive MTP | First request | Memory in the prompt, peak | 13.10 GiB | 13.55 GiB | behind |
+| 10K × 8 | LWIE · adaptive MTP | First request | Memory in the reply, held | 13.03 GiB | 13.25 GiB | behind |
+| 10K × 8 | LWIE · adaptive MTP | First request | Memory in the reply, peak | 13.15 GiB | 13.29 GiB | behind |
+| 10K × 2 prose | LWIE · adaptive MTP | First request | Memory in the prompt, peak | 10.18 GiB | 10.16 GiB | level |
+| 10K × 4 prose | LWIE · adaptive MTP | First request | Memory in the prompt, peak | 11.33 GiB | 11.37 GiB | level |
+| 10K × 8 prose | LWIE · adaptive MTP | First request | Memory in the prompt, peak | 13.10 GiB | 13.61 GiB | behind |
+| 10K × 8 prose | LWIE · adaptive MTP | First request | Memory in the reply, held | 13.04 GiB | 13.25 GiB | behind |
+| 10K × 8 prose | LWIE · adaptive MTP | First request | Memory in the reply, peak | 13.15 GiB | 13.47 GiB | behind |
 
 ## Second request
 
@@ -313,12 +322,12 @@ Measured at 10K and 110K only.
 | --- | --- | ---: | ---: | ---: | ---: |
 | 10K | llama.cpp | 42.90 | 42.90 | 30.61 | 30.62 |
 | 10K | LWIE | 39.25 | 39.09 | 31.84 | 31.83 |
-| 10K | llama.cpp · MTP | 23.34 | 23.26 | 78.83 | 79.14 |
-| 10K | LWIE · MTP | 15.73 | 15.62 | 118.66 | 118.68 |
+| 10K | llama.cpp · MTP, 4 drafts | 23.34 | 23.26 | 78.83 | 79.14 |
+| 10K | LWIE · MTP, 4 drafts | 15.73 | 15.62 | 118.66 | 118.68 |
 | 110K | llama.cpp | 244.35 | 244.52 | 20.02 | 20.03 |
 | 110K | LWIE | 158.85 | 158.47 | 22.46 | 22.46 |
-| 110K | llama.cpp · MTP | 237.90 | 237.88 | 42.09 | 42.13 |
-| 110K | LWIE · MTP | 140.31 | 140.15 | 86.95 | 86.95 |
+| 110K | llama.cpp · MTP, 4 drafts | 237.90 | 237.88 | 42.09 | 42.13 |
+| 110K | LWIE · MTP, 4 drafts | 140.31 | 140.15 | 86.95 | 86.95 |
 
 ## Replies
 
@@ -326,51 +335,51 @@ Every reply to the coding prompts of 10K to 110K equals the stock reference, tok
 
 | Input | Arm | Compared with | Round | Request | First different token |
 | --- | --- | --- | ---: | ---: | ---: |
-| 10K conversation | LWIE · MTP | first study | 1 | 1 | 770 |
-| 10K conversation | LWIE · MTP | first study | 2 | 1 | 770 |
-| 10K conversation | LWIE · default load | first study | 1 | 1 | 770 |
-| 10K conversation | LWIE · default load | first study | 2 | 1 | 770 |
-| 10K × 4 prose | LWIE · MTP | llama.cpp · MTP, round 1 | 1 | 1 | 779 |
-| 10K × 4 prose | LWIE · MTP | llama.cpp · MTP, round 1 | 1 | 2 | 193 |
-| 10K × 4 prose | LWIE · MTP | llama.cpp · MTP, round 1 | 2 | 1 | 779 |
-| 10K × 4 prose | LWIE · MTP | llama.cpp · MTP, round 1 | 2 | 2 | 193 |
-| 10K × 8 prose | LWIE · MTP | llama.cpp · MTP, round 1 | 1 | 4 | 978 |
-| 10K × 8 prose | LWIE · MTP | llama.cpp · MTP, round 1 | 1 | 7 | 980 |
-| 10K × 8 prose | LWIE · MTP | llama.cpp · MTP, round 1 | 2 | 4 | 978 |
-| 10K × 8 prose | LWIE · MTP | llama.cpp · MTP, round 1 | 2 | 7 | 980 |
+| 10K conversation | LWIE · MTP, 4 drafts | first study | 1 | 1 | 770 |
+| 10K conversation | LWIE · MTP, 4 drafts | first study | 2 | 1 | 770 |
+| 10K conversation | LWIE · adaptive MTP | first study | 1 | 1 | 770 |
+| 10K conversation | LWIE · adaptive MTP | first study | 2 | 1 | 770 |
+| 10K × 4 prose | LWIE · adaptive MTP | llama.cpp · MTP, 4 drafts, round 1 | 1 | 1 | 779 |
+| 10K × 4 prose | LWIE · adaptive MTP | llama.cpp · MTP, 4 drafts, round 1 | 1 | 2 | 193 |
+| 10K × 4 prose | LWIE · adaptive MTP | llama.cpp · MTP, 4 drafts, round 1 | 2 | 1 | 779 |
+| 10K × 4 prose | LWIE · adaptive MTP | llama.cpp · MTP, 4 drafts, round 1 | 2 | 2 | 193 |
+| 10K × 8 prose | LWIE · adaptive MTP | llama.cpp · MTP, 4 drafts, round 1 | 1 | 4 | 978 |
+| 10K × 8 prose | LWIE · adaptive MTP | llama.cpp · MTP, 4 drafts, round 1 | 1 | 7 | 980 |
+| 10K × 8 prose | LWIE · adaptive MTP | llama.cpp · MTP, 4 drafts, round 1 | 2 | 4 | 978 |
+| 10K × 8 prose | LWIE · adaptive MTP | llama.cpp · MTP, 4 drafts, round 1 | 2 | 7 | 980 |
 
 ## Drafts
 
 | Input | Arm | Verifications | Proposed | Accepted | Accepted per verification | Tokens counted |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| 10K | llama.cpp · MTP | 205 | 819 | 819 | 4.00 | all |
-| 10K | LWIE · MTP | 206 | 822 | 818 | 3.97 | all |
-| 20K | llama.cpp · MTP | 205 | 819 | 819 | 4.00 | all |
-| 20K | LWIE · MTP | 206 | 822 | 818 | 3.97 | all |
-| 30K | llama.cpp · MTP | 205 | 819 | 819 | 4.00 | all |
-| 30K | LWIE · MTP | 206 | 822 | 818 | 3.97 | all |
-| 40K | llama.cpp · MTP | 205 | 819 | 819 | 4.00 | all |
-| 40K | LWIE · MTP | 206 | 822 | 818 | 3.97 | all |
-| 50K | llama.cpp · MTP | 205 | 819 | 819 | 4.00 | all |
-| 50K | LWIE · MTP | 206 | 824 | 817 | 3.97 | all |
-| 60K | llama.cpp · MTP | 205 | 819 | 819 | 4.00 | all |
-| 60K | LWIE · MTP | 206 | 824 | 817 | 3.97 | all |
-| 70K | llama.cpp · MTP | 205 | 819 | 819 | 4.00 | all |
-| 70K | LWIE · MTP | 206 | 822 | 818 | 3.97 | all |
-| 80K | llama.cpp · MTP | 205 | 819 | 819 | 4.00 | all |
-| 80K | LWIE · MTP | 206 | 822 | 818 | 3.97 | all |
-| 90K | llama.cpp · MTP | 205 | 819 | 819 | 4.00 | all |
-| 90K | LWIE · MTP | 206 | 822 | 818 | 3.97 | all |
-| 100K | llama.cpp · MTP | 205 | 819 | 819 | 4.00 | all |
-| 100K | LWIE · MTP | 206 | 822 | 818 | 3.97 | all |
-| 110K | llama.cpp · MTP | 205 | 819 | 819 | 4.00 | all |
-| 110K | LWIE · MTP | 207 | 826 | 817 | 3.95 | all |
-| 10K prose | llama.cpp · MTP | 402 | 1,605 | 621 | 1.54 | all |
-| 10K prose | LWIE · MTP | 460 | 1,837 | 564 | 1.23 | all |
-| 10K conversation | llama.cpp · MTP | 329 | 1,316 | 440 | 1.34 | first 770 |
-| 10K conversation | LWIE · MTP | 351 | 1,404 | 418 | 1.19 | first 770 |
-| 125K | llama.cpp · MTP | 205 | 819 | 819 | 4.00 | all |
-| 125K | LWIE · MTP | 206 | 822 | 818 | 3.97 | all |
+| 10K | llama.cpp · MTP, 4 drafts | 205 | 819 | 819 | 4.00 | all |
+| 10K | LWIE · MTP, 4 drafts | 206 | 822 | 818 | 3.97 | all |
+| 20K | llama.cpp · MTP, 4 drafts | 205 | 819 | 819 | 4.00 | all |
+| 20K | LWIE · MTP, 4 drafts | 206 | 822 | 818 | 3.97 | all |
+| 30K | llama.cpp · MTP, 4 drafts | 205 | 819 | 819 | 4.00 | all |
+| 30K | LWIE · MTP, 4 drafts | 206 | 822 | 818 | 3.97 | all |
+| 40K | llama.cpp · MTP, 4 drafts | 205 | 819 | 819 | 4.00 | all |
+| 40K | LWIE · MTP, 4 drafts | 206 | 822 | 818 | 3.97 | all |
+| 50K | llama.cpp · MTP, 4 drafts | 205 | 819 | 819 | 4.00 | all |
+| 50K | LWIE · MTP, 4 drafts | 206 | 824 | 817 | 3.97 | all |
+| 60K | llama.cpp · MTP, 4 drafts | 205 | 819 | 819 | 4.00 | all |
+| 60K | LWIE · MTP, 4 drafts | 206 | 824 | 817 | 3.97 | all |
+| 70K | llama.cpp · MTP, 4 drafts | 205 | 819 | 819 | 4.00 | all |
+| 70K | LWIE · MTP, 4 drafts | 206 | 822 | 818 | 3.97 | all |
+| 80K | llama.cpp · MTP, 4 drafts | 205 | 819 | 819 | 4.00 | all |
+| 80K | LWIE · MTP, 4 drafts | 206 | 822 | 818 | 3.97 | all |
+| 90K | llama.cpp · MTP, 4 drafts | 205 | 819 | 819 | 4.00 | all |
+| 90K | LWIE · MTP, 4 drafts | 206 | 822 | 818 | 3.97 | all |
+| 100K | llama.cpp · MTP, 4 drafts | 205 | 819 | 819 | 4.00 | all |
+| 100K | LWIE · MTP, 4 drafts | 206 | 822 | 818 | 3.97 | all |
+| 110K | llama.cpp · MTP, 4 drafts | 205 | 819 | 819 | 4.00 | all |
+| 110K | LWIE · MTP, 4 drafts | 207 | 826 | 817 | 3.95 | all |
+| 10K prose | llama.cpp · MTP, 4 drafts | 402 | 1,605 | 621 | 1.54 | all |
+| 10K prose | LWIE · MTP, 4 drafts | 460 | 1,837 | 564 | 1.23 | all |
+| 10K conversation | llama.cpp · MTP, 4 drafts | 329 | 1,316 | 440 | 1.34 | first 770 |
+| 10K conversation | LWIE · MTP, 4 drafts | 351 | 1,404 | 418 | 1.19 | first 770 |
+| 125K | llama.cpp · MTP, 4 drafts | 205 | 819 | 819 | 4.00 | all |
+| 125K | LWIE · MTP, 4 drafts | 206 | 822 | 818 | 3.97 | all |
 
 ## Repeatability
 
@@ -378,13 +387,13 @@ The distance between the two rounds of a point, on the first request.
 
 | Metric | Points | Median | Largest | Largest at |
 | --- | ---: | ---: | ---: | ---: |
-| Request time | 96 | 0.1% | 1.3% | LWIE · MTP, 10K prose |
-| First token | 96 | 0.1% | 4.6% | LWIE · MTP, 10K prose |
-| Prefill | 96 | 0.1% | 4.6% | LWIE · MTP, 10K prose |
-| Generation | 96 | 0.1% | 1.1% | LWIE · MTP, 10K × 8 prose |
+| Request time | 96 | 0.1% | 1.3% | LWIE · MTP, 4 drafts, 10K prose |
+| First token | 96 | 0.1% | 4.6% | LWIE · MTP, 4 drafts, 10K prose |
+| Prefill | 96 | 0.1% | 4.6% | LWIE · MTP, 4 drafts, 10K prose |
+| Generation | 96 | 0.1% | 1.1% | LWIE · adaptive MTP, 10K × 8 prose |
 | Memory in the prompt, peak | 96 | 0.2% | 2.1% | LWIE, 60K |
-| Memory in the reply, held | 96 | 0.0% | 1.2% | llama.cpp · MTP, 110K |
-| Memory in the reply, peak | 96 | 0.2% | 2.6% | LWIE · MTP, 50K × 2 |
+| Memory in the reply, held | 96 | 0.0% | 1.2% | llama.cpp · MTP, 4 drafts, 110K |
+| Memory in the reply, peak | 96 | 0.2% | 2.6% | LWIE · adaptive MTP, 50K × 2 |
 
 ## The machine
 
@@ -397,7 +406,7 @@ High Power mode, fan at its maximum, rustc 1.100.1 (20ddd0171 2026-11-25), LLVM 
 | llama.cpp | First request | 82 | 48 to 65 | 1,619 to 1,620 | 68% to 100% | 78 to 86 | 4,890 to 4,894 |
 | llama.cpp | Second request, without a pause | 8 | 48 to 63 | 1,620 to 1,620 | 89% to 100% | 83 to 87 | 4,890 to 4,895 |
 
-Processes in which the Mac wrote memory to its disk: LWIE 9, LWIE · MTP 21, LWIE · default load 9, llama.cpp · MTP 5.
+Processes in which the Mac wrote memory to its disk: LWIE 9, LWIE · MTP, 4 drafts 10, LWIE · adaptive MTP 20, llama.cpp · MTP, 4 drafts 5.
 
 ## Refused processes
 

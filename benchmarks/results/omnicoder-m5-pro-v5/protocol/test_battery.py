@@ -18,6 +18,13 @@ from tools.validate import read
 ROOT = Path(__file__).resolve().parents[4]
 
 
+class Names(unittest.TestCase):
+    def test_each_mtp_arm_says_how_many_drafts_it_makes(self):
+        single, several = (FOUND[name].single for name in ("sweep-code-10000-x1", "scale-code-10000-x1"))
+        self.assertEqual([results.name_of(arm, single) for arm in (STOCK_MTP, LWIE_MTP, DEFAULT)], ["llama.cpp · MTP, 4 drafts", "LWIE · MTP, 4 drafts", "LWIE · adaptive MTP"])
+        self.assertEqual([results.name_of(arm, several) for arm in (STOCK_MTP, LWIE_MTP)], ["llama.cpp · MTP, 4 drafts", "LWIE · adaptive MTP"])
+
+
 class Schedule(unittest.TestCase):
     def test_both_engines_run_at_every_point_of_both_rounds(self):
         plan = schedule()

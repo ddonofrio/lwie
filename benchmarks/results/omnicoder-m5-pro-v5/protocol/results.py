@@ -10,8 +10,18 @@ from tools.validate import digest, lines, read, write
 VISITS = ("first", "second")
 TIMES = ("total_ns", "ttft_ns", "generation_ns", "generation_tps", "prefill_ns", "prefill_tps", "requests_hour")
 MEMORY = ("prompt_peak", "reply_held", "reply_peak")
-NAMES = {STOCK: "llama.cpp", STOCK_MTP: "llama.cpp · MTP", LWIE: "LWIE", LWIE_MTP: "LWIE · MTP", DEFAULT: "LWIE · default load"}
+FOUR, ADAPTIVE = "MTP, 4 drafts", "adaptive MTP"
+NAMES = {STOCK: "llama.cpp", STOCK_MTP: f"llama.cpp · {FOUR}", LWIE: "LWIE", LWIE_MTP: f"LWIE · {FOUR}", DEFAULT: f"LWIE · {ADAPTIVE}"}
 ACCEPTED = "accepted_per_verification"
+
+
+def uses_adaptive(arm, single):
+    """Whether LWIE chooses its number of drafts: in its default load, and in the driver of several requests."""
+    return arm == DEFAULT or arm == LWIE_MTP and not single
+
+
+def name_of(arm, single=True):
+    return NAMES[DEFAULT if uses_adaptive(arm, single) else arm]
 
 
 def timings(requests):

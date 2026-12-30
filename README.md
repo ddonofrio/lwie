@@ -6,7 +6,7 @@ LWIE, pronounced *Louie*, is an inference optimization framework that combines a
 
 Louie began as a small experiment to test a simple hypothesis: could a specialized inference engine extract more performance from a specific model and hardware combination than existing general-purpose engines? What started as an investigation into memory layout and GPU efficiency evolved into a framework for systematically discovering, implementing, and validating inference optimizations.
 
-**Beta · 0.59.6-beta.** [Build, install and verify LWIE on a Mac](docs/install.md). Try the [Rust SDK](sdk/README.md) on Apple M5 Pro. Explore the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
+**Beta · 0.59.7-beta.** [Build, install and verify LWIE on a Mac](docs/install.md). Try the [Rust SDK](sdk/README.md) on Apple M5 Pro. Explore the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
 
 ## Features
 
@@ -29,7 +29,7 @@ Performance evaluation is an integral part of Louie's development methodology. E
 
 ### Methodology
 
-**Experimental methodology.** Benchmarks are conducted under controlled hardware and thermal conditions, monitoring GPU temperature and clock frequency to minimize measurement variability. Engine versions, configurations, experimental conditions, raw measurements, and reproduction procedures are documented.
+**Experimental methodology.** Benchmarks are conducted under controlled hardware and thermal conditions, monitoring GPU temperature and clock frequency to minimize measurement variability. In the comparisons below, the fan is held at its maximum for LWIE and for the other engine alike, and each process starts from a cooled GPU, so heat does not favor either side. Engine versions, configurations, experimental conditions, raw measurements, and reproduction procedures are documented.
 
 [Benchmark methodology](benchmarks/README.md) · [Controlled testing environment](benchmarks/steady.md)
 
@@ -64,20 +64,22 @@ OmniCoder-9B Q8_0 · LWIE 0.59.3-beta vs. llama.cpp 7b923e60 · coding prompts o
 
 <table>
 <tr>
-<td width="50%" valign="top"><img src="benchmarks/results/omnicoder-m5-pro-v5/data/results/figures/prefill-mtp-off.png" alt="Prefill without MTP: 907.6 vs. 531.0 tokens/s at 125K (+70.9%)." width="100%"><br>Prefill without MTP: 907.6 vs. 531.0 tokens/s at 125K (+70.9%).</td>
-<td width="50%" valign="top"><img src="benchmarks/results/omnicoder-m5-pro-v5/data/results/figures/generation-mtp-on.png" alt="Generation with MTP: 98.8 vs. 39.2 tokens/s at 125K (+152.2%) with LWIE's default load." width="100%"><br>Generation with MTP: 98.8 vs. 39.2 tokens/s at 125K (+152.2%) with LWIE's default load.</td>
+<td width="50%" valign="top"><img src="benchmarks/results/omnicoder-m5-pro-v5/data/results/figures/prefill-mtp-off.png" alt="Prompt reading (prefill) without MTP: 907.6 vs. 531.0 tokens/s at 125K (+70.9%)." width="100%"><br>Prompt reading (prefill) without MTP: 907.6 vs. 531.0 tokens/s at 125K (+70.9%).</td>
+<td width="50%" valign="top"><img src="benchmarks/results/omnicoder-m5-pro-v5/data/results/figures/generation-mtp-on.png" alt="Generation with MTP: 98.8 vs. 39.2 tokens/s at 125K (+152.2%), LWIE with adaptive MTP (its default) vs. llama.cpp with 4 drafts." width="100%"><br>Generation with MTP: 98.8 vs. 39.2 tokens/s at 125K (+152.2%), LWIE with adaptive MTP (its default) vs. llama.cpp with 4 drafts.</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="benchmarks/results/omnicoder-m5-pro-v5/data/results/figures/speedup-mtp-off.png" alt="Full-request speedup without MTP: 1.56× at 125K." width="100%"><br>Full-request speedup without MTP: 1.56× at 125K.</td>
-<td width="50%" valign="top"><img src="benchmarks/results/omnicoder-m5-pro-v5/data/results/figures/speedup-mtp-on.png" alt="Full-request speedup with MTP: LWIE's default load 1.96× vs. llama.cpp 1.01× at 125K, relative to llama.cpp without MTP." width="100%"><br>Full-request speedup with MTP: LWIE's default load 1.96× vs. llama.cpp 1.01× at 125K, relative to llama.cpp without MTP.</td>
+<td width="50%" valign="top"><img src="benchmarks/results/omnicoder-m5-pro-v5/data/results/figures/speedup-mtp-off.png" alt="Full-request speedup without MTP: 1.56× llama.cpp at 125K." width="100%"><br>Full-request speedup without MTP: 1.56× llama.cpp at 125K.</td>
+<td width="50%" valign="top"><img src="benchmarks/results/omnicoder-m5-pro-v5/data/results/figures/speedup-mtp-on.png" alt="Full-request speedup with MTP: LWIE with adaptive MTP 1.96× vs. llama.cpp with 4 drafts 1.01× at 125K, relative to llama.cpp without MTP." width="100%"><br>Full-request speedup with MTP: LWIE with adaptive MTP 1.96× vs. llama.cpp with 4 drafts 1.01× at 125K, relative to llama.cpp without MTP.</td>
 </tr>
 </table>
 
-The advantages are particularly evident at longer contexts. The coding prompt accepts nearly every draft; the full report also covers prose, memory, variability and parallel requests.
+MTP is multi-token prediction: the engine guesses the next tokens, called drafts, and checks them in one pass. **Adaptive MTP** is LWIE's default with a prediction head: it chooses the number of drafts. **MTP, 4 drafts** holds LWIE to the same four drafts as llama.cpp, to compare the engines alone.
+
+The advantages are particularly evident at longer contexts. In these coding replies nearly every draft is accepted, which favors MTP in both engines; the full report also covers prose, memory, variability and parallel requests.
 
 [Full performance report — LWIE vs. llama.cpp](benchmarks/results/omnicoder-m5-pro-v5/report.md) · [Method](benchmarks/results/omnicoder-m5-pro-v5/method.md) · [Reproduction](benchmarks/results/omnicoder-m5-pro-v5/reproduce.md)
 
-Every other speed figure in this repository is [being measured again](benchmarks/results/README.md#speed-is-being-measured-again).
+Every other speed figure in this repository is [provisional, unless its page says that it was measured on the steady testbed](benchmarks/results/README.md#speed-is-being-measured-again).
 
 ## Try a local model
 

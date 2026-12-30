@@ -9,8 +9,10 @@ The study keeps the coding prompts, the stock replies, the output budget of 1,02
 | Arm | Build and settings |
 | --- | --- |
 | llama.cpp, MTP off and on | Stock `7b923e60`, the published binaries and options, checked by hash. Four drafts with MTP |
-| LWIE, MTP off and on | The beta. One request with MTP uses a fixed depth of four, like llama.cpp |
-| LWIE, default load | The beta as an application loads it, with the prediction head beside the model. It chooses its drafts |
+| LWIE, MTP off and on | The beta. One request with MTP is held to four drafts, like llama.cpp |
+| LWIE, adaptive MTP | The beta as an application loads it, with the prediction head beside the model. It chooses the number of drafts |
+
+MTP is multi-token prediction: the engine guesses the next tokens, called drafts, and checks them in one pass.
 
 LWIE finds a prediction head beside the model. The arms without one read an APFS clone of the model in another folder. Prefix reuse is off in every arm, so each request processes its whole prompt.
 
@@ -29,11 +31,11 @@ The 125K prompt is the 110K one with the first files of its corpus again before 
 
 ## Several requests at once
 
-Both engines put every live request in one pass. LWIE runs its own joint loop through a [benchmark driver](parallel/install.py), which lets the client read the tokens of each pass when it ends. With MTP that loop chooses how many drafts each request gets, from the head and from repeated text. The LWIE service answers one request at a time.
+Both engines put every live request in one pass. LWIE runs its own joint loop through a [benchmark driver](parallel/install.py), which lets the client read the tokens of each pass when it ends. With MTP that loop chooses how many drafts each request gets, from the head and from repeated text, so the charts and tables name it adaptive MTP. The LWIE service answers one request at a time.
 
 ## Starting condition
 
-[steady.py](../../steady.md) holds the fan at its maximum, waits for a cool GPU before each process and records clock, temperature and fan. A process whose timed request broke the rule is refused, listed in the report and run again.
+[steady.py](../../steady.md) holds the fan at its maximum for both engines, waits for the same cool GPU before each process and records clock, temperature and fan. So heat does not slow either engine. A process whose timed request broke the rule is refused, listed in the report and run again.
 
 ## Requests of a process
 
