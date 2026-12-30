@@ -6,7 +6,7 @@
 
 Issue [#42](https://github.com/ddonofrio/lwie/issues/42), part of [#41](https://github.com/ddonofrio/lwie/issues/41), asks for the number that LWIE has to beat with Qwen4-35B-A3B and the memory figures from which its 1 GB allowance can be counted. The only earlier figures, 103.9 and 110.3 tokens/s on code, come from an uncontrolled run of 2026-12-22 that mixed cached and uncached prompts.
 
-IDs QWEN4-01 to QWEN4-09 were used on the unmerged branch `claude/project-thread-5p556q`. This entry starts at 10 to keep them apart.
+IDs QWEN4-01 to QWEN4-09 were used by a design that never merged, at `3c365447`. It had estimates on paper and no measurement. This entry starts at 10 to keep them apart.
 
 ## Explanation
 

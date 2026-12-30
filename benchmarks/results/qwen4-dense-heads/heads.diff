@@ -1,0 +1,531 @@
+diff --git a/modules/apple-m5-pro/qwen4/compute/DEVELOPMENT.md b/modules/apple-m5-pro/qwen4/compute/DEVELOPMENT.md
+index 919fb8d7..02e265ba 100644
+--- a/modules/apple-m5-pro/qwen4/compute/DEVELOPMENT.md
++++ b/modules/apple-m5-pro/qwen4/compute/DEVELOPMENT.md
+@@ -117,11 +117,12 @@ cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf b
+ cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf mantissa > mantissa.tsv
+ cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf switches > switches.tsv
+ cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf cold > cold.tsv
++cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf heads > heads.tsv
+ cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf paired SPLASH/build/splash.metallib > paired.tsv
+ cargo run --release --locked --example dense_time -- MODEL-00001-of-00002.gguf slim SPLASH/build/splash.metallib > slim.tsv
+ ```
+ 
+-`screen` runs every valid choice for each shape of matrix in two rounds, and holds the weights twice, 5 GB. `chain` does the same in four rounds for the choices over rows of f32, each product waiting for the one before, and the choices of the module come from it. `head` compares the head alone, twice, in parts and after other products. `head-after` compares kernels of the head behind the projections at 4, 8 and 16 rows. `time` runs the choices of the module in 12 rounds, for each shape, for the projections that Splash's profile counts and for the whole pass. In `free` the products of a command run at once. In `chain` each waits for the one before. `best` and `again` are the same kernels, so their difference is the noise, and `read` only reads the bytes. A number after the mode sets the rounds, and in `screen` and `chain` the start of a name after it, such as `Q5_K`, times only those matrices. `decode` compares ways to get the weights out of their codes for the matrix units, and one that multiplies the codes as they are (`late`), in a chain at 3, 4, 8 and 16 rows, for every family of coded weights, the ones whose time grows most with the rows first. Then it gives each way to all the matrices of a pass at once, over the choices of the module, in the arms that start with `all`. A start of a name after the rounds leaves out the other families. A winner goes into the tables of `Choice` in `src/dense_product.rs`. Its arms that end in `decode-only` multiply nothing, and those in `undecoded` multiply bytes as they are, so the two show which part binds. `between` times passes of three rows in a chain. The module runs them with the kernels of four (`best`), and the other arms are kernels compiled for three, in registers and in the matrix units. `picked` then takes the fastest of each family for the whole pass, and the module's choices run at 2, 3, 4, 8, 9 and 16 rows, which shows the steps. `mantissa` screens the choices that put a code into the bits of an FP16 number, over rows of f32 and of BF16. It times the best of each family again, and then the winners over all the matrices of a pass. `switches` runs the projections in the order of a pass and sorted by shape, with the kernels of the module and with one kernel for each format (`few`), and two kernels that do the same work in turn (`turns`). Its lines `cycles` run several kernels in turn over one family: `copies` are pipelines with the same code, and `cycle` kernels with other code. The mean of the kernels alone is what a cycle takes if a change costs nothing. In `warmed` each copy also runs on a few numbers beside the product before its own. `cold` runs other code before every product, so that no kernel finds its code loaded, as in a pass. Its times hold a constant for that code, which `read` shows. It ranks the kernels so for at most nine minutes, the largest families first, and then runs the winners in the order of a pass (`picked`). `paired` runs Splash's own kernels, from the library of its build at `4250b866`, in the same rounds as LWIE's over rows of f32 (`best`) and of BF16 (`bf16-rows`), after a check of Splash's products. It holds the weights in both orders, 5 GB. `slim` takes the same library. It times a shorter kernel with Splash's split of the work (`Choice::slim`) against the module's over BF16 and Splash's, gives the size of their code, and leaves out the matrices of the stream mixes, which the engine multiplies with other kernels. The columns are the median, least and most milliseconds, the same for the difference with `best` round by round, and the rate.
++`screen` runs every valid choice for each shape of matrix in two rounds, and holds the weights twice, 5 GB. `chain` does the same in four rounds for the choices over rows of f32, each product waiting for the one before, and the choices of the module come from it. `head` compares the head alone, twice, in parts and after other products. `head-after` compares kernels of the head behind the projections at 4, 8 and 16 rows. `time` runs the choices of the module in 12 rounds, for each shape, for the projections that Splash's profile counts and for the whole pass. In `free` the products of a command run at once. In `chain` each waits for the one before. `best` and `again` are the same kernels, so their difference is the noise, and `read` only reads the bytes. A number after the mode sets the rounds, and in `screen` and `chain` the start of a name after it, such as `Q5_K`, times only those matrices. `decode` compares ways to get the weights out of their codes for the matrix units, and one that multiplies the codes as they are (`late`), in a chain at 3, 4, 8 and 16 rows, for every family of coded weights, the ones whose time grows most with the rows first. Then it gives each way to all the matrices of a pass at once, over the choices of the module, in the arms that start with `all`. A start of a name after the rounds leaves out the other families. A winner goes into the tables of `Choice` in `src/dense_product.rs`. Its arms that end in `decode-only` multiply nothing, and those in `undecoded` multiply bytes as they are, so the two show which part binds. `between` times passes of three rows in a chain. The module runs them with the kernels of four (`best`), and the other arms are kernels compiled for three, in registers and in the matrix units. `picked` then takes the fastest of each family for the whole pass, and the module's choices run at 2, 3, 4, 8, 9 and 16 rows, which shows the steps. `mantissa` screens the choices that put a code into the bits of an FP16 number, over rows of f32 and of BF16. It times the best of each family again, and then the winners over all the matrices of a pass. `switches` runs the projections in the order of a pass and sorted by shape, with the kernels of the module and with one kernel for each format (`few`), and two kernels that do the same work in turn (`turns`). Its lines `cycles` run several kernels in turn over one family: `copies` are pipelines with the same code, and `cycle` kernels with other code. The mean of the kernels alone is what a cycle takes if a change costs nothing. In `warmed` each copy also runs on a few numbers beside the product before its own. `cold` runs other code before every product, so that no kernel finds its code loaded, as in a pass. Its times hold a constant for that code, which `read` shows. It ranks the kernels so for at most nine minutes, the largest families first, and then runs the winners in the order of a pass (`picked`). `heads` gives each threadgroup the outputs of a whole head of the mixers, as a kernel that also does the head's work would, and sets that beside the choices of the engine, alone and in the order of a pass. An arm that ends in `x6` takes its outputs in six turns. `paired` runs Splash's own kernels, from the library of its build at `4250b866`, in the same rounds as LWIE's over rows of f32 (`best`) and of BF16 (`bf16-rows`), after a check of Splash's products. It holds the weights in both orders, 5 GB. `slim` takes the same library. It times a shorter kernel with Splash's split of the work (`Choice::slim`) against the module's over BF16 and Splash's, gives the size of their code, and leaves out the matrices of the stream mixes, which the engine multiplies with other kernels. The columns are the median, least and most milliseconds, the same for the difference with `best` round by round, and the rate.
+ 
+ ## Time a change of kernel
+ 
+diff --git a/modules/apple-m5-pro/qwen4/compute/examples/dense_time/run.rs b/modules/apple-m5-pro/qwen4/compute/examples/dense_time/run.rs
+index 35bc2cae..766a711a 100644
+--- a/modules/apple-m5-pro/qwen4/compute/examples/dense_time/run.rs
++++ b/modules/apple-m5-pro/qwen4/compute/examples/dense_time/run.rs
+@@ -1,6 +1,7 @@
+ mod between;
+ mod cold;
+ mod decoding;
++mod heads;
+ mod mantissa;
+ mod paired;
+ mod slim;
+@@ -15,7 +16,7 @@ use lwie_qwen4_metal::gguf::{self, Tensor};
+ use lwie_qwen4_metal::metal::{footprint, Buffer, Device, Pipeline, View, HARDWARE};
+ use lwie_qwen4_metal::qwen4;
+ use std::cmp::Reverse;
+-use std::collections::{BTreeMap, HashMap};
++use std::collections::{BTreeMap, HashMap, HashSet};
+ use std::error::Error;
+ use std::io;
+ use std::path::Path;
+@@ -118,6 +119,13 @@ enum Arm {
+     Warmed(usize),
+     /// The choices of the module with these operands, and whether over rows of BF16.
+     With(Operands, bool),
++    /// The choices of the engine, over rows of BF16 from two rows on.
++    Engine,
++    /// The same but for the matrices in this one of `Bench::placed`.
++    Placed(usize),
++    /// A choice for the matrix, and beside it once more for its first outputs, as many as a
++    /// recurrent block computes again when no two groups share a key head.
++    Twice(Choice),
+     /// Reads the head in the order of its product.
+     Tiles,
+     /// The bytes of the head taken for a matrix of another format or size.
+@@ -152,6 +160,9 @@ impl Arm {
+                 name + operands.decode.suffix()
+             }
+             Self::Tiles => "read-tiles".into(),
++            Self::Engine => "engine".into(),
++            Self::Placed(index) => ["again", "recurrent-heads", "attention-heads", "both-heads"][index].into(),
++            Self::Twice(choice) => format!("{}-twice", Self::Own(choice).name()),
+             Self::Share(choice, parts) => format!("{}-share-{parts}", Self::Own(choice).name()),
+             Self::ReadShare(parts) => format!("read-share-{parts}"),
+             Self::Taken(choice, format, inputs) => format!("{}-of-{format:?}-{inputs}", Self::Own(choice).name()),
+@@ -166,7 +177,7 @@ impl Arm {
+                 name += if choice.blocks { "-blocks" } else { "" };
+                 name += if choice.slim { "-slim" } else { "" };
+                 name += choice.decode.suffix();
+-                name
++                if choice.turns > 1 { format!("{name}-x{}", choice.turns) } else { name }
+             }
+         }
+     }
+@@ -180,6 +191,10 @@ struct Bench<'a> {
+     kernels: HashMap<(Choice, Format, usize), Kernel>,
+     cycle: Vec<Choice>,
+     copies: Vec<Kernel>,
++    /// Matrices, by their places, with a choice other than the engine's.
++    placed: Vec<HashMap<usize, Choice>>,
++    /// The places of the matrices that do not wait for the one before.
++    beside: HashSet<usize>,
+     /// Code that takes the place of a kernel's own before each product, if set.
+     evict: Option<Rc<Pipeline>>,
+     read: Pipeline,
+@@ -240,7 +255,7 @@ impl Bench<'_> {
+         let mut command = self.device.command()?;
+         for (index, &at) in set.iter().enumerate() {
+             let Matrix { tensor, shape } = self.all[at];
+-            if chain && index > 0 {
++            if chain && index > 0 && !self.beside.contains(&at) {
+                 command.barrier();
+             }
+             if let Some(evict) = &self.evict {
+@@ -297,10 +312,12 @@ impl Bench<'_> {
+                 Arm::Turns(first, second) => if index % 2 == 0 { first } else { second },
+                 Arm::Cycle(count) => self.cycle[index % count],
+                 Arm::Copies(count) | Arm::Warmed(count) => self.copies[index % count].choice(),
+-                Arm::Own(choice) => choice,
++                Arm::Engine => heads::engine(whole, rows),
++                Arm::Placed(index) => self.placed[index].get(&at).copied().unwrap_or_else(|| heads::engine(whole, rows)),
++                Arm::Own(choice) | Arm::Twice(choice) => choice,
+             };
+             // The module compiles for classes of rows. The others are compiled for these.
+-            let class = if matches!(arm, Arm::Own(_) | Arm::Picked) { rows } else { row_class(rows) };
++            let class = if matches!(arm, Arm::Own(_) | Arm::Twice(_) | Arm::Picked) { rows } else { row_class(rows) };
+             let kernel = if let Arm::Copies(count) | Arm::Warmed(count) = arm { &self.copies[index % count] } else { &self.kernels[&(choice, shape.format, class)] };
+             let weights = if choice.tiles { &self.arranged } else { self.file.as_ref().expect("the mode loads both orders") };
+             let view = if choice.rounded { &self.rounded } else { &self.rows };
+@@ -308,6 +325,14 @@ impl Bench<'_> {
+                 &mut command, shape, &weights.view(tensor)?.part(0, shape.bytes())?, Rows { view, stride: shape.inputs },
+                 Rows { view: output, stride: shape.outputs }, None, rows,
+             );
++            if let Arm::Twice(_) = arm {
++                let few = Shape { outputs: heads::AGAIN, ..shape };
++                let place = self.output.view((index + PLACES / 2) % PLACES * ROW_BYTES, ROW_BYTES)?;
++                kernel.encode(
++                    &mut command, few, &weights.view(tensor)?.part(0, few.bytes())?, Rows { view, stride: few.inputs },
++                    Rows { view: &place, stride: few.outputs }, None, rows,
++                );
++            }
+             if let (Arm::Warmed(count), true) = (arm, index + 1 < set.len()) {
+                 let next = &self.copies[(index + 1) % count];
+                 // The least inputs that a kernel takes: whole blocks, if it reads those.
+@@ -417,10 +442,10 @@ pub fn main() -> Result<(), Box<dyn Error>> {
+         [path, mode] => (path, mode.as_str(), None, ""),
+         [path, mode, rounds] => (path, mode.as_str(), Some(rounds.parse::<usize>()?), ""),
+         [path, mode, rounds, only] => (path, mode.as_str(), Some(rounds.parse::<usize>()?), only.as_str()),
+-        _ => return Err("Pass the first file of the model, a mode and optionally the rounds and the start of the names of the matrices. Modes: screen, chain, time, head, head-after, decode, between, mantissa, switches, cold, and paired and slim with the path of Splash's library before the rounds".into()),
++        _ => return Err("Pass the first file of the model, a mode and optionally the rounds and the start of the names of the matrices. Modes: screen, chain, time, head, head-after, decode, between, mantissa, switches, cold, heads, and paired and slim with the path of Splash's library before the rounds".into()),
+     };
+-    if !matches!(mode, "screen" | "chain" | "time" | "head" | "head-after" | "decode" | "between" | "mantissa" | "switches" | "cold" | "paired" | "slim") || rounds == Some(0) {
+-        return Err("The modes are screen, chain, time, head, head-after, decode, between, mantissa, switches, cold, paired and slim, with at least one round".into());
++    if !matches!(mode, "screen" | "chain" | "time" | "head" | "head-after" | "decode" | "between" | "mantissa" | "switches" | "cold" | "heads" | "paired" | "slim") || rounds == Some(0) {
++        return Err("The modes are screen, chain, time, head, head-after, decode, between, mantissa, switches, cold, heads, paired and slim, with at least one round".into());
+     }
+     let directory = gguf::open(Path::new(path))?;
+     let model = qwen4::bind(&directory)?;
+@@ -462,6 +487,8 @@ pub fn main() -> Result<(), Box<dyn Error>> {
+         kernels: HashMap::new(),
+         cycle: Vec::new(),
+         copies: Vec::new(),
++        placed: Vec::new(),
++        beside: HashSet::new(),
+         evict: None,
+         scrubbed: 0,
+         all: tensors.iter().map(|tensor| Matrix { tensor, shape: Shape::of(tensor) }).collect(),
+@@ -484,7 +511,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
+         .filter(|(_, matrix)| !matches!(matrix.shape.format, Format::F32 | Format::BF16) && matrix.tensor.name.starts_with("blk."))
+         .map(|(at, _)| at).collect();
+     println!("matrices\trows\torder\tarm\tms\tleast\tmost\tagainst_first\tleast\tmost\tgb_per_s");
+-    if matches!(mode, "paired" | "decode" | "between" | "mantissa" | "switches" | "cold" | "slim") {
++    if matches!(mode, "paired" | "decode" | "between" | "mantissa" | "switches" | "cold" | "heads" | "slim") {
+         let mut families: Vec<Family> = families.into_iter().map(|(shape, set)| (name(shape), shape, set)).collect();
+         // First those whose time grows most with the rows of a pass.
+         // Then the most bytes.
+@@ -501,6 +528,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
+                 "between" => between::run,
+                 "mantissa" => mantissa::run,
+                 "cold" => cold::run,
++                "heads" => heads::run,
+                 _ => switches::run,
+             };
+             run(&mut bench, families, projections, rounds.unwrap_or(12))?;
+diff --git a/modules/apple-m5-pro/qwen4/compute/examples/dense_time/run/heads.rs b/modules/apple-m5-pro/qwen4/compute/examples/dense_time/run/heads.rs
+new file mode 100644
+index 00000000..870700ff
+--- /dev/null
++++ b/modules/apple-m5-pro/qwen4/compute/examples/dense_time/run/heads.rs
+@@ -0,0 +1,137 @@
++//! The products before the mixers with the outputs of a whole head in each threadgroup, as a
++//! kernel needs them that does the work of the head inside the product (issue 162). No arm does
++//! that work, so an arm shows what the grid costs against the engine's own, alone and in the
++//! order of a pass. The wait that a joined kernel saves has to be more.
++
++use super::{median, print, Arm, Bench, Family};
++use lwie_qwen4_metal::decode::Format;
++use lwie_qwen4_metal::dense_product::{Choice, Decode, Shape};
++use std::collections::HashMap;
++use std::error::Error;
++
++const ROWS: [usize; 3] = [1, 2, 4];
++const SCREEN: usize = 4;
++/// Arms of the screen that new rounds time again, among those with the engine's bits and
++/// among the others.
++const KEPT: usize = 2;
++/// Outputs of the queries and keys of the 16 key heads. Each has two value heads, and with a
++/// group for each value head these outputs are computed twice.
++pub const AGAIN: usize = 4096;
++
++/// The ends of the names of the products that run beside the one before.
++const BESIDE: [&str; 5] = ["ssm_beta_alpha.weight", "attn_k.weight", "attn_v.weight", "indexer.q_proj.weight", "indexer.k_proj.weight"];
++
++/// The matrices of one shape before the mixers.
++struct Work {
++    shape: Shape,
++    /// The ends of their names.
++    names: &'static [&'static str],
++    /// Outputs of a group.
++    outputs: usize,
++    twice: bool,
++}
++
++const RECURRENT: Shape = Shape { format: Format::Q5_K, inputs: 2048, outputs: 12_288 };
++const QKV: &[&str] = &["attn_qkv_gate.weight"];
++const WORK: [Work; 4] = [
++    // Query, key, and the values and gates of both value heads, 128 of each.
++    Work { shape: RECURRENT, names: QKV, outputs: 768, twice: false },
++    // Query, key, value and gate of a value head.
++    Work { shape: RECURRENT, names: QKV, outputs: 512, twice: true },
++    // The attention's heads, with a query apart from its gate.
++    Work { shape: Shape { format: Format::Q8_0, inputs: 2048, outputs: 8192 }, names: &["attn_q.weight"], outputs: 256, twice: false },
++    Work { shape: Shape { format: Format::Q8_0, inputs: 2048, outputs: 512 }, names: &["attn_k.weight", "attn_v.weight"], outputs: 256, twice: false },
++];
++
++/// What the engine runs: rows of BF16 from two rows on (`Rounded::FASTEST`).
++pub fn engine(shape: Shape, rows: usize) -> Choice {
++    if rows > 1 { Choice::over_bf16(shape, rows) } else { Choice::new(shape, rows) }
++}
++
++/// Splits that give a group the outputs of `work`.
++fn choices(work: &Work, rows: usize) -> Vec<Choice> {
++    let engine = engine(work.shape, rows);
++    let mut loads = vec![engine];
++    if engine.matrix {
++        loads.push(Choice { short: !engine.short, ..engine });
++        loads.extend([Decode::LateHeld, Decode::Subnormal].map(|decode| Choice { decode, short: decode.late(), slim: false, ..engine }));
++    } else {
++        loads.extend([0, 1, 2].map(|ahead| engine.ahead(ahead)));
++    }
++    let mut all = Vec::new();
++    for load in loads {
++        for simds in [4, 8, 16, 32] {
++            for parts in [engine.parts, 1, 2, 4, 8, 16] {
++                let choice = Choice { simds, parts, spread: engine.spread && (parts > 1 || load.slim), ..load };
++                let grouped = Some(choice).filter(|choice| choice.valid(work.shape)).and_then(|choice| choice.grouped(work.outputs));
++                all.extend(grouped.filter(|choice| choice.fits(work.shape, rows) && !all.contains(choice)));
++            }
++        }
++    }
++    all
++}
++
++/// Whether a choice adds and rounds as the engine's does.
++fn same_bits(choice: Choice, engine: Choice) -> bool {
++    Choice { simds: engine.simds, turns: engine.turns, ahead: engine.ahead, ..choice } == engine
++}
++
++pub fn run(bench: &mut Bench<'_>, families: Vec<Family>, _: Vec<usize>, rounds: usize) -> Result<(), Box<dyn Error>> {
++    let named = |bench: &Bench<'_>, names: &[&str]| -> Vec<usize> {
++        let ends = |name: &str| names.iter().any(|end| name.strip_suffix(end).is_some_and(|front| front.ends_with('.')));
++        (0..bench.all.len()).filter(|&at| ends(&bench.all[at].tensor.name)).collect()
++    };
++    bench.beside = named(bench, &BESIDE).into_iter().collect();
++    println!("# {} products run beside the one before", bench.beside.len());
++
++    for rows in ROWS {
++        bench.compile(&families.iter().map(|(_, shape, _)| (*shape, engine(*shape, rows), rows)).collect::<Vec<_>>())?;
++        // No matrix has another choice in the arm that repeats the first.
++        bench.placed = vec![HashMap::new(); 4];
++        for (index, work) in WORK.iter().enumerate() {
++            let set = named(bench, work.names);
++            if set.iter().any(|&at| bench.all[at].shape != work.shape) || set.is_empty() {
++                return Err(format!("{:?} do not have the shape {:?}", work.names, work.shape).into());
++            }
++            let name = format!("{} by {}", work.names.join("+"), work.outputs);
++            let (module, own) = (engine(work.shape, rows), choices(work, rows));
++            bench.compile(&own.iter().map(|&choice| (work.shape, choice, rows)).collect::<Vec<_>>())?;
++            let arm = |choice| if work.twice { Arm::Twice(choice) } else { Arm::Own(choice) };
++            let mut arms = vec![Arm::Engine, Arm::Placed(0), Arm::Read];
++            let fixed = arms.len();
++            arms.extend(own.iter().copied().map(arm));
++            let times = bench.rounds(&set, &arms, rows, true, SCREEN)?;
++            print(&format!("screen {name}"), bench.bytes(&set), rows, true, &arms, times.clone());
++            let mut fastest: Vec<_> = own.iter().zip(times.into_iter().skip(fixed)).map(|(choice, mut times)| (median(&mut times), *choice)).collect();
++            fastest.sort_by(|a, b| a.0.total_cmp(&b.0));
++
++            // New rounds, so that the choice from the screen does not favour its winner.
++            let last: Vec<_> = [true, false].into_iter()
++                .flat_map(|same| fastest.iter().map(|(_, choice)| *choice).filter(move |&choice| same_bits(choice, module) == same).take(KEPT)).collect();
++            arms.truncate(fixed);
++            arms.extend(last.iter().copied().map(arm));
++            let times = bench.rounds(&set, &arms, rows, true, rounds)?;
++            print(&name, bench.bytes(&set), rows, true, &arms, times.clone());
++            if work.twice {
++                continue;
++            }
++            let winner = last.iter().zip(times.into_iter().skip(fixed)).map(|(choice, mut times)| (median(&mut times), *choice))
++                .min_by(|a, b| a.0.total_cmp(&b.0)).ok_or("No kernel computes a whole head")?.1;
++            for place in [if index == 0 { 1 } else { 2 }, 3] {
++                bench.placed[place].extend(set.iter().map(|&at| (at, winner)));
++            }
++        }
++
++        let attention = named(bench, &["attn_q.weight", "attn_k.weight", "attn_v.weight"]);
++        let pass: Vec<_> = (0..bench.all.len()).collect();
++        for (name, set, arms) in [
++            ("queries, keys and values", attention, &[Arm::Engine, Arm::Placed(0), Arm::Placed(2)][..]),
++            ("pass", pass, &[Arm::Engine, Arm::Placed(0), Arm::Placed(1), Arm::Placed(2), Arm::Placed(3)]),
++        ] {
++            let times = bench.rounds(&set, arms, rows, true, 2 * rounds)?;
++            print(name, bench.bytes(&set), rows, true, arms, times);
++        }
++        bench.kernels.clear();
++    }
++    Ok(())
++}
+diff --git a/modules/apple-m5-pro/qwen4/compute/src/dense_product.metal b/modules/apple-m5-pro/qwen4/compute/src/dense_product.metal
+index d5932f20..1beec9c7 100644
+--- a/modules/apple-m5-pro/qwen4/compute/src/dense_product.metal
++++ b/modules/apple-m5-pro/qwen4/compute/src/dense_product.metal
+@@ -11,6 +11,8 @@ using namespace metal;
+ //   SIMDS    SIMD groups in a threadgroup
+ //   PARTS    parts of the inputs that the threads of a group share. The group
+ //            computes SIMDS * 32 / PARTS outputs
++//   TURNS    how often a group does that, each time for the next outputs, as a group for
++//            a whole head of a mixer would. The sums keep their order
+ //   SPREAD   1 gives a part every PARTS-th run of 64 inputs, 0 consecutive runs
+ //   MATRIX   0 a lane multiplies one output in registers
+ //            1 a SIMD group multiplies 32 outputs in the matrix units of the M5.
+@@ -52,6 +54,9 @@ using namespace metal;
+ #ifndef PARTS
+ #define PARTS 4
+ #endif
++#ifndef TURNS
++#define TURNS 1
++#endif
+ #ifndef SPREAD
+ #define SPREAD 0
+ #endif
+@@ -416,6 +421,13 @@ inline void fold(threadgroup const Partial *partial, device float *output, devic
+     }
+ }
+ 
++// The next turn writes the partial sums again.
++inline void next_turn() {
++#if TURNS > 1 && PARTS > 1
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++#endif
++}
++
+ struct Span {
+     uint first, last, step;
+ };
+@@ -459,7 +471,7 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
+                        device float *output [[buffer(2)]],
+                        device const float *weights [[buffer(3)]],
+                        constant Shape &shape [[buffer(4)]],
+-                       uint group [[threadgroup_position_in_grid]],
++                       uint position [[threadgroup_position_in_grid]],
+                        uint thread_index [[thread_index_in_threadgroup]]) {
+ #if PARTS > 1
+     threadgroup Partial partial[PARTS];
+@@ -476,6 +488,7 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
+     }
+     threadgroup_barrier(mem_flags::mem_threadgroup);
+ #endif
++    for (uint group = position * TURNS; group < (position + 1) * TURNS; ++group) {
+     const uint column = group * OUTPUTS + thread_index % OUTPUTS, part = thread_index / OUTPUTS;
+     // Past the last output, a lane repeats it and stores nothing.
+     const uint stored = min(column, shape.outputs - 1);
+@@ -538,6 +551,8 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
+ #pragma unroll
+     for (uint r = 0; r < ROWS; ++r) store(output, weights, shape, r, column, total[r]);
+ #endif
++    next_turn();
++    }
+ }
+ 
+ #else
+@@ -577,12 +592,13 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
+                        device float *output [[buffer(2)]],
+                        device const float *weights [[buffer(3)]],
+                        constant Shape &shape [[buffer(4)]],
+-                       uint group [[threadgroup_position_in_grid]],
++                       uint position [[threadgroup_position_in_grid]],
+                        uint simd [[simdgroup_index_in_threadgroup]],
+                        uint lane [[thread_index_in_simdgroup]]) {
+ #if PARTS > 1
+     threadgroup Partial partial[PARTS];
+ #endif
++    for (uint group = position * TURNS; group < (position + 1) * TURNS; ++group) {
+     const uint part = simd * 32 / OUTPUTS, first = simd * 32 % OUTPUTS;
+     const uint2 at = matrix_place(lane);
+     matmul2d<MATMUL, execution_simdgroup> op;
+@@ -700,6 +716,8 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
+ #if PARTS > 1
+     fold(partial, output, weights, shape, group, simd * 32 + lane);
+ #endif
++    next_turn();
++    }
+ }
+ #endif
+ 
+@@ -765,7 +783,7 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
+                        device float *output [[buffer(2)]],
+                        device const float *weights [[buffer(3)]],
+                        constant Shape &shape [[buffer(4)]],
+-                       uint group [[threadgroup_position_in_grid]],
++                       uint position [[threadgroup_position_in_grid]],
+                        uint simd [[simdgroup_index_in_threadgroup]],
+                        uint lane [[thread_index_in_simdgroup]]) {
+ #if PARTS > 1
+@@ -787,6 +805,7 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
+     threadgroup float4 minimum[SIMDS][GROUPS][8];
+ #endif
+ 
++    for (uint group = position * TURNS; group < (position + 1) * TURNS; ++group) {
+     const uint part = simd * 32 / OUTPUTS, first = group * OUTPUTS + simd * 32 % OUTPUTS;
+     const uint2 at = matrix_place(lane);
+     matmul2d<MATMUL, execution_simdgroup> op;
+@@ -893,6 +912,8 @@ kernel void lwie_dense(device const uchar *matrix [[buffer(0)]],
+ #if PARTS > 1
+     fold(partial, output, weights, shape, group, simd * 32 + lane);
+ #endif
++    next_turn();
++    }
+ }
+ #endif
+ #endif
+diff --git a/modules/apple-m5-pro/qwen4/compute/src/dense_product.rs b/modules/apple-m5-pro/qwen4/compute/src/dense_product.rs
+index 564a1a2b..81d866ae 100644
+--- a/modules/apple-m5-pro/qwen4/compute/src/dense_product.rs
++++ b/modules/apple-m5-pro/qwen4/compute/src/dense_product.rs
+@@ -62,6 +62,8 @@ pub struct Choice {
+     pub matrix: bool,
+     pub simds: usize,
+     pub parts: usize,
++    /// How often a threadgroup computes its outputs, each time the next ones.
++    pub turns: usize,
+     pub spread: bool,
+     /// Whether the rows are stored in BF16.
+     pub rounded: bool,
+@@ -152,7 +154,7 @@ pub struct Operands {
+ impl Choice {
+     /// In registers, with rows of f32.
+     pub const fn lanes(simds: usize, parts: usize) -> Self {
+-        Self { tiles: true, matrix: false, simds, parts, spread: false, rounded: false, direct: false, ahead: 0, short: false, blocks: false, slim: false, decode: Decode::Centred }
++        Self { tiles: true, matrix: false, simds, parts, turns: 1, spread: false, rounded: false, direct: false, ahead: 0, short: false, blocks: false, slim: false, decode: Decode::Centred }
+     }
+ 
+     /// In the matrix units, with rows of f32.
+@@ -185,6 +187,12 @@ impl Choice {
+         choice
+     }
+ 
++    /// With this many outputs in a threadgroup, or none if it computes more in one turn.
++    pub fn grouped(self, outputs: usize) -> Option<Self> {
++        let one = Self { turns: 1, ..self };
++        outputs.is_multiple_of(one.outputs()).then(|| Self { turns: outputs / one.outputs(), ..self })
++    }
++
+     pub const fn spread(self) -> Self {
+         Self { spread: true, ..self }
+     }
+@@ -325,12 +333,12 @@ impl Choice {
+ 
+     /// Outputs that a threadgroup computes.
+     pub const fn outputs(&self) -> usize {
+-        self.simds * 32 / self.parts
++        self.simds * 32 / self.parts * self.turns
+     }
+ 
+     pub fn valid(&self, shape: Shape) -> bool {
+         let threads = self.simds * 32;
+-        self.simds.is_power_of_two() && self.simds <= 32 && self.parts.is_power_of_two() && self.parts <= threads
++        self.simds.is_power_of_two() && self.simds <= 32 && self.parts.is_power_of_two() && self.parts <= threads && self.turns > 0
+             && shape.inputs.is_multiple_of(256) && self.parts <= shape.inputs / 64
+             && (!self.matrix || self.parts <= self.simds)
+             && (!self.direct || self.matrix && self.rounded)
+@@ -349,7 +357,7 @@ impl Choice {
+     }
+ 
+     /// The macros of the source for passes of up to `rows` rows.
+-    pub fn macros(&self, format: Format, rows: usize, add: bool) -> [(&'static str, i64); 15] {
++    pub fn macros(&self, format: Format, rows: usize, add: bool) -> [(&'static str, i64); 16] {
+         let format = match format {
+             Format::F32 => 0,
+             Format::BF16 => 1,
+@@ -364,6 +372,7 @@ impl Choice {
+             ("ROWS", rows as i64),
+             ("SIMDS", self.simds as i64),
+             ("PARTS", self.parts as i64),
++            ("TURNS", self.turns as i64),
+             ("SPREAD", self.spread.into()),
+             ("MATRIX", self.matrix.into()),
+             ("ROUNDED", self.rounded.into()),
+@@ -476,6 +485,9 @@ mod device {
+                 matrix.arranged().is_none_or(|arranged| arranged == self.choice.tiles),
+                 "A kernel got a matrix of {shape:?} in an order that it does not read: is `prepare` missing?"
+             );
++            // These forms read the tile of every output of a group.
++            let whole = self.choice.slim || self.choice.decode.late();
++            assert!(!whole || shape.outputs.is_multiple_of(self.choice.outputs()), "The last group of {:?} would read past {shape:?}", self.choice);
+             let read = if !self.choice.direct { rows } else if self.choice.short { 8 } else { MOST_ROWS };
+             input.check(read, shape.inputs, if self.choice.rounded { 2 } else { 4 });
+             assert_eq!(self.add, weights.is_some(), "Only a kernel that adds takes stream weights");
+diff --git a/modules/apple-m5-pro/qwen4/compute/tests/dense_product.rs b/modules/apple-m5-pro/qwen4/compute/tests/dense_product.rs
+index d0f57973..7050dfc1 100644
+--- a/modules/apple-m5-pro/qwen4/compute/tests/dense_product.rs
++++ b/modules/apple-m5-pro/qwen4/compute/tests/dense_product.rs
+@@ -268,6 +268,31 @@ mod device {
+         assert!(report.passed(), "{report}");
+     }
+ 
++    /// More outputs in a group, by more SIMD groups or by turns, change no bit: the parts
++    /// decide the order of a sum.
++    #[test]
++    fn a_group_that_takes_turns_keeps_every_bit() {
++        let device = Device::open().unwrap();
++        for case in cases() {
++            for rows in [1, 2, 4] {
++                let modules = [Choice::new(case.shape, rows), Choice::over_bf16(case.shape, rows)];
++                for module in modules.into_iter().filter(|choice| device.name() == HARDWARE || !choice.matrix) {
++                    let of = |choice: Choice| {
++                        let kernel = Kernel::new(&device, case.shape, choice, rows, false).unwrap();
++                        run(&device, &kernel, choice, &case, rows).1
++                    };
++                    let expected = of(module);
++                    let wider = [1, 2, 4].map(|times| Choice { simds: module.simds * times, ..module });
++                    let grouped = wider.into_iter().flat_map(|choice| [64, 256, 1024].map(|outputs| choice.grouped(outputs)));
++                    for choice in grouped.flatten().filter(|choice| choice.valid(case.shape) && choice.fits(case.shape, rows)
++                        && case.shape.outputs.is_multiple_of(choice.outputs())) {
++                        assert!(of(choice) == expected, "{:?} {rows} {choice:?}", case.shape);
++                    }
++                }
++            }
++        }
++    }
++
+     /// Each way to decode a weight gives the same weight but for its last bits, and
+     /// Q8_0 not even those.
+     #[test]
