@@ -4,13 +4,13 @@
 
 LWIE, pronounced *Louie*, is an inference optimization framework that combines a modular inference engine, an AI agent-assisted development methodology, and a reproducible testing system. I designed it to enable you to adapt and optimize the engine for your specific combination of model and hardware, experimentally validate each improvement, and, if you wish, share your optimizations with the community through my GitHub repository.
 
-Louie began as a small experiment to test a simple hypothesis: could a specialized inference engine extract more performance from a specific model and hardware combination than existing general-purpose engines? What started as an investigation into memory layout and GPU efficiency evolved into a framework for systematically discovering, implementing, and validating inference optimizations.
+LWIE began as a small experiment to test a simple hypothesis: could a specialized inference engine extract more performance from a specific model and hardware combination than existing general-purpose engines? What started as an investigation into memory layout and GPU efficiency evolved into a framework for systematically discovering, implementing, and validating inference optimizations.
 
-**Beta · 0.59.8-beta.** [Build, install and verify LWIE on a Mac](docs/install.md). Try the [Rust SDK](sdk/README.md) on Apple M5 Pro. Explore the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
+**Beta · 0.59.9-beta.** [Build, install and verify LWIE on a Mac](docs/install.md). Try the [Rust SDK](sdk/README.md) on Apple M5 Pro. Explore the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
 
 ## Features
 
-Performance is Louie's highest priority. Its objective is to outperform competing inference engines in every performance benchmark. For this reason, Louie also incorporates features specifically designed to contribute to overall performance and resource efficiency, such as the following:
+Performance is LWIE's highest priority. Its objective is to outperform competing inference engines in every performance benchmark. For this reason, LWIE also incorporates features specifically designed to contribute to overall performance and resource efficiency, such as the following:
 
 | Feature | Description | Why it matters |
 |--------|--------|--------|
@@ -25,7 +25,7 @@ All these features follow a common design principle: maximizing the utilization 
 
 ## Performance
 
-Performance evaluation is an integral part of Louie's development methodology. Every optimization is evaluated through a documented and reproducible experimental framework, with particular attention to measurement accuracy, output fidelity, and the comparability of results across inference engines.
+Performance evaluation is an integral part of LWIE's development methodology. Every optimization is evaluated through a documented and reproducible experimental framework, with particular attention to measurement accuracy, output fidelity, and the comparability of results across inference engines.
 
 ### Methodology
 
@@ -41,16 +41,16 @@ Selected examples from the published benchmarks on Apple M5 Pro (Mac mini, 24 Gi
 
 ### Qwen4-35B-A3B — LWIE vs. Splash
 
-Qwen4-35B-A3B UD-IQ4_XS · LWIE 0.59.3-beta vs. Splash 1.9.1 · 1,024 output tokens · 2026-12-30.
+Qwen4-35B-A3B UD-IQ4_XS · LWIE 0.59.3-beta vs. Splash 1.9.1, each engine with its own DFlash draft · temperature 1.0, top-p 0.95, top-k 20 · 1,024 output tokens, and about 430 to 1,024 where a text is rewritten · 2026-12-30.
 
 <table>
 <tr>
-<td width="50%" valign="top"><img src="benchmarks/results/qwen4-beside-splash-v2/charts/generation-short-sampled.png" alt="Short-prompt generation: up to 182.1 vs. 113.2 tokens/s on new code (+60.8%)." width="100%"><br>Short-prompt generation: up to 182.1 vs. 113.2 tokens/s on new code (+60.8%).</td>
-<td width="50%" valign="top"><img src="benchmarks/results/qwen4-beside-splash-v2/charts/first-token-short-sampled.png" alt="Time to first token: 0.08 vs. 0.52 s on new code (83.8% lower; lower is better)." width="100%"><br>Time to first token: 0.08 vs. 0.52 s on new code (83.8% lower; lower is better).</td>
+<td width="50%" valign="top"><img src="benchmarks/results/qwen4-beside-splash-v2/charts/generation-short-sampled.png" alt="Short-prompt generation: up to 182.1 vs. 113.2 tokens/s on the Go function (+33.8% to +60.8% across the four prompts)." width="100%"><br>Short-prompt generation: up to 182.1 vs. 113.2 tokens/s on the Go function (+33.8% to +60.8% across the four prompts).</td>
+<td width="50%" valign="top"><img src="benchmarks/results/qwen4-beside-splash-v2/charts/first-token-short-sampled.png" alt="Time to first token, prompts of about 40 tokens: 0.08 vs. 0.52 s on the Go function (83.8% lower; lower is better). From 4,000 to 129,000 tokens, at temperature 0, it is 6% to 10% lower." width="100%"><br>Time to first token, prompts of about 40 tokens: 0.08 vs. 0.52 s on the Go function (83.8% lower; lower is better). From 4,000 to 129,000 tokens, at temperature 0, it is 6% to 10% lower.</td>
 </tr>
 <tr>
 <td width="50%" valign="top"><img src="benchmarks/results/qwen4-beside-splash-v2/charts/generation-edit-sampled.png" alt="Edited text generation: LWIE 420–474 vs. Splash 195–218 tokens/s." width="100%"><br>Edited text generation: LWIE 420–474 vs. Splash 195–218 tokens/s.</td>
-<td width="50%" valign="top"><img src="benchmarks/results/qwen4-beside-splash-v2/charts/request-short-sampled.png" alt="Whole request: 5.71 vs. 9.56 s on new code (40.3% lower; lower is better)." width="100%"><br>Whole request: 5.71 vs. 9.56 s on new code (40.3% lower; lower is better).</td>
+<td width="50%" valign="top"><img src="benchmarks/results/qwen4-beside-splash-v2/charts/request-short-sampled.png" alt="Whole request: 5.71 vs. 9.56 s on the Go function (40.3% lower; lower is better)." width="100%"><br>Whole request: 5.71 vs. 9.56 s on the Go function (40.3% lower; lower is better).</td>
 </tr>
 </table>
 
@@ -60,12 +60,12 @@ LWIE is ahead at every measured point of speed, from short prompts to 129,000 to
 
 ### Qwen3.5 (OmniCoder-9B) — LWIE vs. llama.cpp
 
-OmniCoder-9B Q8_0 · LWIE 0.59.3-beta vs. llama.cpp 7b923e60 · coding prompts of 10K to 125K tokens · 1,024 output tokens · 2026-12-30.
+OmniCoder-9B Q8_0 · LWIE 0.59.3-beta vs. llama.cpp 7b923e60 · coding prompts of 10K to 125K tokens · 1,024 output tokens · temperature 0 · 2026-12-30.
 
 <table>
 <tr>
 <td width="50%" valign="top"><img src="benchmarks/results/omnicoder-m5-pro-v5/data/results/figures/prefill-mtp-off.png" alt="Prompt reading (prefill) without MTP: 907.6 vs. 531.0 tokens/s at 125K (+70.9%)." width="100%"><br>Prompt reading (prefill) without MTP: 907.6 vs. 531.0 tokens/s at 125K (+70.9%).</td>
-<td width="50%" valign="top"><img src="benchmarks/results/omnicoder-m5-pro-v5/data/results/figures/generation-mtp-on.png" alt="Generation with MTP: 98.8 vs. 39.2 tokens/s at 125K (+152.2%), LWIE with adaptive MTP (its default) vs. llama.cpp with 4 drafts." width="100%"><br>Generation with MTP: 98.8 vs. 39.2 tokens/s at 125K (+152.2%), LWIE with adaptive MTP (its default) vs. llama.cpp with 4 drafts.</td>
+<td width="50%" valign="top"><img src="benchmarks/results/omnicoder-m5-pro-v5/data/results/figures/generation-mtp-on.png" alt="Generation with MTP: 98.8 vs. 39.2 tokens/s at 125K (+152.2%), LWIE with adaptive MTP (its default) vs. llama.cpp with 4 drafts. With 4 drafts in both: 84.0 vs. 39.2 (+114.5%)." width="100%"><br>Generation with MTP: 98.8 vs. 39.2 tokens/s at 125K (+152.2%), LWIE with adaptive MTP (its default) vs. llama.cpp with 4 drafts. With 4 drafts in both: 84.0 vs. 39.2 (+114.5%).</td>
 </tr>
 <tr>
 <td width="50%" valign="top"><img src="benchmarks/results/omnicoder-m5-pro-v5/data/results/figures/speedup-mtp-off.png" alt="Full-request speedup without MTP: 1.56× llama.cpp at 125K." width="100%"><br>Full-request speedup without MTP: 1.56× llama.cpp at 125K.</td>
@@ -75,7 +75,7 @@ OmniCoder-9B Q8_0 · LWIE 0.59.3-beta vs. llama.cpp 7b923e60 · coding prompts o
 
 MTP is multi-token prediction: the engine guesses the next tokens, called drafts, and checks them in one pass. **Adaptive MTP** is LWIE's default with a prediction head: it chooses the number of drafts. **MTP, 4 drafts** holds LWIE to the same four drafts as llama.cpp, to compare the engines alone.
 
-The advantages are particularly evident at longer contexts. In these coding replies nearly every draft is accepted, which favors MTP in both engines; the full report also covers prose, memory, variability and parallel requests.
+The advantages are particularly evident at longer contexts. In these coding replies nearly every draft is accepted, which is the best case for MTP. LWIE's generation lead with adaptive MTP is smaller on other text: at 10K tokens, +65% on code, +35% on conversation and +25% on prose. The full report also covers memory, variability and parallel requests.
 
 [Full performance report — LWIE vs. llama.cpp](benchmarks/results/omnicoder-m5-pro-v5/report.md) · [Method](benchmarks/results/omnicoder-m5-pro-v5/method.md) · [Reproduction](benchmarks/results/omnicoder-m5-pro-v5/reproduce.md)
 
@@ -89,7 +89,7 @@ On Apple M5 Pro with macOS 27, install the command line tools with the macOS 27 
 ./lwie -m omnicoder
 ```
 
-The first invocation builds the release binaries. Lwie finds the GGUF, selects its settings and prints the local [OpenAI-compatible endpoint](daemon/README.md). The same service answers clients of the [Anthropic format](daemon/README.md#anthropic-messages). Use `Ctrl+C` to leave the logs. The daemon keeps the model ready. Reconnect for chat, free model memory or stop the service with the [CLI](cli/README.md).
+The first invocation builds the release binaries. LWIE finds the GGUF, selects its settings and prints the local [OpenAI-compatible endpoint](daemon/README.md). The same service answers clients of the [Anthropic format](daemon/README.md#anthropic-messages). Use `Ctrl+C` to leave the logs. The daemon keeps the model ready. Reconnect for chat, free model memory or stop the service with the [CLI](cli/README.md).
 
 ```sh
 ./lwie --console
@@ -103,9 +103,9 @@ To run Qwen4-35B-A3B, follow [its guide](modules/apple-m5-pro/qwen4/guide.md). I
 
 Use `./lwie -m /path/to/model.gguf --help` to inspect model-specific controls. Use the [embedded SDK](sdk/README.md) when your application owns the model.
 
-## How Lwie runs a model
+## How LWIE runs a model
 
-An application gives the SDK a GGUF file. Lwie checks the hardware and the actual tensors, then chooses a compatible module before loading the weights. The module owns everything from the layout of those weights to the last kernel dispatched to the GPU.
+An application gives the SDK a GGUF file. LWIE checks the hardware and the actual tensors, then chooses a compatible module before loading the weights. The module owns everything from the layout of those weights to the last kernel dispatched to the GPU.
 
 At load time, the module arranges the model weights for the selected GPU. Each subsequent request reuses that layout.
 

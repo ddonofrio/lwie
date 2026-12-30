@@ -263,18 +263,24 @@ def front(root):
         own, other = value(arm, metric), value(rival, metric)
         return f"{number(own, digits)} vs. {number(other, digits)} tokens/s {at} ({100 * (own / other - 1):+.1f}%)"
 
+    def lead(arm, case):
+        """How much faster an arm with MTP generates than llama.cpp with MTP, in percent."""
+        return 100 * (index.value(case, arm, "generation_tps") / index.value(case, STOCK_MTP, "generation_tps") - 1)
+
     captions = {
         "prefill-mtp-off": f"Prompt reading (prefill) without MTP: {faster(LWIE, STOCK, 'prefill_tps')}.",
-        "generation-mtp-on": f"Generation with MTP: {faster(DEFAULT, STOCK_MTP, 'generation_tps')}, LWIE with adaptive MTP (its default) vs. llama.cpp with 4 drafts.",
+        "generation-mtp-on": f"Generation with MTP: {faster(DEFAULT, STOCK_MTP, 'generation_tps')}, LWIE with adaptive MTP (its default) vs. llama.cpp with 4 drafts. With 4 drafts in both: {number(value(LWIE_MTP, 'generation_tps'), 1)} vs. {number(value(STOCK_MTP, 'generation_tps'), 1)} ({lead(LWIE_MTP, f'long-code-{LONG}-x1'):+.1f}%).",
         "speedup-mtp-off": f"Full-request speedup without MTP: {value(LWIE, 'speedup'):.2f}× llama.cpp {at}.",
         "speedup-mtp-on": f"Full-request speedup with MTP: LWIE with adaptive MTP {value(DEFAULT, 'speedup'):.2f}× vs. llama.cpp with 4 drafts {value(STOCK_MTP, 'speedup'):.2f}× {at}, relative to llama.cpp without MTP.",
     }
     cells = [f'<td width="50%" valign="top"><img src="{WHERE}/data/results/figures/{name}.png" alt="{captions[name]}" width="100%"><br>{captions[name]}</td>' for name, _, _ in SINGLES]
     lines = [SECTION[0], "",
-             f"OmniCoder-9B Q8_0 · LWIE {summary['version']} vs. llama.cpp {STOCK_REV[:8]} · coding prompts of 10K to {LONG // 1000}K tokens · 1,024 output tokens · {dates}.", "",
+             f"OmniCoder-9B Q8_0 · LWIE {summary['version']} vs. llama.cpp {STOCK_REV[:8]} · coding prompts of 10K to {LONG // 1000}K tokens · 1,024 output tokens · temperature 0 · {dates}.", "",
              "<table>", *(line for i in range(0, len(cells), 2) for line in ("<tr>", *cells[i:i + 2], "</tr>")), "</table>", "",
              "MTP is multi-token prediction: the engine guesses the next tokens, called drafts, and checks them in one pass. **Adaptive MTP** is LWIE's default with a prediction head: it chooses the number of drafts. **MTP, 4 drafts** holds LWIE to the same four drafts as llama.cpp, to compare the engines alone.", "",
-             "The advantages are particularly evident at longer contexts. In these coding replies nearly every draft is accepted, which favors MTP in both engines; the full report also covers prose, memory, variability and parallel requests.", "",
+             "The advantages are particularly evident at longer contexts. In these coding replies nearly every draft is accepted, which is the best case for MTP. "
+             f"LWIE's generation lead with adaptive MTP is smaller on other text: at 10K tokens, {lead(DEFAULT, 'sweep-code-10000-x1'):+.0f}% on code, {lead(DEFAULT, 'text-conversation-10000-x1'):+.0f}% on conversation and {lead(DEFAULT, 'text-prose-10000-x1'):+.0f}% on prose. "
+             "The full report also covers memory, variability and parallel requests.", "",
              f"[Full performance report — LWIE vs. llama.cpp]({WHERE}/report.md) · [Method]({WHERE}/method.md) · [Reproduction]({WHERE}/reproduce.md)", ""]
     return "\n".join(lines)
 
