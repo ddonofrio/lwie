@@ -253,3 +253,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Publish the two series of the beta](2026-12-30-beta-series.md)
 - [Name the MTP settings in the charts and the README](2026-12-30-chart-labels.md)
 - [State which speeds are final](2026-12-30-final-speeds.md)
+- [Apply the review of the README](2026-12-30-readme-review.md)
