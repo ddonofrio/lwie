@@ -242,5 +242,6 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [State that every measured gain goes in](2026-12-29-small-gains-rule.md)
 - [Use the shorter recurrent step for 3 to 7 rows](2026-12-29-qwen4-short-recurrent-step.md)
 - [Read Qwen4 experts ahead at the start of a reply](2026-12-30-qwen4-read-ahead-start.md)
+- [Set one attention reader in the joint-pass checks of Qwen3.5](2026-12-30-qwen35-sequence-check-reader.md)
 - [Read long contexts with the matrix units in sessions with a head](2026-12-29-qwen35-drafted-matrix-reader.md)
 - [Read the weights of four heads in one load from 10,000 positions](2026-12-29-qwen35-packed-weights.md)
