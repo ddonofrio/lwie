@@ -33,7 +33,7 @@ Weights are expanded once for the whole prompt, not again for the last block. Th
 | `end_pass` | A rest of up to 15 positions leaves the blocks of four for one exact pass | Those of plain steps |
 | `padded_tail` | One last block, padded to 64, holds every position before the final one. A rest below 16 takes the pass | The same for rests of 0 and 16 to 31. Others change |
 
-**Prediction at 10,000 tokens.** `padded_tail` with `tail_kernels` gains 330 to 400 ms, `last_pass` alone 70 to 90, `delta_eight` up to 100 `recurrent_inputs` 30 to 60 and `staged_inputs` 60 to 80. `early_commit` gains under 5, because the host encodes in less than 1 ms.
+**Prediction at 10,000 tokens.** `padded_tail` with `tail_kernels` gains 330 to 400 ms, `last_pass` alone 70 to 90, `delta_eight` up to 100, `recurrent_inputs` 30 to 60 and `staged_inputs` 60 to 80. `early_commit` gains under 5, because the host encodes in less than 1 ms.
 
 **Falsifier.** A form of the first seven that changes a bit, or any form whose median is not below that of `none` beyond the difference between two arms of `none`.
 
