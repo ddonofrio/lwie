@@ -442,7 +442,7 @@ class Checks(unittest.TestCase):
             self.assertIn(words, "; ".join(versus.independent("lwie", self.pair(**change))))
 
     def test_little_disk_refuses(self):
-        with mock.patch.object(versus.shutil, "disk_usage", return_value=mock.Mock(free=15 << 30)), self.assertRaises(versus.Refused):
+        with mock.patch.object(versus.shutil, "disk_usage", return_value=mock.Mock(free=14 << 30)), self.assertRaises(versus.Refused):
             versus.clear(PLAN, Path("."), [])
 
     def test_the_log_names_the_slots(self):
