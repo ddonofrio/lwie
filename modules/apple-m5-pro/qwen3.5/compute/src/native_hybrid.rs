@@ -1298,7 +1298,7 @@ impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
     }
 
     #[cfg(feature = "prefill-fp16")]
-    fn attend_with_device_queries(&mut self, first: u32, inputs: [Slice; 4], packed: Slice) -> io::Result<bool> {
+    fn attend_with_device_queries(&mut self, [first, n]: [u32; 2], inputs: [Slice; 4], packed: Slice) -> io::Result<bool> {
         if !self.prepared_plain_queries || self.half_slots.is_none() || !self.full_half_block {
             return Ok(false);
         }
@@ -1306,8 +1306,14 @@ impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
         if !DEVICE_Q_TEST.get().0 { return Ok(false); }
 
         let verified = self.pipelines.supports_prefill_registers() && self.pipelines.supports_prefill_device_q();
-        let Some((groups, params)) = device_query_block(self.attention, first, self.register_full_end,
-            self.device_query_end, verified) else { return Ok(false); };
+        let block = if n as usize == REGISTER_BLOCK_WIDTH {
+            device_query_block(self.attention, first, self.register_full_end, self.device_query_end, verified)
+        } else {
+            let packs = self.forms.narrow_queries && self.device_query_end == usize::MAX && verified && first > 0;
+            block_attention(self.attention, Kernel::PrefillAttentionPairHalf, 2 * n, Some((4, &first.to_le_bytes())))
+                .filter(|_| packs && self.is_direct(n)).map(|(_, groups, params)| (groups, params))
+        };
+        let Some((groups, params)) = block else { return Ok(false); };
         if self.gate_half_norm || self.up_gate.is_some() || self.half_activation_source.is_some() {
             return Err(io::Error::other("Incomplete FP16 feed-forward projection"));
         }

@@ -209,7 +209,7 @@ pub(crate) trait PrefillEncoder: Encoder {
     fn run_recorded(&mut self) -> io::Result<()> { Err(unsupported()) }
 
     #[cfg(feature = "prefill-fp16")]
-    fn attend_with_device_queries(&mut self, _first: u32, _queries: [Slice; 4], _packed: Slice)
+    fn attend_with_device_queries(&mut self, _positions: [u32; 2], _queries: [Slice; 4], _packed: Slice)
         -> io::Result<bool> { Ok(false) }
 
     #[cfg(all(test, feature = "prefill-fp16", feature = "sequences"))]
@@ -463,9 +463,10 @@ impl Workspace {
     #[cfg(feature = "prefill-fp16")]
     fn device_query_panel(&self, full: bool, feeds_head: bool) -> Option<Slice> {
         let packed = self.z.slice;
-        let bytes = HIDDEN * HALF_FULL_WIDTH * 2;
-        (full && !feeds_head && self.wide_rows
-            && self.n == HALF_FULL_WIDTH && self.storage_n == self.n
+        let bytes = HIDDEN * self.n * 2;
+        // The encoder chooses among the narrower blocks.
+        (!feeds_head && self.wide_rows && self.n <= HALF_FULL_WIDTH
+            && (full || self.n < HALF_FULL_WIDTH) && self.n.is_multiple_of(64) && self.storage_n == self.n
             && self.qkv.slice == self.gate.slice && self.mixed.slice == self.up.slice
             && packed == self.qkv.at(self.storage_n)
             && packed.buffer == self.mixed.slice.buffer
@@ -719,7 +720,7 @@ impl Workspace {
                     #[cfg(feature = "prefill-fp16")]
                     let device_queries = if KV_FP16_ENABLED && paired {
                         match self.device_query_panel(_full_block, complete) {
-                            Some(packed) => e.attend_with_device_queries(start as u32, inputs, packed)?,
+                            Some(packed) => e.attend_with_device_queries([start as u32, self.n as u32], inputs, packed)?,
                             None => false,
                         }
                     } else { false };
@@ -1702,6 +1703,13 @@ mod alias_tests {
         assert!(work.device_query_panel(true, true).is_none());
         work.n -= 1;
         assert!(work.device_query_panel(true, false).is_none());
+        // A narrower block packs in the same dead plane.
+        for n in [512, 1024, 1792] {
+            let narrow = Workspace::new(9, n, true).within(&Workspace::new(9, HALF_FULL_WIDTH, true));
+            let packed = narrow.device_query_panel(false, false).unwrap();
+            assert_eq!(packed, narrow.qkv.at(n));
+            assert!(packed.byte_offset + n * HIDDEN * 2 <= narrow.mixed.slice.byte_offset);
+        }
         work.n += 1;
         work.z.slice = work.qkv.slice;
         assert!(work.device_query_panel(true, false).is_none());

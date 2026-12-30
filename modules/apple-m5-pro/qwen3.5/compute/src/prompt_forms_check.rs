@@ -5,15 +5,24 @@ use crate::{attention_dispatch::MatrixReader, prompt_forms::PromptForms};
 use std::{env, time::Instant};
 
 /// The forms that keep every bit, alone and together.
-const EXACT: [&str; 7] = ["tail_kernels", "last_pass", "device_queries", "recurrent_inputs", "staged_inputs",
+const EXACT: [&str; 8] = ["tail_kernels", "last_pass", "device_queries", "recurrent_inputs", "staged_inputs",
     "tail_kernels,staged_inputs,added_residuals",
-    "tail_kernels,last_pass,device_queries,recurrent_inputs,staged_inputs,added_residuals"];
+    "tail_kernels,last_pass,device_queries,recurrent_inputs,staged_inputs,added_residuals",
+    "tail_kernels,last_pass,device_queries,narrow_queries,recurrent_inputs,staged_inputs,added_residuals"];
 
 /// Take the forms `names`, `all` for the served ones. After an `@` come the MiB that the
-/// work space of a long prompt may take outside the caches.
+/// work space of a long prompt may take outside the caches, and after an `x` the blocks
+/// that share an expansion: `all@1000x4`. Both go back to the choice of the engine.
 fn choose(model: &mut NativeModel, names: &str) {
-    let (names, spill) = names.split_once('@').map_or((names, None), |(names, mib)| (names, Some(mib)));
-    match spill { Some(mib) => env::set_var("LWIE_PROMPT_SPILL", mib), None => env::remove_var("LWIE_PROMPT_SPILL") }
+    let (names, spill) = names.split_once('@').map_or((names, None), |(names, spill)| (names, Some(spill)));
+    let (mib, blocks) = spill.map_or((None, None), |spill| match spill.split_once('x') {
+        Some((mib, blocks)) => (Some(mib), Some(blocks)),
+        None => (Some(spill), None),
+    });
+    match mib { Some(mib) => env::set_var("LWIE_PROMPT_SPILL", mib), None => env::remove_var("LWIE_PROMPT_SPILL") }
+    if spill.is_some() || env::var_os("LWIE_FORMS_BLOCKS").is_none() {
+        model.set_shared_prompt_blocks(blocks.map_or(0, |n| n.parse().unwrap())).unwrap();
+    }
     model.set_prompt_forms(if names == "all" { PromptForms::SERVED } else { names.parse().unwrap() });
 }
 
@@ -95,7 +104,7 @@ fn a_long_prompt_leaves_the_same_bits_with_more_work_space() {
         let (mut model, ids) = load(capacity);
         let ids: Vec<u32> = ids.iter().copied().cycle().take(n).collect();
         let mut usual = None;
-        for names in ["none", "all", "all@384", "all@640", "all@900"] {
+        for names in ["none", "all", "all@640", "all@900", "all@1000x4", "all@1300"] {
             choose(&mut model, names);
             model.reset().unwrap();
             let first = model.greedy(&ids).unwrap();

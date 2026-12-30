@@ -15,6 +15,8 @@ pub struct PromptForms {
     pub last_pass: bool,
     /// A session of one sequence packs the queries of its attention first.
     pub device_queries: bool,
+    /// With `device_queries`, the narrower blocks that run the kernels of a full one do it too.
+    pub narrow_queries: bool,
     /// A session of one sequence prepares the recurrent inputs of a full block in one kernel.
     pub recurrent_inputs: bool,
     /// The kernels that make the inputs of the next products write their FP16 copy too.
@@ -27,13 +29,13 @@ pub struct PromptForms {
 impl PromptForms {
     /// What a session takes unless told otherwise: every form that keeps the bits.
     pub const SERVED: Self = Self {
-        tail_kernels: true, last_pass: true, device_queries: true, recurrent_inputs: true,
+        tail_kernels: true, last_pass: true, device_queries: true, narrow_queries: true, recurrent_inputs: true,
         staged_inputs: true, added_residuals: true,
     };
 
     /// The names of the forms that are on, as [`VARIABLE`] takes them.
     pub fn names(self) -> Vec<&'static str> {
-        [("tail_kernels", self.tail_kernels), ("last_pass", self.last_pass), ("device_queries", self.device_queries),
+        [("tail_kernels", self.tail_kernels), ("last_pass", self.last_pass), ("device_queries", self.device_queries), ("narrow_queries", self.narrow_queries),
             ("recurrent_inputs", self.recurrent_inputs), ("staged_inputs", self.staged_inputs), ("added_residuals", self.added_residuals)]
             .into_iter().filter_map(|(name, on)| on.then_some(name)).collect()
     }
@@ -55,6 +57,7 @@ impl std::str::FromStr for PromptForms {
                 "tail_kernels" => &mut forms.tail_kernels,
                 "last_pass" => &mut forms.last_pass,
                 "device_queries" => &mut forms.device_queries,
+                "narrow_queries" => &mut forms.narrow_queries,
                 "recurrent_inputs" => &mut forms.recurrent_inputs,
                 "staged_inputs" => &mut forms.staged_inputs,
                 "added_residuals" => &mut forms.added_residuals,
@@ -73,7 +76,7 @@ mod tests {
     fn forms_come_by_name_and_the_served_ones_keep_the_bits() {
         let forms = |names: &str| names.parse::<PromptForms>().unwrap();
         assert_eq!(forms("none"), PromptForms::default());
-        assert_eq!(forms("tail_kernels,last_pass,device_queries,recurrent_inputs,staged_inputs,added_residuals"), PromptForms::SERVED);
+        assert_eq!(forms("tail_kernels,last_pass,device_queries,narrow_queries,recurrent_inputs,staged_inputs,added_residuals"), PromptForms::SERVED);
         assert_eq!(forms(&PromptForms::SERVED.names().join(",")), PromptForms::SERVED);
         assert!(forms("none").names().is_empty());
         assert_eq!(forms("last_pass"), PromptForms { last_pass: true, ..Default::default() });

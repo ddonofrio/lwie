@@ -779,10 +779,12 @@ impl NativeModel {
         let inputs = p.supports_recurrent_inputs() && p.supports_half_delta_four();
         #[cfg(not(feature = "sequences"))]
         let inputs = false;
+        let queries = single && chosen.device_queries && p.supports_prefill_registers() && p.supports_prefill_device_q();
         crate::prompt_forms::PromptForms {
             staged_inputs: staged,
             added_residuals: staged && single && chosen.added_residuals && p.supports_added_residuals() && p.supports_half_ffn_rms(),
-            device_queries: single && chosen.device_queries && p.supports_prefill_registers() && p.supports_prefill_device_q(),
+            device_queries: queries,
+            narrow_queries: queries && chosen.narrow_queries,
             recurrent_inputs: single && chosen.recurrent_inputs && inputs,
             ..chosen
         }
