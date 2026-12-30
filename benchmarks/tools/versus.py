@@ -388,8 +388,8 @@ def drive(arm, name, stage, chosen, plan, prompts, args, first, discarded=False)
             started = time.monotonic()
             pids, state = server.start(log)
             load = time.monotonic() - started
-            if engine == "splash" and args.lengths and not (args.out / TEXTS).exists():
-                new_texts.make(args.out / TEXTS, wanted(plan))
+            if engine == "splash" and args.lengths and (short := lacking(args, plan)):
+                new_texts.make(args.out / TEXTS, short)
             cells = [tuple(cell.split(":")) for cell in chosen["cells"]]
             common = {"sampler": args.sampler, "pause": args.pause, "splash": engine == "splash", "engine": engine, "stage": stage, "details": "off" if plan.get("defaults") else "on"}
             with out.open("a", encoding="utf-8") as file:
@@ -430,13 +430,26 @@ def wanted(plan):
     return {name: (tokens, uses[name] + max(SPARES, uses[name] // 8)) for name, tokens in plan.get("new_texts", {}).items() if uses[name]}
 
 
+def used_texts(args, plan):
+    """How many new texts of each length the visits have read."""
+    return Counter(row["prompt"] for row in lines(args.out / "visits.jsonl") if (plan["stages"].get(row["stage"]) or {}).get("new_texts") and row["round"] != "discarded" and row["series"] != "T")
+
+
+def lacking(args, plan):
+    """What `make` has to bring the texts to: all of the plan at first, and more where refused processes have left too few for the spares."""
+    file, plan_needs = args.out / TEXTS, wanted(plan)
+    if not file.exists():
+        return plan_needs
+    held, used = {name: len(texts) for name, texts in json.loads(file.read_text(encoding="utf-8")).items()}, used_texts(args, plan)
+    return {name: (tokens, used[name] + 2 * SPARES) for name, (tokens, _) in plan_needs.items() if held.get(name, 0) - used[name] < SPARES}
+
+
 def pool(args, plan, prompts, stage):
     """The prompts of a stage whose texts are new for each visit, also when a run continues."""
     file = args.out / TEXTS
     if not file.exists():
         raise Refused("The new texts are made while a Splash runs, and none has run")
-    used = Counter(row["prompt"] for row in lines(args.out / "visits.jsonl") if (plan["stages"].get(row["stage"]) or {}).get("new_texts") and row["round"] != "discarded" and row["series"] != "T")
-    return new_texts.Pool(prompts, json.loads(file.read_text(encoding="utf-8")), used)
+    return new_texts.Pool(prompts, json.loads(file.read_text(encoding="utf-8")), used_texts(args, plan))
 
 
 def run(args):

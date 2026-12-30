@@ -3,6 +3,7 @@
 An engine reads the n-gram rows of a text from the SSD the first time that it meets them
 (issue 201). A text that comes back would hide that wait. Each text takes other files.
 """
+import bisect
 import hashlib
 import json
 from pathlib import Path
@@ -11,6 +12,7 @@ from tools import splash
 
 REGISTRY = Path.home() / ".cargo/registry/src"
 GENERATED = ("windows", "libc-", "typenum-", "linux-raw-sys-")  # Bindings and tables, not what people write
+OWN = 3000  # Characters that tell a file from every other. A shorter start may be a license that many share
 HEAD = "Read this code.\n\n```rust\n"
 
 
@@ -48,13 +50,22 @@ def cut(model, code, target):
     return HEAD + code[:low[0]] + splash.TASK
 
 
+def unread(texts):
+    """The source files after the last one that `texts` took. `make` takes them in the order of `sources`."""
+    files, read = sources(), "\n".join(text for group in texts.values() for text in group)
+    long = [place for place, file in enumerate(files) if len(file) > OWN]
+    # One further than the first that is not there whole: the last text may have ended inside of it
+    count = bisect.bisect_left(long, True, key=lambda place: files[place][:OWN] not in read) + 1
+    return files[long[count]:] if count < len(long) else []
+
+
 def make(path, wanted):
-    """Write `{name: [texts]}` for `{name: (tokens, texts)}`. A server that counts tokens has to run."""
-    model, rest = splash.call("/v1/models")["data"][0]["id"], sources()[::-1]
-    found = {}
+    """Bring the texts in `path` to `{name: (tokens, texts)}`, and keep those that it has. A server that counts tokens has to run."""
+    found = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    model, rest = splash.call("/v1/models")["data"][0]["id"], (unread(found) if found else sources())[::-1]
     for name, (tokens, number) in wanted.items():
-        found[name] = []
-        for _ in range(number):
+        found.setdefault(name, [])
+        for _ in range(number - len(found[name])):
             code = ""
             while len(code) < 6 * tokens and rest:
                 code += rest.pop() + "\n"

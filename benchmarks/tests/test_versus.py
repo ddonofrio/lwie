@@ -893,6 +893,16 @@ class Runs(unittest.TestCase):
             self.assertEqual(steadily(self.out, plan, {"code": "x"}, {"splash": 4000, "lwie": 1000}, slow={1}), 2)
         self.assertIn("No new text of code-64 is left after 1", self.rows("processes.jsonl")[-1]["reason"])
 
+    def test_refused_visits_that_took_the_spare_texts_get_more_of_that_length(self):
+        plan = SMALL | {"testbed": True, "new_texts": {"code-64": 64, "code-4k": 4000}, "stages": {"depth": {"processes": ["splash"], "cells": ["D:code-64", "D:code-4k"], "rounds": 1, "rotate": False, "new_texts": True}}}
+        args = mock.Mock(out=self.out)
+        self.assertEqual(versus.lacking(args, plan), versus.wanted(plan))
+        self.out.mkdir(parents=True, exist_ok=True)
+        (self.out / versus.TEXTS).write_text(json.dumps({"code-64": ["a"] * 7, "code-4k": ["b"] * 7}))
+        read = [{"stage": "depth", "round": 0, "series": "D", "prompt": "code-64"}] * 3 + [{"stage": "depth", "round": 0, "series": "D", "prompt": "code-4k"}]
+        (self.out / "visits.jsonl").write_text("".join(json.dumps(row) + "\n" for row in read))
+        self.assertEqual(versus.lacking(args, plan), {"code-64": (64, 3 + 2 * versus.SPARES)})
+
     def test_a_first_long_visit_without_a_steady_mac_is_left_out_and_not_made_again(self):
         plan = SMALL | {"testbed": True, "new_texts": {"code-32k": 32000}, "stages": {"depth": {"warm_up": "D:code-32k", "processes": ["splash"], "cells": ["G:code"], "rounds": 1, "rotate": False, "new_texts": True}}}
         self.assertEqual(steadily(self.out, plan, PROMPTS, {"splash": 4000, "lwie": 1000}, slow={0}), 0)

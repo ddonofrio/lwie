@@ -41,6 +41,17 @@ class Texts(unittest.TestCase):
         self.assertEqual([line for line, count in Counter(lines).items() if count > 1], [])
         self.assertTrue(all(line.startswith("let 2_") for line in lines), "one version of a crate and no generated one")
 
+    def test_more_texts_keep_those_there_and_take_code_that_none_has(self):
+        path = self.folder / "texts.json"
+        with mock.patch.object(new_texts, "REGISTRY", self.folder), mock.patch.object(splash, "call", counted), mock.patch.object(new_texts, "OWN", 200):
+            new_texts.make(path, {"short": (100, 5), "long": (900, 2)})
+            before = json.loads(path.read_text())
+            new_texts.make(path, {"long": (900, 4)})
+        after = json.loads(path.read_text())
+        self.assertEqual((after["short"], after["long"][:2], len(after["long"])), (before["short"], before["long"], 4))
+        lines = Counter(line for texts in after.values() for text in texts for line in text.splitlines()[4:-1] if line.startswith("let") and line.endswith(";"))
+        self.assertEqual([line for line, count in lines.items() if count > 1], [])
+
     def test_too_little_source_is_an_error(self):
         with mock.patch.object(new_texts, "REGISTRY", self.folder), mock.patch.object(splash, "call", counted), self.assertRaises(ValueError):
             new_texts.make(self.folder / "texts.json", {"long": (90_000, 1)})
