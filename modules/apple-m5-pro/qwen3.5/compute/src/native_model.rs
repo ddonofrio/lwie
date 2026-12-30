@@ -16,6 +16,9 @@ use crate::{
 
 #[path = "table_file.rs"]
 mod table_file;
+#[cfg(all(feature = "prefill-blocked", feature = "speculative"))]
+#[path = "residency.rs"]
+mod residency;
 pub use table_file::ModelSource;
 
 #[cfg(all(test, feature = "mtp", feature = "prefill-fp16"))]
@@ -81,6 +84,8 @@ extern "C" {
     fn lwie_metal_queue(device: *const c_void) -> *const c_void;
     fn lwie_metal_prepare_weights(device: *const c_void, queue: *const c_void,
                                   weights: *const *const c_void, count: usize) -> *const c_void;
+    #[cfg(all(feature = "prefill-blocked", feature = "speculative"))]
+    fn lwie_metal_residency_request(lease: *const c_void);
     fn lwie_metal_shared_buffer(device: *const c_void, len: usize) -> *const c_void;
     fn lwie_metal_mapped_buffer(device: *const c_void, bytes: *const c_void, len: usize) -> *const c_void;
     fn lwie_metal_buffer_range(buffer: *const c_void, offset: usize, len: usize) -> *mut u8;
@@ -215,9 +220,11 @@ fn resident_bytes(bindings: &Bindings, device: &OwnedMetal) -> io::Result<u64> {
 }
 
 pub struct NativeModel {
-    // Release the queue-scoped lease before dropping the model's Metal owners.
-    _weight_residency: Option<OwnedMetal>,
+    // Release the queue-scoped leases before dropping the model's Metal owners.
     #[cfg(all(feature = "prefill-blocked", feature = "speculative"))]
+    kept: Option<residency::Kept>,
+    _weight_residency: Option<OwnedMetal>,
+    #[cfg(all(test, feature = "prefill-blocked", feature = "speculative"))]
     workspace_residency: Option<OwnedMetal>,
     #[cfg(all(feature = "sequences", feature = "sampling"))]
     paired_sampling: Option<paired_sampling::Side>,
@@ -386,8 +393,10 @@ impl NativeModel {
         )?);
         let handles = buffers.iter().map(|object| object.0).collect();
         let mut model = Self {
-            _weight_residency: (!lease.is_null()).then_some(OwnedMetal(lease)),
             #[cfg(all(feature = "prefill-blocked", feature = "speculative"))]
+            kept: None,
+            _weight_residency: (!lease.is_null()).then_some(OwnedMetal(lease)),
+            #[cfg(all(test, feature = "prefill-blocked", feature = "speculative"))]
             workspace_residency: None,
             #[cfg(all(feature = "sequences", feature = "sampling"))]
             paired_sampling: None,
@@ -441,22 +450,41 @@ impl NativeModel {
     }
 
     /// Have the system back and map the caches and the work space, which the first command
-    /// that binds them would otherwise wait for. With `keep` they stay resident between
-    /// requests, as the weights do. Whether the system took them.
+    /// that binds them would otherwise wait for, and keep them and the weights resident
+    /// while requests come. Whether the system took them.
     #[cfg(all(feature = "prefill-blocked", feature = "speculative"))]
-    pub fn ready_workspace(&mut self, keep: bool) -> bool {
-        self.workspace_residency = None;
+    pub fn keep_ready(&mut self) -> io::Result<bool> { self.keep_ready_with(Vec::new()) }
+
+    /// [`Self::keep_ready`] with the buffers `others` too.
+    #[cfg(all(feature = "prefill-blocked", feature = "speculative"))]
+    fn keep_ready_with(&mut self, others: Vec<*const c_void>) -> io::Result<bool> {
+        if self.kept.is_some() { return Ok(true); }
+        let Some(lease) = self.lease_workspace(others) else { return Ok(false) };
+        let leases = self._weight_residency.take().into_iter().chain([lease]).collect();
+        self.kept = Some(residency::Kept::new(leases)?);
+        Ok(true)
+    }
+
+    /// A residency set of the caches, the work space and `others`.
+    #[cfg(all(feature = "prefill-blocked", feature = "speculative"))]
+    fn lease_workspace(&self, others: Vec<*const c_void>) -> Option<OwnedMetal> {
         let weights: std::collections::BTreeSet<_> = self.bindings.uploads().iter().map(|u| u.destination.buffer)
             .chain(self.bindings.embedding.held_buffers().map(|[rows, _]| rows.buffer))
             // The mapped token table follows the planned buffers and stays out of wired memory.
             .chain(self._table.as_ref().map(|_| self.bindings.buffer_lengths().len())).collect();
         let memory: Vec<_> = self.buffers.iter().enumerate().filter(|(i, _)| !weights.contains(i)).map(|(_, b)| b.0)
-            .chain(self.speculation.as_ref().map(|s| s._buffer.0)).collect();
+            .chain(self.speculation.as_ref().map(|s| s._buffer.0)).chain(others).collect();
         // SAFETY: every handle is a live buffer of this device, which the lease retains.
         let lease = unsafe { lwie_metal_prepare_weights(self.device.0, self.queue.0, memory.as_ptr(), memory.len()) };
-        let lease = (!lease.is_null()).then_some(OwnedMetal(lease));
+        (!lease.is_null()).then_some(OwnedMetal(lease))
+    }
+
+    /// Lease the work space without the thread that asks for it again, for a measurement.
+    #[cfg(all(test, feature = "prefill-blocked", feature = "speculative"))]
+    fn ready_workspace(&mut self, keep: bool) -> bool {
+        let lease = self.lease_workspace(Vec::new());
         let ready = lease.is_some();
-        if keep { self.workspace_residency = lease; }
+        self.workspace_residency = lease.filter(|_| keep);
         ready
     }
 
@@ -1412,6 +1440,8 @@ impl Pending {
 
     /// With `concurrent`, only a barrier orders the dispatches.
     fn begin_as(queue: &OwnedMetal, concurrent: bool) -> io::Result<Self> {
+        #[cfg(all(feature = "prefill-blocked", feature = "speculative"))]
+        residency::used();
         let mut buffer = OwnedMetal(ptr::null());
         let mut encoder = OwnedMetal(ptr::null());
         if unsafe { lwie_metal_begin(queue.0, i32::from(concurrent), &mut buffer.0, &mut encoder.0) } != 0 {

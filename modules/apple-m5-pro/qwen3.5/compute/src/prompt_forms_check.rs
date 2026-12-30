@@ -332,7 +332,6 @@ impl Filler {
     }
 
     fn fill(&self, model: &NativeModel, name: &str, pause: Duration) {
-        extern "C" { fn lwie_metal_residency_request(lease: *const c_void); }
         let begin = Instant::now();
         let touch = |queue: &OwnedMetal| {
             let command = Pending::begin(queue).unwrap();
@@ -362,7 +361,8 @@ impl Filler {
 
 /// Milliseconds of the first request of a loaded model, of the next one, of one after each
 /// pause and of one plain step after each, in a new load for every visit: as loaded, with
-/// the work space backed at load, and with it kept resident. `LWIE_FIRST_TOKENS`,
+/// the work space backed at load, with it in a residency set that nothing asks for again,
+/// and as a server keeps it (`served`). `LWIE_FIRST_TOKENS`,
 /// `LWIE_FIRST_ARMS`, `LWIE_FIRST_VISITS`, `LWIE_FIRST_CONTEXT`, `LWIE_FIRST_PAUSE`
 /// (seconds, a list) and `LWIE_FIRST_FILL` (a list of [`Filler`] names) replace the
 /// defaults. Each load runs every pause with every filler, in the reverse order on odd
@@ -399,6 +399,7 @@ fn first_request_measure() {
                     "loaded" => {}
                     "backed" => assert!(model.ready_workspace(false)),
                     "kept" => assert!(model.ready_workspace(true)),
+                    "served" => assert!(model.keep_ready().unwrap()),
                     name => panic!("no arm {name}"),
                 }
                 let ready_ms = elapsed(begin);

@@ -85,6 +85,9 @@ At 10,000 tokens the weights are expanded once, not again for the last block. Th
 - 2026-12-30 · At `167ffc69` `recurrent_blocks` ran on the device and failed its check, which allowed the worst layer 1.1 times the distance of the usual blocks from plain steps. The ratios were 1.23, 0.88, 0.89 and 1.18 at 2,500, 4,161, 6,176 and 10,000 tokens. All twelve replies of 16 tokens equalled those of plain steps.
 - 2026-12-30 · Replaced that check before any further run, with limits set in advance. The distance is that of the FP16 operands, about 1e-2, and the worst of 24 layers moves by a fifth either way. One check now runs both kernels on the same inputs of a real prompt, in every recurrent layer, against the formulas in f64: the largest error may be twice that of the steps, or 1e-5 of the largest value. The other takes twelve lengths: the geometric mean of the worst-layer ratios may be 1.10, the median of all ratios 1.05, and the largest 1.5.
 - 2026-12-30 · Moved the two forms onto `main` with the six exact ones, for the run that decides them. They stay off.
+- 2026-12-31 · At `68b871ba` the first request of a loaded model took 113, 106 and 90 ms more than the second at 300, 2,000 and 10,000 tokens. With the caches and the work space in a residency set at load, 12, 9 and 3 ms remained and the load took 106 to 108 ms more. A request after 10 idle seconds took 142 to 176 ms more in every arm.
+- 2026-12-31 · Two causes can explain the idle cost. Metal lets a request for residency lapse after about two seconds, as [QWEN4-58](qwen4-58.md) found, or the device lowers its clock. `first_request_measure` now fills the pause in ways that tell them apart. No device has run them yet.
+- 2026-12-31 · A server keeps the memory of the session and of the head in residency sets from load on. A thread asks for them every 500 ms until 10 minutes after the last command, as in Qwen4. It stays only if the run above shows that it pays.
 
 ## Next step
 
