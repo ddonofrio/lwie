@@ -18,17 +18,10 @@
 //!                      the text shows that it repeats, `l` to let the draft guess from a
 //!                      list and `k` from Splash's ranges, at every temperature, and `q`
 //!                      to leave out the small reads of `--awake`.
-//!                      `@` and a rule after all that read experts ahead, as in
-//!                      `1x4@next-block:misses=4`. The rules are those of
-//!                      `expert_step::ReadAhead`.
 //!     --replays N      Cycles that a profile runs again, 128 by default.
 //!     --uses FILE      Fills the store by the uses of earlier replies.
 //!     --learn          Adds every reply to that file, or makes it.
 //!     --awake US       Microseconds between the small reads that keep the SSD awake. 0 for none.
-//!     --ahead N        Rooms for experts that are read ahead, 1.75 MB each, which come out of
-//!                      the plan's memory for the store. None by default.
-//!     --guesses NAME   Writes what the routes guess and the blocks miss, one file for each
-//!                      reply, for the example `read_ahead`. It needs no rooms.
 //!     --visits N       Visits of each arm to a prompt, in the order ABBA. 1 by default.
 //!     --slots N        Expert slots in place of the plan's.
 //!     --stream-embedding  Reads the rows of the token embedding from the file.

@@ -6,7 +6,6 @@
 //!
 //! An expert's key is `block * EXPERTS + expert`, as in [`crate::routing`].
 
-mod ahead;
 mod awake;
 mod files;
 mod replacement;
@@ -18,9 +17,8 @@ mod slots;
 /// Slots that share a buffer. The last chunk can have fewer.
 pub const CHUNK: usize = 32;
 
-pub use ahead::{Ahead, AheadCounters, Answer};
 pub use awake::{Held, KeepAwake};
-pub use files::{Arrived, Closed, Ended, ExpertFiles, Gate, Guessed, Place, Reading, PAGE, STAGE_BYTES};
+pub use files::{Arrived, ExpertFiles, Place, Reading, PAGE, STAGE_BYTES};
 pub use replacement::{Recent, Replacement};
 pub use residency::{first_fill, Admission, Counters, Move, Placed, Release, Residency, ABSENT};
 pub use uses::{model_mark, ReplyUses, SavedUses, UsesAtStart, UsesFile};

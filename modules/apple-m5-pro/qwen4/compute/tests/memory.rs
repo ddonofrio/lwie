@@ -95,16 +95,3 @@ fn a_store_can_be_kept_smaller() {
     assert_eq!(plan.slots(0), 9000);
     assert_eq!(plan.slots(131_072), 8185);
 }
-
-#[test]
-fn rooms_beside_the_store_cost_the_same_at_every_length() {
-    let plan = Plan::new(Limits::default(), DESIGN).unwrap();
-    let less = plan.beside(16 * EXPERT_BYTES).unwrap();
-    for tokens in [0, 5000, 131_072] {
-        assert_eq!(less.slots(tokens), plan.slots(tokens) - 16);
-    }
-    assert_eq!(plan.beside(0).unwrap(), plan);
-    let most = (plan.slots(plan.limits.context) - FEWEST_SLOTS) * EXPERT_BYTES;
-    assert!(plan.beside(most).is_ok());
-    assert!(plan.beside(most + EXPERT_BYTES).is_err() && plan.beside(u64::MAX).is_err());
-}

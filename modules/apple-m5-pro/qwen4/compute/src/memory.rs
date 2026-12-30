@@ -123,30 +123,20 @@ impl Plan {
         let shared = taken.and_then(|bytes| limits.ceiling.checked_sub(bytes)).ok_or_else(|| invalid(format!(
             "A memory ceiling of {} bytes does not hold the fixed parts of the model", limits.ceiling
         )))?;
-        Self { limits, parts, shared }.checked()
-    }
-
-    /// The plan when `bytes` more are taken at every length of the context. Fails when a
-    /// context then leaves too few slots.
-    pub fn beside(self, bytes: u64) -> io::Result<Self> {
-        Self { shared: self.shared.saturating_sub(bytes), ..self }.checked()
-    }
-
-    fn checked(self) -> io::Result<Self> {
-        let limits = &self.limits;
+        let plan = Self { limits, parts, shared };
         let needed = key_value_bytes(limits.context).and_then(|bytes| bytes.checked_add(FEWEST_SLOTS * EXPERT_BYTES));
-        if needed.is_none_or(|bytes| bytes > self.shared) {
+        if needed.is_none_or(|bytes| bytes > shared) {
             return Err(invalid(format!(
                 "A context of {} tokens leaves fewer than {FEWEST_SLOTS} expert slots under a memory ceiling of {} bytes",
                 limits.context, limits.ceiling
             )));
         }
-        if limits.most_slots >= FEWEST_SLOTS && self.slots(SHORT_TOKENS) < FEWEST_SLOTS {
+        if limits.most_slots >= FEWEST_SLOTS && plan.slots(SHORT_TOKENS) < FEWEST_SLOTS {
             return Err(invalid(format!(
                 "A short saving of {} bytes leaves fewer than {FEWEST_SLOTS} expert slots", limits.short_saving
             )));
         }
-        Ok(self)
+        Ok(plan)
     }
 
     /// Expert slots while the context holds `tokens`, at most the planned context.
