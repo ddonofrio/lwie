@@ -6,7 +6,7 @@ LWIE, pronounced *Louie*, is an inference optimization framework that combines a
 
 Louie began as a small experiment to test a simple hypothesis: could a specialized inference engine extract more performance from a specific model and hardware combination than existing general-purpose engines? What started as an investigation into memory layout and GPU efficiency evolved into a framework for systematically discovering, implementing, and validating inference optimizations.
 
-**Beta · 0.59.4-beta.** [Build, install and verify LWIE on a Mac](docs/install.md). Try the [Rust SDK](sdk/README.md) on Apple M5 Pro. Explore the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
+**Beta · 0.59.5-beta.** [Build, install and verify LWIE on a Mac](docs/install.md). Try the [Rust SDK](sdk/README.md) on Apple M5 Pro. Explore the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
 
 ## Features
 
@@ -41,41 +41,41 @@ Selected examples from the published benchmarks on Apple M5 Pro (Mac mini, 24 Gi
 
 ### Qwen4-35B-A3B — LWIE vs. Splash
 
-Qwen4-35B-A3B UD-IQ4_XS · LWIE 0.58.1-alpha vs. Splash 1.9.1 · 1,024 output tokens · 2026-12-28.
+Qwen4-35B-A3B UD-IQ4_XS · LWIE 0.59.3-beta vs. Splash 1.9.1 · 1,024 output tokens · 2026-12-30.
 
 <table>
 <tr>
-<td width="50%" valign="top"><img src="benchmarks/results/qwen4-beside-splash/charts/generation-short-sampled.png" alt="Short-prompt generation: up to 188.2 vs. 118.3 tokens/s on new code (+59.1%)." width="100%"><br>Short-prompt generation: up to 188.2 vs. 118.3 tokens/s on new code (+59.1%).</td>
-<td width="50%" valign="top"><img src="benchmarks/results/qwen4-beside-splash/charts/first-token-short-sampled.png" alt="Time to first token: 0.11 vs. 0.52 s on new code (78.8% lower; lower is better)." width="100%"><br>Time to first token: 0.11 vs. 0.52 s on new code (78.8% lower; lower is better).</td>
+<td width="50%" valign="top"><img src="benchmarks/results/qwen4-beside-splash-v2/charts/generation-short-sampled.png" alt="Short-prompt generation: up to 182.1 vs. 113.2 tokens/s on new code (+60.8%)." width="100%"><br>Short-prompt generation: up to 182.1 vs. 113.2 tokens/s on new code (+60.8%).</td>
+<td width="50%" valign="top"><img src="benchmarks/results/qwen4-beside-splash-v2/charts/first-token-short-sampled.png" alt="Time to first token: 0.08 vs. 0.52 s on new code (83.8% lower; lower is better)." width="100%"><br>Time to first token: 0.08 vs. 0.52 s on new code (83.8% lower; lower is better).</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="benchmarks/results/qwen4-beside-splash/charts/generation-edit-sampled.png" alt="Edited text generation: LWIE 418–479 vs. Splash 194–224 tokens/s." width="100%"><br>Edited text generation: LWIE 418–479 vs. Splash 194–224 tokens/s.</td>
-<td width="50%" valign="top"><img src="benchmarks/results/qwen4-beside-splash/charts/request-short-sampled.png" alt="Whole request: 5.55 vs. 9.15 s on new code (39.3% lower; lower is better)." width="100%"><br>Whole request: 5.55 vs. 9.15 s on new code (39.3% lower; lower is better).</td>
+<td width="50%" valign="top"><img src="benchmarks/results/qwen4-beside-splash-v2/charts/generation-edit-sampled.png" alt="Edited text generation: LWIE 420–474 vs. Splash 195–218 tokens/s." width="100%"><br>Edited text generation: LWIE 420–474 vs. Splash 195–218 tokens/s.</td>
+<td width="50%" valign="top"><img src="benchmarks/results/qwen4-beside-splash-v2/charts/request-short-sampled.png" alt="Whole request: 5.71 vs. 9.56 s on new code (40.3% lower; lower is better)." width="100%"><br>Whole request: 5.71 vs. 9.56 s on new code (40.3% lower; lower is better).</td>
 </tr>
 </table>
 
-These are selected results, not a claim of superiority on every workload. Splash uses less memory in most measured cases; some long-context results overlap. Output fidelity was not scored on this particular build.
+LWIE is ahead at every measured point of speed, from short prompts to 129,000 tokens. These are selected results, not a claim of superiority on every workload. Splash uses less memory in most measured cases: by at most 0.8 GB in the process, and by up to 1.4 GB in the wired memory of the whole Mac. This build passes the output fidelity protocol.
 
-[Full performance report — LWIE vs. Splash](benchmarks/results/qwen4-beside-splash/report.md) · [Method](benchmarks/qwen4-comparison.md#the-short-plan-with-the-default-settings) · [Reproduction](benchmarks/qwen4-comparison.md#run-it)
+[Full performance report — LWIE vs. Splash](benchmarks/results/qwen4-beside-splash-v2/report.md) · [Method](benchmarks/qwen4-comparison.md#the-short-plan-with-the-default-settings) · [Reproduction](benchmarks/qwen4-comparison.md#run-it)
 
 ### Qwen3.5 (OmniCoder-9B) — LWIE vs. llama.cpp
 
-OmniCoder-9B Q8_0 · LWIE 0.41.0-alpha vs. llama.cpp 7b923e60 · coding prompts of 10K to 110K tokens · 1,024 output tokens · 2026-12-26.
+OmniCoder-9B Q8_0 · LWIE 0.59.3-beta vs. llama.cpp 7b923e60 · coding prompts of 10K to 125K tokens · 1,024 output tokens · 2026-12-30.
 
 <table>
 <tr>
-<td width="50%" valign="top"><img src="benchmarks/results/omnicoder-m5-pro-v4/data/results/figures/first/04-single-request-prefill-mtp-off.png" alt="Prefill without MTP: 949.80 vs. 565.68 tokens/s at 110K (+67.9%)." width="100%"><br>Prefill without MTP: 949.80 vs. 565.68 tokens/s at 110K (+67.9%).</td>
-<td width="50%" valign="top"><img src="benchmarks/results/omnicoder-m5-pro-v4/data/results/figures/first/01-single-request-generation-mtp-on.png" alt="Generation with MTP: 54.15 vs. 41.88 tokens/s at 110K (+29.3%)." width="100%"><br>Generation with MTP: 54.15 vs. 41.88 tokens/s at 110K (+29.3%).</td>
+<td width="50%" valign="top"><img src="benchmarks/results/omnicoder-m5-pro-v5/data/results/figures/prefill-mtp-off.png" alt="Prefill without MTP: 907.6 vs. 531.0 tokens/s at 125K (+70.9%)." width="100%"><br>Prefill without MTP: 907.6 vs. 531.0 tokens/s at 125K (+70.9%).</td>
+<td width="50%" valign="top"><img src="benchmarks/results/omnicoder-m5-pro-v5/data/results/figures/generation-mtp-on.png" alt="Generation with MTP: 98.8 vs. 39.2 tokens/s at 125K (+152.2%) with LWIE's default load." width="100%"><br>Generation with MTP: 98.8 vs. 39.2 tokens/s at 125K (+152.2%) with LWIE's default load.</td>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="benchmarks/results/omnicoder-m5-pro-v4/data/results/figures/first/03-full-request-speedup-mtp-off.png" alt="Full-request speedup without MTP: 1.52× at 110K." width="100%"><br>Full-request speedup without MTP: 1.52× at 110K.</td>
-<td width="50%" valign="top"><img src="benchmarks/results/omnicoder-m5-pro-v4/data/results/figures/first/03-full-request-speedup-mtp-on.png" alt="Full-request speedup with MTP: LWIE 1.67× vs. llama.cpp 1.03× at 110K, relative to llama.cpp without MTP." width="100%"><br>Full-request speedup with MTP: LWIE 1.67× vs. llama.cpp 1.03× at 110K, relative to llama.cpp without MTP.</td>
+<td width="50%" valign="top"><img src="benchmarks/results/omnicoder-m5-pro-v5/data/results/figures/speedup-mtp-off.png" alt="Full-request speedup without MTP: 1.56× at 125K." width="100%"><br>Full-request speedup without MTP: 1.56× at 125K.</td>
+<td width="50%" valign="top"><img src="benchmarks/results/omnicoder-m5-pro-v5/data/results/figures/speedup-mtp-on.png" alt="Full-request speedup with MTP: LWIE's default load 1.96× vs. llama.cpp 1.01× at 125K, relative to llama.cpp without MTP." width="100%"><br>Full-request speedup with MTP: LWIE's default load 1.96× vs. llama.cpp 1.01× at 125K, relative to llama.cpp without MTP.</td>
 </tr>
 </table>
 
 The advantages are particularly evident at longer contexts. The coding prompt accepts nearly every draft; the full report also covers prose, memory, variability and parallel requests.
 
-[Full performance report — LWIE vs. llama.cpp](benchmarks/results/omnicoder-m5-pro-v4/report.md) · [Method](benchmarks/results/omnicoder-m5-pro-v4/method.md) · [Reproduction](benchmarks/results/omnicoder-m5-pro-v4/reproduce.md)
+[Full performance report — LWIE vs. llama.cpp](benchmarks/results/omnicoder-m5-pro-v5/report.md) · [Method](benchmarks/results/omnicoder-m5-pro-v5/method.md) · [Reproduction](benchmarks/results/omnicoder-m5-pro-v5/reproduce.md)
 
 Every other speed figure in this repository is [being measured again](benchmarks/results/README.md#speed-is-being-measured-again).
 

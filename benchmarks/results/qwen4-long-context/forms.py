@@ -7,6 +7,8 @@
 `same` fails if two captures of Splash differ. `report` reads the texts that ended whole
 and applies the rule that README.md states, written before the run.
 
+`neither` alone gives the gate of a build.
+
 `pair` applies the gate and points 2 and 3 of that rule to one form over all the named batches
 together. WITHOUT and WITH are the arms of `run.sh forms` that differ in FORM alone.
 
@@ -49,7 +51,7 @@ def judge(title, folders, every=ARMS, forms=FORMS):
 
     base = next(iter(every))
     arms = [arm for arm in every if all((folder / f'chunks_{arm}.json').exists() for folder in folders)]
-    assert len(arms) in (2, 4) and base in arms, arms
+    assert len(arms) in (1, 2, 4) and base in arms, arms
     own = read('splash')
     tables = {(route, arm): read(before + arm) for route, before in ROUTES.items() for arm in arms}
 

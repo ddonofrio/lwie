@@ -60,20 +60,23 @@ A reply has 1,024 tokens. Every process starts with a warm-up visit, which is ke
 
 ## The short plan, with the default settings
 
-[This plan](results/qwen4-beside-splash/plan.json) compares `main` as a user gets it, in about 70 minutes on the Mac, an estimate from the times of the first series. It gives every chart of the report and no more. Each stage has the processes Splash, LWIE, LWIE, Splash, Splash, LWIE, LWIE, Splash.
+[This plan](results/qwen4-beside-splash-v2/plan.json) compares a build as a user gets it, in about 90 minutes on the Mac, an estimate from the 65 minutes of [the plan before](results/qwen4-beside-splash/plan.json), which had half the long prompts. [run.sh](results/qwen4-beside-splash-v2/run.sh) has every step. The plan gives every chart of the report and no more. Each stage has the processes Splash, LWIE, LWIE, Splash, Splash, LWIE, LWIE, Splash.
 
 | Stage | Visits in each process | Replies for each point and engine |
 | --- | --- | --- |
-| `depth` | Two rounds of new texts up to 4,000 tokens. One new text of 32,000, 100,000 and 129,000. A second turn after 4,000, twice, and after 32,000, once | 8 up to 4,000 tokens, 4 at each longer length. Second turn: 8 and 4 |
+| `depth` | Two rounds of a new text of each length, from 64 to 129,000 tokens, with a second turn after 4,000 and 32,000 | 8, each the first reply after a prompt that is read whole |
 | `main` | Two to each short prompt in series L and in series G | 8 |
 | `repeat` | Two to each text to rewrite in series E and in series EG | 8 |
 
-- **`"defaults": true` loads LWIE without a setting but the place of its draft**, and the runner refuses another `--set`. The build has to keep a copy of a prompt's state by default ([issue #238](https://github.com/ddonofrio/lwie/issues/238)), and the report gives the number that the service answers. Each process has a folder of its own, so it starts without a file of expert uses. The requests do not ask for `lwie_details`, so the report has no cycles and no seeds.
+- **`"defaults": true` loads LWIE without a setting but the place of its draft**, and the runner refuses another `--set`. The build has to keep a copy of a prompt's state by default ([issue #238](https://github.com/ddonofrio/lwie/issues/238)), and the report gives the number that the service answers. Each process has a folder of its own, so it starts without a file of expert uses. The HTTP service names no cycles and no seeds, so the visits have none.
 - **Series T is the second turn.** It sends the first request again with the engine's own reply and one more question, and asks for 256 tokens. Both engines can start from what they kept, and the report gives the tokens that each found. If the Mac was not steady, a new first turn comes before the new second one. That first turn does not count.
 - **No whole prompt starts from a cache.** LWIE keeps the end of the last prompt, and Splash gets a new `cache_salt` each time. So no prompt of 256 tokens or more comes twice in a row, and `code` comes between if one is made again. If a visit of a series other than T still finds cached tokens in either engine, the run stops.
 - **[turns.json](results/qwen4-beside-splash/turns.json) repeats the second turns alone**, in both engines and as many processes. `report --turns RUN` puts them in the place of those of the series, which stay in a table. `--turns-about` names the text beside them, which says why they were repeated.
 - **The whole request is timed for the same tokens.** If the reply to a new text ends before 1,024 tokens, its time is computed: the first token, and the rest at the measured rate. An asterisk marks such a point.
-- **It decides no acceptance.** Two rounds in four processes show large differences only, and fidelity is not scored again. That holds only while nothing that `main` turned on since the scored commit changes the bits of the target model, so check that first.
+- **`versus cycles OUT` counts what LWIE does for each request**, after the series: cycles, experts read and expert slots. One more process for each stage makes the requests in the order of a timed one, warm-up included, because the experts read depend on what came before. It leaves out the second turns and reads 100,000 and 129,000 tokens once. It asks through the control socket of the same service, whose answer has the engine's own counts. Nothing in it is timed. The report divides the tokens of a cycle by the measured rate for the time of a cycle. Splash's cycles come from its timed visits.
+- **New and repeated text stand apart after long prompts.** At temperature 0 a reply can repeat itself or its prompt, and a draft guesses such text almost whole. A reply is new text if under half of its runs of 12 words came before, in its request or in itself. The report gives the rate with every reply and with the new texts alone, and `visits.tsv` has the share of each reply in the column `repeated`.
+- **Fidelity is scored at the measured commit.** The example `speculate` runs the loop of a served request on the four texts of the reference, and `versus fidelity --passes FILE` reads the reference through the passes that it chose. The report sets their mean rows beside those of the service. The step `long` of `run.sh` scores [12 replies after 32,000 tokens](results/qwen4-long-context/README.md#the-longer-run-at-32000-tokens) too.
+- **It decides no acceptance of speed or memory.** Two rounds in four processes show large differences only.
 
 ## Checks before a series
 

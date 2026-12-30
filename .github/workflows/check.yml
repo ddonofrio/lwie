@@ -45,4 +45,5 @@ jobs:
           python-version: "3.13"
       - run: python -m pip install -r benchmarks/requirements.txt
       - run: PYTHONPATH=benchmarks python -B -m unittest discover -s benchmarks/tests
+      - run: cd benchmarks/results/omnicoder-m5-pro-v5/protocol && python -B -m unittest
       - run: python -B benchmarks/benchmark.py fixture

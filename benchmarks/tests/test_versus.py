@@ -204,6 +204,15 @@ class Records(unittest.TestCase):
         self.assertEqual((short["short"], short["left_out"]), (True, ""))
         self.assertEqual(versus_report.facts(visit("lwie", "p", problems=["cached prompt tokens"]))["left_out"], "cached prompt tokens")
 
+    def test_a_text_that_came_before_is_told_from_a_new_one(self):
+        words = [f"w{number}" for number in range(24)]
+        asked = json.dumps({"messages": [{"role": "user", "content": " ".join(words)}]})
+        share = lambda text: versus_report.repeated(visit("lwie", "p", request_body=asked, text=text))  # noqa: E731
+        self.assertEqual(share(" ".join(words)), 1)  # From the request
+        self.assertEqual(share(" ".join(words[::-1])), 0)
+        self.assertEqual(share(" ".join(words[::-1] * 2)), 13 / 37)  # From the reply itself
+        self.assertIsNone(share("a word"))
+
     def test_reasoning_is_found_where_each_engine_puts_it(self):
         self.assertFalse(versus_report.facts(visit("splash", "p", reasoning=""))["reasoning"])
         self.assertFalse(versus_report.facts(visit("lwie", "p", text="</think>\n\nHi"))["reasoning"])
@@ -364,6 +373,15 @@ class Fidelity(unittest.TestCase):
         with self.assertRaises(versus.Refused):
             versus.replays(visits, self.TEXTS, 5)
 
+    def test_replays_can_come_from_the_loop_s_own_program(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "replies.jsonl"
+            path.write_text("".join(json.dumps({"prompt": prompt, "visit": number, "seed": number, "passes": [stub_engines.PASS]}) + "\n" for prompt in range(2) for number in range(2)))
+            taken = [[(index, reply["seed"]) for index, reply in chosen] for chosen in versus.replies(path, self.TEXTS, 2)]
+            self.assertEqual(taken, [[(0, 0), (1, 0)], [(0, 1), (1, 1)]])
+            with self.assertRaises(versus.Refused):
+                versus.replies(path, self.TEXTS, 3)
+
     def test_the_command_goes_from_visits_to_the_comparison(self):
         """A program that copies the reference agrees with it, and one that changes a row is seen."""
         with tempfile.TemporaryDirectory() as folder:
@@ -424,7 +442,7 @@ class Checks(unittest.TestCase):
             self.assertIn(words, "; ".join(versus.independent("lwie", self.pair(**change))))
 
     def test_little_disk_refuses(self):
-        with mock.patch.object(versus.shutil, "disk_usage", return_value=mock.Mock(free=15 << 30)), self.assertRaises(versus.Refused):
+        with mock.patch.object(versus.shutil, "disk_usage", return_value=mock.Mock(free=14 << 30)), self.assertRaises(versus.Refused):
             versus.clear(PLAN, Path("."), [])
 
     def test_the_log_names_the_slots(self):
@@ -520,7 +538,7 @@ class Trial(unittest.TestCase):
 class Defaults(unittest.TestCase):
     """The series of LWIE with its default settings, whole, with stand-ins."""
 
-    PLAN = json.loads((ROOT / "results/qwen4-beside-splash/plan.json").read_text()) | {"tokens": 16, "turn_tokens": 4, "free_disk_gib": 0}
+    PLAN = json.loads((ROOT / "results/qwen4-beside-splash-v2/plan.json").read_text()) | {"tokens": 16, "turn_tokens": 4, "free_disk_gib": 0}
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -550,22 +568,34 @@ class Defaults(unittest.TestCase):
             elif first["process"] == second["process"] and second["round"] != "check" and first["round"] != "check":
                 if second["stage"] != "depth":  # There every text is new
                     self.assertNotEqual(first["prompt"], second["prompt"])  # Or LWIE could start from what it kept
+        self.assertEqual(stub_engines.cycles(self.out, STUB_CACHED="9"), 2)
+        self.assertEqual(stub_engines.cycles(self.out), 0)
+        self.assertEqual(stub_engines.cycles(self.out), 2)  # It is made once
+        work = versus.lines(self.out / "cycles.jsonl")
+        self.assertEqual(Counter(row["stage"] for row in work), {"depth": 15, "main": 17, "repeat": 13})  # With the warm-ups, and the two longest prompts once
+        timed = [(row["round"], row["series"], row["prompt"]) for row in visits if row["process"] == "main-lwie-2"]
+        self.assertEqual([(row["round"], row["series"], row["prompt"]) for row in work if row["stage"] == "main"], timed)
         rows, own = versus_report.read(self.out)
-        found = versus_report.reduce(rows, own, self.PLAN, None, BETS)
+        found = versus_report.reduce(rows, own, self.PLAN, fidelity() | {"routes": [route | {"visits": [{"rows_a_pass": 2.5}]} for route in fidelity()["routes"]]}, BETS, work=work)
+        self.assertEqual({mark for goal, (mark, _) in found["goals"].items() if goal != "Fidelity"}, {None})
+        self.assertIs(found["goals"]["Fidelity"][0], True)
         with tempfile.TemporaryDirectory() as folder:
             gaps, _ = versus_charts.make(found, "T", Path(folder))
             self.assertEqual(gaps, [])
             self.assertEqual(len(list(Path(folder).glob("charts/*.png"))), 3 * 6 + 2 * 2 + 1)
             lines = (Path(folder) / "charts/first-token-second-turn.csv").read_text().splitlines()
-            self.assertEqual([line.split(",")[-2] for line in lines[1:]], ["8", "8", "4", "4"])
+            self.assertEqual([line.split(",")[-2] for line in lines[1:]], ["8", "8", "8", "8"])
             self.assertIn("| `code-4k`, second turn, temperature 0 |", (Path(folder) / "report.md").read_text())
+            report = (Path(folder) / "report.md").read_text()
+            for present in ("| 129,000 | every reply |", "| 129,000 | new text |", "## Cycles, experts and slots", "| D `code-129k` | 1.88 | 1.88 |", "## Fidelity", "2.50 rows in the mean, and the service's 2.00 on"):
+                self.assertIn(present, report)
         text = versus_report.write(found, "T")
         self.assertIn("**The second turn (T)**", text)
-        self.assertIn("**This short series decides no acceptance.**", text)
-        self.assertNotIn("**passes**", text)
+        self.assertIn("**This short series decides no acceptance.** It has 8 replies for each point.", text)
+        self.assertNotIn("the acceptance.**\n", text.replace("decides no acceptance.**", ""))
         load = {"engine": "lwie", "finished": True, "copies": 1}
         self.assertIn("LWIE ran with `prefix_snapshots` 1,", versus_report.short_series([load]))
-        for absent in ("## Cycles", "## The bets", "copied tokens in the median", "without prefix reuse", "--verify-rows"):
+        for absent in ("## The bets", "copied tokens in the median", "without prefix reuse", "--verify-rows"):
             self.assertNotIn(absent, text)
 
     def test_a_second_turn_is_made_again_after_a_new_first_one(self):
@@ -862,6 +892,16 @@ class Runs(unittest.TestCase):
         with mock.patch.object(versus, "wanted", lambda _: {"code-64": (64, 1)}):
             self.assertEqual(steadily(self.out, plan, {"code": "x"}, {"splash": 4000, "lwie": 1000}, slow={1}), 2)
         self.assertIn("No new text of code-64 is left after 1", self.rows("processes.jsonl")[-1]["reason"])
+
+    def test_refused_visits_that_took_the_spare_texts_get_more_of_that_length(self):
+        plan = SMALL | {"testbed": True, "new_texts": {"code-64": 64, "code-4k": 4000}, "stages": {"depth": {"processes": ["splash"], "cells": ["D:code-64", "D:code-4k"], "rounds": 1, "rotate": False, "new_texts": True}}}
+        args = mock.Mock(out=self.out)
+        self.assertEqual(versus.lacking(args, plan), versus.wanted(plan))
+        self.out.mkdir(parents=True, exist_ok=True)
+        (self.out / versus.TEXTS).write_text(json.dumps({"code-64": ["a"] * 7, "code-4k": ["b"] * 7}))
+        read = [{"stage": "depth", "round": 0, "series": "D", "prompt": "code-64"}] * 3 + [{"stage": "depth", "round": 0, "series": "D", "prompt": "code-4k"}]
+        (self.out / "visits.jsonl").write_text("".join(json.dumps(row) + "\n" for row in read))
+        self.assertEqual(versus.lacking(args, plan), {"code-64": (64, 3 + 2 * versus.SPARES)})
 
     def test_a_first_long_visit_without_a_steady_mac_is_left_out_and_not_made_again(self):
         plan = SMALL | {"testbed": True, "new_texts": {"code-32k": 32000}, "stages": {"depth": {"warm_up": "D:code-32k", "processes": ["splash"], "cells": ["G:code"], "rounds": 1, "rotate": False, "new_texts": True}}}
