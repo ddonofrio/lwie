@@ -2,7 +2,7 @@
 
 [heads.diff](heads.diff) is the program behind the times of 29 December 2026 in [QWEN4-73](../../../.agents/investigations/qwen4-73.md), which holds the figures. The change is an experiment and is not in the library. It adds the mode `heads` to `dense_time`, the grids that it times, and a test that they keep every bit.
 
-It applies to `e6146c74`. The run used commit `958f0dca`, which is that commit with this change and a change to the [fidelity script](../../fidelity.py) that does not touch the times.
+It applies to `e6146c74`. The run used commit `958f0dca`, which is that commit with this change and a change to the [fidelity script](../../fidelity.py) that does not touch the times. That commit is no longer on a branch. The maintainer keeps it in a bundle.
 
 ```sh
 git switch --detach e6146c74

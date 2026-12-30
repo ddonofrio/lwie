@@ -33,7 +33,7 @@ Counted in [the recurrent kernel](../../modules/apple-m5-pro/qwen4/compute/src/r
 
 ## Evidence
 
-- [The mode and the test of equal bits](../../benchmarks/results/qwen4-dense-heads/README.md), kept as a change to `e6146c74`. The test passes in the emulation of the GPU on Linux and on the M5 Pro (11 tests). Neither is in the library
+- [The mode and the test of equal bits](../../benchmarks/results/qwen4-dense-heads/README.md), kept as a change to `e6146c74`. The test passes in the emulation of the GPU on Linux and on the M5 Pro (11 tests). Neither is in the library, and their commit `958f0dca` is no longer on a branch
 
 **The n-gram stage: closed.** Issue #116 had already built its gate and its sum as one dispatch, with one threadgroup for each row. Measured on the M5 Pro at `010bfbe8`, whole passes, every expert in memory. Milliseconds of the device saved, the median:
 

@@ -11,6 +11,7 @@ The branches of finished work are deleted before the beta is published. Some rec
 - [The program of QWEN4-73](../../benchmarks/results/qwen4-dense-heads/README.md) is kept as a change to `e6146c74`.
 - QWEN4-96 links to the memory study in `main`.
 - [QWEN4-10](../investigations/qwen4-10.md) names the commit of the first Qwen4 design in place of its branch.
+- QWEN4-71, QWEN4-73 and QWEN4-104 say which of their commits are no longer on a branch.
 
 ## Validation
 
