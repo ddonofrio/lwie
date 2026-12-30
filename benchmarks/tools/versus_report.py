@@ -733,7 +733,7 @@ def repeat_part(found):
     """Requests whose reply is mostly their own text, where both engines can copy their guesses."""
     own = found["repeat"]
     text = ["Three requests give a text and ask for it again with a small change: a file of code (`edit`), a longer one (`edit-long`) and prose (`edit-prose`). Reasoning is off. "
-            "E has the sampling of the launch and EG temperature 0. An engine can guess the next tokens from the text of the request here, at almost no cost. "
+            "E has temperature 1.0, top-p 0.95, top-k 20 and EG temperature 0. An engine can guess the next tokens from the text of the request here, at almost no cost. "
             "Splash does so in every such request, and no option turns it off. " + ("How many copied tokens it checks follows from the rows of a cycle, so it also runs with `--verify-rows all`, which always takes the most. Its launch leaves that at `auto`. " if own["wide"] or not own["cells"] else "") +
             "**These figures stand apart.** They hold for replies that repeat their request and for no others. They are in no other table, and the acceptance does not use them.", ""]
     if not own["cells"]:
@@ -1131,6 +1131,7 @@ def options(parser):
     parser.add_argument("--turns", type=Path, help="a run of the second turns alone, which takes the place of those in OUT")
     parser.add_argument("--turns-about", type=Path, help="Markdown beside those second turns: why they were repeated")
     parser.add_argument("--title", default="LWIE and Splash on Qwen4-35B-A3B, Apple M5 Pro")
+    parser.add_argument("--lwie-version", help="the version of LWIE that ran, for the legends of the charts")
     parser.set_defaults(action=report)
 
 
@@ -1154,7 +1155,7 @@ def report(args):
     print(f"The version: {MARK[found['result']]}")
     from tools import versus_charts  # It needs matplotlib, which the runs do not
 
-    gaps, lost = versus_charts.make(found, args.title, args.to, about)
+    gaps, lost = versus_charts.make(found, args.title, args.to, about, args.lwie_version)
     for words, own in (("No chart, because a point is missing", gaps), ("LWIE's median is worse here. If it is measured again, then with every point of its stage", lost)):
         print(*(f"{words}: {one}" for one in own), sep="\n")
     return {True: 0, False: 1, None: 2}[found["result"]]
