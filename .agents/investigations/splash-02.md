@@ -61,6 +61,7 @@ FP16 prefill expands each Q8_0 tensor into a device buffer per block, about 28 G
 - 2026-12-23 · **The count follows the memory allowance** of 1 GB above llama.cpp. Eight blocks would pass it near 17,000 tokens, and at 10,000 once the prefix copies of issue 30 add 0.16 GB. **Estimate.** The engine shares between four blocks, and between eight from 90,000 tokens on.
 - 2026-12-23 · The device checks of the prompt path pass, except five that fail equally on main: `fused_up_reuses_full_block_input_without_changing_prefill`, `fused_ffn_rms_writes_exact_half_input_for_full_blocks`, `compact_prefill_reuses_workspace_without_changing_live_state`, `dedicated_four_row_prefill_preserves_pair_readiness_carry_and_tails`, and `blocked_prefill_feeds_the_head_without_changing_the_trunk` at an added length of 2,900.
 - 2026-12-24 · Staging that remains with shared expansions, measured for issue #29 at 9ebc85d with the head and prefix copies off: 16.2% of the summed stage times at 300 tokens, 8.4% at 1,000 and 5.1% at 10,000 ([results](../../modules/splash/baseline.md#results-on-the-m5-pro)). The three lengths leave room for a further variant, and prompts of one block leave the most.
+- 2026-12-30 · **Eight blocks from 10,000 to 50,000 tokens**, with the prediction head loaded ([figures](https://github.com/ddonofrio/lwie/issues/264#issuecomment-8206425112), [review](https://github.com/ddonofrio/lwie/issues/264#issuecomment-8206568111)). A prompt of 10,000 tokens takes 80.7 ms less than with three blocks (1.1%) and one of 50,000 takes 210.9 ms less than with four (0.5%), with equal bits. In contexts just above the prompt the peak rises by 129 and 271 MB. The limit of 23 December is older than [MEM-02](mem-02.md): the work space now lies in the free end of the caches, and by the plan eight blocks take nothing beside them in the default context. The engine selects eight in this range unless the head and three prefix copies are loaded, the prompt would run in stretches, or the memory is short.
 - **Missing.** Why the first split visit of a prompt takes longer than the unprofiled one: 242% at 300 tokens, 192% at 1,000 and 8% at 10,000. The figures above come from second visits.
 
 ## Variant 02c, expansion that overlaps the preceding product
@@ -89,4 +90,6 @@ FP16 prefill expands each Q8_0 tensor into a device buffer per block, about 28 G
 
 ## Next step
 
-None is required. The selection of four or eight blocks combines settings that were measured one by one. The final benchmark report ([issue 57](https://github.com/ddonofrio/lwie/issues/57)) measures it as served.
+The peak of eight blocks in the default context, which is computed and not measured, and their time at 100,000 tokens with the head ([issue #264](https://github.com/ddonofrio/lwie/issues/264)). They place the upper end of the range.
+
+Nothing else is required. The selection of four or eight blocks combines settings that were measured one by one. The final benchmark report ([issue 57](https://github.com/ddonofrio/lwie/issues/57)) measures it as served.

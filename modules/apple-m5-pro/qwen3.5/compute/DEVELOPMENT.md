@@ -134,7 +134,7 @@ LWIE_TEST_LONG_IDS="$IDS_100K" cargo test --locked --release --lib --no-default-
 
 ## Measure shared weight expansions
 
-The FP16 prefill expands each tensor once for up to four neighbouring prompt blocks, or eight in prompts of 90,000 tokens or more. With the prediction head and three prefix copies loaded, prompts of 7,169 to 32,000 tokens share between three and those from 90,000 on between six, which keeps the memory limit. `set_shared_prompt_blocks(1)` expands the weights for every block. [SPLASH-02](../../../../.agents/investigations/splash-02.md) holds the measurements. Run these steps one at a time on an idle Apple M5 Pro. Set `LWIE_TEST_GGUF` to OmniCoder-9B Q8_0, and `IDS_10K` and `IDS_100K` to the ID arrays of the 10K and 100K code prompts.
+The FP16 prefill expands each tensor once for up to four neighbouring prompt blocks, or eight in prompts of 10,000 to 50,000 tokens and of 90,000 or more. The first of these ranges needs a session of one sequence, a prompt that runs whole and room for the memory, and goes back to four otherwise. With the prediction head and three prefix copies loaded, prompts of 7,169 to 32,000 tokens share between three and those from 90,000 on between six, which keeps the memory limit. `set_shared_prompt_blocks(1)` expands the weights for every block. [SPLASH-02](../../../../.agents/investigations/splash-02.md) holds the measurements. Run these steps one at a time on an idle Apple M5 Pro. Set `LWIE_TEST_GGUF` to OmniCoder-9B Q8_0, and `IDS_10K` and `IDS_100K` to the ID arrays of the 10K and 100K code prompts.
 
 ```sh
 check=shared_prompt_blocks_report_outputs_and_prompt_time

@@ -6,8 +6,8 @@ use crate::decode::from_bf16;
 use crate::dense::Weights;
 use crate::dense_product::{prepare, DenseProducts, Rows, Shape, MOST_ROWS};
 use crate::embedding::{Embedding, Table, ROW_BYTES};
-use crate::expert_step::{Chain, Conversion, ExpertStep, Finished, Matrices, Mechanism, Operands, Options, Output, Pass};
-use crate::expert_store::{model_mark, Counters, ExpertFiles, Growth, KeepAwake, Reading, Recent, Slots, UsesAtStart, UsesFile, CHUNK};
+use crate::expert_step::{Chain, Conversion, ExpertStep, Finished, Guesses, Matrices, Mechanism, Operands, Options, Output, Pass, ReadAhead, Trace as GuessTrace};
+use crate::expert_store::{model_mark, AheadCounters, Counters, ExpertFiles, Growth, KeepAwake, Reading, Recent, Slots, UsesAtStart, UsesFile, CHUNK};
 use crate::gguf::Tensor;
 use crate::memory::{self, EXPERT_BYTES, FEWEST_SLOTS};
 use crate::metal::{now, Command, Device, Kernel, Pipeline, Played, Times, View, HARDWARE};
@@ -69,7 +69,11 @@ pub struct Settings {
     pub registers: bool,
     /// The same for these stages alone, to tell their share of a difference.
     pub register_stages: Vec<Stage>,
+    /// What the routes of `experts` can guess limits the rules of [`Engine::read_ahead`].
+    /// They guess at least what `ahead` needs.
     pub experts: Options,
+    /// The rule that reads experts ahead, until [`Engine::read_ahead`] sets another.
+    pub ahead: Option<ReadAhead>,
     /// The file with the uses of earlier replies, which [`Engine::load`] fills the
     /// store by and [`Engine::end_reply`] keeps. Without it, or if the file cannot
     /// be read, the store starts with as many experts of each block.
@@ -83,7 +87,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { keep: 20, wider: None, held: false, captures: DRAFT_BLOCKS.to_vec(), registers: false, register_stages: Vec::new(), experts: Options::default(), uses: None, awake: Some(Duration::from_micros(100)) }
+        Self { keep: 20, wider: None, held: false, captures: DRAFT_BLOCKS.to_vec(), registers: false, register_stages: Vec::new(), experts: Options::default(), ahead: Some(ReadAhead::START), uses: None, awake: Some(Duration::from_micros(100)) }
     }
 }
 
@@ -399,6 +403,8 @@ fn needs_every_score(session: &Session, settings: &Settings) -> bool {
 /// What one text has left behind.
 pub struct Session {
     tokens: u32,
+    /// The tokens at the end of the last prompt.
+    prompt: u32,
     window: Window,
     tape: Tape,
     memory: Memory,
@@ -465,7 +471,7 @@ impl Engine {
     /// # Safety
     /// The weights have the order of the file, and nothing else uses them.
     pub unsafe fn new(
-        device: &Device, weights: &Weights, embedding: Table, trunk: &Trunk<'_>, store: Slots, rows: RowStore, settings: Settings,
+        device: &Device, weights: &Weights, embedding: Table, trunk: &Trunk<'_>, store: Slots, rows: RowStore, mut settings: Settings,
     ) -> io::Result<Self> {
         if trunk.layers.len() <= NGRAM_BLOCK || settings.captures.iter().any(|&block| block + 1 >= trunk.layers.len()) {
             return Err(invalid("The model has too few blocks for the n-gram rows or the captured blocks".into()));
@@ -484,16 +490,20 @@ impl Engine {
             prepare(weights, &arranged)?;
             parts::prepare(device, weights.view(trunk.output)?, Shape::of(trunk.output).inputs)?;
         }
+        if let Some(rule) = settings.ahead {
+            settings.experts.guesses = settings.experts.guesses.max(rule.guesses());
+        }
         let mut experts = settings.experts.clone();
         if settings.in_registers(Stage::Experts) {
             // An expert in the order of the file adds up in another order, so the
             // bits of a row would depend on which experts it misses.
             (experts.registers, experts.conversion) = (true, Conversion::First);
         }
-
+        let mut experts = ExpertStep::new(device, &experts)?;
+        experts.read_ahead(settings.ahead)?;
         Ok(Self {
             kernels: Kernels::new(device, weights, embedding, trunk, &settings)?,
-            experts: ExpertStep::new(device, &experts)?,
+            experts,
             form: Form::default(),
             room: None,
             lent: 0,
@@ -551,6 +561,7 @@ impl Engine {
         let capture = self.settings.captures.len().max(1) * ROW * FLOAT;
         Ok(Session {
             tokens: 0,
+            prompt: 0,
             window: Window::START,
             tape: Tape::new(self.form.patience),
             memory: Memory::new(&self.device, recurrent)?,
@@ -568,6 +579,7 @@ impl Engine {
     /// session cannot go on.
     pub fn step(&mut self, session: &mut Session, token: u32) -> io::Result<Stepped> {
         let tree = self.tree(session, &[token], &[None])?;
+        self.experts.chances(&[1.0]);
         let Stepped { mut best, total, encode, fetch, groups, times, parts, reads, waits, repeated, clock } = self.pass(session, &tree, true)?;
         session.advance(&tree, &[0]);
         let best = best.pop().expect("a pass has a row");
@@ -698,6 +710,7 @@ impl Engine {
         self.make_room(session, u64::from(session.tokens) + tree.rows() as u64)?;
         self.head_rounded = self.kernels.rounded.is_some() && tree.rows() >= self.form.rounded.head;
         self.all_scored = self.form.scored == Scored::All || needs_every_score(session, &self.settings);
+        self.place_guesses(session);
         session.broken = true;
         let _held = self.awake.as_ref().map(KeepAwake::hold);
         let mechanism = if self.form.host_step { Mechanism::HostStep } else { self.experts.mechanism() };
@@ -741,8 +754,11 @@ impl Engine {
         let plan = Plan { form: *form, settings, session, step: &step, attended: &tree.attended, rows: count, keeps, arrived: &arrived };
 
         let packed = session.ngram.packed.part(0, count * TOKEN_BYTES)?;
+        let gate = store.gate();
         let fetch = || {
             let start = Instant::now();
+            // No expert that is only guessed slows these reads.
+            let _closed = gate.close();
             let mut rows = rows.lock().expect("a fetch does not panic");
             // SAFETY: no command that reads the rows is committed before this ends.
             let fetched = rows.fetch(&tree.windows, unsafe { packed.bytes_mut() });
@@ -954,6 +970,43 @@ impl Engine {
         })
     }
 
+    /// Reads experts ahead by a rule from the end of the next prompt on, or no longer.
+    /// The tokens stay the same. The guesses wait in slots that the prompt had borrowed
+    /// inside the store, and the store has them back once the rule has reached its last
+    /// token, or before the next prompt. After a prompt that borrows none, and in a
+    /// store that lends none, nothing is read ahead.
+    pub fn read_ahead(&mut self, rule: Option<ReadAhead>) -> io::Result<()> {
+        self.experts.read_ahead(rule)
+    }
+
+    /// Rooms that the store has now for experts that are read ahead.
+    pub fn guess_rooms(&self) -> usize {
+        self.store.guess_rooms()
+    }
+
+    /// Before a pass: tells the expert step how far the reply is, and gives the store
+    /// the slots of the guesses back once no later pass can have any.
+    fn place_guesses(&mut self, session: &Session) {
+        let after = session.tokens.saturating_sub(session.prompt);
+        if !self.experts.reads_ahead(after) {
+            // If the last guess is still being read, the next pass asks again.
+            // SAFETY: every earlier pass has waited for its commands.
+            unsafe { self.store.end_guesses(false) };
+        }
+        self.experts.place(after, self.store.guess_rooms() > 0);
+    }
+
+    /// The chance of each row of the next pass to stay in the text, for the rules
+    /// of read-ahead that use it.
+    pub fn chances(&mut self, chances: &[f32]) {
+        self.experts.chances(chances);
+    }
+
+    /// See [`ExpertStep::record_guesses`].
+    pub fn record_guesses(&mut self, records: bool) -> Option<GuessTrace> {
+        self.experts.record_guesses(records)
+    }
+
     /// For the commands of `keep`.
     pub fn device(&self) -> &Device {
         &self.device
@@ -1058,6 +1111,11 @@ impl Engine {
     /// one pass. The one that comes back still has the lists of the last pass.
     pub fn exchange_choice(&mut self, other: &mut Choice) {
         std::mem::swap(&mut self.kernels.choice, other);
+    }
+
+    /// What read-ahead did.
+    pub fn ahead(&self) -> AheadCounters {
+        self.store.ahead()
     }
 
     pub fn experts(&self) -> &ExpertStep {
@@ -1176,7 +1234,8 @@ impl Kernels {
         let matrix = |tensor| Matrix::new(weights, tensor);
         let (mut recurrent, mut attention) = (0.., 0..);
         let next = |counter: &mut std::ops::RangeFrom<usize>| counter.next().expect("a range without end");
-        let blocks = trunk.layers.iter().map(|layer| Ok(Block {
+        let guesses_next = settings.experts.guesses == Guesses::Both;
+        let blocks = trunk.layers.iter().enumerate().map(|(index, layer)| Ok(Block {
             mixer_mix: MixWeights::new(weights, &layer.mixer_mix)?,
             mixer: match &layer.mixer {
                 Mixer::Recurrent(own) => Mix::Recurrent {
@@ -1199,7 +1258,10 @@ impl Kernels {
                 },
             },
             expert_mix: MixWeights::new(weights, &layer.expert_mix)?,
-            experts: Matrices::new(weights, &layer.experts)?,
+            experts: match trunk.layers.get(index + 1).filter(|_| guesses_next) {
+                Some(next) => Matrices::new(weights, &layer.experts)?.with_next(weights, &next.experts)?,
+                None => Matrices::new(weights, &layer.experts)?,
+            },
         })).collect::<io::Result<Vec<_>>>()?;
 
         let head = Shape::of(trunk.output);

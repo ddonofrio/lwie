@@ -78,6 +78,19 @@ pub(crate) fn auto_shared_blocks(prompt: usize, tight: bool) -> usize {
     }
 }
 
+/// Prompt lengths at which eight blocks were timed against the count above and won,
+/// by 1.1% at the first and 0.5% at the last (issue 264).
+#[cfg(feature = "prefill-fp16")]
+const EIGHT_BLOCKS: std::ops::RangeInclusive<usize> = 10_000..=50_000;
+
+/// More blocks than `auto_shared_blocks` selects, for a session that is not `tight`.
+/// They take up to 256 MiB more where the caches have no room for them, so the
+/// caller goes back to the count above when they do not fit.
+#[cfg(feature = "prefill-fp16")]
+pub(crate) fn more_shared_blocks(prompt: usize, tight: bool) -> Option<usize> {
+    (!tight && EIGHT_BLOCKS.contains(&prompt)).then_some(8)
+}
+
 #[cfg(feature = "prefill-fp16")]
 pub(crate) const FULL_RECURRENT_QKV_BYTES: usize = QKV * HALF_FULL_WIDTH * size_of::<f32>();
 
@@ -1303,6 +1316,11 @@ mod alias_tests {
         let counts = |tight| [257, 7168, 7169, 32_000, 32_001, 89_999, 90_000, 262_144].map(|n| auto_shared_blocks(n, tight));
         assert_eq!(counts(false), [4, 4, 4, 4, 4, 4, 8, 8]);
         assert_eq!(counts(true), [4, 4, 3, 3, 4, 4, 6, 6]);
+        let more = |tight| [257, 9_999, 10_000, 32_000, 50_000, 50_001, 90_000].map(|n| more_shared_blocks(n, tight));
+        assert_eq!(more(false), [None, None, Some(8), Some(8), Some(8), None, None]);
+        assert_eq!(more(true), [None; 7]);
+        assert!([10_000, 17_000, 50_000].iter()
+            .all(|&n| layout(n, 8).unwrap().bytes - layout(n, auto_shared_blocks(n, false)).unwrap().bytes <= 256 << 20));
         let bytes = |prompt, tight| layout(prompt, auto_shared_blocks(prompt, tight)).unwrap().bytes;
         assert_eq!(bytes(9313, false) - bytes(9313, true), 64 << 20);
         assert_eq!(bytes(97_452, false) - bytes(97_452, true), 128 << 20);

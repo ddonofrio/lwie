@@ -38,8 +38,9 @@ pub(super) fn tokenizer() -> crate::bpe::ByteBpe {
 }
 
 /// Two sequences, speculation enabled (every plain step then reads
-/// attention with the pass's arithmetic), and the prefill `LWIE_PREFILL`
-/// names (fp16 by default, as the validated console runs).
+/// attention with the pass's arithmetic), the split attention reader for
+/// steps and passes of any width, and the prefill `LWIE_PREFILL` names (fp16
+/// by default, as the validated console runs).
 pub(super) fn load(capacity: usize) -> NativeModel {
     let file = File::open(model_path()).unwrap();
     let len = file.metadata().unwrap().len();
@@ -47,6 +48,8 @@ pub(super) fn load(capacity: usize) -> NativeModel {
     model.enable_speculation().unwrap();
     // The passes of this check have to keep the bits of plain steps.
     model.set_matrix_products(false).unwrap();
+    // The default reader takes a step and a pass of several rows from different kernels.
+    model.set_matrix_reader(crate::attention_dispatch::MatrixReader::Off).unwrap();
     match env::var("LWIE_PREFILL").as_deref() {
         Ok("serial") => {}
         Ok("blocked") => model.set_blocked_prefill(true).unwrap(),

@@ -112,6 +112,8 @@ fn sequences_speculative_joint_returns_each_sequence_alone_ids_on_the_dumps() {
         let cases: Vec<&str> = pair.split('+').collect();
         let dumps: Vec<_> = cases.iter().map(|c| read(c)).collect();
         let mut model = load(dumps.iter().map(|d| d.0.len()).max().unwrap() + tokens + 2 * MAX_WIDTH);
+        // The replies have to agree with the reader that ordinary sessions have.
+        model.set_matrix_reader(crate::attention_dispatch::MatrixReader::default()).unwrap();
         let prompts: Vec<&[u32]> = dumps.iter().map(|d| &d.0[..]).collect();
         let max = [tokens, tokens - tokens / 4];
         let own: Vec<Vec<u32>> = (0..2).map(|s| plain_alone(&mut model, 0, prompts[s], max[s])).collect();
@@ -257,6 +259,8 @@ fn sequences_speculation_measure() {
     assert_eq!(prompts.len(), 2);
     let longest = prompts.iter().map(Vec::len).max().unwrap();
     let mut model = load(longest + tokens + 2 * MAX_WIDTH + 16);
+    // The times are those of the reader that ordinary sessions have.
+    model.set_matrix_reader(crate::attention_dispatch::MatrixReader::default()).unwrap();
     #[cfg(feature = "mtp")]
     let mut head = if modes().iter().any(|m| m == "mtp") { load_head(&model) } else { None };
     let mut firsts = [0; 2];

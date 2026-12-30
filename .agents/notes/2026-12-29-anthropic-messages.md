@@ -21,4 +21,4 @@ Clients that speak only the Anthropic format, such as Claude Code, got HTTP 404.
 
 ## Validation
 
-Tests of the boundary, the SDK, the Qwen4 plugin and the service, and the Anthropic Python client against the fixture, whole and as a stream, with tools and thinking. Claude Code 2.1.358 worked against the fixture through its fallback, without a real model. A session of Claude Code with Qwen4 on the Mac is the open check.
+Tests of the boundary, the SDK, the Qwen4 plugin and the service, and the Anthropic Python client against the fixture, whole and as a stream, with tools and thinking. Claude Code 2.1.358 worked against the fixture through its fallback, without a real model. On the Mac mini with M5 Pro, Claude Code 2.1.358 with Qwen4 answered a greeting, and read one file and wrote another with its own tools, without an HTTP error. Each later turn reused the start of the prompt.

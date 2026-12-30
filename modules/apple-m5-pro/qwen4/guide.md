@@ -60,14 +60,14 @@ Continue only after three `OK`. If you already have a file, put a symbolic link 
 
 ## 3. Build and install
 
-The build script and the `./lwie` launcher leave this module out until it passes its comparison. Build it by name, from the root of a checkout. Use the commit of [step 3 of the installation guide](../../../docs/install.md#3-build-from-the-pinned-source). If you did not follow that guide, get it first.
+From 0.59.4-beta on, the [build script](../../../scripts/build) and the `./lwie` launcher build this module too. The commit below is one version older, so these steps build it by name, from the root of a checkout. Use the commit of [step 3 of the installation guide](../../../docs/install.md#3-build-from-the-pinned-source). If you did not follow that guide, get it first.
 
 ```sh
 mkdir -p "$HOME/src"
 cd "$HOME/src"
 git clone https://github.com/ddonofrio/lwie.git lwie-beta
 cd lwie-beta
-git switch --detach 5c0292e3626ae7d3bcada3b6f83cc95c09b9aa16
+git switch --detach acb3164f7e56c1b67ada913802368dddd2fc0017
 ```
 
 Then build and install.
@@ -159,13 +159,18 @@ These figures are of the engine alone on the Mac mini, on 2026-12-25 ([issue #13
 
 The service writes one file of 41 KB in its folder, `$LWIE_HOME`, with a name like `qwen4-….uses`. It counts which experts the replies used, so that the next load puts those in memory first and the first reply starts faster. **It holds no text, but it tells roughly what kind of text the replies were.** Delete the file to forget them, or keep none with `expert-uses=off`.
 
+## JSON, tools and other clients
+
+- **Guaranteed JSON.** `response_format` with `json_object` or `json_schema` holds the answer to JSON or to your schema. The model still reasons freely before it.
+- **Forced tool calls.** `tool_choice` `required` makes the reply one or more calls, and a named function makes it one call of that function. `strict: true` in a function holds the arguments to its parameters.
+- **Anthropic format.** `POST /v1/messages` serves clients such as Claude Code. Their base URL has no `/v1`. [The service's guide](../../../daemon/README.md#anthropic-messages) has the settings and the differences.
+
+An output limit can still cut a reply short, and it then finishes with `length`. [Declared output](../../../daemon/README.md#declared-output) has examples, and [its rules](../../grammar/README.md#schemas) say which parts of a schema are held.
+
 ## Limits
 
 - **Text only.** A request with an image is refused.
 - **One request at a time.** Others wait in the [service's queue](../../../daemon/README.md#lifetime-and-capacity).
-- **No guaranteed JSON.** `response_format` with `json_object` or `json_schema` is refused. Ask for JSON in the message instead, and check the reply. [Issue #157](https://github.com/ddonofrio/lwie/issues/157) proposes the guarantee.
-- **No forced tool call.** Tools work with `tool_choice` `auto` or `none`. `required` and a named function are refused. `strict` in a tool has no effect, so check the arguments of a call.
-- **No Anthropic format.** `POST /v1/messages` does not exist, so an application that speaks only that format cannot connect. [Issue #158](https://github.com/ddonofrio/lwie/issues/158) proposes it. Use the chat or responses address.
 - **No stored responses.** `/v1/responses` does not keep a reply, so `previous_response_id` is refused. Send the whole conversation.
 - **Sampling.** `top_p` and `min_p` go from 0 to 1, the presence and frequency penalties from -2 to 2. `top_k` 0 means no limit.
 - **No embeddings.** The embeddings address lists no model.
@@ -214,12 +219,14 @@ The copy of the draft that the engine's tests read on the Mac mini has the sum a
 On 2026-12-27, on the Mac mini, with links to the files that were already there:
 
 - Steps 3 and 4: the build, the installation, `--help`, the load, `lwie status`, requests over HTTP with and without a stream, `eject` and `stop`. The console was not opened.
-- Requests with `top_k` 0, -1 and 1000, with each penalty, and with a `seed` sent twice, which gave the same reply. The refusal of an image, of `response_format` JSON and of a penalty of 3.
+- Requests with `top_k` 0, -1 and 1000, with each penalty, and with a `seed` sent twice, which gave the same reply. The refusal of an image, of a penalty of 3 and of `response_format` JSON, which later versions accept.
 - A load with `draft=off` and `memory-ceiling=18000000000` together. The same `seed` gave another reply there than with the defaults.
 
-On 2026-12-29, at the commit of step 3:
+On 2026-12-29, at `5c0292e3`, 0.58.36-beta:
 
 - On the Mac mini, steps 1 to 4 from start to finish, the console too, with links to the files that were already there. The checkout came from the installation guide.
 - On Linux, the downloads of step 2 from the publishers. The three sums matched, and a download that had stopped continued from where it was.
+
+On 2026-12-30 step 3 moved to 0.59.3-beta. On Linux its build ran at that commit. On the Mac mini the steps have not run there yet.
 
 Nobody has run the newer first file of the publisher. Its first 11,006,560 bytes tell whether it has the header of the tested one.

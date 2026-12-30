@@ -1,8 +1,10 @@
 //! The expert step of a block: routing on the device, the wait for a missing
 //! expert, and the two passes. `../expert_step.metal` explains the dispatches.
 
+pub mod ahead;
 pub mod shared;
 
+pub use ahead::{Planner, ReadAhead, Source, Trace};
 pub use shared::{Guess, Guesses};
 
 /// The kernels. They follow the sources of the expert store and of the expert pass.

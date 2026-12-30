@@ -207,7 +207,7 @@ mod device {
     use crate::metal::{Buffer, Command, Device, Pipeline, View};
     use crate::qwen4::{self, RECURRENT_HEAD, RECURRENT_QKV, RECURRENT_RANK, RECURRENT_VALUES};
     use crate::dense;
-    use std::io;
+    use std::{io, ops::RangeInclusive};
 
     pub const SOURCE: &str = include_str!("recurrent.metal");
 
@@ -273,9 +273,9 @@ mod device {
         }
     }
 
-    /// Rows for which the kernel in less code takes less time. It loses at 1 and at 16, and no
-    /// other size was timed (QWEN4-96).
-    const SHORT: usize = 4;
+    /// Rows for which the kernel in less code runs. It takes less time at 3 to 6, is level at
+    /// 2, 7 and 8, and loses at 1 and at 16 (QWEN4-96).
+    const SHORT: RangeInclusive<usize> = 3..=7;
 
     /// Kernels for up to `FEW` and up to `ROWS` rows, and for `SHORT`. All give the same bits.
     #[derive(Debug)]
@@ -323,7 +323,7 @@ mod device {
                 rows * Self::PROJECTED_BYTES <= projected.length() && rows * Self::GATE_BYTES <= gates.length()
                     && rows * Self::OUTPUT_BYTES <= output.length()
             );
-            let pipeline = &self.0[if rows == SHORT { 2 } else { usize::from(rows > FEW) }];
+            let pipeline = &self.0[if SHORT.contains(&rows) { 2 } else { usize::from(rows > FEW) }];
             let (state, tape) = (memory.state(index), memory.tape(index));
             let views = [
                 &state, &tape, projected, gates, &weights.convolution, &weights.a, &weights.bias, &weights.norm, output,

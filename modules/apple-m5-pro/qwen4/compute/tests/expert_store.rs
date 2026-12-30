@@ -236,6 +236,52 @@ fn every_policy_gives_slots_back_and_takes_them_again() {
     }
 }
 
+/// A prompt borrows the first slots. Then the ones before the last come back, those of the
+/// window first or last, and no expert lies in a slot that is still away.
+#[test]
+fn borrowed_slots_come_back_in_parts() {
+    let sessions = routes::synthetic();
+    let replay = Replay::new(&sessions, 1, 8, 100);
+    let guesses = 64..96;
+    for policy in POLICIES {
+        let mut store = Store::new(3000, replacement(&policy, 3000, &replay));
+        let mut away = 0..0;
+        for (index, load) in replay.loads.iter().enumerate() {
+            let next = match index % 200 {
+                20 => {
+                    let change = store.residency.lend(640);
+                    for one in &change.moves {
+                        store.contents[one.to as usize] = store.contents[one.from as usize];
+                    }
+                    0..640
+                }
+                40 => 0..96,
+                60 => guesses.clone(),
+                80 => 0..0,
+                _ => away.clone(),
+            };
+            if next != away {
+                if next.end < 640 {
+                    store.residency.take_back(next.clone());
+                }
+                away = next;
+                assert_eq!(store.residency.lent(), away);
+                away.clone().for_each(|slot| store.contents[slot] = None);
+                store.check();
+            }
+            store.load(load, &replay.uses[load.uses.clone()]);
+            assert!(away.clone().all(|slot| store.contents[slot].is_none()), "{policy:?}, load {index}");
+            if index % 200 == 70 {
+                // The store can shrink meanwhile.
+                store.release(32);
+                store.grow(32);
+            }
+        }
+        store.check();
+        assert!(store.held().len() <= 3000 - away.len());
+    }
+}
+
 #[test]
 fn only_the_experts_that_may_leave_make_room() {
     let mut store = Store::new(8, Box::new(Recent::new(8)));

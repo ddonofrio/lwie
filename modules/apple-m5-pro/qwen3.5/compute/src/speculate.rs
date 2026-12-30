@@ -19,7 +19,7 @@
 use std::io;
 
 use crate::{
-    attention_dispatch::{self, AttentionDispatch},
+    attention_dispatch::{self, AttentionDispatch, ChunkedReader, Readers},
     attention_inputs::{KV_FP16_ENABLED, ROTARY_PAIRS},
     decode_workspace::Persistent,
     embedding,
@@ -116,42 +116,38 @@ pub fn carry(available: usize, p: f64) -> usize {
 /// attention is inside `PASS_COST`'s 1.0, measured at short context. These
 /// tables are the data to change when a reader changes; `lane_cost` picks one.
 ///
-/// The chunked reader's split kernels (the default, `LWIE_CHUNKED_READER`),
+/// The chunked reader's split kernels (its default),
 /// measured per layer at 50,000 positions: 0.819, 1.07, 1.82 and 3.11 ms for
 /// 1, 2, 4 and 8 rows (rows 3, 5, 6 and 7 interpolated).
 pub const SPLIT_LANE_MS: [f64; MAX_WIDTH] = [1.310e-4, 1.712e-4, 2.312e-4, 2.912e-4, 3.428e-4, 3.944e-4, 4.460e-4, 4.976e-4];
-/// Its serial kernels (`LWIE_CHUNKED_READER=serial`), which read the whole
+/// Its serial kernels (`ChunkedReader::Serial`), which read the whole
 /// cache once per row: 2.02e-4 ms per position for the first row and 0.9e-4
 /// for each further one.
 pub const SERIAL_LANE_MS: [f64; MAX_WIDTH] = [2.02e-4, 2.92e-4, 3.82e-4, 4.72e-4, 5.62e-4, 6.52e-4, 7.42e-4, 8.32e-4];
 /// The tensor-operation reader (`attention-matrix`) reads the cache once
 /// for all rows of a lane: 1.30e-4 for the first row and 0.05e-4 for each
 /// further one (its coder's fit at 50,000 tokens; 1.72e-4 for the first row
-/// at 3,000, where fixed costs show). Under its default rule it serves lanes
-/// of two rows or more from 2,048 positions.
+/// at 3,000, where fixed costs show). ATTN-04 gives 0.15 ms per 1,000 positions
+/// for five rows at 50,000 and 100,000. The session's `MatrixReader` says which
+/// lanes it serves.
 pub const MATRIX_LANE_MS: [f64; MAX_WIDTH] = [1.30e-4, 1.35e-4, 1.40e-4, 1.45e-4, 1.50e-4, 1.55e-4, 1.60e-4, 1.65e-4];
 /// A short-context plain step, the unit of `PASS_COST`.
 const PLAIN_MS: f64 = 31.0;
 
 /// The table of the reader that serves a lane of `rows` rows over `context`
-/// positions: the matrix reader where its rule (`LWIE_ATTENTION_MATRIX`,
-/// `MatrixReader::default()` when unset) sends the lane's rows, otherwise
-/// the chunked reader's split or serial kernels (`LWIE_CHUNKED_READER`).
-pub fn lane_table(context: usize, rows: usize) -> &'static [f64; MAX_WIDTH] {
-    use std::sync::OnceLock;
-    static MATRIX: OnceLock<attention_dispatch::MatrixReader> = OnceLock::new();
-    static SERIAL: OnceLock<bool> = OnceLock::new();
-    let matrix = *MATRIX.get_or_init(|| std::env::var("LWIE_ATTENTION_MATRIX").ok().and_then(|v| v.parse().ok())
-        .unwrap_or_default());
-    if matrix.chunked_rows(context, rows.max(1)) < rows.max(1) { return &MATRIX_LANE_MS; }
-    if *SERIAL.get_or_init(|| std::env::var("LWIE_CHUNKED_READER").as_deref() == Ok("serial")) { &SERIAL_LANE_MS }
+/// positions in a session with these `readers`: the matrix reader where its
+/// rule sends rows of the lane, otherwise the chunked reader's kernels.
+pub fn lane_table(readers: Readers, context: usize, rows: usize) -> &'static [f64; MAX_WIDTH] {
+    let rows = rows.max(1);
+    if readers.matrix.chunked_rows(context, rows) < rows { &MATRIX_LANE_MS }
+    else if readers.chunked == ChunkedReader::Serial { &SERIAL_LANE_MS }
     else { &SPLIT_LANE_MS }
 }
 
 /// What a lane of `rows` rows over `context` positions adds to a pass, in
 /// plain steps: its reader's table scaled by the context.
-pub fn lane_cost(context: usize, rows: usize) -> f64 {
-    let per_position = lane_table(context, rows).get(rows.max(1) - 1).copied().unwrap_or(f64::INFINITY);
+pub fn lane_cost(readers: Readers, context: usize, rows: usize) -> f64 {
+    let per_position = lane_table(readers, context, rows).get(rows.max(1) - 1).copied().unwrap_or(f64::INFINITY);
     context as f64 * per_position / PLAIN_MS
 }
 
@@ -169,24 +165,24 @@ pub struct LaneDraft {
 /// Predicted cost of a pass in plain steps: `PASS_COST` of its width (a
 /// lone row is a plain step), plus each lane's `lane_cost`. `lanes` holds
 /// (context, rows) per lane.
-pub fn pass_cost(lanes: &[(usize, usize)]) -> f64 { pass_cost_by(&PASS_COST, lanes) }
+pub fn pass_cost(readers: Readers, lanes: &[(usize, usize)]) -> f64 { pass_cost_by(readers, &PASS_COST, lanes) }
 
-fn pass_cost_by(table: &[(usize, f64)], lanes: &[(usize, usize)]) -> f64 {
+fn pass_cost_by(readers: Readers, table: &[(usize, f64)], lanes: &[(usize, usize)]) -> f64 {
     let rows: usize = lanes.iter().map(|l| l.1).sum();
     let width = if rows <= 1 { 1.0 } else {
         table.iter().find(|&&(w, _)| w >= rows).map_or(f64::INFINITY, |&(_, c)| c)
     };
-    width + lanes.iter().map(|&(context, rows)| lane_cost(context, rows)).sum::<f64>()
+    width + lanes.iter().map(|&(context, rows)| lane_cost(readers, context, rows)).sum::<f64>()
 }
 
 /// How many tokens the head should draft for a sequence at `context`
 /// positions: `carry_drafted` with the pass priced by `pass_cost` of that
 /// sequence's lane, so that the extra rows' attention over a long context
 /// counts. At short context it is `carry_drafted`.
-pub fn draft_length(available: usize, p: f64, per_draft: f64, context: usize) -> usize {
-    let mut best = (0, 1.0 / pass_cost(&[(context, 1)]));
+pub fn draft_length(readers: Readers, available: usize, p: f64, per_draft: f64, context: usize) -> usize {
+    let mut best = (0, 1.0 / pass_cost(readers, &[(context, 1)]));
     for carried in 1..=available.min(MAX_WIDTH - 1) {
-        let rate = expected_tokens(carried, p) / (pass_cost(&[(context, carried + 1)]) + carried as f64 * per_draft);
+        let rate = expected_tokens(carried, p) / (pass_cost(readers, &[(context, carried + 1)]) + carried as f64 * per_draft);
         if rate > best.1 { best = (carried, rate); }
     }
     best.0
@@ -197,25 +193,25 @@ pub fn draft_length(available: usize, p: f64, per_draft: f64, context: usize) ->
 /// what the carried proposals cost to make), every lane keeping its anchor
 /// and the pass at most `MAX_WIDTH` columns. With one lane at short context
 /// and free proposals this is `carry`.
-pub fn plan_lanes(lanes: &[LaneDraft]) -> Vec<usize> {
-    fn search(lanes: &[LaneDraft], at: usize, room: usize, carried: &mut Vec<usize>, best: &mut (Vec<usize>, f64)) {
+pub fn plan_lanes(readers: Readers, lanes: &[LaneDraft]) -> Vec<usize> {
+    fn search(readers: Readers, lanes: &[LaneDraft], at: usize, room: usize, carried: &mut Vec<usize>, best: &mut (Vec<usize>, f64)) {
         if at == lanes.len() {
             let shape: Vec<(usize, usize)> = lanes.iter().zip(carried.iter()).map(|(l, &c)| (l.context, c + 1)).collect();
             let made: f64 = lanes.iter().zip(carried.iter()).map(|(l, &c)| c as f64 * l.per_proposal).sum();
             let tokens: f64 = lanes.iter().zip(carried.iter()).map(|(l, &c)| expected_tokens(c, l.p)).sum();
-            let rate = tokens / (pass_cost(&shape) + made);
+            let rate = tokens / (pass_cost(readers, &shape) + made);
             if rate > best.1 { *best = (carried.clone(), rate); }
             return;
         }
         for c in 0..=lanes[at].available.min(room) {
             carried.push(c);
-            search(lanes, at + 1, room - c, carried, best);
+            search(readers, lanes, at + 1, room - c, carried, best);
             carried.pop();
         }
     }
     if lanes.is_empty() || lanes.len() > MAX_WIDTH { return vec![0; lanes.len()]; }
     let mut best = (vec![0; lanes.len()], f64::NEG_INFINITY);
-    search(lanes, 0, MAX_WIDTH - lanes.len(), &mut Vec::with_capacity(lanes.len()), &mut best);
+    search(readers, lanes, 0, MAX_WIDTH - lanes.len(), &mut Vec::with_capacity(lanes.len()), &mut best);
     best.0
 }
 
@@ -224,11 +220,11 @@ pub fn plan_lanes(lanes: &[LaneDraft]) -> Vec<usize> {
 /// at a time, so the longest chain of a lane that pays for its proposals says
 /// how many `round`s the pass waits for.
 #[cfg(feature = "sequences")]
-fn wide_cost(lanes: &[LaneDraft], carried: &[usize], round: f64) -> f64 {
+fn wide_cost(readers: Readers, lanes: &[LaneDraft], carried: &[usize], round: f64) -> f64 {
     let shape: Vec<(usize, usize)> = lanes.iter().zip(carried).map(|(l, &c)| (l.context, c + 1)).collect();
     let made: f64 = lanes.iter().zip(carried).map(|(l, &c)| c as f64 * l.per_proposal).sum();
     let rounds = lanes.iter().zip(carried).filter(|(l, _)| l.per_proposal > 0.0).map(|(_, &c)| c).max().unwrap_or(0);
-    pass_cost_by(&MATRIX_PASS_COST, &shape) + lanes.len() as f64 * MATRIX_LANE_COST + made + rounds as f64 * round
+    pass_cost_by(readers, &MATRIX_PASS_COST, &shape) + lanes.len() as f64 * MATRIX_LANE_COST + made + rounds as f64 * round
 }
 
 /// `plan_lanes` for joint passes of up to `most` columns in the matrix units,
@@ -236,11 +232,11 @@ fn wide_cost(lanes: &[LaneDraft], carried: &[usize], round: f64) -> f64 {
 /// have too many plans to weigh each. For every number of rounds, this one adds
 /// the proposal worth most again and again and keeps the best plan on the way.
 #[cfg(feature = "sequences")]
-pub(crate) fn plan_wide(lanes: &[LaneDraft], most: usize, round: f64) -> Vec<usize> {
+pub(crate) fn plan_wide(readers: Readers, lanes: &[LaneDraft], most: usize, round: f64) -> Vec<usize> {
     let none = vec![0; lanes.len()];
     if lanes.is_empty() || lanes.len() > most.min(MAX_WIDTH) { return none; }
     let rate = |carried: &[usize]| lanes.iter().zip(carried).map(|(l, &c)| expected_tokens(c, l.p)).sum::<f64>()
-        / wide_cost(lanes, carried, round);
+        / wide_cost(readers, lanes, carried, round);
     let mut best = (rate(&none), none.clone());
     for rounds in 1..MAX_WIDTH {
         let mut carried = none.clone();
@@ -250,7 +246,7 @@ pub(crate) fn plan_wide(lanes: &[LaneDraft], most: usize, round: f64) -> Vec<usi
             let gain = |s: usize| {
                 let (lane, c) = (&lanes[s], carried[s]);
                 lane.p.powi(c as i32 + 1)
-                    - best.0 * (lane_cost(lane.context, c + 2) - lane_cost(lane.context, c + 1) + lane.per_proposal)
+                    - best.0 * (lane_cost(readers, lane.context, c + 2) - lane_cost(readers, lane.context, c + 1) + lane.per_proposal)
             };
             let limit = |lane: &LaneDraft| lane.available.min(if lane.per_proposal > 0.0 { rounds } else { MAX_WIDTH - 1 });
             // The first of equal lanes, so that the plan does not depend on the search.
@@ -456,6 +452,8 @@ pub(crate) struct Lane<'a> {
 #[derive(Clone, Copy)]
 struct Products {
     width: SpecWidth,
+    /// Whether the tensors belong to a recurrent mixer.
+    recurrent: bool,
     /// The matrix units, which round (`spec_matrix`), in place of the exact kernels.
     #[cfg(feature = "sequences")]
     matrix: bool,
@@ -919,6 +917,7 @@ impl Scratch {
             if !self.stores_positions { return projection.encode_matrix(e, weights, input.slice, output.slice); }
             return projection.encode_stored(e, weights, self.stored, output.slice);
         }
+        if products.recurrent { return projection.encode_recurrent(e, weights, input.slice, output.slice); }
         projection.encode(e, weights, input.slice, output.slice)
     }
 
@@ -1042,7 +1041,7 @@ impl Scratch {
         let short_pair: Option<[u32; 2]> = None;
         // One sequence's pass keeps the bits of its plain steps, and so does a
         // pass that verifies drafts, except where wide passes run.
-        let products = Products { width,
+        let products = Products { width, recurrent: false,
             #[cfg(feature = "sequences")]
             matrix: width.positions() >= MAX_WIDTH && self.rounds(lanes.iter().map(|l| l.ids.len())) };
         // Each lane's first column.
@@ -1054,6 +1053,7 @@ impl Scratch {
         for (index, layer) in b.layers().iter().enumerate() {
             match &layer.mixer {
                 BoundMixer::Recurrent { weights: w, .. } => {
+                    let products = Products { recurrent: true, ..products };
                     let cached = cached_first.filter(|_| index == 0);
                     if !cached.is_some_and(first_projection::Pair::restores) {
                         self.round(e, products, self.norm, HIDDEN)?;
@@ -1411,17 +1411,64 @@ mod tests {
         assert!(a.0 > low && a.0 < Acceptance::PRIOR);
     }
 
+    /// The readers of an ordinary session without a head.
+    const NO_HEAD: Readers = Readers { chunked: ChunkedReader::Auto,
+        matrix: attention_dispatch::MatrixReader::Lanes(std::num::NonZeroU32::new(attention_dispatch::MatrixReader::DEFAULT_FROM).unwrap()) };
+
+    /// Issue 327: every lane is priced by the reader that its last row is launched on.
+    #[cfg(all(feature = "attention-matrix", feature = "kv-fp16"))]
+    #[test]
+    fn a_lane_costs_what_the_reader_of_its_session_costs() {
+        use attention_dispatch::{MatrixReader, Workspace};
+        #[derive(Default)]
+        struct Reads(Vec<Kernel>);
+        impl Encoder for Reads {
+            fn dispatch(&mut self, kernel: Kernel, _: u32, threads: u32, _: &[Slice], _: Option<(usize, &[u8])>) -> io::Result<()> {
+                // The reads run in groups of 128 threads and the merges in groups of 64.
+                if threads == 128 { self.0.push(kernel); }
+                Ok(())
+            }
+            fn buffer_barrier(&mut self) -> io::Result<()> { Ok(()) }
+        }
+        let at = |buffer| Slice { buffer, byte_offset: 0 };
+        let work = Workspace { input: at(0), query_gate: at(1), key_cache: at(2), value_cache: at(3), rotation_table: at(4),
+            mixed: at(5), output: at(6), partials: at(7) };
+        let mut plan = AttentionDispatch::new(100_008, EPSILON).unwrap();
+        let policies = [MatrixReader::Off, MatrixReader::auto(), MatrixReader::drafted(), MatrixReader::From(std::num::NonZeroU32::MIN)];
+        for (policy, chunked) in policies.into_iter().flat_map(|m| [ChunkedReader::Auto, ChunkedReader::Serial].map(|c| (m, c))) {
+            plan.set_matrix_reader(policy).unwrap();
+            plan.set_chunked_reader(chunked);
+            // The first row sees 2,047, 2,048, 2,999 and 3,000 positions, among others.
+            for start in [0, 2_046, 2_047, 2_998, 2_999, 100_000] {
+                for rows in 1..=MAX_WIDTH {
+                    let mut reads = Reads::default();
+                    plan.encode_chunked_rows(&mut reads, &work, at(8), at(9), start, rows).unwrap();
+                    let table = match reads.0.last().unwrap() {
+                        Kernel::AttentionMatrix8 | Kernel::AttentionMatrix16 | Kernel::AttentionMatrix32 => &MATRIX_LANE_MS,
+                        Kernel::AttentionChunksSplitF16 | Kernel::AttentionChunksSplitF16Packed => &SPLIT_LANE_MS,
+                        Kernel::AttentionChunksF16 => &SERIAL_LANE_MS,
+                        other => panic!("{other:?} has no price"),
+                    };
+                    assert_eq!(lane_table(plan.readers(), start, rows), table, "{policy:?} {chunked:?} {start} {rows}");
+                }
+            }
+        }
+        // Over a long context a row costs less with the matrix reader, so it pays to draft more.
+        let depth = |matrix| draft_length(Readers { matrix, chunked: ChunkedReader::Auto }, 7, 0.7, 0.077, 100_000);
+        assert_eq!([MatrixReader::Off, MatrixReader::drafted()].map(depth), [3, 4]);
+    }
+
     #[test]
     fn the_draft_length_at_short_context_is_carry_drafted() {
         for p in [0.0, 0.3, 0.5, 0.67, 0.8, 0.95, 1.0] {
             for d in [0.0, 0.04, 0.077, 0.135, 0.3] {
-                assert_eq!(draft_length(7, p, d, 0), carry_drafted(7, p, d), "p {p} d {d}");
+                assert_eq!(draft_length(NO_HEAD, 7, p, d, 0), carry_drafted(7, p, d), "p {p} d {d}");
                 // Proposals that are never right are never drafted, at any context.
-                if p == 0.0 { assert_eq!(draft_length(7, p, d, 50_000), 0); }
+                if p == 0.0 { assert_eq!(draft_length(NO_HEAD, 7, p, d, 50_000), 0); }
             }
         }
-        assert_eq!(lane_cost(0, 8), 0.0);
-        assert!(lane_cost(50_000, 2) > lane_cost(50_000, 1));
+        assert_eq!(lane_cost(NO_HEAD, 0, 8), 0.0);
+        assert!(lane_cost(NO_HEAD, 50_000, 2) > lane_cost(NO_HEAD, 50_000, 1));
     }
 
     #[test]
@@ -1429,7 +1476,7 @@ mod tests {
         for p in [0.0, 0.05, 0.1, 0.3, 0.35, 0.5, 0.7, 0.9, 0.99, 1.0] {
             for k in 0..12 {
                 let lane = LaneDraft { context: 0, available: k, p, per_proposal: 0.0 };
-                assert_eq!(plan_lanes(&[lane]), vec![carry(k, p)], "p {p} k {k}");
+                assert_eq!(plan_lanes(NO_HEAD, &[lane]), vec![carry(k, p)], "p {p} k {k}");
             }
         }
     }
@@ -1438,32 +1485,32 @@ mod tests {
     fn the_lane_plan_shares_the_pass_and_pays_for_long_contexts() {
         let lane = |context, available, p| LaneDraft { context, available, p, per_proposal: 0.0 };
         // Two short lanes always fit in eight columns together.
-        let plan = plan_lanes(&[lane(13, 7, 0.99), lane(13, 7, 0.99)]);
+        let plan = plan_lanes(NO_HEAD, &[lane(13, 7, 0.99), lane(13, 7, 0.99)]);
         assert_eq!(plan.iter().map(|c| c + 1).sum::<usize>(), 8);
         // A lane whose proposals are never right carries none; the other may.
-        let plan = plan_lanes(&[lane(3000, 7, 0.0), lane(3000, 7, 0.9)]);
+        let plan = plan_lanes(NO_HEAD, &[lane(3000, 7, 0.0), lane(3000, 7, 0.9)]);
         assert_eq!(plan[0], 0);
         assert!(plan[1] > 0);
         // Extra rows over a long context cost more.
-        let extra = |context, rows| pass_cost(&[(context, rows)]) - pass_cost(&[(context, 1)]);
+        let extra = |context, rows| pass_cost(NO_HEAD, &[(context, rows)]) - pass_cost(NO_HEAD, &[(context, 1)]);
         assert!((2..=MAX_WIDTH).all(|rows| extra(50_000, rows) > extra(13, rows)));
         // The plan weighs that against the reads of every lane, which more
         // tokens share: it is the best of all, whatever the context.
         for context in [13, 50_000] {
             for p in [0.3, 0.5, 0.7, 0.9] {
-                let rate = |c: usize| (expected_tokens(c, p) + 1.0) / pass_cost(&[(context, c + 1), (context, 1)]);
-                let plan = plan_lanes(&[lane(context, 7, p), lane(context, 0, 0.0)]);
+                let rate = |c: usize| (expected_tokens(c, p) + 1.0) / pass_cost(NO_HEAD, &[(context, c + 1), (context, 1)]);
+                let plan = plan_lanes(NO_HEAD, &[lane(context, 7, p), lane(context, 0, 0.0)]);
                 assert!((0..MAX_WIDTH - 1).all(|c| rate(plan[0]) >= rate(c)), "context {context} p {p}: {plan:?}");
             }
         }
         // The plans of these costs, so that a change of a table shows here.
-        let carried = |context, p| plan_lanes(&[lane(context, 7, p), lane(context, 0, 0.0)])[0];
+        let carried = |context, p| plan_lanes(NO_HEAD, &[lane(context, 7, p), lane(context, 0, 0.0)])[0];
         assert_eq!([carried(13, 0.3), carried(13, 0.5), carried(13, 0.9)], [2, 3, 4]);
         assert_eq!([carried(50_000, 0.3), carried(50_000, 0.5), carried(50_000, 0.9)], [2, 3, 6]);
         // The cost of a lone row is a plain step plus its context's attention.
-        assert_eq!(pass_cost(&[(0, 1)]), 1.0);
-        assert!(pass_cost(&[(50_000, 1), (50_000, 1)]) > pass_cost(&[(3000, 1), (3000, 1)]));
-        assert!(plan_lanes(&[lane(10, 7, 0.9); 9]).iter().all(|&c| c == 0));
+        assert_eq!(pass_cost(NO_HEAD, &[(0, 1)]), 1.0);
+        assert!(pass_cost(NO_HEAD, &[(50_000, 1), (50_000, 1)]) > pass_cost(NO_HEAD, &[(3000, 1), (3000, 1)]));
+        assert!(plan_lanes(NO_HEAD, &[lane(10, 7, 0.9); 9]).iter().all(|&c| c == 0));
     }
 
     /// The dispatches since the last barrier, for the check below.
@@ -1477,7 +1524,7 @@ mod tests {
             let last = bindings.len() - 1;
             // The bindings that a kernel writes.
             let written: &[usize] = match kernel {
-                Kernel::Spec(..) | Kernel::SpecMatrix(..) | Kernel::SpecStored(..) | Kernel::SpecRoundHalf
+                Kernel::Spec(..) | Kernel::SpecRecurrentTwo | Kernel::SpecMatrix(..) | Kernel::SpecStored(..) | Kernel::SpecRoundHalf
                 | Kernel::SpecCopy | Kernel::PrefillRms | Kernel::PrefillEmbed | Kernel::PrefillDeltaInputs
                 | Kernel::AttentionMerge | Kernel::AttentionMergeSplit | Kernel::AttentionMatrixMerge
                 | Kernel::ArgmaxTiles | Kernel::ArgmaxFinal | Kernel::VocabNorm | Kernel::FourHigh | Kernel::EightHigh
@@ -1487,8 +1534,8 @@ mod tests {
                 Kernel::PrefillDeltaStep | Kernel::PackKvF16 | Kernel::PrefillCacheLive => &[2, 3],
                 Kernel::PrefillDeltaOutput => &[0],
                 Kernel::AttentionChunks | Kernel::AttentionChunksF16 | Kernel::AttentionChunksSplit
-                | Kernel::AttentionChunksSplitF16 | Kernel::AttentionMatrix8 | Kernel::AttentionMatrix16
-                | Kernel::AttentionMatrix32 | Kernel::AttentionChunksRows(_) => &[3, 4],
+                | Kernel::AttentionChunksSplitF16 | Kernel::AttentionChunksSplitF16Packed | Kernel::AttentionMatrix8 | Kernel::AttentionMatrix16
+                | Kernel::AttentionMatrix32 => &[3, 4],
                 other => panic!("{other:?} runs in a concurrent pass: say here what it writes"),
             };
             for (i, slice) in bindings.iter().enumerate() {
@@ -1537,7 +1584,7 @@ mod tests {
     #[test]
     fn the_wide_plan_is_near_the_best_of_all_plans() {
         let rate = |lanes: &[LaneDraft], carried: &[usize]| lanes.iter().zip(carried)
-            .map(|(l, &c)| expected_tokens(c, l.p)).sum::<f64>() / wide_cost(lanes, carried, 0.04);
+            .map(|(l, &c)| expected_tokens(c, l.p)).sum::<f64>() / wide_cost(NO_HEAD, lanes, carried, 0.04);
         for contexts in [[13, 13, 13], [10_000, 10_000, 10_000], [100, 3000, 50_000]] {
             for odds in [[0.1, 0.1, 0.1], [0.5, 0.7, 0.9], [0.95, 0.95, 0.95], [0.0, 1.0, 0.5]] {
                 for (per_proposal, most) in [(0.0, 16), (0.02, 16), (0.02, 32), (0.08, 32)] {
@@ -1548,7 +1595,7 @@ mod tests {
                         let plan = [code & 7, code >> 3 & 7, code >> 6];
                         if plan.iter().sum::<usize>() + 3 <= most { best = best.max(rate(&lanes, &plan)); }
                     }
-                    let plan = plan_wide(&lanes, most, 0.04);
+                    let plan = plan_wide(NO_HEAD, &lanes, most, 0.04);
                     assert!(plan.iter().sum::<usize>() + 3 <= most);
                     assert!(rate(&lanes, &plan) >= 0.99 * best, "{contexts:?} {odds:?} {per_proposal} {plan:?}");
                 }
@@ -1560,7 +1607,7 @@ mod tests {
     #[test]
     fn lanes_draft_in_a_wide_pass_only_where_it_repays() {
         let plan = |lanes: usize, p, available, most| {
-            plan_wide(&vec![LaneDraft { context: 10_000, available, p, per_proposal: 0.015 }; lanes], most, 0.04)
+            plan_wide(NO_HEAD, &vec![LaneDraft { context: 10_000, available, p, per_proposal: 0.015 }; lanes], most, 0.04)
         };
         // Equal requests draft equally deep, so that few rounds make the drafts.
         assert_eq!(plan(8, 0.99, 7, 16), [1; 8]);
@@ -1575,12 +1622,12 @@ mod tests {
         // One slightly better lane does not take the drafts of the others.
         let mut lanes = [LaneDraft { context: 10_000, available: 7, p: 0.95, per_proposal: 0.015 }; 8];
         lanes[3].p = 0.999;
-        assert!(plan_wide(&lanes, 16, 0.04).iter().all(|&c| c <= 2));
+        assert!(plan_wide(NO_HEAD, &lanes, 16, 0.04).iter().all(|&c| c <= 2));
         // Proposals from the text cost no round.
         lanes[3].per_proposal = 0.0;
-        assert_eq!(plan_wide(&lanes, 32, 0.04)[3], 7);
+        assert_eq!(plan_wide(NO_HEAD, &lanes, 32, 0.04)[3], 7);
         // More lanes than a pass serves carry nothing.
-        assert_eq!(plan_wide(&[LaneDraft { context: 10, available: 7, p: 0.9, per_proposal: 0.0 }; 9], 16, 0.0), [0; 9]);
+        assert_eq!(plan_wide(NO_HEAD, &[LaneDraft { context: 10, available: 7, p: 0.9, per_proposal: 0.0 }; 9], 16, 0.0), [0; 9]);
     }
 
     #[cfg(feature = "sequences")]

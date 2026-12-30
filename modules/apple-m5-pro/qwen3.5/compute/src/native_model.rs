@@ -841,8 +841,19 @@ impl NativeModel {
         if !self.half_prefill || workspace.sequences() != 1 || !blocked.plan.has_wide_hybrid(crate::prefill::HALF_FULL_WIDTH) {
             return Vec::new();
         }
-        let most = match self.shared_blocks { 0 => crate::prefill::auto_shared_blocks(prompt, self.is_tight()), count => count };
+        let most = match self.shared_blocks { 0 => self.selected_blocks(prompt, end), count => count };
         crate::prompt_space::stretches(workspace.persistent(), workspace.capacity(), end - prompt, prompt, most, &blocked.plan)
+    }
+
+    /// The blocks that share an expansion in a prompt that ends at `end`, by the choice of the engine.
+    #[cfg(feature = "prefill-fp16")]
+    fn selected_blocks(&self, prompt: usize, end: usize) -> usize {
+        let (workspace, tight) = (&self.bindings.workspace, self.is_tight());
+        match self.blocked_prefill.as_ref().filter(|_| workspace.sequences() == 1) {
+            Some(blocked) =>
+                crate::prompt_space::shared_blocks(workspace.persistent(), workspace.capacity(), end - prompt, prompt, tight, &blocked.plan),
+            None => crate::prefill::auto_shared_blocks(prompt, tight),
+        }
     }
 
     /// Whether the session also holds a prediction head and every prefix copy.

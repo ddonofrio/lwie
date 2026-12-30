@@ -46,7 +46,7 @@ impl Forms {
         ("experts", Self::EXPERTS), ("grouped", Self::GROUPED), ("one_sum", Self::ONE_SUM),
         ("sort", Self::SORT), ("router", Self::ROUTER), ("router_two", Self::ROUTER_TWO),
         ("router_shared", Self::ROUTER_SHARED), ("router_rounded", Self::ROUTER_ROUNDED),
-        ("state_sums", Self::STATE_SUMS), ("state_pairs", Self::STATE_PAIRS), ("state_blocks", Self::STATE_BLOCKS),
+        ("state_sums", Self::STATE_SUMS), ("state_pairs", Self::STATE_PAIRS),
         ("state_rounded", Self::STATE_ROUNDED), ("state_joined", Self::STATE_JOINED),
         ("near_blocks", Self::NEAR_BLOCKS), ("sifted_blocks", Self::SIFTED_BLOCKS), ("pair_lists", Self::PAIR_LISTS), ("four_lists", Self::FOUR_LISTS),
         ("attention_tiles", Self::ATTENTION_TILES),
@@ -71,14 +71,12 @@ impl Forms {
     /// before `STATE_SUMS` and `STATE_JOINED`.
     pub const STATE_PAIRS: Self = Self(1 << 16);
     /// Updates the recurrent state for 16 rows at a time in the matrix units. The state
-    /// differs by rounding. It goes before `STATE_PAIRS`.
-    pub const STATE_BLOCKS: Self = Self(1 << 17);
-    /// The same blocks with keys, queries, values and products in BF16, half the bytes. It
-    /// goes before all the others.
-    pub const STATE_ROUNDED: Self = Self(1 << 14);
-    /// `STATE_BLOCKS` with two kernels in place of four. About as exact, with fewer bytes
-    /// through memory. It goes before `STATE_SUMS` alone, so that the other forms can be added to it.
+    /// differs by rounding. It goes before `STATE_SUMS` alone, so that the other forms can be
+    /// added to it.
     pub const STATE_JOINED: Self = Self(1 << 13);
+    /// The same blocks with keys, queries, values and products in BF16, half the bytes, in
+    /// four kernels. It goes before the others.
+    pub const STATE_ROUNDED: Self = Self(1 << 14);
     /// Sorts the routes on 32 threadgroups, and not on one.
     pub const SORT: Self = Self(1 << 18);
     /// Scores 64 rows by 32 experts at a time in the matrix units.

@@ -131,6 +131,18 @@ pub(crate) fn stretches(layers: &[Persistent], capacity: usize, origin: usize, p
     list
 }
 
+/// The blocks that share an expansion where the session leaves the choice to the
+/// engine. The larger count needs a prompt that runs whole with either one: the
+/// stretches that its memory would cause have narrower blocks and were not timed.
+#[cfg(feature = "prefill-fp16")]
+pub(crate) fn shared_blocks(layers: &[Persistent], capacity: usize, origin: usize, prompt: usize, tight: bool,
+    plan: &crate::prefill::Plan) -> usize
+{
+    let usual = crate::prefill::auto_shared_blocks(prompt, tight);
+    let whole = |count| stretches(layers, capacity, origin, prompt, count, plan).is_empty();
+    crate::prefill::more_shared_blocks(prompt, tight).filter(|&more| whole(more) && whole(usual)).unwrap_or(usual)
+}
+
 /// Bytes outside the caches of a prompt that runs as `plan` says from its
 /// position `from`, with the work space after position `end`.
 #[cfg(feature = "prefill-fp16")]
@@ -268,6 +280,39 @@ mod tests {
         assert!(in_stretches(&workspace, 60_000, 4).is_empty());
         let workspace = DecodeWorkspace::new(32_768, 8 << 30).unwrap();
         assert!(in_stretches(&workspace, 10_000, 4).is_empty());
+    }
+
+    /// Eight blocks cost nothing beside the caches of the default context, and never change
+    /// a prompt that runs whole into one that runs in stretches.
+    #[test]
+    fn eight_blocks_share_an_expansion_where_the_prompt_runs_whole() {
+        let count = |capacity, origin, tokens, tight| {
+            let workspace = DecodeWorkspace::new(capacity, 16 << 30).unwrap();
+            let plan = Plan::new(90, true).with_wide_hybrid(auto_width(tokens, true));
+            shared_blocks(workspace.persistent(), workspace.capacity(), origin, tokens, tight, &plan)
+        };
+        let default = DecodeWorkspace::new(102_400, 8 << 30).unwrap();
+        for tokens in [10_000, 17_000, 30_000, 50_000] {
+            assert_eq!(count(102_400, 0, tokens, false), 8, "{tokens}");
+            assert_eq!(prompt(&default, tokens, 8).1, [0; 3], "{tokens}");
+            // A context just above the prompt, as in the timed runs.
+            assert_eq!(count(tokens + 1, 0, tokens, false), 8, "{tokens}");
+            assert_eq!(count(102_400, 0, tokens, true), auto_shared_blocks(tokens, true), "{tokens}");
+        }
+        for tokens in [300, 9_999, 50_001, 95_000] {
+            assert_eq!(count(131_072, 0, tokens, false), auto_shared_blocks(tokens, false), "{tokens}");
+        }
+        let mut kept = 0;
+        for capacity in (16_384..=131_072).step_by(4_096) {
+            let workspace = DecodeWorkspace::new(capacity, 16 << 30).unwrap();
+            for tokens in (10_000..=50_000).step_by(5_000).filter(|&tokens| tokens < capacity) {
+                let [usual, more] = [4, 8].map(|most| in_stretches(&workspace, tokens, most).is_empty());
+                let expected = if usual && more { 8 } else { 4 };
+                assert_eq!(count(capacity, 0, tokens, false), expected, "{capacity} {tokens}");
+                kept += usize::from(expected == 4);
+            }
+        }
+        assert!(kept > 0, "some contexts have no room for eight");
     }
 
     #[test]

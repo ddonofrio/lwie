@@ -42,6 +42,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const ROUNDED: usize = size_of::<u16>();
+const CHUNK_BYTES: usize = CHUNK * EXPERT_BYTES as usize;
 const WIDE: usize = ROW * STREAMS as usize;
 const INNER: usize = EXPERT_WIDTH as usize;
 const RANK: usize = MIX_RANK as usize;
@@ -995,6 +996,9 @@ impl Engine {
             }
             before = copy.position;
         }
+        // SAFETY: a pass waits for its commands. The guesses of the reply before lie in
+        // slots that this prompt can borrow.
+        unsafe { self.store.end_guesses(true) };
         self.prepare_prompt(options)?;
         let answers = matches!(rest, Rest::Answer);
         let options = &options.at(if answers { (tokens.len() - 1).max(1) } else { tokens.len() });
@@ -1019,9 +1023,14 @@ impl Engine {
         self.window_held = false;
         // SAFETY: no command of this engine is running, and the caller has dropped the last window.
         unsafe { self.store.take_back(0) };
+        let reads_ahead = self.experts.reads_ahead(0);
+        let needed = self.needed(options, rows, count, tokens.len(), end);
+        // The guesses of the reply get a chunk of it, after those of the window.
+        let guessing = (window.div_ceil(CHUNK_BYTES) + 1) * CHUNK_BYTES;
+        let needed = if reads_ahead && options.inside && guessing <= self.store.front() { needed.max(guessing) } else { needed };
         let borrowed = match options.borrow {
             // SAFETY: as above.
-            true => unsafe { self.borrow(self.needed(options, rows, count, tokens.len(), end), options.inside) },
+            true => unsafe { self.borrow(needed, options.inside) },
             false => Ok(None),
         };
         let mut begun = Duration::ZERO;
@@ -1038,7 +1047,13 @@ impl Engine {
         // these slots back. A store without a plan does not wait for that.
         let held = if read.is_ok() { window } else { 0 };
         // SAFETY: every command has ended, and of the memory only the window is left.
-        unsafe { self.store.take_back(held) };
+        unsafe {
+            if read.is_ok() && reads_ahead {
+                self.store.take_back_for_guesses(held);
+            } else {
+                self.store.take_back(held);
+            }
+        }
         let lent = match (&read, &self.room) {
             _ if self.store.lent() > 0 => 0,
             (Ok(_), Some(_)) if options.borrow => window.div_ceil(CHUNK * EXPERT_BYTES as usize) * CHUNK,
@@ -1060,6 +1075,8 @@ impl Engine {
             }
         }
         session.tokens = end as u32;
+        session.prompt = session.tokens;
+        self.experts.begin_reply();
         session.broken = false;
         (read.tokens, read.chunks, read.total) = (tokens.len(), spans.len(), start.elapsed());
         (read.before, read.after) = (begun, read.total - ended);

@@ -125,7 +125,7 @@ for each block: encode(chain, store, block, matrices, operands)   a barrier befo
 finished = finish(chain, store)
 ```
 
-`Options::guesses` lets the route also write what a read-ahead needs, and is off by default. Then the kernels have none of that code. Nothing reads ahead yet, which is [issue #107](https://github.com/ddonofrio/lwie/issues/107).
+`Options::guesses` lets the route also write what a read-ahead needs. The engine sets it for its rule. A pass that reads nothing ahead runs kernels without any of that code. [Reading experts ahead](read-ahead.md) uses it.
 
 | `Guesses` | For each row |
 | --- | --- |
