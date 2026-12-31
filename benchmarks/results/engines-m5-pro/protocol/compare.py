@@ -187,6 +187,7 @@ def frame(title, note, panels, heads, width=12.5, sharey=False):
 
 
 def save(fig, out, name, head, rows):
+    name = f"four-{name}"
     out.mkdir(parents=True, exist_ok=True)
     for ext in ("svg", "png"):
         fig.savefig(out / f"{name}.{ext}", dpi=140, facecolor="white", metadata={"Date": None} if ext == "svg" else None)
@@ -418,7 +419,7 @@ def behind(data):
 
 
 def figure(name, words):
-    return [f"![{words}](figures/{name}.png)", "", f"[CSV](figures/{name}.csv) · [SVG](figures/{name}.svg)", ""]
+    return [f"![{words}](figures/four-{name}.png)", "", f"[CSV](figures/four-{name}.csv) · [SVG](figures/four-{name}.svg)", ""]
 
 
 def borrowed(folder, sub, names):

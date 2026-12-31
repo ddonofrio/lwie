@@ -26,25 +26,25 @@ A prompt of 100,000 tokens, the length at which all four engines have a value. H
 
 **Figure 1. Generation speed: LWIE beside llama.cpp, oMLX and Splash**
 
-![Generation speed: LWIE beside llama.cpp, oMLX and Splash](figures/lead-generation.png)
+![Generation speed: LWIE beside llama.cpp, oMLX and Splash](figures/four-lead-generation.png)
 
-[CSV](figures/lead-generation.csv) · [SVG](figures/lead-generation.svg)
+[CSV](figures/four-lead-generation.csv) · [SVG](figures/four-lead-generation.svg)
 
 ### Prompt reading speed
 
 **Figure 2. Prompt reading speed: LWIE beside llama.cpp, oMLX and Splash**
 
-![Prompt reading speed: LWIE beside llama.cpp, oMLX and Splash](figures/lead-first-token.png)
+![Prompt reading speed: LWIE beside llama.cpp, oMLX and Splash](figures/four-lead-first-token.png)
 
-[CSV](figures/lead-first-token.csv) · [SVG](figures/lead-first-token.svg)
+[CSV](figures/four-lead-first-token.csv) · [SVG](figures/four-lead-first-token.svg)
 
 ### Whole requests per hour
 
 **Figure 3. Whole requests per hour: LWIE beside llama.cpp, oMLX and Splash**
 
-![Whole requests per hour: LWIE beside llama.cpp, oMLX and Splash](figures/lead-request.png)
+![Whole requests per hour: LWIE beside llama.cpp, oMLX and Splash](figures/four-lead-request.png)
 
-[CSV](figures/lead-request.csv) · [SVG](figures/lead-request.svg)
+[CSV](figures/four-lead-request.csv) · [SVG](figures/four-lead-request.svg)
 
 ## The four engines by prompt length
 
@@ -54,25 +54,25 @@ Coding prompts of 10K to 125K tokens in llama.cpp and oMLX, and new texts of 4,0
 
 **Figure 4. Generation speed by prompt length**
 
-![Generation speed by prompt length](figures/generation-by-length.png)
+![Generation speed by prompt length](figures/four-generation-by-length.png)
 
-[CSV](figures/generation-by-length.csv) · [SVG](figures/generation-by-length.svg)
+[CSV](figures/four-generation-by-length.csv) · [SVG](figures/four-generation-by-length.svg)
 
 ### Prompt reading speed
 
 **Figure 5. Prompt reading speed by prompt length**
 
-![Prompt reading speed by prompt length](figures/first-token-by-length.png)
+![Prompt reading speed by prompt length](figures/four-first-token-by-length.png)
 
-[CSV](figures/first-token-by-length.csv) · [SVG](figures/first-token-by-length.svg)
+[CSV](figures/four-first-token-by-length.csv) · [SVG](figures/four-first-token-by-length.svg)
 
 ### Whole requests per hour
 
 **Figure 6. Whole requests per hour by prompt length**
 
-![Whole requests per hour by prompt length](figures/request-by-length.png)
+![Whole requests per hour by prompt length](figures/four-request-by-length.png)
 
-[CSV](figures/request-by-length.csv) · [SVG](figures/request-by-length.svg)
+[CSV](figures/four-request-by-length.csv) · [SVG](figures/four-request-by-length.svg)
 
 ### How much faster LWIE is
 
@@ -80,17 +80,17 @@ At the prompt of 100,000 tokens.
 
 **Figure 7. How much faster LWIE is than each engine**
 
-![How much faster LWIE is than each engine](figures/lead-by-length.png)
+![How much faster LWIE is than each engine](figures/four-lead-by-length.png)
 
-[CSV](figures/lead-by-length.csv) · [SVG](figures/lead-by-length.svg)
+[CSV](figures/four-lead-by-length.csv) · [SVG](figures/four-lead-by-length.svg)
 
 ### Generation speed by kind of text
 
 **Figure 8. Generation speed by kind of text**
 
-![Generation speed by kind of text](figures/texts-generation.png)
+![Generation speed by kind of text](figures/four-texts-generation.png)
 
-[CSV](figures/texts-generation.csv) · [SVG](figures/texts-generation.svg)
+[CSV](figures/four-texts-generation.csv) · [SVG](figures/four-texts-generation.svg)
 
 ## Memory
 
@@ -98,15 +98,15 @@ The three engines that ran OmniCoder-9B, LWIE among them, with MTP. The memory i
 
 **Figure 9. Memory while the prompt is read, peak**
 
-![Memory while the prompt is read, peak](figures/memory-prompt-by-length.png)
+![Memory while the prompt is read, peak](figures/four-memory-prompt-by-length.png)
 
-[CSV](figures/memory-prompt-by-length.csv) · [SVG](figures/memory-prompt-by-length.svg)
+[CSV](figures/four-memory-prompt-by-length.csv) · [SVG](figures/four-memory-prompt-by-length.svg)
 
 **Figure 10. Memory while the reply is written, peak**
 
-![Memory while the reply is written, peak](figures/memory-reply-by-length.png)
+![Memory while the reply is written, peak](figures/four-memory-reply-by-length.png)
 
-[CSV](figures/memory-reply-by-length.csv) · [SVG](figures/memory-reply-by-length.svg)
+[CSV](figures/four-memory-reply-by-length.csv) · [SVG](figures/four-memory-reply-by-length.svg)
 
 ## Qwen3.5 in numbers: LWIE, llama.cpp and oMLX
 
