@@ -80,8 +80,8 @@ mod beat {
 
     /// Between two requests for residency, half of the shortest time that one was seen to last.
     const BEAT: Duration = Duration::from_millis(500);
-    /// How long the memory stays resident after the last use.
-    const WINDOW: Duration = Duration::from_secs(180);
+    /// How long the memory stays resident after the last use: until the model unloads.
+    pub(super) const WINDOW: Duration = Duration::from_millis(u64::MAX);
     /// Seconds in place of [`WINDOW`]. Zero lets the memory go after every request.
     const VARIABLE: &str = "LWIE_KEEP_RESIDENT_SECONDS";
 
@@ -210,7 +210,7 @@ mod tests {
     fn it_first_asks_when_a_request_comes() {
         let queue = Queue::new(OwnedMetal(std::ptr::null()));
         drop(queue.command());
-        let (queue, _kept, asked) = keep(queue, MS, Duration::from_secs(60));
+        let (queue, _kept, asked) = keep(queue, MS, beat::WINDOW);
         assert_eq!((asks(&asked), asked.load(SeqCst)), (0, 0));
         queue.arrive();
         wait_past(&asked, 2);
