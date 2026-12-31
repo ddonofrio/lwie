@@ -21,20 +21,22 @@ The charts of memory are apart: they show the three engines that ran OmniCoder-9
 
 | Values | Study | Read from |
 | --- | --- | --- |
-| llama.cpp | [Qwen3.5 of the beta beside llama.cpp](../omnicoder-m5-pro-v5/method.md) | `data/results/cells.csv`, the first request of each process |
-| oMLX, and LWIE on Qwen3.5 | [OmniCoder in LWIE and oMLX](../omnicoder-omlx-m5-pro/method.md) | `data/results/cells.csv` |
+| llama.cpp, and LWIE on Qwen3.5 beside it | [The final version of Qwen3.5 beside llama.cpp](../omnicoder-m5-pro-v6/method.md) | `data/results/cells.csv`, the first request of each process |
+| oMLX, and LWIE on Qwen3.5 beside it | [OmniCoder in LWIE and oMLX](../omnicoder-omlx-m5-pro/method.md) | `data/results/cells.csv` |
 | Splash, and LWIE on Qwen4 | [The beta and Splash on Qwen4-35B-A3B](../qwen4-beside-splash-v2/report.md), with its [method](../../qwen4-comparison.md) | The CSV files of `charts/` |
 
 The [report](report.md) names the version of each engine, and its tests check that the values equal the published ones.
 
-## One value of LWIE on Qwen3.5
+## Two values of LWIE on Qwen3.5
 
-LWIE on OmniCoder-9B was measured in two studies, beside llama.cpp and beside oMLX. The tables and the charts of memory show one value of it, that of the newest measured version, and its table of engines names the study. The two studies differ in two ways, and both act on the time to the first token:
+LWIE on OmniCoder-9B was measured in two studies, beside llama.cpp and beside oMLX, at the same version. The two studies time different requests:
 
-- **Version.** The newer version reads a prompt sooner than the one measured beside llama.cpp.
-- **Start of the timed request.** Beside oMLX both engines answer a short request before the timed one, which loads oMLX's model. Beside llama.cpp the timed request is the first one of the process.
+- **Beside llama.cpp** each process loads the model and its first request is the timed one, for both engines. The time to the first token of llama.cpp and of LWIE there holds what a first request costs after the load.
+- **Beside oMLX** both engines answer a short request before the timed one, because oMLX loads its model with its first request.
 
-So a difference between LWIE and llama.cpp in this report joins the two engines, the two versions of LWIE and the two starts. The [report of the comparison with llama.cpp](../omnicoder-m5-pro-v5/report.md) has both engines under one start and one version of LWIE. Generation speed is measured after the first token in both studies.
+So LWIE's time to the first token, and with it the whole request, differs between the two studies, and each value belongs beside the engine of its own study. The tables of the report keep them so: one group has LWIE and llama.cpp from the first study, and another LWIE and oMLX from the second. The list of points where LWIE does not lead compares in the same way. Generation speed is measured after the first token in both studies.
+
+The charts of the four engines draw llama.cpp with its first-request values and oMLX with its values after a short request, each as its study timed it. LWIE in those charts is the one of Qwen4, measured beside Splash. In the charts of memory LWIE's line is the one of the study with oMLX.
 
 ## What the three studies share
 
@@ -55,10 +57,11 @@ The chart of LWIE's lead gives how much higher LWIE's rate is than the other eng
 
 | | llama.cpp | oMLX | Splash |
 | --- | --- | --- | --- |
-| Rounds behind a value | 2 mirrored rounds of each engine | LWIE 2, oMLX 2 to 5, oMLX with its raised memory limit 1 to 2 | 8 replies of each engine in 4 processes, in mirrored order |
-| Value and its line | Midpoint of the rounds, lowest and highest | Median of the rounds, lowest and highest | Median of the replies, lowest and highest median of a process |
+| Rounds behind a value | LWIE 2, llama.cpp 3 | LWIE 2, oMLX 2 to 5, oMLX with its raised memory limit 1 to 2 | 8 replies of each engine in 4 processes, in mirrored order |
+| Value and its line | Median of the rounds, lowest and highest | Median of the rounds, lowest and highest | Median of the replies, lowest and highest median of a process |
 | Drafts of the rival | MTP with 4 drafts | Its own adaptive MTP | The draft of its own launch |
 | Drafts of LWIE | Adaptive MTP, its default | Adaptive MTP, its default | DFlash2, its default |
+| Timed request | The first one of a new process, for both engines | The one after a short request, for both engines | A request after the warm-up of the process |
 | Prompts | Coding prompts of 10K to 125K tokens, prose and conversation of 10K | The same prompts | Short prompts, new texts of 64 to 129,000 tokens, second turns, rewritten texts |
 | Memory | Wired memory of the Mac above its level before the process | The same | Peak of the process, and wired memory of the whole Mac |
 
