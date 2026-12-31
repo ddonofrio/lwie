@@ -517,7 +517,19 @@ fn first_request_measure() {
                 }
                 requests.pop();
                 for (request, pause) in requests {
-                    let ask_ms = pause.map_or(0.0, |(fill, seconds)| filler.fill(&model, &asked, fill, Duration::from_secs_f64(seconds)));
+                    let ask_ms = pause.map_or(0.0, |(fill, seconds)| {
+                        let short = fill == "short";
+                        let ms = filler.fill(&model, &asked, if short { "sleep" } else { fill }, Duration::from_secs_f64(seconds));
+                        if !short { return ms; }
+                        // A request of 300 tokens and 8 steps, 9 ms before the timed one.
+                        let begin = Instant::now();
+                        model.reset().unwrap();
+                        let mut token = model.greedy(&ids[..300]).unwrap();
+                        for _ in 0..8 { token = model.greedy(&[token]).unwrap(); }
+                        let ms = elapsed(begin);
+                        std::thread::sleep(Duration::from_millis(9));
+                        ms
+                    });
                     unsafe { lwie_metal_mark() };
                     let begin = Instant::now();
                     model.reset().unwrap();
