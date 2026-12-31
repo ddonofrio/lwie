@@ -40,6 +40,15 @@ So a difference between LWIE and llama.cpp in this report joins the two engines,
 - **The request.** One request at a time. A reply has 1,024 tokens. The requests on Qwen3.5 and those by length on Qwen4 run at temperature 0.
 - **The values.** Generation speed counts the tokens after the first one. The first token is the first text of the reply. The whole request is the prompt and the reply.
 
+## Higher is better in the charts of speed
+
+The charts of the four engines show every speed so that the higher value is the better one. Two of them turn a measured time into a rate, and the tables keep the times in seconds:
+
+- **Prompt reading speed** is the length of the prompt in tokens divided by the time to the first token. The length is the nominal one of the prompt, the same for every engine.
+- **Whole requests per hour** is 3,600 divided by the seconds of the whole request, the prompt and a reply of 1,024 tokens.
+
+The chart of LWIE's lead gives how much higher LWIE's rate is than the other engine's. Each of these charts shows every engine once for each model, with its drafts on. The values without drafts are in the tables and in the charts of each comparison.
+
 ## What differs
 
 | | llama.cpp | oMLX | Splash |

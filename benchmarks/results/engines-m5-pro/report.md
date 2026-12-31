@@ -20,7 +20,7 @@ LWIE on Qwen3.5 has its newest values everywhere, those of 0.59.18-beta. llama.c
 
 ## Where LWIE's lead is largest
 
-With drafts in every engine, at the prompt of each model where the lead is largest. On Qwen3.5 that is the length with the largest lead over both llama.cpp and oMLX.
+With drafts in every engine, at the prompt of each model where the lead is largest. On Qwen3.5 that is the length with the largest lead over both llama.cpp and oMLX. Higher is better in every chart of speed: the charts show the time to the first token as the prompt tokens read in a second, and the time of the whole request as the requests finished in an hour. The tables have the times in seconds.
 
 ### Generation speed
 
@@ -30,19 +30,19 @@ With drafts in every engine, at the prompt of each model where the lead is large
 
 [CSV](figures/lead-generation.csv) · [SVG](figures/lead-generation.svg)
 
-### Time to first token
+### Prompt reading speed
 
-**Figure 2. Time to first token: LWIE beside llama.cpp, oMLX and Splash**
+**Figure 2. Prompt reading speed: LWIE beside llama.cpp, oMLX and Splash**
 
-![Time to first token: LWIE beside llama.cpp, oMLX and Splash](figures/lead-first-token.png)
+![Prompt reading speed: LWIE beside llama.cpp, oMLX and Splash](figures/lead-first-token.png)
 
 [CSV](figures/lead-first-token.csv) · [SVG](figures/lead-first-token.svg)
 
-### Whole request
+### Whole requests per hour
 
-**Figure 3. Whole request: LWIE beside llama.cpp, oMLX and Splash**
+**Figure 3. Whole requests per hour: LWIE beside llama.cpp, oMLX and Splash**
 
-![Whole request: LWIE beside llama.cpp, oMLX and Splash](figures/lead-request.png)
+![Whole requests per hour: LWIE beside llama.cpp, oMLX and Splash](figures/lead-request.png)
 
 [CSV](figures/lead-request.csv) · [SVG](figures/lead-request.svg)
 
@@ -58,25 +58,25 @@ Every engine with its drafts on: adaptive MTP in LWIE and oMLX and MTP with 4 dr
 
 [CSV](figures/generation-by-length.csv) · [SVG](figures/generation-by-length.svg)
 
-### Time to first token
+### Prompt reading speed
 
-**Figure 5. Time to first token by prompt length**
+**Figure 5. Prompt reading speed by prompt length**
 
-![Time to first token by prompt length](figures/first-token-by-length.png)
+![Prompt reading speed by prompt length](figures/first-token-by-length.png)
 
 [CSV](figures/first-token-by-length.csv) · [SVG](figures/first-token-by-length.svg)
 
-### Whole request
+### Whole requests per hour
 
-**Figure 6. Whole request by prompt length**
+**Figure 6. Whole requests per hour by prompt length**
 
-![Whole request by prompt length](figures/request-by-length.png)
+![Whole requests per hour by prompt length](figures/request-by-length.png)
 
 [CSV](figures/request-by-length.csv) · [SVG](figures/request-by-length.svg)
 
 ### LWIE's lead
 
-The change of LWIE against each engine, on the same model in both. Above zero is faster generation. Below zero is a sooner first token and a shorter request.
+How much faster LWIE is than each engine, on the same model in both.
 
 **Figure 7. LWIE’s lead over each engine by prompt length**
 

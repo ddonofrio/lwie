@@ -34,6 +34,29 @@ METRICS = (
     ("first-token", "Time to first token", "ttft_ns", 1e9, "s", False, "first-token"),
     ("request", "Whole request", "total_ns", 1e9, "s", False, "request"),
 )
+# How a chart shows a measure, so that higher is better in every chart of speed: title and unit.
+SHOWN = {
+    "generation": ("Generation speed", "Tokens per second"),
+    "first-token": ("Prompt reading speed", "Prompt tokens per second, up to the first token"),
+    "request": ("Whole requests per hour", "Requests per hour, each with a reply of 1,024 tokens"),
+}
+NOMINAL = {"code-64": 64, "code-256": 256, "code-1k": 1024, "code-4k": 4000, "code-32k": 32000, "code-100k": 100000, "code-129k": 129000}
+
+
+def shown(metric, stat, tokens):
+    """The value of a chart: a time becomes a rate. `stat` is middle, lowest, highest."""
+    if metric[0] == "first-token":
+        return tuple(tokens / stat[k] for k in (0, 2, 1))
+    if metric[0] == "request":
+        return tuple(3600 / stat[k] for k in (0, 2, 1))
+    return tuple(stat)
+
+
+def gain(metric, percent):
+    """A change of a time, in percent, as the change of its rate."""
+    return percent if metric[5] else 100 * (100 / (100 + percent) - 1)
+
+
 MEMORY = (
     ("memory-prompt", "Memory while the prompt is read, peak", "prompt_peak", GIB, "GiB", False, None),
     ("memory-reply", "Memory while the reply is written, peak", "reply_peak", GIB, "GiB", False, None),
@@ -156,7 +179,7 @@ class Data:
         both = [c for c in self.lengths() if (c, LLAMA) in leads and (c, OMLX) in leads]
         case = max(both, key=lambda c: min(sign * leads[c, LLAMA], sign * leads[c, OMLX]))
         ordinary = [g for g, _ in GROUPS if g not in APART]
-        four = self.leads4(metric[6], ordinary)
+        four = {k: v for k, v in self.leads4(metric[6], ordinary).items() if metric[0] != "first-token" or k[1] in NOMINAL}
         return case, max(four, key=lambda k: sign * four[k])
 
 
@@ -195,7 +218,7 @@ def versions(data):
     return f"Mac mini, M5 Pro, 24 GiB · LWIE {data.ours.summary['version']} on Qwen3.5 · replies of 1,024 tokens, one request at a time"
 
 
-NOTE = "Solid: OmniCoder-9B in 8 bits (llama.cpp, oMLX, LWIE). Dashed: Qwen4-35B-A3B (Splash, LWIE). Mac mini, M5 Pro, 24 GiB."
+NOTE = "Higher is better. Solid: OmniCoder-9B in 8 bits (llama.cpp, oMLX, LWIE). Dashed: Qwen4-35B-A3B (Splash, LWIE). Mac mini, M5 Pro, 24 GiB."
 
 
 def series(data, metric, setting):
@@ -203,11 +226,11 @@ def series(data, metric, setting):
     lines = {}
     for engine in (LLAMA, OMLX, LWIE):
         points = [(int(c.split("-")[2]) // 1000, data.value(engine, c, setting, metric)) for c in data.lengths()]
-        lines[engine] = [(x, *v) for x, v in points if v]
+        lines[engine] = [(x, *(shown(metric, v, x * 1000) if metric[6] else v)) for x, v in points if v]
     if setting == DRAFTS and metric[6]:
         long = data.splash.get((metric[6], "length-long"), {})
         for engine in (SPLASH, LWIE4):
-            lines[engine] = [(THOUSANDS[p], *pair[engine]) for p, pair in long.items()]
+            lines[engine] = [(THOUSANDS[p], *shown(metric, pair[engine], NOMINAL[p])) for p, pair in long.items()]
     return {k: v for k, v in lines.items() if v}
 
 
@@ -220,7 +243,8 @@ def named(engine, setting):
 
 def by_length(data, metric, out, name=None, title=None, settings=(PLAIN, DRAFTS)):
     key, words, _, _, unit, higher, _ = metric
-    better = "higher is better" if higher else "lower is better"
+    if metric[6]:
+        words, unit = SHOWN[key]
     note = NOTE if metric[6] else "OmniCoder-9B in 8 bits · Mac mini, M5 Pro, 24 GiB · lower is better · the axis does not start at zero"
     fig, axs = frame(title or f"{words} by prompt length", note, len(settings),
                      [f"{s}{'' if s == DRAFTS else ', Qwen3.5 alone'}" if len(settings) > 1 else "Every engine with its drafts on" for s in settings],
@@ -248,7 +272,7 @@ def by_length(data, metric, out, name=None, title=None, settings=(PLAIN, DRAFTS)
         ax.set_xlim(0, 146)
         ax.set_xticks(range(10, 131, 10))
         ax.set_xlabel("Prompt tokens (K)", labelpad=8)
-        ax.set_ylabel(f"{'Seconds' if unit == 's' else 'Tokens per second'}, {better}" if unit != "GiB" else "Wired memory above the level before the process (GiB)")
+        ax.set_ylabel(unit if unit != "GiB" else "Wired memory above the level before the process (GiB)")
         legend(fig, ax, 3 if setting == DRAFTS else None)
     save(fig, out, name or f"{key}-by-length", ["setting", "engine", "prompt_k", "value", "lowest", "highest"], rows)
 
@@ -256,25 +280,25 @@ def by_length(data, metric, out, name=None, title=None, settings=(PLAIN, DRAFTS)
 def lead_by_length(data, out):
     """LWIE's change against each rival, with drafts: one panel for each measure."""
     fig, axs = frame("LWIE’s lead over each engine by prompt length",
-                     "With drafts. Against llama.cpp and oMLX on OmniCoder-9B in 8 bits, against Splash on Qwen4-35B-A3B. Each line compares the same model in both engines.",
-                     3, [f"{m[1]} ({'higher' if m[5] else 'lower'} is better)" for m in METRICS], width=14)
+                     "How much faster LWIE is, higher is better. With drafts. Against llama.cpp and oMLX on OmniCoder-9B in 8 bits, against Splash on Qwen4-35B-A3B, the same model in both engines.",
+                     3, [SHOWN[m[0]][0] for m in METRICS], width=14)
     rows = []
     for ax, metric in zip(axs, METRICS):
         leads = data.leads(metric, DRAFTS)
-        lines = {rival: [(int(c.split("-")[2]) // 1000, leads[c, rival]) for c in data.lengths() if (c, rival) in leads] for rival in (LLAMA, OMLX)}
+        lines = {rival: [(int(c.split("-")[2]) // 1000, gain(metric, leads[c, rival])) for c in data.lengths() if (c, rival) in leads] for rival in (LLAMA, OMLX)}
         four = data.leads4(metric[6], ("length-long",))
-        lines[SPLASH] = [(THOUSANDS[p], v) for (_, p), v in four.items()]
+        lines[SPLASH] = [(THOUSANDS[p], gain(metric, v)) for (_, p), v in four.items()]
         for rival, points in lines.items():
             color, dash, mark = LOOK[rival]
-            ax.plot(*zip(*points), dash, color=color, lw=2, marker=mark, ms=6.5, mec="white", mew=1, label=f"LWIE against {rival}", zorder=3)
+            ax.plot(*zip(*points), dash, color=color, lw=2, marker=mark, ms=6.5, mec="white", mew=1, label=f"LWIE over {rival}", zorder=3)
             ax.text(points[-1][0] + 3, points[-1][1], f"{points[-1][1]:+.0f}%", va="center", fontsize=9.5, color=INK)
             rows += [[metric[0], rival, *p] for p in points]
-        ax.axhline(0, color=INK, lw=1)
+        ax.set_ylim(bottom=0)
         ax.set_xlim(0, 150)
         ax.set_xticks(range(10, 131, 20))
         ax.set_xlabel("Prompt tokens (K)", labelpad=8)
         ax.yaxis.set_major_formatter(lambda v, _: f"{v:+.0f}%")
-    axs[0].set_ylabel("LWIE’s change against the other engine")
+    axs[0].set_ylabel("LWIE faster than the other engine by")
     legend(fig, axs[1])
     save(fig, out, "lead-by-length", ["measure", "rival", "prompt_k", "change_percent"], rows)
 
@@ -283,14 +307,15 @@ def headline(data, metric, out):
     """The four engines at the point where LWIE's lead is largest, each model in its panel."""
     key, words, _, _, unit, higher, measure = metric
     case, (group, prompt) = data.widest(metric)
-    three = [(e, data.value(e, case, DRAFTS, metric)) for e in (LLAMA, OMLX, LWIE)]
+    words, unit = SHOWN[key]
+    three = [(e, shown(metric, data.value(e, case, DRAFTS, metric), int(case.split("-")[2]))) for e in (LLAMA, OMLX, LWIE)]
     pair = data.splash[measure, group][prompt]
-    four = [(SPLASH, pair[SPLASH]), (LWIE4, pair[LWIE4])]
+    four = [(e, shown(metric, pair[e], NOMINAL.get(prompt))) for e in (SPLASH, LWIE4)]
     tokens = prompt.split("-")[1] if "-" in prompt else prompt
     places = {"64": "64", "256": "256", "1k": "1,024", "4k": "4,000", "32k": "32,000", "100k": "100,000", "129k": "129,000"}
     where4 = f"prompt of {places[tokens]} tokens" if tokens in places else f"short prompt, `{prompt}`"
     fig, axs = frame(f"{words}: LWIE beside llama.cpp, oMLX and Splash",
-                     f"Mac mini, M5 Pro, 24 GiB · with drafts · the point of each model where LWIE’s lead is largest · {'higher' if higher else 'lower'} is better",
+                     f"Mac mini, M5 Pro, 24 GiB · with drafts · the point of each model where LWIE’s lead is largest · higher is better",
                      2, [f"{MODEL3} · prompt of {label_of(case)} tokens", f"{MODEL4} · {where4}"], width=12.5)
     rows = []
     for ax, bars, model in ((axs[0], three, MODEL3), (axs[1], four, MODEL4)):
@@ -299,9 +324,9 @@ def headline(data, metric, out):
             mine = engine in (LWIE, LWIE4)
             ax.bar(i, middle, width=0.62, color=LOOK[engine][0], zorder=2)
             ax.vlines(i, low, high, color=INK, lw=1.2, zorder=3)
-            text = f"{number(middle)} {unit}"
+            text = number(middle)
             if mine:
-                gains = [f"{change(ours, v[0]):+.0f}% against {e}" for e, v in bars[:-1]]
+                gains = [f"{change(ours, v[0]):+.0f}% over {e}" for e, v in bars[:-1]]
                 text += "\n" + "\n".join(gains)
             ax.text(i, high + max(b[1][2] for b in bars) * 0.02, text, ha="center", va="bottom", fontsize=11 if mine else 10.5, color=INK, weight="bold" if mine else "normal")
             rows.append([model, case if model == MODEL3 else prompt, engine.split(",")[0], middle, low, high])
@@ -310,8 +335,8 @@ def headline(data, metric, out):
             tick.set_color(INK)
             tick.set_weight("bold" if engine in (LWIE, LWIE4) else "normal")
         ax.set_xlim(-0.6, len(bars) - 0.4)
-        ax.set_ylim(0, max(b[1][2] for b in bars) * (1.3 if higher else 1.22))
-        ax.set_ylabel(unit[0].upper() + unit[1:] if unit != "s" else "Seconds")
+        ax.set_ylim(0, max(b[1][2] for b in bars) * 1.3)
+        ax.set_ylabel(unit, fontsize=9)
     fig.text(0.03, 0.035, "llama.cpp and oMLX ran OmniCoder-9B and Splash ran Qwen4-35B-A3B. LWIE ran both, and stands beside each engine with the same model.", fontsize=9.5, color=SOFT)
     fig.subplots_adjust(bottom=0.17)
     save(fig, out, f"lead-{key}", ["model", "prompt", "engine", "value", "lowest", "highest"], rows)
@@ -468,15 +493,16 @@ def report(data, chosen):
         text += [f"LWIE on Qwen3.5 has its newest values everywhere, those of {ours}. llama.cpp was measured beside LWIE {old}, and its values are those of that series. "
                  "The [method](method.md#one-value-of-lwie-on-qwen35) states what differs between the two series.", ""]
     text += ["## Where LWIE's lead is largest", "",
-             "With drafts in every engine, at the prompt of each model where the lead is largest. On Qwen3.5 that is the length with the largest lead over both llama.cpp and oMLX.", ""]
+             "With drafts in every engine, at the prompt of each model where the lead is largest. On Qwen3.5 that is the length with the largest lead over both llama.cpp and oMLX. "
+             "Higher is better in every chart of speed: the charts show the time to the first token as the prompt tokens read in a second, and the time of the whole request as the requests finished in an hour. The tables have the times in seconds.", ""]
     for metric in METRICS[:2]:
-        text += [f"### {metric[1]}", "", *figure(f"lead-{metric[0]}", f"{metric[1]}: LWIE beside llama.cpp, oMLX and Splash")]
-    text += ["### Whole request", "", *figure("lead-request", "Whole request: LWIE beside llama.cpp, oMLX and Splash"),
+        text += [f"### {SHOWN[metric[0]][0]}", "", *figure(f"lead-{metric[0]}", f"{SHOWN[metric[0]][0]}: LWIE beside llama.cpp, oMLX and Splash")]
+    text += ["### Whole requests per hour", "", *figure("lead-request", "Whole requests per hour: LWIE beside llama.cpp, oMLX and Splash"),
              "## The four engines by prompt length", "",
              "Every engine with its drafts on: adaptive MTP in LWIE and oMLX and MTP with 4 drafts in llama.cpp on OmniCoder-9B, DFlash2 in LWIE and Splash's own draft on Qwen4. Coding prompts of 10K to 125K tokens on OmniCoder-9B, and new texts of 4,000 to 129,000 tokens on Qwen4. The [tables](#qwen35-in-numbers-lwie-llamacpp-and-omlx) have the values without drafts.", ""]
     for metric in METRICS:
-        text += [f"### {metric[1]}", "", *figure(f"{metric[0]}-by-length", f"{metric[1]} by prompt length")]
-    text += ["### LWIE's lead", "", "The change of LWIE against each engine, on the same model in both. Above zero is faster generation. Below zero is a sooner first token and a shorter request.", "",
+        text += [f"### {SHOWN[metric[0]][0]}", "", *figure(f"{metric[0]}-by-length", f"{SHOWN[metric[0]][0]} by prompt length")]
+    text += ["### LWIE's lead", "", "How much faster LWIE is than each engine, on the same model in both.", "",
              *figure("lead-by-length", "LWIE’s lead over each engine by prompt length"),
              "### Generation speed by kind of text", "", *figure("texts-generation", "Generation speed by kind of text"),
              "## Memory", "",
