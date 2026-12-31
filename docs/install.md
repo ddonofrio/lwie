@@ -43,20 +43,20 @@ The local binaries use the Apple system frameworks and the installed module. Pyt
 
 ## 3. Build from the pinned source
 
-Use a fresh directory. The explicit Git revision fixes the application and module sources. It is 0.59.3-beta. `--locked` uses the committed dependency versions.
+Use a fresh directory. The tag `v0.59.25-beta` fixes the application and module sources. `--locked` uses the committed dependency versions.
 
 ```sh
 mkdir -p "$HOME/src"
 cd "$HOME/src"
 git clone https://github.com/ddonofrio/lwie.git lwie-beta
 cd lwie-beta
-git switch --detach acb3164f7e56c1b67ada913802368dddd2fc0017
+git switch --detach v0.59.25-beta
 git rev-parse HEAD
 unset CARGO_TARGET_DIR LWIE_MODULE_PATH LWIE_PROFILE_DIR
 ./lwie --help
 ```
 
-On first use the [launcher](../lwie) calls [scripts/build](../scripts/build) if any of the three release artifacts is missing. From 0.59.4-beta on, it also builds the [Qwen4 module](../modules/apple-m5-pro/qwen4/guide.md). Expect terminal usage information after compilation. To rebuild after an edit, run the equivalent Cargo command explicitly.
+On first use the [launcher](../lwie) calls [scripts/build](../scripts/build) if one of the release artifacts is missing. It also builds the [Qwen4 module](../modules/apple-m5-pro/qwen4/guide.md). Expect terminal usage information after compilation. To rebuild after an edit, run the equivalent Cargo command explicitly.
 
 ```sh
 cargo build --target-dir target --release --locked -p lwie-cli -p lwied -p lwie-module-qwen35
@@ -208,10 +208,14 @@ On 29 December 2026 the whole guide ran on the Mac mini at `5c0292e3`, 0.58.36-b
 
 - The service reached `Ready`, the console and HTTP answered 42, and the SDK example answered 9.
 - `scripts/check` passed 707 Rust tests, with 109 ignored, and 43 and 19 Python tests. The tokenizer check passed.
-- Homebrew stopped at a question, so section 8 now skips it. The corrected line itself has not run on the Mac.
+- Homebrew stopped at a question, so section 8 now skips it. The corrected line had not run on the Mac that day.
 - The download of the GGUF ran in full on Linux, and its sum matched. The one of the prediction head ran on both.
 
-On 30 December 2026 the guide moved to 0.59.3-beta. Section 3 built at that commit on Linux. The guide has not run from start to finish on the Mac at that commit yet.
+On 31 December 2026 the whole guide ran again on the Mac mini, in an empty home folder, at `83c6fef5`, 0.59.24-beta. No command failed. The tag `v0.59.25-beta` has the same engine, client and service code, and adds a newer report, the tag in the guides and the version number.
+
+- The service reached `Ready` with multi-token prediction on. The console and HTTP answered 42, and the SDK example answered 9.
+- `scripts/check` passed 761 Rust tests, with 125 ignored, and 47 and 25 Python tests. The tokenizer check passed. The corrected Homebrew line of section 8 ran too.
+- Xcode, with the macOS SDK 27.3, and rustup were already there, so the installers of section 2 did not run. The GGUF was a link to an existing file that passed the checksum.
 
 The earlier record is of the 0.0.1 base.
 

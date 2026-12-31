@@ -270,3 +270,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Publish the final comparison of Qwen3.5 with llama.cpp](2026-12-31-beside-llama-final.md)
 - [Compile the Qwen3.5 tests with fewer features, and hold a reader in a Qwen4 test](2026-12-31-test-gates.md)
 - [Refresh the report of the four engines with the final llama.cpp series](2026-12-31-four-engines-final.md)
+- [Pin the tag of the beta in both install guides](2026-12-31-pin-beta-tag.md)

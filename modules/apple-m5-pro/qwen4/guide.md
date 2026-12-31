@@ -60,14 +60,14 @@ Continue only after three `OK`. If you already have a file, put a symbolic link 
 
 ## 3. Build and install
 
-From 0.59.4-beta on, the [build script](../../../scripts/build) and the `./lwie` launcher build this module too. The commit below is one version older, so these steps build it by name, from the root of a checkout. Use the commit of [step 3 of the installation guide](../../../docs/install.md#3-build-from-the-pinned-source). If you did not follow that guide, get it first.
+The [build script](../../../scripts/build) builds the client, the service and the modules of both models. Use the tag of [step 3 of the installation guide](../../../docs/install.md#3-build-from-the-pinned-source). If you did not follow that guide, get it first.
 
 ```sh
 mkdir -p "$HOME/src"
 cd "$HOME/src"
 git clone https://github.com/ddonofrio/lwie.git lwie-beta
 cd lwie-beta
-git switch --detach acb3164f7e56c1b67ada913802368dddd2fc0017
+git switch --detach v0.59.25-beta
 ```
 
 Then build and install.
@@ -75,7 +75,7 @@ Then build and install.
 ```sh
 cd "$HOME/src/lwie-beta"
 unset CARGO_TARGET_DIR LWIE_MODULE_PATH LWIE_PROFILE_DIR
-cargo build --release --locked -p lwie-cli -p lwied -p lwie-module-qwen4
+./scripts/build
 export LWIE_BIN="$HOME/.local/opt/lwie-qwen4/bin"
 install -d -m 755 "$LWIE_BIN"
 install -m 755 target/release/lwie target/release/lwied "$LWIE_BIN/"
@@ -227,6 +227,6 @@ On 2026-12-29, at `5c0292e3`, 0.58.36-beta:
 - On the Mac mini, steps 1 to 4 from start to finish, the console too, with links to the files that were already there. The checkout came from the installation guide.
 - On Linux, the downloads of step 2 from the publishers. The three sums matched, and a download that had stopped continued from where it was.
 
-On 2026-12-30 step 3 moved to 0.59.3-beta. On Linux its build ran at that commit. On the Mac mini the steps have not run there yet.
+On 2026-12-31, on the Mac mini, at `83c6fef5`, 0.59.24-beta: steps 2 to 4 from start to finish after the installation guide, with step 3 as it is now and links to the files that were already there. No command failed. The three sums matched, the draft was on, and the console and HTTP answered. The tag `v0.59.25-beta` has the same engine, client and service code.
 
 Nobody has run the newer first file of the publisher. On 2026-12-31 its first 11,006,560 bytes, the header, were compared with those of the tested one: they are the same.
