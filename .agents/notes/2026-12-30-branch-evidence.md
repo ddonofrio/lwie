@@ -19,4 +19,4 @@ The branches of finished work are deleted before the beta is published. Some rec
 
 ## Open
 
-Three links in the journal and the notes still name `claude/project-thread-nj20oc`, which is in use. Its records move to `main` before that branch goes.
+Three links in the journal and the notes still named a working branch. Since 31 December 2026 its records are on the permanent branch [`benchmark-raw-data`](https://github.com/ddonofrio/lwie/tree/benchmark-raw-data), and the links name that one.

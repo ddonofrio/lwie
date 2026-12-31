@@ -1,0 +1,433 @@
+17:45:02 === docs/install.md
+17:45:02 --- ## 1. Check the target
+17:45:02 ok   [0] uname -m
+        arm64
+17:45:02 ok   [0] sw_vers
+        ProductName:		macOS
+        ProductVersion:		27.2.1
+        BuildVersion:		26B131
+17:45:02 ok   [0] sysctl -n machdep.cpu.brand_string hw.memsize
+        Apple M5 Pro
+        25769803776
+17:45:03 ok   [0] system_profiler SPDisplaysDataType
+              Total Number of Cores: 16
+              Vendor: Apple (0x106b)
+              Metal Support: Metal 4
+              Displays:
+                Display:
+                  Resolution: 1920 x 1080 (1080p FHD - Full High Definition)
+                  UI Looks like: 1920 x 1080 @ 60.00Hz
+                  Main Display: Yes
+                  Mirror: Off
+                  Online: Yes
+                  Rotation: Supported
+17:45:03 ok   [0] df -h "$HOME"
+        Filesystem      Size    Used   Avail Capacity iused ifree %iused  Mounted on
+        /dev/disk3s5   460Gi   420Gi    15Gi    97%    5.7M  152M    4%   /System/Volumes/Data
+17:45:03 --- ## 2. Install build tools
+17:45:03 SKIP, already installed: xcode-select --install
+17:45:03 --- ## 2. Install build tools
+17:45:03 ok   [0] xcode-select -p
+        /Applications/Xcode.app/Contents/Developer
+17:45:03 ok   [0] xcrun --sdk macosx --show-sdk-version
+        27.3
+17:45:03 ok   [0] xcrun --sdk macosx clang --version
+        Apple clang version 21.0.0 (clang-2100.5.3.3)
+        Target: arm64-apple-darwin27.2.0
+        Thread model: posix
+        InstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin
+17:45:03 ok   [0] git --version
+        git version 2.54.0 (Apple Git-157)
+17:45:03 SKIP, already installed: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -
+17:45:03 ok   [0] . "$HOME/.cargo/env"
+17:45:03 ok   [0] rustup toolchain install 1.100.1
+        info: syncing channel updates for 1.100.1-aarch64-apple-darwin
+          1.100.1-aarch64-apple-darwin unchanged - rustc 1.100.1 (20ddd0171 2026-11-25)
+        info: checking for self-update (current version: 1.29.4)
+17:45:03 ok   [0] export RUSTUP_TOOLCHAIN=1.100.1
+17:45:03 ok   [0] rustc -Vv
+        rustc 1.100.1 (20ddd0171 2026-11-25)
+        binary: rustc
+        commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf
+        commit-date: 2026-11-25
+        host: aarch64-apple-darwin
+        release: 1.100.1
+        LLVM version: 23.1.5
+17:45:03 ok   [0] cargo -V
+        cargo 1.100.1 (3acc79c0c 2026-11-05)
+17:45:03 --- ## 3. Build from the pinned source
+17:45:03 ok   [0] mkdir -p "$HOME/src"
+17:45:03 ok   [0] cd "$HOME/src"
+17:45:10 ok   [0] git clone https://github.com/ddonofrio/lwie.git lwie-beta
+        Cloning into 'lwie-beta'...
+        remote: Enumerating objects: 13947, done.
+        remote: Counting objects:   0% (1/6030)remote: Counting objects:   1% (61/6030)remote: Counting objects:   2% (121/6030)remote: Counting objects:   3% (181/6030)remote: Counting objects:   4% (242/6030)remote: Counting objects:   
+        remote: Compressing objects:   0% (1/2648)remote: Compressing objects:   1% (27/2648)remote: Compressing objects:   2% (53/2648)remote: Compressing objects:   3% (80/2648)remote: Compressing objects:   4% (106/2648)remote: Compres
+        Receiving objects:   0% (1/13947)Receiving objects:   1% (140/13947)Receiving objects:   2% (279/13947)Receiving objects:   3% (419/13947)Receiving objects:   4% (558/13947)Receiving objects:   5% (698/13947)Receiving objects:   6
+        Receiving objects: 100% (13947/13947), 83.39 MiB | 18.39 MiB/sReceiving objects: 100% (13947/13947), 90.42 MiB | 18.38 MiB/s, done.
+        Resolving deltas:   0% (0/9426)Resolving deltas:   1% (95/9426)Resolving deltas:   2% (189/9426)Resolving deltas:   3% (284/9426)Resolving deltas:   4% (378/9426)Resolving deltas:   5% (473/9426)Resolving deltas:   6% (566/9426)Re
+17:45:10 ok   [0] cd lwie-beta
+17:45:11 ok   [0] git switch --detach 83c6fef594e56890851e7823e736204bcf06da44
+        HEAD is now at 83c6fef Compile the Qwen3.5 tests with fewer features and steady a Qwen4 test (#360)
+17:45:11 ok   [0] git rev-parse HEAD
+        83c6fef594e56890851e7823e736204bcf06da44
+17:45:11 ok   [0] unset CARGO_TARGET_DIR LWIE_MODULE_PATH LWIE_PROFILE_DIR
+17:45:21 ok   [0] ./lwie --help
+                  Apply the model's reasoning template [possible values: true, false]
+        Module and profile controls:
+              --set <KEY=VALUE>  Override any described setting. Repeat for more settings
+        Examples:
+          lwie -m ./model.gguf            Load a model and watch requests
+          lwie -m omnicoder --help        Inspect the module and its defaults
+          lwie -m omnicoder --console     Load and chat
+          lwie --console                  Control the resident model
+          lwie eject omnicoder-9b         Free model memory
+          lwie stop                       Stop the local daemon
+        Ctrl+C closes this client. The daemon keeps serving the loaded model.
+17:45:21 --- ## 3. Build from the pinned source
+17:45:22 ok   [0] cargo build --target-dir target --release --locked -p lwie-cli -p lwied -p lwie-module-qwen35
+            Finished `release` profile [optimized] target(s) in 0.04s
+17:45:22 ok   [0] ls -lh target/release/{lwie,lwied,liblwie_module_qwen35.dylib}
+        -rwxr-xr-x@ 1 diego  staff   4.5M Dec 31 17:45 target/release/liblwie_module_qwen35.dylib
+        -rwxr-xr-x@ 1 diego  staff   1.6M Dec 31 17:45 target/release/lwie
+        -rwxr-xr-x@ 1 diego  staff   3.1M Dec 31 17:45 target/release/lwied
+17:45:22 ok   [0] du -sh target
+        279M	target
+17:45:22 --- ## 4. Install the client, service and library
+17:45:22 ok   [0] export LWIE_BIN="$HOME/.local/opt/lwie-beta/bin"
+17:45:22 ok   [0] install -d -m 755 "$LWIE_BIN"
+17:45:22 ok   [0] install -m 755 target/release/lwie target/release/lwied "$LWIE_BIN/"
+17:45:22 ok   [0] install -m 644 target/release/liblwie_module_qwen35.dylib "$LWIE_BIN/"
+17:45:22 ok   [0] export PATH="$LWIE_BIN:$PATH"
+17:45:22 ok   [0] command -v lwie
+        ~/lwie-guide-tag/.local/opt/lwie-beta/bin/lwie
+17:45:22 ok   [0] lwie --help
+                  Apply the model's reasoning template [possible values: true, false]
+        Module and profile controls:
+              --set <KEY=VALUE>  Override any described setting. Repeat for more settings
+        Examples:
+          lwie -m ./model.gguf            Load a model and watch requests
+          lwie -m omnicoder --help        Inspect the module and its defaults
+          lwie -m omnicoder --console     Load and chat
+          lwie --console                  Control the resident model
+          lwie eject omnicoder-9b         Free model memory
+          lwie stop                       Stop the local daemon
+        Ctrl+C closes this client. The daemon keeps serving the loaded model.
+17:45:22 --- ## 5. Verify the model
+17:45:22 ok   [0] mkdir -p "$HOME/Models"
+17:45:22 ok   [0] export MODEL="${MODEL:-$HOME/Models/omnicoder-9b-q8_0.gguf}"
+17:45:22 ok   [0] if [ -f "$MODEL" ] && [ "${MODEL##*.}" != gguf ]; then
+17:45:22 ok   [0] if [ ! -f "$MODEL" ]; then
+17:45:38 ok   [0] printf '%s  %s\n' 3bb360f0d5bf788503dcd751e704760173298a35b26602dfb939474d87745732 "$MODEL" | shasum -a 256 -c
+        ~/lwie-guide-tag/Models/omnicoder-9b-q8_0.gguf: OK
+17:45:38 --- ## 5. Verify the model
+17:45:52 ok   [0] python3 -B scripts/prediction_head.py "$MODEL"
+        blk.32.attn_q_norm.weight  0.0 MB
+        blk.32.attn_v.weight  4.5 MB
+        blk.32.ffn_down.weight  53.5 MB
+        blk.32.ffn_gate.weight  53.5 MB
+        blk.32.ffn_up.weight  53.5 MB
+        blk.32.nextn.eh_proj.weight  35.7 MB
+        blk.32.nextn.enorm.weight  0.0 MB
+        blk.32.nextn.hnorm.weight  0.0 MB
+        blk.32.nextn.shared_head_norm.weight  0.0 MB
+        blk.32.post_attention_norm.weight  0.0 MB
+        ~/lwie-guide-tag/Models/nextn-only.gguf
+17:45:52 --- ## 6. Start the service and chat
+17:45:52 ok   [0] export LWIE_HOME=$(mktemp -d "$HOME/.lwie-check.XXXXXXXX")
+17:45:53 ok   [0] lwie -m "$MODEL" --help
+            Penalty per distinct token. 0 or more, or -2 to 2 with the feature text-penalties. Example: --set presence-penalty=0.0
+          frequency-penalty = 0.0  (default 0.0, request)
+            Penalty per prior occurrence. 0 or more, or -2 to 2 with the feature text-penalties. Example: --set frequency-penalty=0.0
+          repeat-penalty = 1.0  (default 1.0, request)
+            Repetition factor. 1 or greater, or above 0 with the feature text-penalties. Example: --set repeat-penalty=1.0
+          penalty-last-n = 64  (default 64, request)
+            Penalty window, 0 to 64 tokens. A module with the feature text-penalties has none. Example: --set penalty-last-n=64
+          seed = 0  (default 0, request)
+            Sampling seed. -1 or null draws a new one for each request, and other negative numbers count modulo 2^64. Example: --set seed=0
+          max-tokens = 1024  (default 1024, request)
+            Maximum output length in tokens, 1 or more. Example: --set max-tokens=1024
+17:46:00 ok   Ready: lwie -m "$MODEL"
+        Found in Explicit path · Models · ~/lwie-guide-tag/Models/omnicoder-9b-q8_0.gguf
+        Loading Tesslate/OmniCoder-9B · Q8_0 · Apple M5 Pro · apple-m5-pro/qwen3.5
+        Ready · omnicoder-9b · http://127.0.0.1:8080/v1
+        List served models with curl http://127.0.0.1:8080/v1/models
+        Watching requests. Ctrl+C closes this client.
+17:46:00 Ctrl+C leaves the log
+17:46:00 --- ## 6. Start the service and chat
+17:46:00 ok   [0] lwie status
+        http://127.0.0.1:8080/v1 · daemon 90719
+        Embeddings · http://127.0.0.1:8081/v1
+        omnicoder-9b · apple-m5-pro/qwen3.5 · ~/lwie-guide-tag/Models/omnicoder-9b-q8_0.gguf
+        Multi-token prediction · on
+        Fan · automatic
+17:46:00 ok   [0] lwie config
+            },
+            "auth": {
+              "enabled": false,
+              "models": true,
+              "inference": true,
+              "management": true
+            },
+            "log": "info"
+          },
+          "key_configured": false
+        }
+17:46:00 ok   [0] lwie export
+              "recurrent_inputs",
+              "packed_recurrence",
+              "narrow_inputs",
+              "staged_inputs",
+              "added_residuals",
+              "panel_inputs",
+              "recurrent_blocks",
+              "padded_tail"
+            ]
+          }
+        }
+        > settings
+            Minimum relative probability, 0 to 1. Example: --set min-p=0.0
+          presence-penalty = 0.0  (default 0.0, request)
+            Penalty per distinct token. 0 or more, or -2 to 2 with the feature text-penalties. Example: --set presence-penalty=0.0
+          frequency-penalty = 0.0  (default 0.0, request)
+            Penalty per prior occurrence. 0 or more, or -2 to 2 with the feature text-penalties. Example: --set frequency-penalty=0.0
+          repeat-penalty = 1.0  (default 1.0, request)
+            Repetition factor. 1 or greater, or above 0 with the feature text-penalties. Example: --set repeat-penalty=1.0
+          penalty-last-n = 64  (default 64, request)
+            Penalty window, 0 to 64 tokens. A module with the feature text-penalties has none. Example: --set penalty-last-n=64
+          seed = 0  (default 0, request)
+            Sampling seed. -1 or null draws a new one for each request, and other negative numbers count modulo 2^64. Example: --set seed=0
+          max-tokens = 1024  (default 1024, request)
+            Maximum output length in tokens, 1 or more. Example: --set max-tokens=1024
+        lwie> 
+        > set enable-thinking=false
+        enable-thinking = false
+        lwie> 
+        > Reply with the number after 41.
+        42
+        3 tokens · 483.08 ms · 25.00 tokens/s after first
+        lwie> 
+        > reset
+        profile settings
+          enable-thinking = true  (default true, request)
+          temperature = 0.6  (default 0.6, request)
+          top-k = 20  (default 20, request)
+          top-p = 0.95  (default 0.95, request)
+          min-p = 0.0  (default 0.0, request)
+          presence-penalty = 0.0  (default 0.0, request)
+          frequency-penalty = 0.0  (default 0.0, request)
+          repeat-penalty = 1.0  (default 1.0, request)
+          penalty-last-n = 64  (default 64, request)
+          seed = 0  (default 0, request)
+          max-tokens = 1024  (default 1024, request)
+        lwie> 
+        > exit
+        omnicoder-9b is still loaded. Free memory with lwie eject omnicoder-9b
+        Stop the daemon with lwie stop
+        %                                                                                @@0@@ 
+17:47:01 console closed
+17:47:01 --- ## 6. Start the service and chat
+17:47:01 ok   [0] export LWIE_URL=http://127.0.0.1:8080
+17:47:01 ok   [0] curl -fsS "$LWIE_URL/health"
+        {"status":"ok"}%                                                                                
+17:47:01 ok   [0] curl -fsS "$LWIE_URL/v1/models"
+        {"object":"list","data":[{"id":"omnicoder-9b","object":"model","created":0,"owned_by":"local","context_length":102400,"max_model_len":102400}]}%                                                                                
+17:47:02 ok   [0] curl -fsS "$LWIE_URL/v1/chat/completions" \
+        {"id":"chatcmpl-1798735621753412-0","object":"chat.completion","created":1798735621,"model":"omnicoder-9b","choices":[{"index":0,"finish_reason":"stop","logprobs":null,"message":{"role":"assistant","content":"42"}}],"usage":{"prom
+17:47:02 ok   [0] lwie eject omnicoder-9b
+        Released omnicoder-9b. The daemon is available.
+17:47:02 ok   [0] curl -fsS "$LWIE_URL/v1/models"
+        {"object":"list","data":[]}%                                                                                
+17:47:02 ok   [0] lwie stop
+        Daemon stopped.
+17:47:02 --- ## 7. Verify the embedded SDK
+17:47:10 ok   [0] cargo run --release --locked -p lwie --example chat -- "$MODEL" "What is 4 + 5?"
+            Finished `release` profile [optimized] target(s) in 2.97s
+             Running `target/release/examples/chat ~/lwie-guide-tag/Models/omnicoder-9b-q8_0.gguf 'What is 4 + 5?'`
+        "Tesslate/OmniCoder-9B" · "apple-m5-pro/qwen3.5" · {"context":102400,"mtp_head":"auto","prefill":"fp16","prefill_width":0,"prefill_shared_blocks":0,"chunked_reader":"auto","prefill_attention":"auto","attention":"chunked","attentio
+        Thinking Process:
+        1.  **Analyze the Request:** The user is asking a simple arithmetic question: "What is 4 + 5?"
+        2.  **Perform the Calculation:** 4 + 5 = 9.
+        3.  **Formulate the Answer:** The answer should be direct and clear. "9" or "The answer is 9."
+        4.  **Final Output:** 9.cw
+        </think>
+        4 + 5 = **9**
+        {"completion_tokens":102,"finish_reason":"stop","prompt_tokens":18,"cached_tokens":0,"device":{"context":102400,"position":121,"metal_bytes":14156414976,"speculation":{"enabled":true,"head":"~/lwie-guide-tag/Models/next
+17:47:10 --- ## 8. Contributor checks
+17:47:14 ok   [0] HOMEBREW_NO_ASK=1 brew install python@3.13 lefthook
+        ==> Auto-updating Homebrew...
+        Adjust how often this is run with `$HOMEBREW_AUTO_UPDATE_SECS` or disable with
+        `$HOMEBREW_NO_AUTO_UPDATE=1`. Hide these hints with `$HOMEBREW_NO_ENV_HINTS=1` (see `man brew`).
+        Warning: python@3.13 3.13.18 is already installed and up-to-date.
+        To reinstall 3.13.18, run:
+          brew reinstall python@3.13
+        Warning: lefthook 2.3.3 is already installed and up-to-date.
+        To reinstall 2.3.3, run:
+          brew reinstall lefthook
+17:47:14 ok   [0] export PATH="$(brew --prefix python@3.13)/libexec/bin:$PATH"
+17:47:14 ok   [0] python3 --version
+        Python 3.13.18
+17:47:14 ok   [0] lefthook version
+        2.3.3
+17:47:14 ok   [0] rustup component add rustfmt clippy
+        info: component rustfmt is up to date
+        info: component clippy is up to date
+17:47:14 ok   [0] lefthook install
+        › sync hooks: pre-push · pre-commit
+17:47:14 ok   [0] cargo fmt -- --check
+17:47:19 ok   [0] cargo clippy --locked --workspace --all-targets --no-deps -- -D warnings
+            Checking lwie-cli v0.59.24-beta (~/lwie-guide-tag/src/lwie-beta/cli)
+            Checking llguidance v1.11.0
+            Checking hyper v1.13.1
+            Checking tower v0.5.3
+            Checking hyper-util v0.1.22
+            Checking axum v0.8.9
+            Checking lwie-grammar v0.59.24-beta (~/lwie-guide-tag/src/lwie-beta/modules/grammar)
+            Checking lwie-module-qwen4 v0.59.24-beta (~/lwie-guide-tag/src/lwie-beta/modules/apple-m5-pro/qwen4/plugin)
+            Checking lwie-module-qwen35 v0.59.24-beta (~/lwie-guide-tag/src/lwie-beta/modules/apple-m5-pro/qwen3.5/plugin)
+            Checking lwied v0.59.24-beta (~/lwie-guide-tag/src/lwie-beta/daemon)
+            Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.68s
+17:47:37 ok   [0] cargo test --locked --workspace
+        running 0 tests
+        test result: ok(B. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+           Doc-tests lwie_module_api
+        running 0 tests
+        test result: ok(B. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+           Doc-tests lwie_module_qwen35
+        running 0 tests
+        test result: ok(B. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+           Doc-tests lwie_module_qwen4
+        running 0 tests
+        test result: ok(B. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+17:47:37 ok   [0] python3 -B scripts/check_docs.py
+        Checked 558 Markdown files and their links.
+17:54:20 ok   [0] ./scripts/check
+        running 3 tests
+        .(B.(B.(B
+        test result: ok(B. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+        running 2 tests
+        .(B.(B
+        test result: ok(B. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+        running 3 tests
+        .(B.(B.(B
+        test result: ok(B. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+        running 0 tests
+        test result: ok(B. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+17:54:20 --- ## 8. Contributor checks
+17:54:20 ok   [0] export LWIE_TEST_GGUF="$MODEL"
+17:54:23 ok   [0] cargo test --locked --release --manifest-path modules/apple-m5-pro/qwen3.5/compute/Cargo.toml --test local_tok
+           Compiling lwie-qwen35-metal v0.59.24-beta (~/lwie-guide-tag/src/lwie-beta/modules/apple-m5-pro/qwen3.5/compute)
+            Finished `release` profile [optimized] target(s) in 2.87s
+             Running tests/local_tokenizer.rs (modules/apple-m5-pro/qwen3.5/compute/target/release/build/lwie-qwen35-metal/53608ee4bcaf2960/out/local_tokenizer-53608ee4bcaf2960)
+        running 1 test
+        test local_omnicoder_hello_matches_the_audited_ids ... ok(B
+        test result: ok(B. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+17:54:23 ok   [0] cd "$HOME"
+17:54:23 === modules/apple-m5-pro/qwen4/guide.md
+17:54:23 --- ## 2. Get the files
+17:54:23 ok   [0] export QWEN4="$HOME/Models/qwen4-35b-a3b"
+17:54:23 ok   [0] mkdir -p "$QWEN4/dflash2"
+17:54:23 ok   [0] get() {
+17:54:23 ok   [0] HF=https://huggingface.co
+17:54:23 ok   [0] MODEL_AT=$HF/unsloth/Qwen4-35B-A3B-GGUF/resolve/93903a4ac761af2b3f55e5f42e42a5264031f542/UD-IQ4_XS
+17:54:23 ok   [0] DRAFT_AT=$HF/incoai/Qwen4-35B-A3B-DFlash2/resolve/c5a9152602aa9af9165e518f1df3aa09688217fe
+17:54:23 ok   [0] for part in 1 2; do
+17:54:23 ok   [0] get "$DRAFT_AT/config.json" "$QWEN4/dflash2/config.json"
+17:54:23 ok   [0] get "$DRAFT_AT/model.safetensors" "$QWEN4/dflash2/model.safetensors"
+17:54:23 --- ## 2. Get the files
+17:55:22 ok   [0] (cd "$QWEN4" && shasum -a 256 -c - <<'SUMS'
+        Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf: OK
+        Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf: OK
+        dflash2/model.safetensors: OK
+17:55:22 skip the clone, the first guide made it
+17:55:22 --- ## 3. Build and install
+17:55:22 ok   [0] cd "$HOME/src/lwie-beta"
+17:55:22 ok   [0] unset CARGO_TARGET_DIR LWIE_MODULE_PATH LWIE_PROFILE_DIR
+17:55:22 ok   [0] ./scripts/build
+            Finished `release` profile [optimized] target(s) in 0.14s
+17:55:22 ok   [0] export LWIE_BIN="$HOME/.local/opt/lwie-qwen4/bin"
+17:55:22 ok   [0] install -d -m 755 "$LWIE_BIN"
+17:55:22 ok   [0] install -m 755 target/release/lwie target/release/lwied "$LWIE_BIN/"
+17:55:22 ok   [0] install -m 644 target/release/liblwie_module_qwen4.dylib "$LWIE_BIN/"
+17:55:22 ok   [0] export PATH="$LWIE_BIN:$PATH"
+17:55:22 --- ## 4. Start and talk to it
+17:55:22 ok   [0] export LWIE_HOME="$HOME/.lwie-qwen4"
+17:55:22 ok   [0] install -d -m 700 "$LWIE_HOME"
+17:55:22 ok   [0] export MODEL="$QWEN4/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf"
+17:55:23 ok   [0] lwie -m "$MODEL" --help
+            Minimum relative probability, 0 to 1. Example: --set min-p=0.0
+          presence-penalty = 0.0  (default 0.0, request)
+            Penalty per distinct token. 0 or more, or -2 to 2 with the feature text-penalties. Example: --set presence-penalty=0.0
+          frequency-penalty = 0.0  (default 0.0, request)
+            Penalty per prior occurrence. 0 or more, or -2 to 2 with the feature text-penalties. Example: --set frequency-penalty=0.0
+          repeat-penalty = 1.0  (default 1.0, request)
+            Repetition factor. 1 or greater, or above 0 with the feature text-penalties. Example: --set repeat-penalty=1.0
+          max-tokens = 131072  (default 131072, request)
+            Maximum output length in tokens, 1 or more. Example: --set max-tokens=131072
+          seed = null  (default null, request)
+            Sampling seed. -1 or null draws a new one for each request, and other negative numbers count modulo 2^64. Example: --set seed=null
+17:55:39 ok   Ready: lwie -m "$MODEL"
+        Found in Explicit path · Qwen4-35B-A3B · ~/lwie-guide-tag/Models/qwen4-35b-a3b/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
+        Loading Qwen/Qwen4-35B-A3B · UD-IQ4_XS · Apple M5 Pro · apple-m5-pro/qwen4
+        Ready · qwen4-35b-a3b · http://127.0.0.1:8080/v1
+        List served models with curl http://127.0.0.1:8080/v1/models
+        Watching requests. Ctrl+C closes this client.
+17:55:39 Ctrl+C leaves the log
+17:55:39 --- ## 4. Start and talk to it
+17:55:39 ok   [0] lwie status
+        http://127.0.0.1:8080/v1 · daemon 93432
+        Embeddings · http://127.0.0.1:8081/v1
+        qwen4-35b-a3b · apple-m5-pro/qwen4 · ~/lwie-guide-tag/Models/qwen4-35b-a3b/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
+        Multi-token prediction · on
+        Fan · automatic
+        > settings
+            Cumulative probability cutoff, 0 to 1. Example: --set top-p=0.95
+          min-p = 0.0  (default 0.0, request)
+            Minimum relative probability, 0 to 1. Example: --set min-p=0.0
+          presence-penalty = 0.0  (default 0.0, request)
+            Penalty per distinct token. 0 or more, or -2 to 2 with the feature text-penalties. Example: --set presence-penalty=0.0
+          frequency-penalty = 0.0  (default 0.0, request)
+            Penalty per prior occurrence. 0 or more, or -2 to 2 with the feature text-penalties. Example: --set frequency-penalty=0.0
+          repeat-penalty = 1.0  (default 1.0, request)
+            Repetition factor. 1 or greater, or above 0 with the feature text-penalties. Example: --set repeat-penalty=1.0
+          max-tokens = 131072  (default 131072, request)
+            Maximum output length in tokens, 1 or more. Example: --set max-tokens=131072
+          seed = null  (default null, request)
+            Sampling seed. -1 or null draws a new one for each request, and other negative numbers count modulo 2^64. Example: --set seed=null
+        lwie> 
+        > Name a moon of Jupiter.
+        The user is asking a simple factual question: name a moon of Jupiter. I can give a helpful answer with a bit of context.
+        **Ganymede** is one of Jupiter's moons — and it's the largest moon in the entire solar system, even bigger than Mercury.
+        A few others you might know:
+        - **Io** — the most volcanically active body in the solar system
+        - **Europa** — believed to harbor a salty ocean beneath its icy crust, making it a prime candidate in the search for extraterrestrial life
+        - **Callisto** — heavily cratered and one of the oldest surfaces in the solar system
+        These four are called the **Galilean moons**, after Galileo Galilei, who discovered them in 1610. Jupiter has at least 95 officially recognized moons in total, so there are plenty more to choose from!
+        184 tokens · 1317.11 ms · 155.01 tokens/s after first
+        lwie> 
+        > exit
+        qwen4-35b-a3b is still loaded. Free memory with lwie eject qwen4-35b-a3b
+        Stop the daemon with lwie stop
+        %                                                                                @@0@@ 
+17:56:32 console closed
+17:56:32 --- ## 4. Start and talk to it
+17:56:33 ok   [0] curl -N http://127.0.0.1:8080/v1/chat/completions \
+        data: {"id":"chatcmpl-1798736192379105-0","object":"chat.completion.chunk","created":1798736192,"model":"qwen4-35b-a3b","choices":[{"index":0,"delta":{"content":"ile"},"finish_reason":null,"logprobs":null}]}
+        data: {"id":"chatcmpl-1798736192379105-0","object":"chat.completion.chunk","created":1798736192,"model":"qwen4-35b-a3b","choices":[{"index":0,"delta":{"content":"i"},"finish_reason":null,"logprobs":null}]}
+        data: {"id":"chatcmpl-1798736192379105-0","object":"chat.completion.chunk","created":1798736192,"model":"qwen4-35b-a3b","choices":[{"index":0,"delta":{"content":" in"},"finish_reason":null,"logprobs":null}]}
+        data: {"id":"chatcmpl-1798736192379105-0","object":"chat.completion.chunk","created":1798736192,"model":"qwen4-35b-a3b","choices":[{"index":0,"delta":{"content":" "},"finish_reason":null,"logprobs":null}]}
+        data: {"id":"chatcmpl-1798736192379105-0","object":"chat.completion.chunk","created":1798736192,"model":"qwen4-35b-a3b","choices":[{"index":0,"delta":{"content":"1"},"finish_reason":null,"logprobs":null}]}
+        data: {"id":"chatcmpl-1798736192379105-0","object":"chat.completion.chunk","created":1798736192,"model":"qwen4-35b-a3b","choices":[{"index":0,"delta":{"content":"6"},"finish_reason":null,"logprobs":null}]}
+        data: {"id":"chatcmpl-1798736192379105-0","object":"chat.completion.chunk","created":1798736192,"model":"qwen4-35b-a3b","choices":[{"index":0,"delta":{"content":"1"},"finish_reason":null,"logprobs":null}]}
+        data: {"id":"chatcmpl-1798736192379105-0","object":"chat.completion.chunk","created":1798736192,"model":"qwen4-35b-a3b","choices":[{"index":0,"delta":{"content":"0"},"finish_reason":null,"logprobs":null}]}
+        data: {"id":"chatcmpl-1798736192379105-0","object":"chat.completion.chunk","created":1798736192,"model":"qwen4-35b-a3b","choices":[{"index":0,"delta":{"content":"."},"finish_reason":null,"logprobs":null}]}
+        data: {"id":"chatcmpl-1798736192379105-0","object":"chat.completion.chunk","created":1798736192,"model":"qwen4-35b-a3b","choices":[{"index":0,"delta":{},"finish_reason":"stop","logprobs":null}]}
+        data: [DONE]
+17:56:33 --- ## 4. Start and talk to it
+17:56:33 ok   [0] lwie eject qwen4-35b-a3b
+        Released qwen4-35b-a3b. The daemon is available.
+17:56:33 ok   [0] lwie stop
+        Daemon stopped.
+17:56:33 DONE, 0 failures: []
+17:56:33 ok   [0] lwie stop; true
+        lwie: Connect to the local daemon with lwie start (No such file or directory (os error 2))

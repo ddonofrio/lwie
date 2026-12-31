@@ -8,7 +8,7 @@ At 10,000 tokens oMLX gives its first token after 6,310 ms and LWIE after 6,952.
 
 ## Explanation
 
-The stages of LWIE at 10,000 tokens, by block, put the difference in five places. The figures are from the measuring machine, branch `claude/project-thread-nj20oc` at `50b6cc50`.
+The stages of LWIE at 10,000 tokens, by block, put the difference in five places. The figures are from the measuring machine, branch `benchmark-raw-data` at `50b6cc50`.
 
 | Place | LWIE | Cause, read in the code |
 | --- | ---: | --- |
