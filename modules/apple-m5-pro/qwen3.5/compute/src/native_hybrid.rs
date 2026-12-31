@@ -1653,7 +1653,7 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
     #[cfg(all(feature = "prefill-fp16", feature = "speculative"))]
     let pass = NativeModel::prompt_end_pass(&model.dispatch, origin + consumed, tokens.len() - consumed);
     #[cfg(all(feature = "prefill-fp16", feature = "speculative"))]
-    let consumed = match pass.filter(|_| whole && forms.last_pass) {
+    let consumed = match pass.filter(|_| whole && forms.joins_steps()) {
         Some(plan) => {
             let normalized = model.bindings.workspace.ffn().normalized;
             crate::speculate::Scratch::prompt(model.prompt_slot)

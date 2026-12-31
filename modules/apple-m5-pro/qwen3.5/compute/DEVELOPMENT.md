@@ -93,13 +93,14 @@ for check in \
   exact_prompt_forms_leave_the_same_bits_in_long_prompts \
   exact_prompt_forms_leave_the_same_bits_in_a_full_context \
   exact_prompt_forms_leave_the_same_bits_before_a_draw_and_under_a_rule \
+  an_exact_end_is_as_near_to_plain_steps \
   prompt_forms_measure
 do
   cargo test --locked --release --lib "$check" -- --ignored --test-threads=1 --nocapture || exit 1
 done
 ```
 
-Require equal state, caches, scores and replies from the four bit checks. Set `LWIE_FORMS_BITS=all` to compare only the served forms with the plain path in the first two. The measurement alternates the arms in one process and times the usual pass twice. Set `LWIE_FORMS_TOKENS`, `LWIE_FORMS_ARMS` and `LWIE_FORMS_VISITS` to change its lengths, arms and visits. `LWIE_FORMS_BLOCKS` sets the blocks that share an expansion.
+Require equal state, caches, scores and replies from the four bit checks. Set `LWIE_FORMS_BITS=exact` to compare only the forms that keep the bits, together, with the plain path in the first two. `end_pass` changes the last positions, so `an_exact_end_is_as_near_to_plain_steps` measures its distance from plain steps instead. The measurement alternates the arms in one process and times the usual pass twice. Set `LWIE_FORMS_TOKENS`, `LWIE_FORMS_ARMS` and `LWIE_FORMS_VISITS` to change its lengths, arms and visits. `LWIE_FORMS_BLOCKS` sets the blocks that share an expansion.
 
 ## Check paired generation defaults
 

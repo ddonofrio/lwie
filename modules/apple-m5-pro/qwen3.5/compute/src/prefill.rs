@@ -923,6 +923,9 @@ pub(crate) struct Plan {
     /// Pad the whole remainder of a prompt into one block. Its operands round
     /// differently from two blocks, so it serves embeddings only.
     pub(crate) one_tail: bool,
+    /// Leave a remainder of up to 15 positions to the caller, not to blocks of four.
+    #[cfg(feature = "prefill-fp16")]
+    pub(crate) leave_rest: bool,
     /// Pad the last tiles to 64 positions, and take a rest of 16 to 31 into them.
     #[cfg(feature = "prefill-fp16")]
     pub(crate) padded_tiles: bool,
@@ -950,6 +953,8 @@ impl Plan {
             #[cfg(feature = "prefill-fp16")]
             stretch: None,
             one_tail: false,
+            #[cfg(feature = "prefill-fp16")]
+            leave_rest: false,
             #[cfg(feature = "prefill-fp16")]
             padded_tiles: false,
             #[cfg(feature = "prefill-fp16")]
@@ -1028,7 +1033,8 @@ impl Plan {
     #[cfg(feature = "prefill-fp16")]
     pub(crate) fn trial(&self) -> Self {
         let first = &self.widths[0];
-        Self { one_tail: self.one_tail, padded_tiles: self.padded_tiles, added: self.added, ..Self::new(first.hidden.slice.buffer, first.wide_rows) }
+        Self { one_tail: self.one_tail, padded_tiles: self.padded_tiles, leave_rest: self.leave_rest, added: self.added,
+            ..Self::new(first.hidden.slice.buffer, first.wide_rows) }
     }
 
     /// Whether the expanded tensors are in parts (`WEIGHT_PART_BYTES`).
@@ -1223,7 +1229,7 @@ impl Plan {
         }
         // The next stretch goes on from here.
         #[cfg(feature = "prefill-fp16")]
-        if self.stretch.is_some_and(|s| s.end < tokens.len()) { return Ok(consumed); }
+        if self.leave_rest || self.stretch.is_some_and(|s| s.end < tokens.len()) { return Ok(consumed); }
         let small = seat(&self.widths[1]);
         while consumed + small.n < tokens.len() {
             small.encode(e, b, start + consumed, &tokens[consumed..consumed + small.n], head, false, None)?;
@@ -1879,6 +1885,28 @@ mod alias_tests {
         assert_eq!(positions, steps(&whole));
         plan.set_stretch(None, 2048);
         assert_eq!(run(&plan, 0).1, whole);
+    }
+
+    #[cfg(all(feature = "speculative", feature = "prefill-fp16"))]
+    #[test]
+    fn a_short_rest_after_the_tiles_is_left_to_the_pass_at_the_end() {
+        let b = Bindings::new(&crate::test_directory::directory(), 8192, 2 * 1024 * 1024 * 1024).unwrap();
+        for padded_tiles in [false, true] {
+            for rest in 0..32 {
+                // The last position is always a step.
+                let ids: Vec<u32> = (0..2048 + 96 + rest + 1).collect();
+                let run = |leave_rest: bool| {
+                    let mut plan = Plan::new(90, true).with_wide_hybrid(2048);
+                    (plan.leave_rest, plan.padded_tiles) = (leave_rest, padded_tiles);
+                    let mut e = Trace::default();
+                    (plan.encode_hybrid(&mut e, &b, 0, &ids, None, &Replay::default()).unwrap(), e.0)
+                };
+                let (usual, form) = (run(false), run(true));
+                assert!(usual.1.starts_with(&form.1));
+                if rest < 16 { assert_eq!(form.0, 2048 + 96); } else { assert!(form == usual); }
+                assert!((1..=16).contains(&(ids.len() - form.0)), "{rest}");
+            }
+        }
     }
 
     #[cfg(feature = "speculative")]
