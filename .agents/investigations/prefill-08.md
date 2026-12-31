@@ -34,7 +34,6 @@ At 10,000 tokens the weights are expanded once, not again for the last block. Th
 | `narrow_inputs` | With `recurrent_inputs` and `tail_kernels`, the last block prepares its recurrent inputs in that kernel too | The same |
 | `staged_inputs` | The norm before a mixer and the output of the recurrence write the FP16 input of the next product. Z reuses the input of the QKV product | The same |
 | `added_residuals` | With `staged_inputs`, each product that ends in a residual adds it to the hidden state. The norm reads one plane, and a block holds 32 MiB between layers. `n` blocks become up to `2n - 1`, where that takes no more memory | The same |
-| `panel_inputs` | In a full block, the feed-forward up product writes the input of the down product in panels of 64 positions | The same, if its check passes |
 | `end_pass` | A rest of up to 15 positions leaves the blocks of four for one exact pass | Those of plain steps |
 | `recurrent_blocks` | With `staged_inputs`, the recurrence takes 16 positions at a time in the matrix units, with FP32 sums. One kernel also makes its values and its gated output | Others: the state differs by rounding |
 | `padded_tail` | One last block, padded to 64, holds every position before the final one. A rest below 16 takes the pass | The same for rests of 0 and 16 to 31. Others change |
@@ -118,7 +117,6 @@ At 10,000 tokens the weights are expanded once, not again for the last block. Th
 - 2026-12-31 · Peer review set the rule of the second check before any new figure. It takes 60 new lengths, the remainders of 1 to 15 after 63, 141, 203 and 251 tiles, and none of the first 30. The upper end of the 95% interval of the mean ratio must be at most 1.02, no ratio may pass 1.5, and the first choice must agree with plain steps at least as often as with the blocks of four. The margin is about three times what 60 lengths resolve, by the spread of the first run. The 16 replies stay a separate condition. If the check fails, `end_pass` goes to the long fidelity run.
 - 2026-12-31 · Repeated the 30 shapes of the recurrence at `61d918f1` under the testbed. The one that `packed_recurrence` uses took 79.99 ms a block against 89.36 for the kernel before it, and no other shape less than 82.77. All keep the bits.
 - 2026-12-31 · Timed 25 shapes, orders and layouts of the FP16 product at `61d918f1`. All keep the bits, and one gains with ranges apart: panels that put the 64 positions of a tile side by side for each input column. The feed-forward down product that adds its result took 8.222 ms against 8.511, about 9 ms for the 31 of a full block. Products of 4,096 by 4,096 and the weights in panels are level.
-- 2026-12-31 · Wrote that layout as `panel_inputs`, which stays off until it is timed and its bits are checked. The up product writes the panels itself, by swapping its two operands, so that no pass packs them. Full blocks of 2,048 take it.
 
 ## Next step
 
