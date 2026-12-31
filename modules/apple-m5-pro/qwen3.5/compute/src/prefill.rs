@@ -195,21 +195,6 @@ pub(crate) trait PrefillEncoder: Encoder {
     #[cfg(feature = "prefill-fp16")]
     fn stage_mixer_norm(&mut self, _rows: [u32; 2], _slices: [Slice; 4]) -> io::Result<()> { Err(unsupported()) }
 
-    /// Whether the recurrence takes blocks of positions.
-    #[cfg(feature = "prefill-fp16")]
-    fn solves_recurrence(&self) -> bool { false }
-
-    /// Run the convolution, the recurrence and its gated output in blocks of
-    /// positions, from absolute position `start`. The output is the input of
-    /// the next projection, which names `mixed`.
-    #[cfg(feature = "prefill-fp16")]
-    fn solve_recurrence(&mut self, _rows: [u32; 2], _start: u32, _ranges: Recurrence) -> io::Result<()> { Err(unsupported()) }
-
-    /// Keep what the recurrence is about to read: the raw projections, Z, the two gates,
-    /// the ring and the state.
-    #[cfg(all(test, feature = "prefill-fp16", feature = "mtp"))]
-    fn capture_recurrence(&mut self, _start: usize, _layer: usize, _inputs: [Slice; 6]) -> io::Result<()> { Ok(()) }
-
     /// Write the gated output of the recurrence only as the input of the next
     /// projection. The bindings are the output, Z and the norm weight.
     #[cfg(feature = "prefill-fp16")]
@@ -251,46 +236,6 @@ pub(crate) trait PrefillEncoder: Encoder {
 }
 
 impl PrefillEncoder for crate::native_encoder::MetalEncoder<'_> {}
-
-/// What the recurrence in blocks reads and writes. `pairs` and `solved` are its
-/// scratch: the keys and queries as FP16 parts, and the factors of the blocks.
-#[cfg(feature = "prefill-fp16")]
-#[derive(Clone, Copy)]
-pub(crate) struct Recurrence {
-    pub qkv: Slice,
-    pub z: Slice,
-    pub alpha: Slice,
-    pub beta: Slice,
-    pub history: Slice,
-    pub state: Slice,
-    pub convolution: Slice,
-    pub a: Slice,
-    pub dt_bias: Slice,
-    pub norm: Slice,
-    pub pairs: Slice,
-    pub solved: Slice,
-    pub mixed: Slice,
-}
-
-#[cfg(feature = "prefill-fp16")]
-impl Recurrence {
-    /// The dispatches for `n` positions in their order, with a barrier after each.
-    /// The gated output goes to `output`, in FP16.
-    pub(crate) fn dispatches(&self, n: u32, output: Slice) -> [(Kernel, u32, u32, Vec<Slice>); 3] {
-        let r = self;
-        [
-            (Kernel::PrefillRecurrentSolve, n.div_ceil(16) * 16, 128,
-                vec![r.history, r.qkv, r.alpha, r.beta, r.convolution, r.a, r.dt_bias, r.pairs, r.solved]),
-            (Kernel::PrefillRecurrentScan, HIDDEN as u32 / 128, 256,
-                vec![r.state, r.pairs, r.solved, r.qkv, r.history, r.convolution, r.norm, r.z, output]),
-            (Kernel::PrefillRecurrentKeep, QKV as u32 / 512, 128, vec![r.qkv, r.history]),
-        ]
-    }
-}
-
-/// Bytes of a solved block of 16 positions for one value head.
-#[cfg(feature = "prefill-fp16")]
-const SOLVED_BYTES: usize = 2304;
 
 #[derive(Clone)]
 struct Workspace {
@@ -614,14 +559,6 @@ impl Workspace {
             tokens, norm.map(|weights| (weights, self.norm.slice)))
     }
 
-    /// The scratch of the recurrence in blocks: the plane of its output, which
-    /// goes to X, then the keys and values of the attention layers.
-    #[cfg(feature = "prefill-fp16")]
-    fn recurrence_scratch(&self) -> [Slice; 2] {
-        const { assert!(SOLVED_BYTES * HIDDEN / 128 / 16 <= 2 * KEY_VALUE * size_of::<f32>()) };
-        [self.mixed.slice, self.key.slice]
-    }
-
     fn normalize(&self,e:&mut impl Encoder, residual:Plane, weights:Slice) -> io::Result<()> {
         let p=params([1e-6f32.to_bits(),1]);
         e.dispatch(Kernel::PrefillRms,self.n as u32,residual_rms::THREADS,
@@ -653,10 +590,6 @@ impl Workspace {
         #[cfg(feature = "prefill-fp16")]
         let staged = share && !_shifted && e.stages_inputs(self.storage_n);
         #[cfg(feature = "prefill-fp16")]
-        let solves = staged && self.n >= 32 && e.solves_recurrence();
-        #[cfg(not(feature = "prefill-fp16"))]
-        let solves = false;
-        #[cfg(feature = "prefill-fp16")]
         let rows = [self.n as u32, self.storage_n as u32];
         #[cfg(feature = "prefill-fp16")]
         let adds = self.adds;
@@ -667,7 +600,7 @@ impl Workspace {
         if adds && !staged { return Err(io::Error::other("A block cannot add its residuals")); }
         let residual = if adds { self.hidden } else { self.projected };
         #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
-        let recurrent = if share && !solves {
+        let recurrent = if share {
             e.recurrent_inputs_destination(|| self.recurrent_source())
         } else {
             None
@@ -711,67 +644,48 @@ impl Workspace {
                     self.project(e, w.alpha, self.norm, self.alpha, RANK, HIDDEN)?;
                     self.project(e, w.beta, self.norm, self.beta, RANK, HIDDEN)?;
                     e.buffer_barrier()?;
-                    #[cfg(all(test, feature = "prefill-fp16", feature = "mtp"))]
-                    e.capture_recurrence(start, index, [self.qkv.slice, self.z.slice, self.alpha.slice, self.beta.slice,
-                        work.history, work.state])?;
-                    if solves {
-                        #[cfg(feature = "prefill-fp16")]
-                        {
-                            let [pairs, solved] = self.recurrence_scratch();
-                            e.solve_recurrence(rows, start as u32, Recurrence {
-                                qkv: self.qkv.slice, z: self.z.slice, alpha: self.alpha.slice, beta: self.beta.slice,
-                                history: work.history, state: work.state, convolution: w.convolution, a: w.a, dt_bias: w.dt_bias,
-                                norm: w.norm, pairs, solved, mixed: self.mixed.slice,
-                            })?;
-                            #[cfg(feature = "speculative")]
-                            copy_state(e, &mut copy)?;
-                            if adds { e.add_next_projection()?; }
-                            self.project(e, w.output, self.mixed, residual, HIDDEN, HIDDEN)?;
-                        }
+                    let p=params([self.n as u32,(start%3) as u32]);
+                    let eps=1e-6f32.to_le_bytes();
+                    let prepared = if let Some(alternate) = recurrent {
+                        #[cfg(all(test, feature = "prefill-fp16", feature = "sequences"))]
+                        e.check_recurrent_weight_witness(w.qkv, alternate);
+                        #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
+                        e.prepare_recurrent_inputs([self.qkv.slice, alternate, work.history, w.convolution,
+                            self.alpha.slice, w.dt_bias, w.a],
+                            [(start % 3) as u32, self.n as u32, self.rank_rows() as u32])?;
+                        alternate
                     } else {
-                        let p=params([self.n as u32,(start%3) as u32]);
-                        let eps=1e-6f32.to_le_bytes();
-                        let prepared = if let Some(alternate) = recurrent {
-                            #[cfg(all(test, feature = "prefill-fp16", feature = "sequences"))]
-                            e.check_recurrent_weight_witness(w.qkv, alternate);
-                            #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
-                            e.prepare_recurrent_inputs([self.qkv.slice, alternate, work.history, w.convolution,
-                                self.alpha.slice, w.dt_bias, w.a],
-                                [(start % 3) as u32, self.n as u32, self.rank_rows() as u32])?;
-                            alternate
-                        } else {
-                            e.dispatch(Kernel::PrefillConv,64,128,
-                                &[self.qkv.slice,work.history,w.convolution],Some((3,&p[..8])))?;
-                            e.buffer_barrier()?;
-                            e.dispatch(Kernel::PrefillDeltaInputs,(self.n*32) as u32,32,
-                                &[self.qkv.slice,self.alpha.slice,self.beta.slice,w.dt_bias,w.a,self.gates.slice],Some((6,&eps)))?;
-                            e.buffer_barrier()?;
-                            self.qkv.slice
-                        };
-                        e.dispatch(Kernel::PrefillDeltaStep,1024,128,
-                            &[prepared,self.gates.slice,work.state,self.mixed.slice],Some((4,&p[..4])))?;
+                        e.dispatch(Kernel::PrefillConv,64,128,
+                            &[self.qkv.slice,work.history,w.convolution],Some((3,&p[..8])))?;
                         e.buffer_barrier()?;
-                        #[cfg(all(test, feature = "prefill-fp16", feature = "sequences", feature = "sampling", feature = "mtp", feature = "kv-fp16"))]
-                        if share {
-                            e.capture_owner_and_queries(start, index, [work.history, work.state, self.mixed.slice])?;
-                        }
-                        // The next block may run this layer before this block runs
-                        // the next one, so each layer copies its own state.
-                        #[cfg(feature = "speculative")]
-                        copy_state(e, &mut copy)?;
-                        #[cfg(feature = "prefill-fp16")]
-                        if staged { e.stage_recurrent_output(rows, [self.mixed.slice, self.z.slice, w.norm])?; }
-                        #[cfg(not(feature = "prefill-fp16"))]
-                        let staged = false;
-                        if !staged {
-                            e.dispatch(Kernel::PrefillDeltaOutput,(self.n*32) as u32,32,
-                                &[self.mixed.slice,self.z.slice,w.norm],Some((3,&eps)))?;
-                            e.buffer_barrier()?;
-                        }
-                        #[cfg(feature = "prefill-fp16")]
-                        if adds { e.add_next_projection()?; }
-                        self.project(e, w.output, self.mixed, residual, HIDDEN, HIDDEN)?;
+                        e.dispatch(Kernel::PrefillDeltaInputs,(self.n*32) as u32,32,
+                            &[self.qkv.slice,self.alpha.slice,self.beta.slice,w.dt_bias,w.a,self.gates.slice],Some((6,&eps)))?;
+                        e.buffer_barrier()?;
+                        self.qkv.slice
+                    };
+                    e.dispatch(Kernel::PrefillDeltaStep,1024,128,
+                        &[prepared,self.gates.slice,work.state,self.mixed.slice],Some((4,&p[..4])))?;
+                    e.buffer_barrier()?;
+                    #[cfg(all(test, feature = "prefill-fp16", feature = "sequences", feature = "sampling", feature = "mtp", feature = "kv-fp16"))]
+                    if share {
+                        e.capture_owner_and_queries(start, index, [work.history, work.state, self.mixed.slice])?;
                     }
+                    // The next block may run this layer before this block runs
+                    // the next one, so each layer copies its own state.
+                    #[cfg(feature = "speculative")]
+                    copy_state(e, &mut copy)?;
+                    #[cfg(feature = "prefill-fp16")]
+                    if staged { e.stage_recurrent_output(rows, [self.mixed.slice, self.z.slice, w.norm])?; }
+                    #[cfg(not(feature = "prefill-fp16"))]
+                    let staged = false;
+                    if !staged {
+                        e.dispatch(Kernel::PrefillDeltaOutput,(self.n*32) as u32,32,
+                            &[self.mixed.slice,self.z.slice,w.norm],Some((3,&eps)))?;
+                        e.buffer_barrier()?;
+                    }
+                    #[cfg(feature = "prefill-fp16")]
+                    if adds { e.add_next_projection()?; }
+                    self.project(e, w.output, self.mixed, residual, HIDDEN, HIDDEN)?;
                 }
                 BoundMixer::Attention {weights:w,work}=>{
                     if !last || complete { self.project(e,w.query_gate,self.norm,self.qkv,2*HIDDEN,HIDDEN)?; }
@@ -1012,9 +926,6 @@ pub(crate) struct Plan {
     /// Leave a remainder of up to 15 positions to the caller, not to blocks of four.
     #[cfg(feature = "prefill-fp16")]
     pub(crate) leave_rest: bool,
-    /// Pad the last block of a generation prompt to a tile of 64 positions.
-    #[cfg(feature = "prefill-fp16")]
-    pub(crate) padded_tail: bool,
     /// Pad the last tiles to 64 positions, and take a rest of 16 to 31 into them.
     #[cfg(feature = "prefill-fp16")]
     pub(crate) padded_tiles: bool,
@@ -1044,8 +955,6 @@ impl Plan {
             one_tail: false,
             #[cfg(feature = "prefill-fp16")]
             leave_rest: false,
-            #[cfg(feature = "prefill-fp16")]
-            padded_tail: false,
             #[cfg(feature = "prefill-fp16")]
             padded_tiles: false,
             #[cfg(feature = "prefill-fp16")]
@@ -1124,8 +1033,8 @@ impl Plan {
     #[cfg(feature = "prefill-fp16")]
     pub(crate) fn trial(&self) -> Self {
         let first = &self.widths[0];
-        Self { one_tail: self.one_tail, padded_tiles: self.padded_tiles, leave_rest: self.leave_rest, padded_tail: self.padded_tail,
-            added: self.added, ..Self::new(first.hidden.slice.buffer, first.wide_rows) }
+        Self { one_tail: self.one_tail, padded_tiles: self.padded_tiles, leave_rest: self.leave_rest, added: self.added,
+            ..Self::new(first.hidden.slice.buffer, first.wide_rows) }
     }
 
     /// Whether the expanded tensors are in parts (`WEIGHT_PART_BYTES`).
@@ -1247,14 +1156,6 @@ impl Plan {
             push(work, false);
             return blocks;
         }
-        #[cfg(feature = "prefill-fp16")]
-        if self.padded_tail && rest >= MIN_PADDED_TAIL {
-            let mut work = full.tail(rest.next_multiple_of(2 * TILE).min(full.n));
-            work.n = rest;
-            push(work, false);
-            if let Some(stretch) = self.stretch { blocks.retain(|block| block.positions.end <= stretch.end); }
-            return blocks;
-        }
         // The kernels of a full block write tiles of 64 positions. Padding keeps the bits of
         // the live ones, as in a padded rest of 16 to 31, which joins the block.
         #[cfg(feature = "prefill-fp16")]
@@ -1328,9 +1229,7 @@ impl Plan {
         }
         // The next stretch goes on from here.
         #[cfg(feature = "prefill-fp16")]
-        if self.stretch.is_some_and(|s| s.end < tokens.len()) { return Ok(consumed); }
-        #[cfg(feature = "prefill-fp16")]
-        if self.leave_rest { return Ok(consumed); }
+        if self.leave_rest || self.stretch.is_some_and(|s| s.end < tokens.len()) { return Ok(consumed); }
         let small = seat(&self.widths[1]);
         while consumed + small.n < tokens.len() {
             small.encode(e, b, start + consumed, &tokens[consumed..consumed + small.n], head, false, None)?;
@@ -1507,30 +1406,6 @@ mod tests {
 
     #[cfg(feature = "prefill-fp16")]
     #[test]
-    fn a_padded_tail_takes_every_position_after_the_full_blocks() {
-        let mut plan = Plan::new(9, true).with_wide_hybrid(HALF_FULL_WIDTH);
-        (plan.leave_rest, plan.padded_tail) = (true, true);
-        for prompt in 2050..=2 * HALF_FULL_WIDTH + 80 {
-            let blocks = plan.blocks(plan.full_for(prompt), 0, prompt);
-            let rest = (prompt - 2) % HALF_FULL_WIDTH + 1;
-            let end = blocks.last().unwrap().positions.end;
-            assert_eq!(blocks.iter().map(|b| b.positions.len()).sum::<usize>(), end);
-            if rest < MIN_PADDED_TAIL {
-                // The pass at the end holds the rest and the last position.
-                assert!(blocks.last().unwrap().full && prompt - end == rest + 1);
-                continue;
-            }
-            let tail = &blocks.last().unwrap().work;
-            assert_eq!((prompt - end, tail.n), (1, rest));
-            assert!(tail.storage_n % 64 == 0 && tail.storage_n >= rest && tail.storage_n <= HALF_FULL_WIDTH && tail.len <= plan.bytes());
-        }
-        plan.padded_tail = false;
-        let last = |prompt| plan.blocks(plan.full_for(prompt), 0, prompt).last().unwrap().positions.end;
-        assert_eq!([last(10_000), last(20_000)], [9_984, 19_999]);
-    }
-
-    #[cfg(feature = "prefill-fp16")]
-    #[test]
     fn padded_tiles_leave_the_same_positions_to_the_steps() {
         let usual = Plan::new(9, true).with_wide_hybrid(HALF_FULL_WIDTH);
         let mut plan = Plan::new(9, true).with_wide_hybrid(HALF_FULL_WIDTH);
@@ -1666,10 +1541,9 @@ mod alias_tests {
     fn blocks_that_add_their_residuals_keep_one_plane_between_layers() {
         let base = Slice { buffer: 11, byte_offset: 0 };
         let usual = Plan::new(9, true).with_wide_hybrid(HALF_FULL_WIDTH);
-        for (tails, padded) in [(false, false), (true, false), (true, true)] {
+        for tails in [false, true] {
             let mut plan = Plan::new(9, true).with_wide_hybrid(HALF_FULL_WIDTH);
             plan.added = Some(Added { tails });
-            (plan.leave_rest, plan.padded_tail) = (padded, padded);
             for prompt in [8_193, 10_000, 10_017, 30_000, 50_000, 100_000] {
                 for count in [3, 4, 6, 8] {
                     let layout = plan.shared_layout(0, prompt, count, false).unwrap();
@@ -1679,7 +1553,6 @@ mod alias_tests {
                     // narrow block still takes a whole plane.
                     assert!(layout.count == count || layout.bytes <= before.bytes, "{prompt} {count}");
                     assert!(layout.bytes < before.bytes + (32 << 20), "{prompt} {count}");
-                    if padded && prompt >= 50_000 { assert_eq!(layout.count, 2 * count - 1); }
                     if prompt >= 50_000 { assert!(layout.count >= 2 * count - 2, "{prompt} {count} {}", layout.count); }
                     let mut ends = Vec::new();
                     for piece in plan.shared_pieces(prompt, &layout) { ends.push(ends.last().unwrap_or(&0) + piece); }
@@ -2012,6 +1885,28 @@ mod alias_tests {
         assert_eq!(positions, steps(&whole));
         plan.set_stretch(None, 2048);
         assert_eq!(run(&plan, 0).1, whole);
+    }
+
+    #[cfg(all(feature = "speculative", feature = "prefill-fp16"))]
+    #[test]
+    fn a_short_rest_after_the_tiles_is_left_to_the_pass_at_the_end() {
+        let b = Bindings::new(&crate::test_directory::directory(), 8192, 2 * 1024 * 1024 * 1024).unwrap();
+        for padded_tiles in [false, true] {
+            for rest in 0..32 {
+                // The last position is always a step.
+                let ids: Vec<u32> = (0..2048 + 96 + rest + 1).collect();
+                let run = |leave_rest: bool| {
+                    let mut plan = Plan::new(90, true).with_wide_hybrid(2048);
+                    (plan.leave_rest, plan.padded_tiles) = (leave_rest, padded_tiles);
+                    let mut e = Trace::default();
+                    (plan.encode_hybrid(&mut e, &b, 0, &ids, None, &Replay::default()).unwrap(), e.0)
+                };
+                let (usual, form) = (run(false), run(true));
+                assert!(usual.1.starts_with(&form.1));
+                if rest < 16 { assert_eq!(form.0, 2048 + 96); } else { assert!(form == usual); }
+                assert!((1..=16).contains(&(ids.len() - form.0)), "{rest}");
+            }
+        }
     }
 
     #[cfg(feature = "speculative")]
