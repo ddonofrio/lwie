@@ -106,3 +106,20 @@ What had been seen when these changes were made: the recorder's checks, the leng
 - **The direction (step 4).** "The same in at least two of the three runs" is kept for a batch of up to three runs. A larger batch is cut into three groups of consecutive runs, as even in size as they can be, and the direction has to be the same in at least two of the three groups. For 30 runs these are runs 1 to 10, 11 to 20 and 21 to 30.
 - **The outcome of a run (step 1)** is taken by a script that carries out the fixed checklist in a headless browser, the same for every run. An item that the script cannot decide is recorded as unknown.
 - **Where the records are.** The recordings of the pilot hold paths of the machine they were made on and stay on that machine. The second batch is recorded in a neutral folder, so that its blind bundle can be kept with the scripts.
+
+## A sixth look, fixed on 31 Dec 2026 before any value of the second batch was opened
+
+The pilot showed what a run is: the lead calls the Builder, the Builder writes the whole game in one call, and nobody tests it. One of the three games could not be played, and its run still ended with "ready to play". So the plainest form of the question can be asked of whole runs, with an outcome that a script decides and no annotator: does the model's uncertainty while it writes the file tell the games that work from those that do not?
+
+What had been seen when this was fixed: everything named in the section above, and the outcome of the three pilot games by the checklist. No value of the second batch had been read.
+
+| Look | Events | Score | Compared with |
+| --- | --- | --- | --- |
+| L6 | Runs whose game fails an item of the checklist | Upper quantile of surprisal and of entropy over the generated tokens of the call that wrote the file | The runs whose game passes every item |
+
+- **Which runs.** Runs 1 to 30 of the second batch and the runs of a third batch, recorded after it with the same task, settings and product commits, seeds from 31 on, and no replay, since this look uses the generated side alone. The third batch has as many runs as the failure rate of the second calls for, so that about 35 failed games can be expected, and at most 120. The rate is a count of outcomes, not a value of the model.
+- **Which call.** The tool-call tokens of the last reply of the run that wrote `pong.html`. A run that wrote no file is left out and counted. So is a run with an item the script could not decide and no failed item.
+- **The quantile** is the one of L2.
+- **A baseline beside the two signals:** the number of tokens of that call. A longer file has more places to go wrong, and an uncertainty that tells no more than the length does is not a signal. The baseline is reported and can never make the look visible. If its area is as large as that of the signals, the report says so in the same sentence as the result.
+- **What counts** is step 4 unchanged: 0.65, an interval that excludes one half with the runs drawn again, a permutation test below 0.01 with the outcomes moved among the runs, the same direction in at least two of three groups of consecutive runs, and 30 failed runs as events enough. With six looks the chance of one false "visible" is about 0.06 overall.
+- L1 to L5 stay as they are, on the second batch.
