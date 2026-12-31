@@ -823,6 +823,9 @@ impl NativeModel {
             #[cfg(test)]
             _ready.unwrap();
         }
+        if self.half_prefill && forms.panel_inputs && self.bindings.workspace.sequences() == 1 {
+            unsafe { self.pipelines.try_enable_panel_inputs(self.device.0, self.queue.0); }
+        }
         if self.half_prefill && forms.staged_inputs && forms.added_residuals {
             unsafe { self.pipelines.try_enable_added_residuals(self.device.0); }
         }
@@ -849,12 +852,15 @@ impl NativeModel {
         #[cfg(not(feature = "sequences"))]
         let (inputs, packs) = (false, false);
         let inputs = single && chosen.recurrent_inputs && inputs;
+        let panels = single && chosen.panel_inputs && p.supports_panel_inputs();
         let queries = single && chosen.device_queries && p.supports_prefill_registers() && p.supports_prefill_device_q();
         crate::prompt_forms::PromptForms {
             staged_inputs: staged,
             added_residuals: staged && single && chosen.added_residuals && p.supports_added_residuals() && p.supports_half_ffn_rms(),
+            panel_inputs: panels,
             device_queries: queries,
             narrow_queries: queries && chosen.narrow_queries,
+            padded_tiles: single && chosen.tail_kernels && chosen.padded_tiles,
             recurrent_inputs: inputs,
             narrow_inputs: inputs && chosen.narrow_inputs && chosen.tail_kernels,
             packed_recurrence: inputs && chosen.packed_recurrence && packs,
@@ -1213,6 +1219,7 @@ impl NativeModel {
         dispatch.attention().as_plain_steps(start, count)
     }
 
+    /// Whether the last `_count` positions from `_start` can run in one exact pass.
     #[cfg(feature = "prefill-fp16")]
     fn ends_in_a_pass(&self, _start: usize, _count: usize) -> bool {
         #[cfg(feature = "speculative")]
@@ -1285,20 +1292,21 @@ impl NativeModel {
         #[cfg(all(feature = "prefill-blocked", not(feature = "prefill-hybrid")))]
         let hybrid_route=false;
         #[cfg(feature = "prefill-fp16")]
-        if let Some(blocked) = self.blocked_prefill.as_ref().filter(|_| use_blocked) {
+        if let Some(_blocked) = self.blocked_prefill.as_ref().filter(|_| use_blocked) {
             let forms = self.prompt_forms;
             let serves = hybrid_route && select && head.is_none() && self.half_prefill;
-            // The pass can end a prompt only if it reads attention as plain steps do.
-            let end = !blocked.plan.one_tail && (2..=crate::prefill::MIN_PROMPT - 1)
-                .all(|count| self.ends_in_a_pass(end - count, count));
-            let (rest, tail) = (serves && end && forms.leaves_rest(), serves && end && forms.padded_tail);
             let single = self.bindings.workspace.sequences() == 1;
             let added = serves && forms.staged_inputs && forms.added_residuals && single
                 && self.pipelines.supports_added_residuals() && self.pipelines.supports_half_ffn_rms();
+            // The pass takes the rest only if it reads attention as plain steps do.
+            let rest = serves && forms.leaves_rest()
+                && (2..crate::prefill::MIN_PROMPT).all(|count| self.ends_in_a_pass(end - count, count));
             if let Some(blocked) = self.blocked_prefill.as_mut() {
                 let plan = &mut blocked.plan;
-                (plan.leave_rest, plan.padded_tail) = (rest, tail);
-                plan.padded_tiles = serves && forms.tail_kernels && forms.padded_tiles && single;
+                plan.leave_rest = rest;
+                // The padded block takes the rest of 16 positions and more, and the pass a shorter one.
+                plan.padded_tail = rest && forms.padded_tail;
+                plan.padded_tiles = serves && single && forms.tail_kernels && forms.padded_tiles;
                 plan.added = added.then_some(crate::prefill::Added { tails: forms.tail_kernels });
             }
         }

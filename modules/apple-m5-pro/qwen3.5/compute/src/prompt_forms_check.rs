@@ -5,7 +5,7 @@ use crate::{attention_dispatch::MatrixReader, native_encoder::{trial_dispatch, t
 use std::{env, time::{Duration, Instant}};
 
 /// The forms that keep every bit, alone and together.
-const EXACT: [&str; 13] = ["tail_kernels", "last_pass", "device_queries", "recurrent_inputs", "staged_inputs",
+const EXACT: [&str; 15] = ["tail_kernels", "last_pass", "device_queries", "recurrent_inputs", "staged_inputs",
     "tail_kernels,staged_inputs,added_residuals",
     "tail_kernels,last_pass,device_queries,recurrent_inputs,staged_inputs,added_residuals",
     "recurrent_inputs,packed_recurrence",
@@ -13,9 +13,12 @@ const EXACT: [&str; 13] = ["tail_kernels", "last_pass", "device_queries", "recur
     "tail_kernels,recurrent_inputs,narrow_inputs",
     "tail_kernels,padded_tiles",
     "tail_kernels,last_pass,device_queries,narrow_queries,recurrent_inputs,packed_recurrence,narrow_inputs,staged_inputs,added_residuals",
-    "tail_kernels,padded_tiles,last_pass,device_queries,narrow_queries,recurrent_inputs,packed_recurrence,narrow_inputs,staged_inputs,added_residuals"];
+    "tail_kernels,padded_tiles,last_pass,device_queries,narrow_queries,recurrent_inputs,packed_recurrence,narrow_inputs,staged_inputs,added_residuals",
+    "panel_inputs",
+    "tail_kernels,padded_tiles,last_pass,device_queries,narrow_queries,recurrent_inputs,packed_recurrence,narrow_inputs,staged_inputs,added_residuals,panel_inputs"];
 
-/// Take the forms `names`, `all` for the served ones. After an `@` come the MiB that the
+/// Take the forms `names`, `all` for the served ones, `exact` for those that keep the bits and
+/// `all+form` for a form on trial beside the served ones. After an `@` come the MiB that the
 /// work space of a long prompt may take outside the caches, and after an `x` the blocks
 /// that share an expansion: `all@1000x4`. Both go back to the choice of the engine.
 fn choose(model: &mut NativeModel, names: &str) {
@@ -28,7 +31,28 @@ fn choose(model: &mut NativeModel, names: &str) {
     if spill.is_some() || env::var_os("LWIE_FORMS_BLOCKS").is_none() {
         model.set_shared_prompt_blocks(blocks.map_or(0, |n| n.parse().unwrap())).unwrap();
     }
-    model.set_prompt_forms(if names == "all" { PromptForms::SERVED } else { names.parse().unwrap() });
+    let trial = names.strip_prefix("all+").map(|more| format!("{},{more}", PromptForms::SERVED.names().join(",")));
+    let names = trial.as_deref().unwrap_or(names);
+    model.set_prompt_forms(match names {
+        "all" => PromptForms::SERVED,
+        "exact" => PromptForms::EXACT,
+        names => names.parse().unwrap(),
+    });
+    if model.prompt_forms.panel_inputs && !model.prompt_forms().panel_inputs {
+        for name in ["lwie_prefill_panel_up", "lwie_prefill_panel_down", "lwie_prefill_panel_down_added"] {
+            // SAFETY: the model holds its device.
+            let built = unsafe { crate::native_encoder::trial_pipeline(model.device.0, include_str!("prefill_panel_inputs.metal"), name, 64) };
+            println!("{name}: {:?}", built.err());
+        }
+        panic!("`panel_inputs` is not in force");
+    }
+}
+
+/// The lists that the bit checks compare with `none`: `LWIE_FORMS_BITS`, with `;` between
+/// them, such as `exact` for a short run, or else `usual`.
+fn compared(usual: &[&str]) -> Vec<String> {
+    env::var("LWIE_FORMS_BITS").map_or_else(|_| usual.iter().map(|&names| names.into()).collect(),
+        |lists| lists.split(';').map(str::to_owned).collect())
 }
 
 /// The state, caches and scores after `ids`, and the first 16 tokens.
@@ -62,7 +86,7 @@ fn exact_prompt_forms_leave_the_same_bits() {
         model.set_matrix_reader(reader).unwrap();
         for n in [300, 1_100, 2_049, 2_500, 4_161, 6_176, 8_225, 8_240, 8_289, 8_304, 9_505, 9_520, 9_530, 9_985, 9_986, 10_000, 10_001, 10_016] {
             let usual = answer(&mut model, &ids[..n], "none");
-            for names in EXACT {
+            for names in &compared(&EXACT) {
                 let form = answer(&mut model, &ids[..n], names);
                 let differ = differing(&usual.0, &form.0);
                 println!("PROMPT_FORM {reader:?} n={n} forms={names} differ={differ:?} reply_equal={}", usual.1 == form.1);
@@ -90,7 +114,7 @@ fn exact_prompt_forms_leave_the_same_bits_in_long_prompts() {
             (digests(&state), reply)
         };
         let usual = digest("none");
-        for names in ["device_queries", EXACT[EXACT.len() - 1]] {
+        for names in &compared(&["device_queries", EXACT[EXACT.len() - 1]]) {
             let form = digest(names);
             let differ: Vec<_> = usual.0.iter().zip(&form.0).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| i).collect();
             println!("PROMPT_FORM_LONG n={n} sampled={sampled} forms={names} differ={differ:?} reply_equal={}", usual.1 == form.1);
@@ -163,7 +187,8 @@ fn exact_prompt_forms_leave_the_same_bits_before_a_draw_and_under_a_rule() {
 }
 
 /// The same where the prompt and its reply fill the context, so that the ends of the
-/// caches have no room: a small context, and the longest one.
+/// caches have no room: a small context, and the longest one. Both leave 63 tiles and 15
+/// positions after the full blocks, so `padded_tiles` pads up to the end of the context.
 #[test]
 #[ignore = "loads OmniCoder twice; requires exclusive machine access"]
 fn exact_prompt_forms_leave_the_same_bits_in_a_full_context() {
@@ -212,13 +237,18 @@ fn a_padded_tail_keeps_the_bits_of_a_padded_rest() {
 /// The scores after a prompt whose last positions run in one exact pass (`end_pass`) are
 /// as near to those of plain steps as with blocks of four, over every remainder that it
 /// takes. The blocks before them bring most of the distance, and one length moves it
-/// either way, so the lengths decide together.
+/// either way, so the lengths decide together. `LWIE_END_PASS_TILES` replaces the whole
+/// tiles before the remainders, in ascending order. The distance may be up to 2% larger at the
+/// upper end of the 95% interval of its geometric mean (Student's t on the logarithms).
 #[test]
 #[cfg(feature = "sampling")]
 #[ignore = "loads OmniCoder; requires exclusive machine access"]
 fn an_exact_end_is_as_near_to_plain_steps() {
     let (mut model, ids) = load(65_536);
-    let lengths: Vec<usize> = [93, 312].iter().flat_map(|tiles| (1..=15).map(move |rest| tiles * 32 + rest + 1)).collect();
+    let tiles = env::var("LWIE_END_PASS_TILES").unwrap_or_else(|_| "63,141,203,251".into());
+    let lengths: Vec<usize> = tiles.split(',').map(|n| n.parse::<usize>().unwrap())
+        .flat_map(|tiles| (1..=15).map(move |rest| tiles * 32 + rest + 1)).collect();
+    let ids: Vec<u32> = ids.iter().copied().cycle().take(*lengths.last().unwrap()).collect();
     let scores = |model: &mut NativeModel| {
         let ranked = model.every_score().unwrap();
         let mut scores = vec![0.0_f32; ranked.len()];
@@ -252,10 +282,17 @@ fn an_exact_end_is_as_near_to_plain_steps() {
         assert!(largest.iter().all(|d| d.is_finite() && *d > 0.0));
         ratios.push(f64::from(largest[1] / largest[0]));
     }
-    let mean = (ratios.iter().map(|r| r.ln()).sum::<f64>() / ratios.len() as f64).exp();
+    let count = ratios.len() as f64;
+    let mean = ratios.iter().map(|r| r.ln()).sum::<f64>() / count;
+    let variance = ratios.iter().map(|r| (r.ln() - mean).powi(2)).sum::<f64>() / (count - 1.0);
+    // The quantile of Student's t from that of the normal distribution (Cornish and Fisher).
+    let (z, free) = (1.959_964_f64, count - 1.0);
+    let t = z + (z.powi(3) + z) / (4.0 * free) + (5.0 * z.powi(5) + 16.0 * z.powi(3) + 3.0 * z) / (96.0 * free * free);
+    let half = t * (variance / count).sqrt();
+    let [low, mean, high] = [mean - half, mean, mean + half].map(f64::exp);
     let most = ratios.iter().copied().fold(0.0, f64::max);
-    println!("END_PASS mean_ratio={mean:.3} largest_ratio={most:.3} first_choice usual={} end_pass={} of {}", agree[0], agree[1], ratios.len());
-    assert!(mean <= 1.0 && most <= 1.5 && agree[1] >= agree[0]);
+    println!("END_PASS mean_ratio={mean:.4} low={low:.4} high={high:.4} largest_ratio={most:.3} first_choice usual={} end_pass={} of {}", agree[0], agree[1], ratios.len());
+    assert!(high <= 1.02 && most <= 1.5 && agree[1] >= agree[0]);
 }
 
 /// How far the recurrent state after a prompt is from that of plain steps, with the

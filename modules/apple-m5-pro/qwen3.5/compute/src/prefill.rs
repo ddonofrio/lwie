@@ -1328,9 +1328,7 @@ impl Plan {
         }
         // The next stretch goes on from here.
         #[cfg(feature = "prefill-fp16")]
-        if self.stretch.is_some_and(|s| s.end < tokens.len()) { return Ok(consumed); }
-        #[cfg(feature = "prefill-fp16")]
-        if self.leave_rest { return Ok(consumed); }
+        if self.leave_rest || self.stretch.is_some_and(|s| s.end < tokens.len()) { return Ok(consumed); }
         let small = seat(&self.widths[1]);
         while consumed + small.n < tokens.len() {
             small.encode(e, b, start + consumed, &tokens[consumed..consumed + small.n], head, false, None)?;
@@ -2012,6 +2010,28 @@ mod alias_tests {
         assert_eq!(positions, steps(&whole));
         plan.set_stretch(None, 2048);
         assert_eq!(run(&plan, 0).1, whole);
+    }
+
+    #[cfg(all(feature = "speculative", feature = "prefill-fp16"))]
+    #[test]
+    fn a_short_rest_after_the_tiles_is_left_to_the_pass_at_the_end() {
+        let b = Bindings::new(&crate::test_directory::directory(), 8192, 2 * 1024 * 1024 * 1024).unwrap();
+        for padded_tiles in [false, true] {
+            for rest in 0..32 {
+                // The last position is always a step.
+                let ids: Vec<u32> = (0..2048 + 96 + rest + 1).collect();
+                let run = |leave_rest: bool| {
+                    let mut plan = Plan::new(90, true).with_wide_hybrid(2048);
+                    (plan.leave_rest, plan.padded_tiles) = (leave_rest, padded_tiles);
+                    let mut e = Trace::default();
+                    (plan.encode_hybrid(&mut e, &b, 0, &ids, None, &Replay::default()).unwrap(), e.0)
+                };
+                let (usual, form) = (run(false), run(true));
+                assert!(usual.1.starts_with(&form.1));
+                if rest < 16 { assert_eq!(form.0, 2048 + 96); } else { assert!(form == usual); }
+                assert!((1..=16).contains(&(ids.len() - form.0)), "{rest}");
+            }
+        }
     }
 
     #[cfg(feature = "speculative")]

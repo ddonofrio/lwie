@@ -85,24 +85,23 @@ Require bit-identical passes, vectors within the tolerance and unchanged generat
 
 ## Check the prompt forms
 
-`LWIE_PROMPT_FORMS` switches the [forms of the prompt pass](src/prompt_forms.rs) by name, with commas between them. Set `LWIE_TEST_GGUF` to OmniCoder-9B Q8_0 and run each check alone on an idle Apple M5 Pro.
+`LWIE_PROMPT_FORMS` names the [forms of the prompt pass](src/prompt_forms.rs) that a session takes, with commas between them. Without it a session takes all of them, and `none` takes none. Set `LWIE_TEST_GGUF` to OmniCoder-9B Q8_0 and run each check alone on an idle Apple M5 Pro.
 
 ```sh
 for check in \
+  panel_kernels_serve_only_with_the_bits_of_the_usual_ones \
   exact_prompt_forms_leave_the_same_bits \
   exact_prompt_forms_leave_the_same_bits_in_long_prompts \
   exact_prompt_forms_leave_the_same_bits_in_a_full_context \
   exact_prompt_forms_leave_the_same_bits_before_a_draw_and_under_a_rule \
-  a_padded_tail_keeps_the_bits_of_a_padded_rest \
-  the_recurrence_in_blocks_follows_the_formulas_as_the_steps_do \
-  the_recurrence_in_blocks_is_as_near_to_plain_steps \
+  an_exact_end_is_as_near_to_plain_steps \
   prompt_forms_measure
 do
   cargo test --locked --release --lib "$check" -- --ignored --test-threads=1 --nocapture || exit 1
 done
 ```
 
-Require equal state, caches, scores and replies from the four bit checks. The measurement alternates the arms in one process and times the usual pass twice. Set `LWIE_FORMS_TOKENS`, `LWIE_FORMS_ARMS` and `LWIE_FORMS_VISITS` to change its lengths, arms and visits. `LWIE_FORMS_BLOCKS` sets the blocks that share an expansion.
+The first check also breaks each panel kernel and requires that the session refuses it. Require equal state, caches, scores and replies from the four bit checks. Set `LWIE_FORMS_BITS=exact` to compare only the forms that keep the bits, together, with the plain path in the first two. `end_pass` changes the last positions, so `an_exact_end_is_as_near_to_plain_steps` measures its distance from plain steps instead. The measurement alternates the arms in one process and times the usual pass twice. Set `LWIE_FORMS_TOKENS`, `LWIE_FORMS_ARMS` and `LWIE_FORMS_VISITS` to change its lengths, arms and visits. `LWIE_FORMS_BLOCKS` sets the blocks that share an expansion.
 
 ## Check paired generation defaults
 
