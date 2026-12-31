@@ -116,7 +116,7 @@ for check in a_model_unloads_during_a_beat idle_request_measure; do
 done
 ```
 
-The first loads and drops a model 100 times at different moments of a beat (`LWIE_UNLOADS`). The second times requests after pauses with only the weights in a residency set (`main`), with the rest too but no thread (`ready`) and as served (`beat`). `LWIE_IDLE_TOKENS`, `LWIE_IDLE_SECONDS`, `LWIE_IDLE_ARMS`, `LWIE_IDLE_VISITS` and `LWIE_IDLE_CONTEXT` change its lengths, pauses, arms, visits and context. Compare the memory of the process, its processor time and the idle power on a loaded daemon.
+The first loads and drops a model 100 times at different moments of a beat (`LWIE_UNLOADS`). The second times requests after pauses with only the weights in a residency set (`main`) and as served (`beat`). `LWIE_IDLE_TOKENS`, `LWIE_IDLE_SECONDS`, `LWIE_IDLE_ARMS`, `LWIE_IDLE_VISITS` and `LWIE_IDLE_CONTEXT` change its lengths, pauses, arms, visits and context. Compare the memory of the process, its processor time and the idle power on a loaded daemon.
 
 ## Check paired generation defaults
 

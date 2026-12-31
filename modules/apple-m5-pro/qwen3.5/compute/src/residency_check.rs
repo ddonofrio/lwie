@@ -38,7 +38,7 @@ fn a_model_unloads_during_a_beat() {
     let loads: u64 = env::var("LWIE_UNLOADS").map_or(100, |n| n.parse().unwrap());
     let mut expected = None;
     for visit in 0..loads {
-        let (mut model, mut head, ids) = prepare(16_384, Some("600"));
+        let (mut model, mut head, ids) = prepare(16_384, Some("180"));
         let (_, tokens) = request(&mut model, &mut head, &ids[..40]);
         assert_eq!(*expected.get_or_insert(tokens), tokens);
         // The thread asks up to 500 ms after the last command.
@@ -52,8 +52,7 @@ fn a_model_unloads_during_a_beat() {
 }
 
 /// Milliseconds of a request by the pause before it: with only the weights in a residency set
-/// (`main`), with the rest too but no beat (`ready`), and as served (`beat`), in a new load for
-/// every visit. `LWIE_IDLE_TOKENS`, `LWIE_IDLE_SECONDS`, `LWIE_IDLE_ARMS`, `LWIE_IDLE_VISITS`
+/// (`main`), and as served (`beat`), in a new load for every visit. `LWIE_IDLE_TOKENS`, `LWIE_IDLE_SECONDS`, `LWIE_IDLE_ARMS`, `LWIE_IDLE_VISITS`
 /// and `LWIE_IDLE_CONTEXT` replace the defaults. The first visit warms the file cache.
 #[test]
 #[ignore = "loads OmniCoder many times; requires exclusive machine access"]
@@ -61,7 +60,7 @@ fn idle_request_measure() {
     let list = |name, or: &str| -> Vec<String> {
         env::var(name).unwrap_or_else(|_| or.into()).split(',').map(str::to_owned).collect()
     };
-    let arms = list("LWIE_IDLE_ARMS", "main,ready,beat");
+    let arms = list("LWIE_IDLE_ARMS", "main,beat");
     let visits: usize = list("LWIE_IDLE_VISITS", "3")[0].parse().unwrap();
     let context = list("LWIE_IDLE_CONTEXT", "131072")[0].parse().unwrap();
     let pauses: Vec<f64> = list("LWIE_IDLE_SECONDS", "10,60").iter().map(|s| s.parse().unwrap()).collect();
@@ -76,8 +75,7 @@ fn idle_request_measure() {
                 let begin = Instant::now();
                 let (mut model, mut head, ids) = prepare(context, match arms[arm].as_str() {
                     "main" => None,
-                    "ready" => Some("0"),
-                    "beat" => Some("600"),
+                    "beat" => Some("180"),
                     name => panic!("no arm {name}"),
                 });
                 let load = begin.elapsed().as_secs_f64() * 1e3;

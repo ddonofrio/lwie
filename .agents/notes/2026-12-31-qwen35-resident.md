@@ -1,5 +1,7 @@
 # Keep the memory of Qwen3.5 resident between requests
 
-Metal lets the memory of an idle session go after one to two seconds, and the next request waited 150 to 180 ms for it. The first request of a load waited about 100 ms for the caches and the work space ([PREFILL-08](../investigations/prefill-08.md)).
+Metal lets the memory of an idle session go after one to two seconds, and the next request waited 150 to 180 ms for it ([PREFILL-08](../investigations/prefill-08.md)).
 
-A served model now puts all its memory in residency sets at load. [A thread](../../modules/apple-m5-pro/qwen3.5/compute/src/residency.rs) asks for them every 500 ms while no reply runs, and stops ten minutes after the last request. Asking only when a request arrives was tried first and brought back too little, because the call blocks. The thread ends before the sets and the buffers are released. `LWIE_KEEP_RESIDENT_SECONDS` sets another time, and zero gives the memory back between requests.
+A served model now puts all its memory in residency sets. From the first request on, [a thread](../../modules/apple-m5-pro/qwen3.5/compute/src/residency.rs) asks for them every 500 ms while no reply runs, and stops three minutes after the last request, the time that llama.cpp keeps too. Asking only when a request arrives was tried first and brought back too little, because the call blocks. The thread ends before the sets and the buffers are released. `LWIE_KEEP_RESIDENT_SECONDS` sets another time, and zero gives the memory back between requests.
+
+Asking at load made the first request about 100 ms shorter, but a loaded model that had served nothing then held 3.8 GiB more than before. So nothing is asked until a request comes. While the time lasts, about 12 GiB stay wired and other programs cannot take them.

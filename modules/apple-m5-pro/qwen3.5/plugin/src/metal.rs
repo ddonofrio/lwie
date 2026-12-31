@@ -303,7 +303,7 @@ impl State {
             "blocked" => model.set_blocked_prefill(true)?,
             _ => (),
         }
-        // Without it the first request, and one after a pause, waits for the memory.
+        // Without it a request after a pause waits for the memory.
         match &head {
             Some(head) => head.keep_ready(&mut model)?,
             None => model.keep_ready()?,

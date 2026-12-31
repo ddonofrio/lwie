@@ -87,7 +87,7 @@ extern "C" {
     fn lwie_metal_is_m5_pro(device: *const c_void) -> bool;
     fn lwie_metal_queue(device: *const c_void) -> *const c_void;
     fn lwie_metal_prepare_weights(device: *const c_void, queue: *const c_void,
-                                  weights: *const *const c_void, count: usize) -> *const c_void;
+                                  weights: *const *const c_void, count: usize, now: i32) -> *const c_void;
     #[cfg(all(feature = "prefill-blocked", feature = "speculative"))]
     fn lwie_metal_residency_request(lease: *const c_void);
     fn lwie_metal_shared_buffer(device: *const c_void, len: usize) -> *const c_void;
@@ -385,7 +385,7 @@ impl NativeModel {
             .map(|upload| upload.destination.buffer)
             .chain(bindings.embedding.held_buffers().map(|[rows, _]| rows.buffer)).collect();
         let weights: Vec<_> = uploaded_buffers.into_iter().map(|index| buffers[index].0).collect();
-        let lease = unsafe { lwie_metal_prepare_weights(device.0, queue.0, weights.as_ptr(), weights.len()) };
+        let lease = unsafe { lwie_metal_prepare_weights(device.0, queue.0, weights.as_ptr(), weights.len(), 1) };
         #[cfg(feature = "speculative")]
         let prompt_slot = buffers.len();
         #[cfg(feature = "speculative")]
@@ -449,9 +449,9 @@ impl NativeModel {
         Ok(model)
     }
 
-    /// Have the system back and map the caches and the work space, which the first command
-    /// that binds them would otherwise wait for, and keep them and the weights resident while
-    /// requests come. Whether it does. An error is only a wrong `LWIE_KEEP_RESIDENT_SECONDS`.
+    /// Keep the caches, the work space and the weights resident while requests come, from the
+    /// first one on. Until then the caches and the work space take no memory. Whether it does.
+    /// An error is only a wrong `LWIE_KEEP_RESIDENT_SECONDS`.
     #[cfg(all(feature = "prefill-blocked", feature = "speculative"))]
     pub fn keep_ready(&mut self) -> io::Result<bool> { self.keep_ready_with(Vec::new()) }
 
@@ -467,7 +467,7 @@ impl NativeModel {
         let memory: Vec<_> = self.buffers.iter().enumerate().filter(|(i, _)| !weights.contains(i)).map(|(_, b)| b.0)
             .chain(self.speculation.as_ref().map(|s| s._buffer.0)).chain(others).collect();
         // SAFETY: every handle is a live buffer of this device, which the lease retains.
-        let lease = unsafe { lwie_metal_prepare_weights(self.device.0, self.queue.0, memory.as_ptr(), memory.len()) };
+        let lease = unsafe { lwie_metal_prepare_weights(self.device.0, self.queue.0, memory.as_ptr(), memory.len(), 0) };
         if lease.is_null() { return Ok(false); }
         let weights = self._weight_residency.take();
         let held = usize::from(weights.is_some());
@@ -3236,12 +3236,12 @@ mod weight_readiness_check {
         assert_eq!(model.position(), 0);
         let lease = model._weight_residency.as_ref().expect("weight lease on the test Mac").0;
         let failure = unsafe { lwie_metal_prepare_weights(model.device.0, model.queue.0,
-                                                          ptr::null(), 0) };
+                                                          ptr::null(), 0, 1) };
         assert!(failure.is_null());
         let weight = model.buffers[model.bindings.uploads()[0].destination.buffer].0;
         let invalid = [weight, ptr::null()];
         let failure = unsafe { lwie_metal_prepare_weights(model.device.0, model.queue.0,
-                                                          invalid.as_ptr(), invalid.len()) };
+                                                          invalid.as_ptr(), invalid.len(), 1) };
         assert!(failure.is_null());
 
         let mut expected = None;

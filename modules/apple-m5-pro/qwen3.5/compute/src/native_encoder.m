@@ -179,9 +179,10 @@ API_AVAILABLE(macos(15.0))
 @end
 #endif
 
-// Prepare existing weights without a command buffer or a token.
+// Prepare existing weights without a command buffer or a token. Without `now` the set only
+// waits on the queue, and takes no memory before a command or `lwie_metal_residency_request`.
 const void *lwie_metal_prepare_weights(const void *raw_device, const void *raw_queue,
-                                      const void *const *raw_weights, size_t count) {
+                                      const void *const *raw_weights, size_t count, int now) {
 #if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
     if (@available(macOS 15.0, *)) {
         @autoreleasepool {
@@ -206,7 +207,7 @@ const void *lwie_metal_prepare_weights(const void *raw_device, const void *raw_q
             lease.queue = queue;
             lease.set = set;
             [queue addResidencySet:set];
-            [set requestResidency];
+            if (now) [set requestResidency];
             return (__bridge_retained const void *)lease;
         }
     }

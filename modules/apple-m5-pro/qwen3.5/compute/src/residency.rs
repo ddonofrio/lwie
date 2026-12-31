@@ -5,10 +5,10 @@ use super::OwnedMetal;
 use std::{ops::Deref, sync::{atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst}, Arc, Mutex, OnceLock},
     thread::Thread, time::Instant};
 
-/// Milliseconds since the first call in this process.
+/// Milliseconds since the first call in this process, plus one.
 fn now() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
-    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
 }
 
 /// The command queue of a session, which knows when it was last in use.
@@ -21,7 +21,7 @@ pub(super) struct Queue {
 struct Usage {
     /// Commands between their first dispatch and their end.
     commands: AtomicUsize,
-    /// When a request arrived or a command began or ended, by [`now`].
+    /// When a request arrived or a command began or ended, by [`now`]. Zero stands for never.
     last: AtomicU64,
     /// Whether the thread of [`Kept`] sleeps until the next use.
     resting: AtomicBool,
@@ -81,7 +81,7 @@ mod beat {
     /// Between two requests for residency, half of the shortest time that one was seen to last.
     const BEAT: Duration = Duration::from_millis(500);
     /// How long the memory stays resident after the last use.
-    const WINDOW: Duration = Duration::from_secs(600);
+    const WINDOW: Duration = Duration::from_secs(180);
     /// Seconds in place of [`WINDOW`]. Zero lets the memory go after every request.
     const VARIABLE: &str = "LWIE_KEEP_RESIDENT_SECONDS";
 
@@ -107,8 +107,9 @@ mod beat {
     }
 
     impl Kept {
-        /// Keep the sets of `leases`, whose first request the caller has made, until `window`
-        /// after the last use of `queue`. Without a thread the leases come back.
+        /// Keep the sets of `leases` from the next use of `queue` until `window` after the last
+        /// one. A model that has served nothing holds no more for it. Without a thread the
+        /// leases come back.
         pub(in super::super) fn new(leases: Vec<OwnedMetal>, queue: &Queue, window: Duration) -> Result<Self, Vec<OwnedMetal>> {
             // SAFETY: the leases live until `drop` has the lock.
             Self::with(leases, queue, BEAT, window, |lease| unsafe { lwie_metal_residency_request(lease) })
@@ -118,12 +119,17 @@ mod beat {
             ask: impl Fn(*const c_void) + Send + 'static) -> Result<Self, Vec<OwnedMetal>>
         {
             let (sets, usage) = (Arc::new(Sets(Mutex::new(leases))), Arc::clone(&queue.usage));
-            usage.note();
+            // What the load ran is no use.
+            usage.last.store(0, SeqCst);
             let shared = (Arc::clone(&sets), Arc::clone(&usage));
             let spawned = thread::Builder::new().name("lwie-residency".into()).spawn(move || {
                 let (sets, usage) = shared;
-                let idle = |time: Duration| now().saturating_sub(usage.last.load(SeqCst)) >= time.as_millis() as u64;
-                let mut woken = false;
+                let idle = |time: Duration| {
+                    let last = usage.last.load(SeqCst);
+                    last == 0 || now().saturating_sub(last) >= time.as_millis() as u64
+                };
+                // A request may come before the first look.
+                let mut woken = true;
                 loop {
                     let rests = idle(window);
                     {
@@ -173,7 +179,11 @@ mod tests {
     const MS: Duration = Duration::from_millis(1);
 
     fn kept(beat: Duration, window: Duration) -> (Queue, Kept, Arc<AtomicU64>) {
-        let (queue, asked) = (Queue::new(OwnedMetal(std::ptr::null())), Arc::new(AtomicU64::new(0)));
+        keep(Queue::new(OwnedMetal(std::ptr::null())), beat, window)
+    }
+
+    fn keep(queue: Queue, beat: Duration, window: Duration) -> (Queue, Kept, Arc<AtomicU64>) {
+        let asked = Arc::new(AtomicU64::new(0));
         let count = Arc::clone(&asked);
         let kept = Kept::with(vec![OwnedMetal(std::ptr::null())], &queue, beat, window, move |_| { count.fetch_add(1, SeqCst); });
         (queue, kept.ok().unwrap(), asked)
@@ -197,8 +207,19 @@ mod tests {
     }
 
     #[test]
+    fn it_first_asks_when_a_request_comes() {
+        let queue = Queue::new(OwnedMetal(std::ptr::null()));
+        drop(queue.command());
+        let (queue, _kept, asked) = keep(queue, MS, Duration::from_secs(60));
+        assert_eq!((asks(&asked), asked.load(SeqCst)), (0, 0));
+        queue.arrive();
+        wait_past(&asked, 2);
+    }
+
+    #[test]
     fn it_asks_while_the_session_is_in_use_and_again_from_the_next_request() {
         let (queue, kept, asked) = kept(MS, 300 * MS);
+        queue.arrive();
         wait_past(&asked, 2);
         sleep(600 * MS);
         assert_eq!(asks(&asked), 0);
@@ -216,6 +237,8 @@ mod tests {
     #[test]
     fn a_request_after_a_rest_brings_the_memory_back_without_a_quiet_time() {
         let (queue, _kept, asked) = kept(300 * MS, 20 * MS);
+        queue.arrive();
+        wait_past(&asked, 0);
         sleep(600 * MS);
         let before = asked.load(SeqCst);
         // The thread rests again before a quiet time of 150 ms has passed.
@@ -226,13 +249,16 @@ mod tests {
     #[test]
     fn it_skips_its_beat_between_the_commands_of_a_reply() {
         let (queue, _kept, asked) = kept(Duration::from_secs(1), Duration::from_secs(60));
+        queue.arrive();
+        wait_past(&asked, 0);
+        let before = asked.load(SeqCst);
         let begin = Instant::now();
         while begin.elapsed() < Duration::from_millis(1_500) {
             drop(queue.command());
             sleep(MS);
         }
-        assert_eq!(asked.load(SeqCst), 0);
-        wait_past(&asked, 0);
+        assert_eq!(asked.load(SeqCst), before);
+        wait_past(&asked, before);
     }
 
     #[test]

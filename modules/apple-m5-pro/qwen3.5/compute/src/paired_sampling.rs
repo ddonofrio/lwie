@@ -102,7 +102,7 @@ impl NativeModel {
         {
             return false;
         }
-        let lease = unsafe { lwie_metal_prepare_weights(self.device.0, self.queue.0, &buffer.0, 1) };
+        let lease = unsafe { lwie_metal_prepare_weights(self.device.0, self.queue.0, &buffer.0, 1, 1) };
         if lease.is_null() {
             return false;
         }

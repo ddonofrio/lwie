@@ -44,7 +44,7 @@ Use `prefill_width` at load to select the wide prompt block. Zero preserves auto
 
 Prompts take several [faster forms](../compute/README.md). All but three leave every result as it was, bit for bit. `end_pass` reads the last positions as plain steps do, and `padded_tail` and `recurrent_blocks` round differently. In a test of 21 greedy replies of 1,024 tokens, those two forms left 19 as they were and changed two where the reference has two tokens level. `prompt_forms` in the device status and in the `device` part of a result lists the ones in force. `LWIE_PROMPT_FORMS`, read at load, replaces that list for a comparison: names with commas between them, or `none`. A load with an unknown name fails.
 
-A loaded model keeps its memory resident for ten minutes after the last request, so that a request after a pause starts as soon as one right after another. Later the system may take the memory back, and the next request waits a moment for it. `LWIE_KEEP_RESIDENT_SECONDS`, read at load, sets another time in seconds. Zero lets the memory go between requests. Each loaded model counts its own time, so two of them can hold their memory at once.
+A model keeps its memory resident from the first request until three minutes after the last, so that a request after a pause starts as soon as one right after another. **Other programs cannot take that memory meanwhile**, about 12 GiB for OmniCoder-9B Q8_0 at the default context. Later the system may take it back, and the next request waits about 0.15 seconds for it. `LWIE_KEEP_RESIDENT_SECONDS`, read at load, sets another time in seconds. Zero lets the memory go between requests. Each loaded model counts its own time, so two of them can hold their memory at once.
 
 ## Native measurements
 
