@@ -24,7 +24,7 @@ Install the build tools as in [steps 1 and 2 of the installation guide](../../..
 | `dflash2/model.safetensors` | 790,326,328 | `9b707b7f542bedc150929ccaa303f1d9a86214d9ea8dabdb24f09189373881a1` |
 | `dflash2/config.json` | about 2,000 | |
 
-The first two are the model, from [Unsloth's repository](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/93903a4ac761af2b3f55e5f42e42a5264031f542/UD-IQ4_XS). Take **revision `93903a4`**, as the commands below do. The publisher replaced the first file on 2026-12-07, and only the earlier one was tested with LWIE. **LWIE loads the newer file too, because both have the same header.** The check of the sums below is what tells them apart.
+The first two are the model, from [Unsloth's repository](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/93903a4ac761af2b3f55e5f42e42a5264031f542/UD-IQ4_XS). Take **revision `93903a4`**, as the commands below do. The publisher replaced the first file on 2026-12-07, and only the earlier one was tested with LWIE. **LWIE does not refuse the newer file, because both have the same header.** The check of the sums below is what tells them apart.
 
 The last two are the draft, from [incoai's repository](https://huggingface.co/incoai/Qwen4-35B-A3B-DFlash2/tree/c5a9152602aa9af9165e518f1df3aa09688217fe). It guesses tokens that the model then checks, which makes replies faster. The model also runs without it. Both publishers use the Apache 2.0 licence.
 
@@ -174,7 +174,7 @@ An output limit can still cut a reply short, and it then finishes with `length`.
 - **No stored responses.** `/v1/responses` does not keep a reply, so `previous_response_id` is refused. Send the whole conversation.
 - **Sampling.** `top_p` and `min_p` go from 0 to 1, the presence and frequency penalties from -2 to 2. `top_k` 0 means no limit.
 - **No embeddings.** The embeddings address lists no model.
-- **One export of the model.** LWIE knows it by its header and refuses a file with another one, such as another quantization. It accepts a file with the same header and other weights. Only the sums of [step 2](#2-get-the-files) find that.
+- **One export of the model.** LWIE knows it by its header and refuses a file with a different header, such as another quantization. It accepts a file with the same header and other weights. Only the sums of [step 2](#2-get-the-files) find that.
 
 ## Known issues
 
