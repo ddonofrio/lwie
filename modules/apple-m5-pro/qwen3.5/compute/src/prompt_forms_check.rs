@@ -15,13 +15,17 @@ const EXACT: [&str; 13] = ["tail_kernels", "last_pass", "device_queries", "recur
     "tail_kernels,last_pass,device_queries,narrow_queries,recurrent_inputs,packed_recurrence,narrow_inputs,staged_inputs,added_residuals",
     "tail_kernels,padded_tiles,last_pass,device_queries,narrow_queries,recurrent_inputs,packed_recurrence,narrow_inputs,staged_inputs,added_residuals"];
 
-/// Take the forms `names`, `all` for the served ones.
+/// Take the forms `names`, `all` for the served ones and `exact` for those that keep the bits.
 fn choose(model: &mut NativeModel, names: &str) {
-    model.set_prompt_forms(if names == "all" { PromptForms::SERVED } else { names.parse().unwrap() });
+    model.set_prompt_forms(match names {
+        "all" => PromptForms::SERVED,
+        "exact" => PromptForms::EXACT,
+        names => names.parse().unwrap(),
+    });
 }
 
 /// The lists that the bit checks compare with `none`: `LWIE_FORMS_BITS`, with `;` between
-/// them, such as `all` for a short run, or else `usual`.
+/// them, such as `exact` for a short run, or else `usual`.
 fn compared(usual: &[&str]) -> Vec<String> {
     env::var("LWIE_FORMS_BITS").map_or_else(|_| usual.iter().map(|&names| names.into()).collect(),
         |lists| lists.split(';').map(str::to_owned).collect())
@@ -156,6 +160,67 @@ fn exact_prompt_forms_leave_the_same_bits_in_a_full_context() {
         if !differ.is_empty() || usual.1 != form.1 { failures.push(capacity.to_string()); }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The scores after a prompt whose last positions run in one exact pass (`end_pass`) are
+/// as near to those of plain steps as with blocks of four, over every remainder that it
+/// takes. The blocks before them bring most of the distance, and one length moves it
+/// either way, so the lengths decide together. `LWIE_END_PASS_TILES` replaces the whole
+/// tiles before the remainders, in ascending order. The distance may be up to 2% larger at the
+/// upper end of the 95% interval of its geometric mean (Student's t on the logarithms).
+#[test]
+#[cfg(feature = "sampling")]
+#[ignore = "loads OmniCoder; requires exclusive machine access"]
+fn an_exact_end_is_as_near_to_plain_steps() {
+    let (mut model, ids) = load(65_536);
+    let tiles = env::var("LWIE_END_PASS_TILES").unwrap_or_else(|_| "63,141,203,251".into());
+    let lengths: Vec<usize> = tiles.split(',').map(|n| n.parse::<usize>().unwrap())
+        .flat_map(|tiles| (1..=15).map(move |rest| tiles * 32 + rest + 1)).collect();
+    let ids: Vec<u32> = ids.iter().copied().cycle().take(*lengths.last().unwrap()).collect();
+    let scores = |model: &mut NativeModel| {
+        let ranked = model.every_score().unwrap();
+        let mut scores = vec![0.0_f32; ranked.len()];
+        for &(id, score) in &ranked { scores[id as usize] = score; }
+        (ranked[0].0, scores)
+    };
+    // Every prompt starts as the longest one does, so its plain steps pass each length.
+    model.set_blocked_prefill(false).unwrap();
+    model.reset().unwrap();
+    let mut from = 0;
+    let steps: Vec<_> = lengths.iter().map(|&n| {
+        model.greedy(&ids[from..n]).unwrap();
+        from = n;
+        scores(&mut model)
+    }).collect();
+    model.set_blocked_prefill(true).unwrap();
+    model.set_fp16_prefill(true).unwrap();
+    let served = EXACT[EXACT.len() - 1];
+    let (mut ratios, mut agree) = (Vec::new(), [0; 2]);
+    for (&n, (token, exact)) in lengths.iter().zip(&steps) {
+        let mut largest = [0.0_f32; 2];
+        for (arm, names) in [served.to_owned(), format!("{served},end_pass")].iter().enumerate() {
+            choose(&mut model, names);
+            model.reset().unwrap();
+            model.greedy(&ids[..n]).unwrap();
+            let (first, form) = scores(&mut model);
+            largest[arm] = exact.iter().zip(&form).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            agree[arm] += usize::from(first == *token);
+        }
+        println!("END_PASS n={n} rest={} usual={:.4} end_pass={:.4}", (n - 1) % 32, largest[0], largest[1]);
+        assert!(largest.iter().all(|d| d.is_finite() && *d > 0.0));
+        ratios.push(f64::from(largest[1] / largest[0]));
+    }
+    let count = ratios.len() as f64;
+    let mean = ratios.iter().map(|r| r.ln()).sum::<f64>() / count;
+    let variance = ratios.iter().map(|r| (r.ln() - mean).powi(2)).sum::<f64>() / (count - 1.0);
+    // The quantile of Student's t from that of the normal distribution (Cornish and Fisher).
+    let (z, free) = (1.959_964_f64, count - 1.0);
+    let t = z + (z.powi(3) + z) / (4.0 * free) + (5.0 * z.powi(5) + 16.0 * z.powi(3) + 3.0 * z) / (96.0 * free * free);
+    let half = t * (variance / count).sqrt();
+    let [low, mean, high] = [mean - half, mean, mean + half].map(f64::exp);
+    let most = ratios.iter().copied().fold(0.0, f64::max);
+    println!("END_PASS mean_ratio={mean:.4} low={low:.4} high={high:.4} largest_ratio={most:.3} first_choice usual={} end_pass={} of {}", agree[0], agree[1], ratios.len());
+    assert!(high <= 1.02 && most <= 1.5 && agree[1] >= agree[0]);
 }
 
 /// Milliseconds to the first token with each form, in alternating order.

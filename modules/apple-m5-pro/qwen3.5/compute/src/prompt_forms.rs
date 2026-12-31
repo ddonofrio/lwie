@@ -1,12 +1,12 @@
-//! Forms of the prompt pass. A session takes every one that keeps the bits, each
-//! where it applies. A check can switch them one by one, so that one build times
+//! Forms of the prompt pass. A session takes every one, each where it applies. A check can switch them one by one, so that one build times
 //! each of them against the pass without any.
 use std::io;
 
 /// The variable that names the forms of a session: a list with commas, or `none`.
 pub const VARIABLE: &str = "LWIE_PROMPT_FORMS";
 
-/// Which forms a session's FP16 prompts take. Every one keeps the bits.
+/// Which forms a session's FP16 prompts take. Every one keeps the bits but `end_pass`,
+/// which gives the last positions the arithmetic of plain steps.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PromptForms {
     /// The last block runs the kernels of a full one when it fills tiles of 64 positions.
@@ -15,6 +15,8 @@ pub struct PromptForms {
     pub padded_tiles: bool,
     /// The steps after the last block, the final one among them, run in one exact pass.
     pub last_pass: bool,
+    /// The up to 15 positions after the last tile leave the blocks of four for that pass.
+    pub end_pass: bool,
     /// A session of one sequence packs the queries of its attention first.
     pub device_queries: bool,
     /// With `device_queries`, the narrower blocks that run the kernels of a full one do it too.
@@ -33,19 +35,25 @@ pub struct PromptForms {
 }
 
 impl PromptForms {
-    /// What a session takes unless told otherwise: every form that keeps the bits.
-    pub const SERVED: Self = Self {
-        tail_kernels: true, padded_tiles: true, last_pass: true, device_queries: true, narrow_queries: true, recurrent_inputs: true,
+    /// The forms that keep every bit.
+    pub const EXACT: Self = Self {
+        tail_kernels: true, padded_tiles: true, last_pass: true, end_pass: false, device_queries: true, narrow_queries: true, recurrent_inputs: true,
         packed_recurrence: true, narrow_inputs: true, staged_inputs: true, added_residuals: true,
     };
 
+    /// What a session takes unless told otherwise.
+    pub const SERVED: Self = Self { end_pass: true, ..Self::EXACT };
+
     /// The names of the forms that are on, as [`VARIABLE`] takes them.
     pub fn names(self) -> Vec<&'static str> {
-        [("tail_kernels", self.tail_kernels), ("padded_tiles", self.padded_tiles), ("last_pass", self.last_pass), ("device_queries", self.device_queries),
-            ("narrow_queries", self.narrow_queries), ("recurrent_inputs", self.recurrent_inputs), ("packed_recurrence", self.packed_recurrence),
+        [("tail_kernels", self.tail_kernels), ("padded_tiles", self.padded_tiles), ("last_pass", self.last_pass), ("end_pass", self.end_pass),
+            ("device_queries", self.device_queries), ("narrow_queries", self.narrow_queries), ("recurrent_inputs", self.recurrent_inputs), ("packed_recurrence", self.packed_recurrence),
             ("narrow_inputs", self.narrow_inputs), ("staged_inputs", self.staged_inputs), ("added_residuals", self.added_residuals)]
             .into_iter().filter_map(|(name, on)| on.then_some(name)).collect()
     }
+
+    /// Whether the positions after the blocks run in one pass.
+    pub fn joins_steps(self) -> bool { self.last_pass || self.end_pass }
 
     /// The choice of the environment, or the served one.
     pub fn from_environment() -> io::Result<Self> {
@@ -64,6 +72,7 @@ impl std::str::FromStr for PromptForms {
                 "tail_kernels" => &mut forms.tail_kernels,
                 "padded_tiles" => &mut forms.padded_tiles,
                 "last_pass" => &mut forms.last_pass,
+                "end_pass" => &mut forms.end_pass,
                 "device_queries" => &mut forms.device_queries,
                 "narrow_queries" => &mut forms.narrow_queries,
                 "recurrent_inputs" => &mut forms.recurrent_inputs,
@@ -83,13 +92,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn forms_come_by_name_and_the_served_ones_keep_the_bits() {
+    fn forms_come_by_name_and_the_served_ones_add_the_pass_at_the_end() {
         let forms = |names: &str| names.parse::<PromptForms>().unwrap();
         assert_eq!(forms("none"), PromptForms::default());
-        assert_eq!(forms("tail_kernels,padded_tiles,last_pass,device_queries,narrow_queries,recurrent_inputs,packed_recurrence,narrow_inputs,staged_inputs,added_residuals"), PromptForms::SERVED);
+        assert_eq!(forms("tail_kernels,padded_tiles,last_pass,device_queries,narrow_queries,recurrent_inputs,packed_recurrence,narrow_inputs,staged_inputs,added_residuals"), PromptForms::EXACT);
+        assert_eq!(PromptForms { end_pass: false, ..PromptForms::SERVED }, PromptForms::EXACT);
         assert_eq!(forms(&PromptForms::SERVED.names().join(",")), PromptForms::SERVED);
         assert!(forms("none").names().is_empty());
         assert_eq!(forms("last_pass"), PromptForms { last_pass: true, ..Default::default() });
+        assert!(forms("last_pass").joins_steps() && forms("end_pass").joins_steps() && !forms("tail_kernels").joins_steps());
         assert!("".parse::<PromptForms>().is_err() && "tail".parse::<PromptForms>().is_err());
     }
 }

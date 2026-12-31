@@ -1122,6 +1122,15 @@ impl NativeModel {
         dispatch.attention().as_plain_steps(start, count)
     }
 
+    /// Whether the last `_count` positions from `_start` can run in one exact pass.
+    #[cfg(feature = "prefill-fp16")]
+    fn ends_in_a_pass(&self, _start: usize, _count: usize) -> bool {
+        #[cfg(feature = "speculative")]
+        return Self::prompt_end_pass(&self.dispatch, _start, _count).is_some();
+        #[cfg(not(feature = "speculative"))]
+        false
+    }
+
     /// Whether a prompt of `count` IDs runs in exact passes: it is short and
     /// a pass reads attention with the arithmetic of plain steps.
     #[cfg(feature = "speculative")]
@@ -1192,7 +1201,11 @@ impl NativeModel {
             let single = self.bindings.workspace.sequences() == 1;
             let added = serves && forms.staged_inputs && forms.added_residuals && single
                 && self.pipelines.supports_added_residuals() && self.pipelines.supports_half_ffn_rms();
+            // The pass takes the rest only if it reads attention as plain steps do.
+            let rest = serves && forms.end_pass
+                && (2..crate::prefill::MIN_PROMPT).all(|count| self.ends_in_a_pass(end - count, count));
             if let Some(blocked) = self.blocked_prefill.as_mut() {
+                blocked.plan.leave_rest = rest;
                 blocked.plan.padded_tiles = serves && single && forms.tail_kernels && forms.padded_tiles;
                 blocked.plan.added = added.then_some(crate::prefill::Added { tails: forms.tail_kernels });
             }

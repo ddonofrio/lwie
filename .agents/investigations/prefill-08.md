@@ -20,7 +20,7 @@ The stages of LWIE at 10,000 tokens, by block, put the difference in five places
 
 At 10,000 tokens the weights are expanded once, not again for the last block. The profile books the expansions of a layer under the last block of the layer before.
 
-**Forms.** [`PromptForms`](../../modules/apple-m5-pro/qwen3.5/compute/src/prompt_forms.rs) switches each change by name with `LWIE_PROMPT_FORMS`, so one build times them all. The six that keep the bits serve by default. The last three of the table change the rounding and are not in `main`: their source is at `9e64f85a`, and they wait for a fidelity run.
+**Forms.** [`PromptForms`](../../modules/apple-m5-pro/qwen3.5/compute/src/prompt_forms.rs) switches each change by name with `LWIE_PROMPT_FORMS`, so one build times them all. The ones that keep the bits serve by default, and `end_pass` with them. The last two of the table change the rounding and are not in `main`: their source is at `9e64f85a`, and they wait for a fidelity run.
 
 | Form | What it does | Bits |
 | --- | --- | --- |
@@ -44,7 +44,7 @@ At 10,000 tokens the weights are expanded once, not again for the last block. Th
 
 **Falsifier.** A form that should keep every bit and changes a bit, or any form whose median is not below that of `none` beyond the difference between two arms of `none`.
 
-[PREFILL-06](prefill-06.md) kept the padded tail for embeddings, because it changed some long replies. So `end_pass` and `padded_tail` need a fidelity run before they serve by default.
+[PREFILL-06](prefill-06.md) kept the padded tail for embeddings, because it changed some long replies. So `padded_tail` needs a fidelity run before it serves by default, and `end_pass` a check of its scores and replies.
 
 ## Evidence
 
@@ -100,6 +100,24 @@ At 10,000 tokens the weights are expanded once, not again for the last block. Th
 - 2026-12-31 · At `61d918f1` the four new forms kept every bit in 468 comparisons up to 10,016 tokens and in eight from 51,201 to 110,600, one with sampling.
 - 2026-12-31 · At `61d918f1` and 10,000 tokens, median GPU time of five requests, each form added to those before: 6,621.4 ms with the six of 0.59.13-beta, 6,600.1 with `narrow_queries`, 6,558.4 with `packed_recurrence`, 6,546.9 with `narrow_inputs` and 6,546.7 with `padded_tiles`, which has nothing to do at this length. On the clock 6,673.8 ms became 6,601.4. At 30,000 tokens an odd number of tiles costs about 256 ms, which `padded_tiles` should take away.
 - 2026-12-31 · Peer review found no fault that stops the four forms. No cut stretch loses `recurrent_inputs`: its blocks are 1,024 or 512 positions wide, and the form took only 2,048 before.
+- 2026-12-31 · At `61d918f1`, median GPU time with the six forms of 0.59.13-beta, with the ten exact ones and with `end_pass` added: 6,621.4, 6,546.7 and 6,393.0 ms at 10,000 tokens, 21,294.0, 20,851.3 and 20,669.9 at 30,000, and 37,944.8, 37,675.5 and 37,447.9 at 50,000. At 20,000 `padded_tiles` took 62.3 ms off the others.
+- 2026-12-31 · At `8be20b90` the ten exact forms kept every bit in 42 more comparisons, two of them in full contexts of 10,240 and 131,072.
+- 2026-12-31 · Tried whether the recurrence of a block can run while the GPU also takes a product. `product_and_recurrence_overlap_measure` at `61d918f1` ran eight pairs in each command, with 60 visits an arm in each of two rounds in opposite order. The table has the mean of the two medians.
+
+  | Arrangement | Product of 12,288 rows (ms) | Product of 3,072 rows (ms) |
+  | --- | ---: | ---: |
+  | Each alone, added | 89.91 | 42.99 |
+  | The longer of the two | 63.26 | 26.65 |
+  | One after the other | 90.07 | 43.18 |
+  | One concurrent encoder | 93.64 | 47.70 |
+  | Two queues | 87.78 | 39.36 |
+
+  Two queues save 2.3 to 3.8 ms of eight pairs, 8% and 22% of what a full overlap would. The mean power at 12,288 rows was 37.4 W for the product, 24.0 for the recurrence and 34.8 for two queues, as when the kernels take turns. In a block the recurrence needs a product of its own layer and feeds the next one, so two queues would also wait for each other in each of 24 layers. Single visits spread wider than the gain. No form was written.
+- 2026-12-31 · The first check of `end_pass` at `61d918f1` missed its limit. Over 30 lengths, its largest difference from plain steps was 1.002 times that of the blocks of four (geometric mean, 95% interval 0.994 to 1.010), and the limit was 1.0. It was farther at 11 lengths, nearer at 12 and equal at 7. The largest ratio was 1.078, under its limit of 1.5, and all 30 first choices were those of plain steps in both arms. A form with no difference at all fails such a limit half the time. So `end_pass` waits for a second check.
+- 2026-12-31 · Peer review set the rule of the second check before any new figure. It takes 60 new lengths, the remainders of 1 to 15 after 63, 141, 203 and 251 tiles, and none of the first 30. The upper end of the 95% interval of the mean ratio must be at most 1.02, no ratio may pass 1.5, and the first choice must agree with plain steps at least as often as with the blocks of four. The margin is about three times what 60 lengths resolve, by the spread of the first run. The 16 replies stay a separate condition. If the check fails, `end_pass` goes to the long fidelity run.
+- 2026-12-31 · `end_pass` passed the second check at `9acc0fb7`. Over the 60 lengths the mean ratio was 0.9952, with an interval of 0.9893 to 1.0012, the largest ratio 1.050, and all 60 first choices were those of plain steps in both arms. At `61d918f1`, 16 greedy replies of 1,024 tokens were the same token by token with it and without it: code and prose, two texts each, after 2,992, 10,000, 50,000 and 99,984 tokens. It serves by default from 0.59.15-beta, without the long fidelity run ([gate](https://github.com/ddonofrio/lwie/blob/7d041aab/benchmarks/results/omlx-gap/batch-1/raw/end-gate-2.txt)).
+- 2026-12-31 · Repeated the 30 shapes of the recurrence at `61d918f1` under the testbed. The one that `packed_recurrence` uses took 79.99 ms a block against 89.36 for the kernel before it, and no other shape less than 82.77. All keep the bits.
+- 2026-12-31 · Timed 25 shapes, orders and layouts of the FP16 product at `61d918f1`. All keep the bits, and one gains with ranges apart: panels that put the 64 positions of a tile side by side for each input column. The feed-forward down product that adds its result took 8.222 ms against 8.511, about 9 ms for the 31 of a full block. Products of 4,096 by 4,096 and the weights in panels are level.
 
 ## Next step
 
