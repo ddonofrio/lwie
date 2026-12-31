@@ -4,7 +4,7 @@ members = ["cli", "scripts/fixture", "daemon", "control", "fan", "sdk", "module-
 exclude = ["modules/apple-m5-pro/qwen3.5/compute", "modules/apple-m5-pro/qwen4/compute"]
 
 [workspace.package]
-version = "0.59.16-beta"
+version = "0.59.17-beta"
 edition = "2021"
 license = "AGPL-3.0-only"
 publish = false

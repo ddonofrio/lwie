@@ -20,7 +20,7 @@ The stages of LWIE at 10,000 tokens, by block, put the difference in five places
 
 At 10,000 tokens the weights are expanded once, not again for the last block. The profile books the expansions of a layer under the last block of the layer before.
 
-**Forms.** [`PromptForms`](../../modules/apple-m5-pro/qwen3.5/compute/src/prompt_forms.rs) switches each change by name with `LWIE_PROMPT_FORMS`, so one build times them all. The ones that keep the bits serve by default, and `end_pass` with them. The last two of the table change the rounding and are not in `main`: their source is at `9e64f85a`, and they wait for a fidelity run.
+**Forms.** [`PromptForms`](../../modules/apple-m5-pro/qwen3.5/compute/src/prompt_forms.rs) switches each change by name with `LWIE_PROMPT_FORMS`, so one build times them all. All of them serve by default. The last three of the table change the rounding.
 
 | Form | What it does | Bits |
 | --- | --- | --- |
@@ -45,7 +45,7 @@ At 10,000 tokens the weights are expanded once, not again for the last block. Th
 
 **Falsifier.** A form that should keep every bit and changes a bit, or any form whose median is not below that of `none` beyond the difference between two arms of `none`.
 
-[PREFILL-06](prefill-06.md) kept the padded tail for embeddings, because it changed some long replies. So `padded_tail` needs a fidelity run before it serves by default, and `end_pass` a check of its scores and replies.
+[PREFILL-06](prefill-06.md) kept the padded tail for embeddings, because it changed some long replies. So `padded_tail` needed a fidelity run or the comparison of long replies before it served by default, and `end_pass` a check of its scores and replies.
 
 ## Evidence
 
@@ -132,7 +132,21 @@ At 10,000 tokens the weights are expanded once, not again for the last block. Th
 
   `panel_inputs` gains at each length with ranges apart, 0.8 to 0.9%. `narrow_panels` changes the median by -2.5 to 4.6 ms within the spread, so it is not served and its code is out. The two kept every bit in 42 comparisons, four in prompts of 51,201 to 110,600 tokens and two in full contexts. The check at load passed and took 22.7 ms, and it refused each of three kernels with a fault.
 - 2026-12-31 · `end_pass` gains at its smallest rests too: at 9,989 tokens, which leave 4 positions, 6,342.7 ms against 6,407.4, with the same first token.
+- 2026-12-31 · The two forms left ran at `99c29267`, over the served forms of 0.59.16-beta. Median GPU time of six visits, with the smallest and largest, ms:
+
+  | Added form | 10,000 tokens | 50,000 tokens |
+  | --- | ---: | ---: |
+  | None | 6,355.2 (6,348.7 to 6,356.3) | 37,170.6 (37,160.5 to 37,181.2) |
+  | `recurrent_blocks` | 6,066.0 (6,064.1 to 6,066.4) | 35,723.7 (35,713.2 to 35,726.0) |
+  | `padded_tail` | 6,325.5 (6,317.3 to 6,327.0) | 37,118.0 (37,097.7 to 37,130.4) |
+  | Both | 6,034.9 (6,032.7 to 6,037.1) | 35,672.4 (35,642.2 to 35,687.1) |
+  | None, again | 6,354.9 | 37,177.0 |
+
+  Both together take 320 ms off 10,000 tokens and 1,501 off 50,000. The first token and the device memory are the same in every arm. `recurrent_blocks` gains about 60 ms a full block, as predicted over the other forms.
+- 2026-12-31 · The accuracy check that replaced the first one passed at `99c29267`, close to one limit. The geometric mean of the worst-layer ratios over twelve lengths is 1.088 (limit 1.10), the median of all layers 0.998 (1.05) and the largest 1.306, at 30,000 tokens (1.5). So a typical layer is as far from plain steps as before, and the worst of 24 about 9% farther.
+- 2026-12-31 · A prompt that keeps prefix copies failed with `recurrent_blocks`: the state was copied after the encoder had begun to refuse everything but the next product. `8ecfa8be` copies it first, with a barrier before the next block writes the state. One sequence takes the two forms. Several go on as before, because no check has covered them.
+- 2026-12-31 · The maintainer had approved the change of rounding of both forms on 30 December, on condition that the output is right token by token. The coordinator of the work recorded on 31 December that the maintainer doesn't require the long fidelity run. The gate is the resumed-prompt checks and one test with every form on: greedy replies of 1,024 tokens after prompts of 300 to 130,032, at lengths that trigger each mechanism, with prefix copies, a resumed prompt and drafts, equal token by token to those of the forms of 0.59.16-beta. The pull request of 0.59.17-beta has its result. If one reply differs, the fidelity run decides.
 
 ## Next step
 
-Measure the peak memory of the served forms, run the full-context check, find what the first request waits for, and run the fidelity comparison of the other three.
+Measure the peak memory of the served forms, run the full-context check, and find what the first request waits for.

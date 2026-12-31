@@ -172,6 +172,7 @@ impl NativeModel {
             width,
             attention: self.prefill_attention,
             single_register: hybrid::plain_single(self),
+            recurrent_blocks: self.prompt_forms().recurrent_blocks,
         }))
     }
 
