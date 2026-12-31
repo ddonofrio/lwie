@@ -89,6 +89,7 @@ Require bit-identical passes, vectors within the tolerance and unchanged generat
 
 ```sh
 for check in \
+  panel_kernels_serve_only_with_the_bits_of_the_usual_ones \
   exact_prompt_forms_leave_the_same_bits \
   exact_prompt_forms_leave_the_same_bits_in_long_prompts \
   exact_prompt_forms_leave_the_same_bits_in_a_full_context \
@@ -100,7 +101,7 @@ do
 done
 ```
 
-Require equal state, caches, scores and replies from the four bit checks. Set `LWIE_FORMS_BITS=exact` to compare only the forms that keep the bits, together, with the plain path in the first two. `end_pass` changes the last positions, so `an_exact_end_is_as_near_to_plain_steps` measures its distance from plain steps instead. The measurement alternates the arms in one process and times the usual pass twice. Set `LWIE_FORMS_TOKENS`, `LWIE_FORMS_ARMS` and `LWIE_FORMS_VISITS` to change its lengths, arms and visits. `LWIE_FORMS_BLOCKS` sets the blocks that share an expansion.
+The first check also breaks each panel kernel and requires that the session refuses it. Require equal state, caches, scores and replies from the four bit checks. Set `LWIE_FORMS_BITS=exact` to compare only the forms that keep the bits, together, with the plain path in the first two. `end_pass` changes the last positions, so `an_exact_end_is_as_near_to_plain_steps` measures its distance from plain steps instead. The measurement alternates the arms in one process and times the usual pass twice. Set `LWIE_FORMS_TOKENS`, `LWIE_FORMS_ARMS` and `LWIE_FORMS_VISITS` to change its lengths, arms and visits. `LWIE_FORMS_BLOCKS` sets the blocks that share an expansion.
 
 ## Check paired generation defaults
 
