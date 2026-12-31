@@ -274,7 +274,6 @@ pub(crate) struct Recurrence {
     pub norm: Slice,
     pub pairs: Slice,
     pub solved: Slice,
-    pub mixed: Slice,
 }
 
 #[cfg(feature = "prefill-fp16")]
@@ -726,7 +725,7 @@ impl Workspace {
                             e.solve_recurrence(self.n as u32, start as u32, Recurrence {
                                 qkv: self.qkv.slice, z: self.z.slice, alpha: self.alpha.slice, beta: self.beta.slice,
                                 history: work.history, state: work.state, convolution: w.convolution, a: w.a, dt_bias: w.dt_bias,
-                                norm: w.norm, pairs, solved, mixed: self.mixed.slice,
+                                norm: w.norm, pairs, solved,
                             })?;
                             // The next block may write the state before this block's next barrier.
                             #[cfg(feature = "speculative")]

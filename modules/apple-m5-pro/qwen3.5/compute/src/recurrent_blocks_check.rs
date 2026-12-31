@@ -189,7 +189,7 @@ fn the_recurrence_in_blocks_follows_the_formulas_as_the_steps_do() {
             run(Kernel::PrefillStagedOutput, rows * 32, 32, &[mixed, z, norm, x], &epsilon);
             // The blocks of positions, as `solve_recurrence` runs them.
             let r = Recurrence { qkv: from_raw, z, alpha, beta, history: block_ring, state: block_state, convolution, a, dt_bias, norm,
-                pairs, solved, mixed: block_x };
+                pairs, solved };
             for (kernel, groups, threads, bindings) in r.dispatches(rows, block_x) {
                 run(kernel, groups, threads, &bindings, chunk.as_flattened());
             }

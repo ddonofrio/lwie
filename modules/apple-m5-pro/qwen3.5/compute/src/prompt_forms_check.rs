@@ -1,8 +1,8 @@
 //! Device checks of the prompt forms (`crate::prompt_forms`): the bits that each
 //! one leaves, and its time beside the usual pass in one process.
 use super::{prompt_space_check::{live, load}, *};
-use crate::{attention_dispatch::MatrixReader, native_encoder::{trial_dispatch, trial_pipeline}, prompt_forms::PromptForms};
-use std::{env, time::{Duration, Instant}};
+use crate::{attention_dispatch::MatrixReader, prompt_forms::PromptForms};
+use std::{env, time::Instant};
 
 /// The forms that keep every bit, alone and together.
 const EXACT: [&str; 15] = ["tail_kernels", "last_pass", "device_queries", "recurrent_inputs", "staged_inputs",
@@ -17,27 +17,17 @@ const EXACT: [&str; 15] = ["tail_kernels", "last_pass", "device_queries", "recur
     "panel_inputs",
     "tail_kernels,padded_tiles,last_pass,device_queries,narrow_queries,recurrent_inputs,packed_recurrence,narrow_inputs,staged_inputs,added_residuals,panel_inputs"];
 
-/// Take the forms `names`, `all` for the served ones, `exact` for those that keep the bits and
-/// `all+form` for a form on trial beside the served ones. After an `@` come the MiB that the
-/// work space of a long prompt may take outside the caches, and after an `x` the blocks
-/// that share an expansion: `all@1000x4`. Both go back to the choice of the engine.
+/// Take the forms `names`, `all` for the served ones and `exact` for those that keep the bits.
 fn choose(model: &mut NativeModel, names: &str) {
-    let (names, spill) = names.split_once('@').map_or((names, None), |(names, spill)| (names, Some(spill)));
-    let (mib, blocks) = spill.map_or((None, None), |spill| match spill.split_once('x') {
-        Some((mib, blocks)) => (Some(mib), Some(blocks)),
-        None => (Some(spill), None),
-    });
-    match mib { Some(mib) => env::set_var("LWIE_PROMPT_SPILL", mib), None => env::remove_var("LWIE_PROMPT_SPILL") }
-    if spill.is_some() || env::var_os("LWIE_FORMS_BLOCKS").is_none() {
-        model.set_shared_prompt_blocks(blocks.map_or(0, |n| n.parse().unwrap())).unwrap();
-    }
-    let trial = names.strip_prefix("all+").map(|more| format!("{},{more}", PromptForms::SERVED.names().join(",")));
-    let names = trial.as_deref().unwrap_or(names);
     model.set_prompt_forms(match names {
         "all" => PromptForms::SERVED,
         "exact" => PromptForms::EXACT,
         names => names.parse().unwrap(),
     });
+    if model.prompt_forms.recurrent_blocks && !model.prompt_forms().recurrent_blocks {
+        // SAFETY: the model holds its device.
+        panic!("`recurrent_blocks` is not in force: {:?}", unsafe { model.pipelines.try_enable_recurrent_blocks(model.device.0) });
+    }
     if model.prompt_forms.panel_inputs && !model.prompt_forms().panel_inputs {
         for name in ["lwie_prefill_panel_up", "lwie_prefill_panel_down", "lwie_prefill_panel_down_added"] {
             // SAFETY: the model holds its device.
@@ -121,30 +111,6 @@ fn exact_prompt_forms_leave_the_same_bits_in_long_prompts() {
             if usual != form { failures.push(format!("{n} {names}")); }
         }
     }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
-/// The same where more of the work space of a long prompt may leave the caches.
-#[test]
-#[ignore = "loads OmniCoder twice; requires exclusive machine access"]
-fn a_long_prompt_leaves_the_same_bits_with_more_work_space() {
-    let mut failures = Vec::new();
-    for (capacity, n) in [(102_400, 100_000), (131_072, 130_000)] {
-        let (mut model, ids) = load(capacity);
-        let ids: Vec<u32> = ids.iter().copied().cycle().take(n).collect();
-        let mut usual = None;
-        for names in ["none", "all", "all@640", "all@900", "all@1000x4", "all@1300"] {
-            choose(&mut model, names);
-            model.reset().unwrap();
-            let first = model.greedy(&ids).unwrap();
-            let form = (digests(&live(&mut model, n)), first);
-            let usual = usual.get_or_insert(form.clone());
-            let equal = *usual == form;
-            println!("PROMPT_SPILL capacity={capacity} n={n} forms={names} equal={equal}");
-            if !equal { failures.push(format!("{capacity} {names}")); }
-        }
-    }
-    env::remove_var("LWIE_PROMPT_SPILL");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
@@ -373,12 +339,10 @@ fn the_recurrence_in_blocks_is_as_near_to_plain_steps() {
 fn prompt_forms_measure() {
     let text = |name, or: &str| env::var(name).unwrap_or_else(|_| or.into());
     let lengths: Vec<usize> = text("LWIE_FORMS_TOKENS", "10000,20000,50000").split(',').map(|n| n.parse().unwrap()).collect();
-    let all = "tail_kernels,device_queries,narrow_queries,recurrent_inputs,staged_inputs,added_residuals,padded_tail";
-    let blocks = "tail_kernels,device_queries,narrow_queries,staged_inputs,added_residuals,recurrent_blocks,padded_tail";
-    let arms = text("LWIE_FORMS_ARMS", &format!("none;{};{all};{blocks};none", EXACT.join(";")));
+    let arms = text("LWIE_FORMS_ARMS", &format!("none;{};none", EXACT.join(";")));
     let arms: Vec<&str> = arms.split(';').collect();
     let visits: usize = text("LWIE_FORMS_VISITS", "6").parse().unwrap();
-    let (mut model, ids) = load(text("LWIE_FORMS_CONTEXT", "131072").parse().unwrap());
+    let (mut model, ids) = load(131_072);
     model.set_shared_prompt_blocks(text("LWIE_FORMS_BLOCKS", "0").parse().unwrap()).unwrap();
     for n in lengths {
         let ids: Vec<u32> = ids.iter().copied().cycle().take(n).collect();
@@ -392,257 +356,13 @@ fn prompt_forms_measure() {
                 let begin = Instant::now();
                 let first = model.greedy(&ids).unwrap();
                 let ms = begin.elapsed().as_secs_f64() * 1e3;
-                println!("PROMPT_FORMS_VISIT n={n} visit={visit} forms={} ms={ms:.2} first={first} bytes={}", arms[arm],
-                    model.metal_allocated_bytes());
+                println!("PROMPT_FORMS_VISIT n={n} visit={visit} forms={} ms={ms:.2} first={first}", arms[arm]);
                 if visit > 0 { times[arm].push(ms); }
             }
         }
         for (names, mut times) in arms.iter().zip(times) {
             times.sort_by(f64::total_cmp);
             println!("PROMPT_FORMS n={n} forms={names} median_ms={:.2} min_ms={:.2} max_ms={:.2}",
-                times[times.len() / 2], times[0], times[times.len() - 1]);
-        }
-    }
-}
-
-/// What fills a pause between two requests: nothing (`sleep`), a request for the residency
-/// of the sets every 500 ms (`ask`), a tiny dispatch every 100 ms on a queue without a
-/// residency set (`gpu`) or on the queue of the model, which has them (`queue`), both of
-/// the first two (`ask+gpu`), or one busy processor core (`spin`).
-struct Filler { queue: OwnedMetal, pipeline: OwnedMetal, word: OwnedMetal }
-
-impl Filler {
-    fn new(model: &NativeModel) -> Self {
-        let source = "#include <metal_stdlib>\nusing namespace metal;\nkernel void lwie_tiny(device uint *word [[buffer(0)]]) { word[0] += 1; }";
-        let device = model.device.0;
-        Self {
-            queue: OwnedMetal(unsafe { lwie_metal_queue(device) }),
-            pipeline: unsafe { trial_pipeline(device, source, "lwie_tiny", 32) }.unwrap(),
-            word: OwnedMetal(unsafe { lwie_metal_shared_buffer(device, 64) }),
-        }
-    }
-
-    /// Fill the pause and return the milliseconds that the requests for residency at its end took.
-    fn fill(&self, model: &NativeModel, sets: &[(&str, *const c_void)], name: &str, pause: Duration) -> f64 {
-        let begin = Instant::now();
-        let touch = |queue: &OwnedMetal| {
-            let command = Pending::begin(queue).unwrap();
-            unsafe { trial_dispatch(command.encoder.0, self.pipeline.0, 1, 32, &[self.word.0], &[]) }.unwrap();
-            command.finish().unwrap();
-        };
-        let ask = |groups: &str| for (set, lease) in sets {
-            if groups == "all" || groups.split('+').any(|group| group == *set) { unsafe { lwie_metal_residency_request(*lease) }; }
-        };
-        if let Some(arrival) = name.strip_prefix("arrival") {
-            let (groups, lead) = arrival.split_once('@').unwrap_or((arrival, "0"));
-            let groups = groups.strip_prefix('~').unwrap_or("all");
-            std::thread::sleep(pause);
-            let begin = Instant::now();
-            ask(groups);
-            let ms = begin.elapsed().as_secs_f64() * 1e3;
-            std::thread::sleep(Duration::from_millis(lead.parse().unwrap()));
-            return ms;
-        }
-        let mut beat = 0;
-        while begin.elapsed() < pause {
-            match name {
-                "sleep" => {}
-                "ask" => if beat % 5 == 0 { ask("all") },
-                "gpu" => touch(&self.queue),
-                "queue" => touch(&model.queue),
-                "ask+gpu" => { if beat % 5 == 0 { ask("all") } touch(&self.queue) }
-                "spin" => { while begin.elapsed() < pause { std::hint::spin_loop(); } return 0.0; }
-                name => panic!("no filler {name}"),
-            }
-            beat += 1;
-            let next = if name == "sleep" { pause } else { (Duration::from_millis(100) * beat).min(pause) };
-            std::thread::sleep(next.saturating_sub(begin.elapsed()));
-        }
-        0.0
-    }
-}
-
-extern "C" {
-    fn lwie_metal_mark();
-    fn lwie_metal_marked(out: *mut f64) -> i32;
-}
-
-/// The commands since the mark, and the first one's times from its commit.
-fn marked() -> String {
-    let mut at = [0.0; 4];
-    let count = unsafe { lwie_metal_marked(at.as_mut_ptr()) };
-    format!("{count}:{:.2}/{:.2}/{:.2}/{:.2}", at[0], at[1], at[2], at[3])
-}
-
-/// Milliseconds of the first request of a loaded model, of the next one, of one after each
-/// pause and of the first output after each prompt, in a new load for every visit.
-/// `LWIE_FIRST_TOKENS`, `LWIE_FIRST_ARMS`, `LWIE_FIRST_VISITS`, `LWIE_FIRST_CONTEXT`,
-/// `LWIE_FIRST_PAUSE` (seconds, a list) and `LWIE_FIRST_FILL` replace the defaults.
-///
-/// Arms: as `loaded`; with the work space `backed` at load; with it in a residency set that
-/// nothing asks for again (`kept`); as a server keeps it (`served`); or one set for each group
-/// of a list, `sets:caches+step+short+wide+head`. After a `/head` the prediction head drafts:
-/// the first output is then that of `stream_mtp`, else it is one plain step.
-///
-/// Fills: [`Filler`] names, or `arrival`, which sleeps and then asks for every set as the
-/// first act of the request. `arrival~weights+caches` asks for those groups only, and after an
-/// `@` come the milliseconds from there to the prompt, those of the template and the tokenizer.
-///
-/// Each load runs every pause with every filler, in the reverse order on odd visits. A request
-/// without a pause comes before each. The first visit warms the file cache. `prompt_cmd` and
-/// `step_cmd` are the commands of each part and, of the first, the milliseconds from its commit
-/// to the start and end of its scheduling and to its start and end on the GPU.
-#[test]
-#[ignore = "loads OmniCoder many times; requires exclusive machine access"]
-fn first_request_measure() {
-    use mtp::{prefill_with_head_as, stream_mtp, CatchUp, MtpHead, PrefillHead};
-    let list = |name, or: &str| -> Vec<String> {
-        env::var(name).unwrap_or_else(|_| or.into()).split(',').map(str::to_owned).collect()
-    };
-    let arms = list("LWIE_FIRST_ARMS", "loaded,backed,kept");
-    let visits: usize = list("LWIE_FIRST_VISITS", "4")[0].parse().unwrap();
-    let context = list("LWIE_FIRST_CONTEXT", "131072")[0].parse().unwrap();
-    let fills = list("LWIE_FIRST_FILL", "sleep");
-    let pauses: Vec<(String, f64)> = list("LWIE_FIRST_PAUSE", "10").iter()
-        .flat_map(|s| fills.iter().map(|fill| (fill.clone(), s.parse().unwrap()))).collect();
-    let elapsed = |begin: Instant| begin.elapsed().as_secs_f64() * 1e3;
-    for n in list("LWIE_FIRST_TOKENS", "300,2000,10000") {
-        let n: usize = n.parse().unwrap();
-        let mut times = std::collections::BTreeMap::<(usize, String), [Vec<f64>; 3]>::new();
-        let mut loads = vec![Vec::new(); arms.len()];
-        let mut expected = None;
-        for visit in 0..=visits {
-            let mut order: Vec<usize> = (0..arms.len()).collect();
-            let mut pauses = pauses.clone();
-            if visit % 2 == 1 { order.reverse(); pauses.reverse(); }
-            for arm in order {
-                let (sets, drafts) = arms[arm].strip_suffix("/head").map_or((arms[arm].as_str(), false), |sets| (sets, true));
-                let begin = Instant::now();
-                let (mut model, ids) = load(context);
-                let mut head = drafts.then(|| {
-                    let mut head = MtpHead::load(&model, env::var_os("LWIE_MTP_GGUF").expect("point at the MTP GGUF")).unwrap();
-                    head.set_variants(&[crate::mtp::DraftVocab::Context(16_384)]).unwrap();
-                    head
-                });
-                let load_ms = elapsed(begin);
-                let ids: Vec<u32> = ids.iter().copied().cycle().take(n).collect();
-                // They leave the queue before the model and the head go.
-                let mut groups: Vec<(&str, OwnedMetal)> = Vec::new();
-                let begin = Instant::now();
-                match sets {
-                    "loaded" => {}
-                    "backed" => assert!(model.ready_workspace(false)),
-                    "kept" => assert!(model.ready_workspace(true)),
-                    "served" => assert!(match &head { Some(head) => head.keep_ready(&mut model), None => model.keep_ready() }.unwrap()),
-                    sets => for name in sets.strip_prefix("sets:").unwrap_or_else(|| panic!("no arm {sets}")).split('+') {
-                        groups.push((name, match (name, &head) {
-                            ("head", Some(head)) => model.lease_handles(&head.buffer_handles().collect::<Vec<_>>()),
-                            _ => model.lease_group(name),
-                        }));
-                    },
-                }
-                let ready_ms = elapsed(begin);
-                if visit > 0 { loads[arm].push(load_ms + ready_ms); }
-                let asked: Vec<(&str, *const c_void)> = [("weights", &model._weight_residency), ("kept", &model.workspace_residency)]
-                    .into_iter().filter_map(|(name, lease)| Some((name, lease.as_ref()?.0)))
-                    .chain(groups.iter().map(|(name, lease)| (*name, lease.0))).collect();
-                let filler = Filler::new(&model);
-                let mut requests = vec![("1-first".to_owned(), None), ("2-second".to_owned(), None)];
-                for (fill, seconds) in &pauses {
-                    requests.push((format!("3-after-{fill}-{seconds}s"), Some((fill, *seconds))));
-                    requests.push(("4-next".to_owned(), None));
-                }
-                requests.pop();
-                for (request, pause) in requests {
-                    let ask_ms = pause.map_or(0.0, |(fill, seconds)| {
-                        let short = fill == "short";
-                        let ms = filler.fill(&model, &asked, if short { "sleep" } else { fill }, Duration::from_secs_f64(seconds));
-                        if !short { return ms; }
-                        // A request of 300 tokens and 8 steps, 9 ms before the timed one.
-                        let begin = Instant::now();
-                        model.reset().unwrap();
-                        let mut token = model.greedy(&ids[..300]).unwrap();
-                        for _ in 0..8 { token = model.greedy(&[token]).unwrap(); }
-                        let ms = elapsed(begin);
-                        std::thread::sleep(Duration::from_millis(9));
-                        ms
-                    });
-                    unsafe { lwie_metal_mark() };
-                    let begin = Instant::now();
-                    model.reset().unwrap();
-                    let token = match &mut head {
-                        Some(head) => prefill_with_head_as(&mut model, head, &ids, PrefillHead::Auto).unwrap(),
-                        None => model.greedy(&ids).unwrap(),
-                    };
-                    let prompt_ms = elapsed(begin);
-                    let prompt_cmd = marked();
-                    unsafe { lwie_metal_mark() };
-                    let begin = Instant::now();
-                    let (mut next, mut step_ms) = (0, 0.0);
-                    match &mut head {
-                        Some(head) => {
-                            stream_mtp(&mut model, head, &ids, token, 64, CatchUp::Lazy, |id| {
-                                (next, step_ms) = (id, elapsed(begin));
-                                Ok(false)
-                            }).unwrap();
-                        }
-                        None => {
-                            next = model.greedy(&[token]).unwrap();
-                            step_ms = elapsed(begin);
-                        }
-                    }
-                    println!("FIRST_VISIT n={n} visit={visit} arm={} request={request} load_ms={load_ms:.1} ready_ms={ready_ms:.1} \
-                        ask_ms={ask_ms:.2} prompt_ms={prompt_ms:.2} step_ms={step_ms:.2} prompt_cmd={prompt_cmd} step_cmd={} bytes={}",
-                        arms[arm], marked(), model.metal_allocated_bytes());
-                    assert_eq!(*expected.get_or_insert((token, next)), (token, next));
-                    if visit > 0 {
-                        let row = times.entry((arm, request)).or_default();
-                        for (row, ms) in row.iter_mut().zip([ask_ms, prompt_ms, step_ms]) { row.push(ms); }
-                    }
-                }
-                drop(groups);
-            }
-        }
-        let median = |t: &mut Vec<f64>| { t.sort_by(f64::total_cmp); t.get(t.len() / 2).copied().unwrap_or(f64::NAN) };
-        for (arm, loads) in arms.iter().zip(&mut loads) { println!("FIRST n={n} arm={arm} load_ms={:.1}", median(loads)); }
-        for ((arm, request), mut row) in times {
-            println!("FIRST n={n} arm={} request={request} ask_ms={:.2} prompt_ms={:.2} step_ms={:.2}", arms[arm],
-                median(&mut row[0]), median(&mut row[1]), median(&mut row[2]));
-        }
-    }
-}
-
-/// Milliseconds of the last 16 positions of a prompt by the passes that they run in, each
-/// from a session that holds the positions before them, and of one plain step. A pass that
-/// the reader does not admit falls back to plain steps, so the reader is off.
-/// `LWIE_END_TOKENS` and `LWIE_END_VISITS` replace the defaults.
-#[test]
-#[ignore = "measures the GPU; requires exclusive machine access"]
-fn prompt_end_measure() {
-    let text = |name, or: &str| env::var(name).unwrap_or_else(|_| or.into());
-    let lengths: Vec<usize> = text("LWIE_END_TOKENS", "0,1984,9984,49984").split(',').map(|n| n.parse().unwrap()).collect();
-    let visits: usize = text("LWIE_END_VISITS", "9").parse().unwrap();
-    let (mut model, ids) = load(65_536);
-    model.set_matrix_reader(MatrixReader::Off).unwrap();
-    let cuts: [&[usize]; 8] = [&[16], &[15, 1], &[8, 8], &[12, 4], &[4; 4], &[2; 8], &[8], &[1]];
-    for n in lengths {
-        let ids: Vec<u32> = ids.iter().copied().cycle().take(n + 16 * cuts.len() * (visits + 1)).collect();
-        model.reset().unwrap();
-        if n > 0 { model.greedy(&ids[..n]).unwrap(); }
-        let mut times = [const { Vec::new() }; 8];
-        for visit in 0..=visits {
-            for (cut, times) in cuts.iter().zip(&mut times) {
-                let begin = Instant::now();
-                for &rows in *cut {
-                    let at = model.position();
-                    model.greedy(&ids[at..at + rows]).unwrap();
-                }
-                if visit > 0 { times.push(begin.elapsed().as_secs_f64() * 1e3); }
-            }
-        }
-        for (cut, mut times) in cuts.iter().zip(times) {
-            times.sort_by(f64::total_cmp);
-            println!("PROMPT_END n={n} passes={cut:?} median_ms={:.2} min_ms={:.2} max_ms={:.2}",
                 times[times.len() / 2], times[0], times[times.len() - 1]);
         }
     }

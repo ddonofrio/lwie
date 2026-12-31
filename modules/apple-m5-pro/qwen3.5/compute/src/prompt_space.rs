@@ -87,12 +87,6 @@ pub(crate) fn ends(layers: &[Persistent], capacity: usize, end: usize) -> Vec<En
 #[cfg(feature = "prefill-fp16")]
 const SPILL_BYTES: usize = 64 << 20;
 
-/// `SPILL_BYTES`, or the MiB of `LWIE_PROMPT_SPILL` for a measurement.
-#[cfg(feature = "prefill-fp16")]
-fn spill_bytes() -> usize {
-    std::env::var("LWIE_PROMPT_SPILL").ok().and_then(|mib| mib.parse::<usize>().ok()).map_or(SPILL_BYTES, |mib| mib << 20)
-}
-
 /// How a prompt runs whose work space no longer fits after its end: as
 /// stretches, each with the work space after its own last position, where the
 /// caches still have room. The first one has the blocks of any other prompt.
@@ -110,10 +104,9 @@ pub(crate) fn stretches(layers: &[Persistent], capacity: usize, origin: usize, p
     use crate::prefill::{Stretch, HALF_FULL_WIDTH};
     if prompt <= HALF_FULL_WIDTH || most == 0 { return Vec::new(); }
     let mut trial = plan.trial();
-    let limit = spill_bytes();
     let mut fits = |from: usize, stretch: Stretch| {
         trial.set_stretch(Some(stretch), stretch.width);
-        spilled(layers, capacity, origin + stretch.end, from, prompt, &trial) <= limit
+        spilled(layers, capacity, origin + stretch.end, from, prompt, &trial) <= SPILL_BYTES
     };
     let whole = |end| Stretch { end, width: HALF_FULL_WIDTH, count: most, cut: false };
     if fits(0, whole(prompt)) { return Vec::new(); }
@@ -126,16 +119,12 @@ pub(crate) fn stretches(layers: &[Persistent], capacity: usize, origin: usize, p
         // Blocks start on a multiple of their width.
         let widths = [HALF_FULL_WIDTH / 2, HALF_FULL_WIDTH / 4].into_iter().filter(|width| from % width == 0);
         let next = widths.filter_map(|width| {
-            (2..=most * HALF_FULL_WIDTH / width).rev()
+            (1..=most * HALF_FULL_WIDTH / width).rev()
                 .map(|count| Stretch { end: (from + width * count).min(prompt), width, count, cut: true })
                 .find(|&stretch| fits(from, stretch))
         }).max_by_key(|stretch| (stretch.end, stretch.width));
         // The last slots of a context have no room. One narrow block at a time takes least.
-        let next = next.unwrap_or_else(|| {
-            let single = |width| Stretch { end: prompt, width, count: 1, cut: true };
-            Some(single(HALF_FULL_WIDTH / 2)).filter(|wide| from % wide.width == 0 && fits(from, *wide))
-                .unwrap_or(single(HALF_FULL_WIDTH / 4))
-        });
+        let next = next.unwrap_or(Stretch { end: prompt, width: HALF_FULL_WIDTH / 4, count: 1, cut: true });
         from = next.end;
         list.push(next);
     }

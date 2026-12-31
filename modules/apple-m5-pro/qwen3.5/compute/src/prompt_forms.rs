@@ -5,9 +5,9 @@ use std::io;
 /// The variable that names the forms of a session: a list with commas, or `none`.
 pub const VARIABLE: &str = "LWIE_PROMPT_FORMS";
 
-/// Which forms a session's FP16 prompts take. Every one keeps the bits but `end_pass`,
-/// which gives the last positions the arithmetic of plain steps, and the two on trial,
-/// `recurrent_blocks` and `padded_tail`.
+/// Which forms a session's FP16 prompts take. Every one keeps the bits but three:
+/// `end_pass` gives the last positions the arithmetic of plain steps, and `padded_tail` and
+/// `recurrent_blocks` round differently.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PromptForms {
     /// The last block runs the kernels of a full one when it fills tiles of 64 positions.
@@ -33,11 +33,11 @@ pub struct PromptForms {
     /// With `staged_inputs`, each product that ends in a residual adds it to the hidden
     /// state. Nearly twice as many blocks then share an expansion in the same memory.
     pub added_residuals: bool,
-    /// With `staged_inputs`, the recurrence takes 16 positions at a time in the matrix units.
+    /// With `staged_inputs`, the recurrence of one sequence takes 16 positions at a time in the matrix units.
     /// Its sums stay in FP32, and one kernel also makes its values and its output.
     pub recurrent_blocks: bool,
-    /// The last block takes the positions after its tiles too, and pads itself. A rest of up
-    /// to 15 positions after the full blocks goes to the pass, as with `end_pass`.
+    /// With one sequence, the last block takes the positions after its tiles too, and pads
+    /// itself. Up to 15 positions after the full blocks go to the pass, as with `end_pass`.
     pub padded_tail: bool,
     /// In a full block, the feed-forward up product writes the input of the down product in
     /// panels of 64 positions, the order in which its tiles read it.
@@ -53,7 +53,7 @@ impl PromptForms {
     };
 
     /// What a session takes unless told otherwise.
-    pub const SERVED: Self = Self { end_pass: true, ..Self::EXACT };
+    pub const SERVED: Self = Self { end_pass: true, recurrent_blocks: true, padded_tail: true, ..Self::EXACT };
 
     /// The names of the forms that are on, as [`VARIABLE`] takes them.
     pub fn names(self) -> Vec<&'static str> {
@@ -114,7 +114,7 @@ mod tests {
         let forms = |names: &str| names.parse::<PromptForms>().unwrap();
         assert_eq!(forms("none"), PromptForms::default());
         assert_eq!(forms("tail_kernels,padded_tiles,last_pass,device_queries,narrow_queries,recurrent_inputs,packed_recurrence,narrow_inputs,staged_inputs,added_residuals,panel_inputs"), PromptForms::EXACT);
-        assert_eq!(PromptForms { end_pass: false, ..PromptForms::SERVED }, PromptForms::EXACT);
+        assert_eq!(PromptForms { end_pass: false, recurrent_blocks: false, padded_tail: false, ..PromptForms::SERVED }, PromptForms::EXACT);
         assert_eq!(forms(&PromptForms::SERVED.names().join(",")), PromptForms::SERVED);
         assert!(forms("none").names().is_empty());
         assert_eq!(forms("last_pass"), PromptForms { last_pass: true, ..Default::default() });

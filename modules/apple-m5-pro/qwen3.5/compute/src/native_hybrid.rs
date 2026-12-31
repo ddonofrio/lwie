@@ -326,6 +326,9 @@ struct HybridEncoder<'a> {
     tail_block: bool,
     #[cfg(feature = "prefill-fp16")]
     forms: crate::prompt_forms::PromptForms,
+    /// One sequence takes its recurrence in blocks of positions (`PromptForms::recurrent_blocks`).
+    #[cfg(feature = "prefill-fp16")]
+    recurrent_blocks: bool,
     /// The position up to which such a block reads attention with the register reader.
     #[cfg(feature = "prefill-fp16")]
     tail_register_end: usize,
@@ -1273,7 +1276,7 @@ impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
 
     #[cfg(feature = "prefill-fp16")]
     fn solves_recurrence(&self) -> bool {
-        self.forms.recurrent_blocks && self.pipelines.supports_recurrent_blocks()
+        self.recurrent_blocks && self.pipelines.supports_recurrent_blocks()
     }
 
     #[cfg(feature = "prefill-fp16")]
@@ -1659,6 +1662,8 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
         #[cfg(feature = "prefill-fp16")]
         forms,
         #[cfg(feature = "prefill-fp16")]
+        recurrent_blocks: forms.recurrent_blocks && model.bindings.workspace.sequences() == 1,
+        #[cfg(feature = "prefill-fp16")]
         tail_register_end,
         #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
         recurrent_inputs,
@@ -1728,8 +1733,7 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
         feed_after(&mut encoder,&model.bindings,head,base)?;
     }
     if let Some(profile)=encoder.profile.take() { return encoder.finish_profiled(profile); }
-    encoder.pending.take().ok_or_else(||io::Error::other("Missing hybrid command"))?.finish()?;
-    Ok(())
+    encoder.pending.take().ok_or_else(||io::Error::other("Missing hybrid command"))?.finish()
 }
 
 /// One plain greedy step at `position`, profiled as `execute` profiles a
@@ -1755,6 +1759,8 @@ pub(super) fn profile_step(model:&NativeModel,position:usize,token:u32,mode:Prof
         tail_block: false,
         #[cfg(feature = "prefill-fp16")]
         forms: Default::default(),
+        #[cfg(feature = "prefill-fp16")]
+        recurrent_blocks: false,
         #[cfg(feature = "prefill-fp16")]
         tail_register_end: 0,
         #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]

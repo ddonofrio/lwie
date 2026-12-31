@@ -58,21 +58,6 @@ pub(crate) unsafe fn trial_pipeline(device: *const c_void, source: &str, name: &
     Ok(pipeline)
 }
 
-/// Encode one dispatch of a trial kernel, `inline` after the whole `buffers`.
-///
-/// # Safety
-/// Every handle is live, and the encoder is open.
-#[cfg(all(test, feature = "prefill-fp16", feature = "speculative"))]
-pub(crate) unsafe fn trial_dispatch(encoder: *const c_void, pipeline: *const c_void, groups: u32, threads: u32,
-    buffers: &[*const c_void], inline: &[u8]) -> io::Result<()> {
-    let bindings: Vec<_> = buffers.iter().map(|&buffer| Binding { buffer, offset: 0 }).collect();
-    match unsafe { lwie_metal_dispatch(encoder, pipeline, groups, threads, bindings.as_ptr(), bindings.len(),
-        inline.as_ptr(), inline.len()) } {
-        0 => Ok(()),
-        code => Err(io::Error::other(format!("Trial dispatch refused: {code}"))),
-    }
-}
-
 /// The Metal entry point of a kernel, in the library that serves it.
 #[allow(dead_code)] // Only the optional libraries and the tests ask by kernel.
 pub(crate) fn entry(kernel: Kernel) -> &'static str {
@@ -1041,8 +1026,10 @@ impl Encoder for MetalEncoder<'_> {
     ) -> io::Result<()> {
         // The paired split attention reader binds two K/V sets.
         // Keep the bindings on the stack for every dispatch.
-        // The recurrence in blocks binds up to nine ranges.
-        const MAX_BINDINGS: usize = if cfg!(feature = "prefill-fp16") { 9 } else { 6 } + cfg!(all(feature = "sequences", feature = "attention-chunked", feature = "kv-fp16")) as usize;
+        // The recurrence in blocks binds nine ranges.
+        const MAX_BINDINGS: usize = if cfg!(feature = "prefill-fp16") { 9 } else {
+            6 + cfg!(all(feature = "sequences", feature = "attention-chunked", feature = "kv-fp16")) as usize
+        };
         let mut bindings = [Binding { buffer: ptr::null(), offset: 0 }; MAX_BINDINGS];
         let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "Invalid Metal binding");
         if buffers.len() > bindings.len() {
