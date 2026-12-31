@@ -182,7 +182,7 @@ impl NativeModel {
     }
 
     /// The exact score of every token after a completed decode step.
-    fn every_score(&mut self) -> io::Result<Vec<Candidate>> {
+    pub(super) fn every_score(&mut self) -> io::Result<Vec<Candidate>> {
         let (area, scores) = self.decode_area()?;
         // A cutoff below every bound prunes nothing. The count starts again.
         let header = buffer_bytes(&mut self.buffers, area, 8)?;
