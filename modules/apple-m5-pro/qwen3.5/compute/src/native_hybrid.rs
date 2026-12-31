@@ -134,7 +134,7 @@ fn stage(kernel: Kernel, inline: Option<(usize, &[u8])>) -> Stage {
     #[cfg(all(feature = "attention-chunked", feature = "kv-fp16"))]
     if kernel == Kernel::AttentionChunksSplitF16Packed { return Stage::Attention; }
     #[cfg(feature = "prefill-fp16")]
-    if matches!(kernel, Kernel::PrefillHalfDeltaTwo | Kernel::PrefillHalfDeltaFour) { return Stage::DeltaStep; }
+    if matches!(kernel, Kernel::PrefillHalfDeltaTwo | Kernel::PrefillHalfDeltaFour | Kernel::PrefillPackedDelta) { return Stage::DeltaStep; }
     #[cfg(feature = "prefill-fp16")]
     if kernel == Kernel::PrefillDictionaryInputs { return Stage::DictionaryInputs; }
     #[cfg(feature = "prefill-fp16")]
@@ -324,6 +324,9 @@ struct HybridEncoder<'a> {
     tail_register_end: usize,
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
     recurrent_inputs: bool,
+    /// Whether the kernel of those inputs packs q and k, and whether the next step reads them so.
+    #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
+    packed_recurrence: [bool; 2],
     #[cfg(feature="prefill-fp16")]
     direct_half_activation: bool,
     #[cfg(feature = "prefill-fp16")]
@@ -1033,6 +1036,12 @@ impl Encoder for HybridEncoder<'_> {
                 return Ok(());
             }
         }
+        #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
+        if kernel == Kernel::PrefillDeltaStep && std::mem::take(&mut self.packed_recurrence[1]) {
+            #[cfg(test)]
+            DELTA_ROUTES.set((DELTA_ROUTES.get().0, DELTA_ROUTES.get().1 + 1));
+            return self.encoder()?.dispatch(Kernel::PrefillPackedDelta, groups / 8, threads, bindings, inline);
+        }
         #[cfg(feature="prefill-fp16")]
         if self.half_slots.is_some() && kernel==Kernel::PrefillDeltaStep && groups==1024 && threads==128 {
             if let Some((4,p))=inline {
@@ -1278,7 +1287,8 @@ impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
                 Op::DeviceQueries { groups, inputs, packed, params } =>
                     self.live()?.dispatch_device_query_attention(groups, inputs, packed, &params)?,
                 #[cfg(feature = "sequences")]
-                Op::RecurrentInputs(bindings, ring_start) => self.live()?.prepare_recurrent_inputs(bindings, ring_start)?,
+                Op::RecurrentInputs(bindings, start_rows, packed) =>
+                    self.live()?.prepare_recurrent_inputs(bindings, start_rows, packed)?,
                 Op::Layer => {}
                 Op::Barrier => self.live()?.buffer_barrier()?,
             }
@@ -1298,7 +1308,7 @@ impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
     }
 
     #[cfg(feature = "prefill-fp16")]
-    fn attend_with_device_queries(&mut self, first: u32, inputs: [Slice; 4], packed: Slice) -> io::Result<bool> {
+    fn attend_with_device_queries(&mut self, [first, n]: [u32; 2], inputs: [Slice; 4], packed: Slice) -> io::Result<bool> {
         if !self.prepared_plain_queries || self.half_slots.is_none() || !self.full_half_block {
             return Ok(false);
         }
@@ -1306,8 +1316,14 @@ impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
         if !DEVICE_Q_TEST.get().0 { return Ok(false); }
 
         let verified = self.pipelines.supports_prefill_registers() && self.pipelines.supports_prefill_device_q();
-        let Some((groups, params)) = device_query_block(self.attention, first, self.register_full_end,
-            self.device_query_end, verified) else { return Ok(false); };
+        let block = if n as usize == REGISTER_BLOCK_WIDTH {
+            device_query_block(self.attention, first, self.register_full_end, self.device_query_end, verified)
+        } else {
+            let packs = self.forms.narrow_queries && self.device_query_end == usize::MAX && verified && first > 0;
+            block_attention(self.attention, Kernel::PrefillAttentionPairHalf, 2 * n, Some((4, &first.to_le_bytes())))
+                .filter(|_| packs && self.is_direct(n)).map(|(_, groups, params)| (groups, params))
+        };
+        let Some((groups, params)) = block else { return Ok(false); };
         if self.gate_half_norm || self.up_gate.is_some() || self.half_activation_source.is_some() {
             return Err(io::Error::other("Incomplete FP16 feed-forward projection"));
         }
@@ -1352,7 +1368,8 @@ impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
 
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
     fn recurrent_inputs_destination(&self, layout: impl FnOnce() -> Option<Slice>) -> Option<Slice> {
-        if !self.recurrent_inputs || !self.full_half_block { return None; }
+        if !self.recurrent_inputs || !self.full_half_block || self.cut { return None; }
+        if self.tail_block && !self.forms.narrow_inputs { return None; }
         #[cfg(test)]
         if !RECURRENT_INPUTS.get().0 { return None; }
         let raw = layout()?;
@@ -1378,11 +1395,13 @@ impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
     }
 
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
-    fn prepare_recurrent_inputs(&mut self, bindings: [Slice; 7], ring_start: u32) -> io::Result<()> {
+    fn prepare_recurrent_inputs(&mut self, bindings: [Slice; 7], start_rows: [u32; 3]) -> io::Result<()> {
         if self.up_gate.is_some() || self.half_activation_source.is_some() || self.gate_half_norm {
             return Err(io::Error::other("Incomplete FP16 feed-forward projection"));
         }
-        self.encoder()?.prepare_recurrent_inputs(bindings, ring_start)?;
+        let packed = self.packed_recurrence[0];
+        self.encoder()?.prepare_recurrent_inputs(bindings, start_rows, packed)?;
+        self.packed_recurrence[1] = packed;
         // The intermediate rank projections have finished using staged X.
         self.staged_half_input = None;
         self.share_half_input = false;
@@ -1524,6 +1543,8 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
     let prepares_inputs = forms.recurrent_inputs && model.bindings.workspace.sequences() == 1;
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
+    let forms = crate::prompt_forms::PromptForms { narrow_inputs: forms.narrow_inputs && prepares_inputs, ..forms };
+    #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
     let recurrent_inputs = _plain_prefill && head.is_none() && mode.is_none()
         && (model.prepared_pair.as_ref().is_some_and(|pair| pair.staging.is_some()) || prepares_inputs)
         && model.pipelines.supports_recurrent_inputs() && model.pipelines.supports_half_delta_four()
@@ -1589,6 +1610,8 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
         tail_register_end,
         #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
         recurrent_inputs,
+        #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
+        packed_recurrence: [forms.packed_recurrence && prepares_inputs && model.pipelines.supports_packed_recurrence(), false],
         #[cfg(feature = "prefill-fp16")]
         register_full_end,
         #[cfg(feature = "prefill-fp16")]
@@ -1681,6 +1704,8 @@ pub(super) fn profile_step(model:&NativeModel,position:usize,token:u32,mode:Prof
         tail_register_end: 0,
         #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
         recurrent_inputs: false,
+        #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
+        packed_recurrence: [false; 2],
         #[cfg(feature = "prefill-fp16")]
         register_full_end: 0,
         #[cfg(feature = "prefill-fp16")]

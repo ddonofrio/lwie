@@ -209,7 +209,7 @@ pub(crate) trait PrefillEncoder: Encoder {
     fn run_recorded(&mut self) -> io::Result<()> { Err(unsupported()) }
 
     #[cfg(feature = "prefill-fp16")]
-    fn attend_with_device_queries(&mut self, _first: u32, _queries: [Slice; 4], _packed: Slice)
+    fn attend_with_device_queries(&mut self, _positions: [u32; 2], _queries: [Slice; 4], _packed: Slice)
         -> io::Result<bool> { Ok(false) }
 
     #[cfg(all(test, feature = "prefill-fp16", feature = "sequences"))]
@@ -230,7 +230,7 @@ pub(crate) trait PrefillEncoder: Encoder {
 
     /// The bindings are raw QKV, alternate QKV, ring, filters, rank and gate weights.
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
-    fn prepare_recurrent_inputs(&mut self, _bindings: [Slice; 7], _ring_start: u32) -> io::Result<()> {
+    fn prepare_recurrent_inputs(&mut self, _bindings: [Slice; 7], _start_rows: [u32; 3]) -> io::Result<()> {
         Err(io::Error::new(io::ErrorKind::Unsupported, "Recurrent preparation is unavailable"))
     }
 }
@@ -463,11 +463,15 @@ impl Workspace {
     #[cfg(feature = "prefill-fp16")]
     fn device_query_panel(&self, full: bool, feeds_head: bool) -> Option<Slice> {
         let packed = self.z.slice;
-        let bytes = HIDDEN * HALF_FULL_WIDTH * 2;
-        (full && !feeds_head && self.wide_rows
-            && self.n == HALF_FULL_WIDTH && self.storage_n == self.n
+        let bytes = HIDDEN * self.storage_n * 2;
+        // The encoder chooses among the narrower blocks.
+        (!feeds_head && self.wide_rows && self.n <= HALF_FULL_WIDTH
+            && (full || self.n < HALF_FULL_WIDTH) && self.storage_n == self.n.next_multiple_of(64)
+            && !(full && self.n != self.storage_n)
             && self.qkv.slice == self.gate.slice && self.mixed.slice == self.up.slice
-            && packed == self.qkv.at(self.storage_n)
+            // Beside another block a narrow one has the places of that wider one.
+            && packed.buffer == self.qkv.slice.buffer
+            && (if full { packed == self.qkv.at(self.n) } else { packed.byte_offset >= self.qkv.at(self.storage_n).byte_offset })
             && packed.buffer == self.mixed.slice.buffer
             && packed.byte_offset + bytes <= self.mixed.slice.byte_offset)
             .then_some(packed)
@@ -513,27 +517,38 @@ impl Workspace {
         e.buffer_barrier()
     }
 
+    /// The rows from one plane of the rank projections to the next.
+    #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
+    fn rank_rows(&self) -> usize {
+        self.beta.slice.byte_offset.saturating_sub(self.alpha.slice.byte_offset) / (64 * size_of::<f32>())
+    }
+
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
     fn recurrent_source(&self) -> Option<Slice> {
-        const RANK_BYTES: usize = HALF_FULL_WIDTH * 64 * size_of::<f32>();
         let raw = self.qkv.slice;
         let up = self.up.slice;
-        if self.n != HALF_FULL_WIDTH || self.storage_n != HALF_FULL_WIDTH
+        // The first bytes of the planes, and the rows that lie between the three last ones.
+        // A narrower block has a smaller layout or, beside another block, the places of that one.
+        let [z, alpha, beta, gates] = [self.z, self.alpha, self.beta, self.gates].map(|plane| plane.slice.byte_offset);
+        let rows = if self.n == HALF_FULL_WIDTH { self.n } else { self.rank_rows() };
+        if self.n < TILE || self.n.next_multiple_of(64) != self.storage_n || self.storage_n > HALF_FULL_WIDTH
+            || !(self.storage_n..=HALF_FULL_WIDTH).contains(&rows)
             || self.qkv.stride != QKV || self.z.stride != HIDDEN || self.mixed.stride != HIDDEN
             || self.alpha.stride != 64 || self.beta.stride != 64 || self.gates.stride != 64
             || [self.z.slice, up, self.alpha.slice, self.beta.slice, self.gates.slice]
                 .iter().any(|slice| slice.buffer != raw.buffer)
             || self.mixed.slice != up
-            || raw.byte_offset.checked_add(FULL_RECURRENT_QKV_BYTES) != Some(self.z.slice.byte_offset)
-            || self.z.slice.byte_offset.checked_add(FULL_RECURRENT_QKV_BYTES / 2) != Some(up.byte_offset)
-            || up.byte_offset.checked_add(48 * 1024 * 1024) != Some(self.alpha.slice.byte_offset)
-            || self.alpha.slice.byte_offset.checked_add(RANK_BYTES) != Some(self.beta.slice.byte_offset)
-            || self.beta.slice.byte_offset.checked_add(RANK_BYTES) != Some(self.gates.slice.byte_offset)
-            || self.gates.slice.byte_offset.checked_add(RANK_BYTES)? > self.len
         {
             return None;
         }
-        Some(raw)
+        let rank_bytes = rows * 64 * size_of::<f32>();
+        // A block that does not start at the pieces of a full one keeps `up` in a piece of its own.
+        let apart = raw.byte_offset.checked_add(rows * QKV * size_of::<f32>()) == Some(z)
+            && (rows < HALF_FULL_WIDTH || z.checked_add(rows * HIDDEN * size_of::<f32>()) == Some(up.byte_offset))
+            && up.byte_offset.checked_add(rows * 24 * 1024) == Some(alpha)
+            && alpha.checked_add(rank_bytes) == Some(beta) && beta.checked_add(rank_bytes) == Some(gates)
+            && gates.checked_add(rank_bytes)? <= self.len;
+        apart.then_some(raw)
     }
 
     /// Bind one transient list of table indices per grid. Only the trunk
@@ -636,7 +651,8 @@ impl Workspace {
                         e.check_recurrent_weight_witness(w.qkv, alternate);
                         #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
                         e.prepare_recurrent_inputs([self.qkv.slice, alternate, work.history, w.convolution,
-                            self.alpha.slice, w.dt_bias, w.a], (start % 3) as u32)?;
+                            self.alpha.slice, w.dt_bias, w.a],
+                            [(start % 3) as u32, self.n as u32, self.rank_rows() as u32])?;
                         alternate
                     } else {
                         e.dispatch(Kernel::PrefillConv,64,128,
@@ -719,7 +735,7 @@ impl Workspace {
                     #[cfg(feature = "prefill-fp16")]
                     let device_queries = if KV_FP16_ENABLED && paired {
                         match self.device_query_panel(_full_block, complete) {
-                            Some(packed) => e.attend_with_device_queries(start as u32, inputs, packed)?,
+                            Some(packed) => e.attend_with_device_queries([start as u32, self.n as u32], inputs, packed)?,
                             None => false,
                         }
                     } else { false };
@@ -907,6 +923,9 @@ pub(crate) struct Plan {
     /// Pad the whole remainder of a prompt into one block. Its operands round
     /// differently from two blocks, so it serves embeddings only.
     pub(crate) one_tail: bool,
+    /// Pad the last tiles to 64 positions, and take a rest of 16 to 31 into them.
+    #[cfg(feature = "prefill-fp16")]
+    pub(crate) padded_tiles: bool,
     /// The products add their residuals, in the blocks that can.
     #[cfg(feature = "prefill-fp16")]
     pub(crate) added: Option<Added>,
@@ -931,6 +950,8 @@ impl Plan {
             #[cfg(feature = "prefill-fp16")]
             stretch: None,
             one_tail: false,
+            #[cfg(feature = "prefill-fp16")]
+            padded_tiles: false,
             #[cfg(feature = "prefill-fp16")]
             added: None,
             seated: false,
@@ -1007,7 +1028,7 @@ impl Plan {
     #[cfg(feature = "prefill-fp16")]
     pub(crate) fn trial(&self) -> Self {
         let first = &self.widths[0];
-        Self { one_tail: self.one_tail, added: self.added, ..Self::new(first.hidden.slice.buffer, first.wide_rows) }
+        Self { one_tail: self.one_tail, padded_tiles: self.padded_tiles, added: self.added, ..Self::new(first.hidden.slice.buffer, first.wide_rows) }
     }
 
     /// Whether the expanded tensors are in parts (`WEIGHT_PART_BYTES`).
@@ -1127,6 +1148,17 @@ impl Plan {
             let mut work = full.tail(rest.next_multiple_of(TILE));
             work.n = rest;
             push(work, false);
+            return blocks;
+        }
+        // The kernels of a full block write tiles of 64 positions. Padding keeps the bits of
+        // the live ones, as in a padded rest of 16 to 31, which joins the block.
+        #[cfg(feature = "prefill-fp16")]
+        if self.padded_tiles && rest >= TILE {
+            let live = if rest % TILE >= MIN_PADDED_TAIL { rest } else { rest / TILE * TILE };
+            let mut work = full.tail(live.next_multiple_of(2 * TILE).min(full.n));
+            work.n = live;
+            push(work, false);
+            if let Some(stretch) = self.stretch { blocks.retain(|block| block.positions.end <= stretch.end); }
             return blocks;
         }
         // Keep the remaining complete 32-position tiles in a single block
@@ -1366,6 +1398,26 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "prefill-fp16")]
+    #[test]
+    fn padded_tiles_leave_the_same_positions_to_the_steps() {
+        let usual = Plan::new(9, true).with_wide_hybrid(HALF_FULL_WIDTH);
+        let mut plan = Plan::new(9, true).with_wide_hybrid(HALF_FULL_WIDTH);
+        plan.padded_tiles = true;
+        for prompt in (300..=600).chain(2050..=2 * HALF_FULL_WIDTH + 80).chain([30_000, 80_000]) {
+            let blocks = |plan: &Plan| plan.blocks(plan.full_for(prompt), 0, prompt);
+            let (before, after) = (blocks(&usual), blocks(&plan));
+            assert_eq!(before.last().unwrap().positions.end, after.last().unwrap().positions.end, "{prompt}");
+            let last = &after.last().unwrap().work;
+            if (prompt - 1) % plan.full_for(prompt).n < TILE { continue; }
+            assert!(last.storage_n % 64 == 0 && (0..64).contains(&(last.storage_n - last.n)), "{prompt}");
+            assert!(last.storage_n <= HALF_FULL_WIDTH && last.len <= plan.bytes(), "{prompt}");
+        }
+        // 41 tiles after 14 full blocks, and a rest of 15.
+        let blocks = plan.blocks(plan.full_for(30_000), 0, 30_000);
+        assert_eq!((blocks.len(), blocks[14].work.n, blocks[14].work.storage_n), (15, 1_312, 1_344));
+    }
+
     #[cfg(feature="prefill-hybrid")]
     #[test]
     fn only_the_fp16_route_widens_and_only_for_a_prompt_that_fills_the_wide_block() {
@@ -1553,9 +1605,9 @@ mod alias_tests {
         assert_eq!(work.recurrent_source(), Some(work.qkv.slice));
         work.len = packed.byte_offset;
         assert_eq!(work.recurrent_source(), Some(work.qkv.slice));
-        work.n -= 1;
+        work.n -= 64;
         assert!(work.recurrent_source().is_none());
-        work.n += 1;
+        work.n += 64;
         work.storage_n += 32;
         assert!(work.recurrent_source().is_none());
         work.storage_n -= 32;
@@ -1568,6 +1620,23 @@ mod alias_tests {
         work.gates.slice.byte_offset = usize::MAX;
         assert!(work.recurrent_source().is_none());
         assert!(Workspace::new_disjoint(0, HALF_FULL_WIDTH, true).recurrent_source().is_none());
+        // A last block that fills tiles of 64, by itself and in the pieces of a full one.
+        let full = Workspace::new(0, HALF_FULL_WIDTH, true);
+        for rows in [64, 1_024, 1_792] {
+            let tail = full.tail(rows);
+            assert_eq!(tail.recurrent_source(), Some(tail.qkv.slice), "{rows}");
+            assert_eq!(tail.within(&full).recurrent_source(), Some(full.qkv.slice), "{rows}");
+            // Beside a full block it has the places of that one.
+            let beside = tail.beside(Slice { buffer: 1, byte_offset: 0 }, &full, Turn::Layer).0;
+            assert_eq!((beside.recurrent_source(), beside.rank_rows()), (Some(full.qkv.slice), HALF_FULL_WIDTH), "{rows}");
+            assert_eq!(tail.rank_rows(), rows);
+        }
+        // Tiles of 32 leave the last 64 half empty.
+        let mut padded = full.tail(1_344);
+        padded.n = 1_312;
+        assert_eq!(padded.within(&full).recurrent_source(), Some(full.qkv.slice));
+        padded.n = 1_280;
+        assert!(padded.recurrent_source().is_none() && full.tail(1_760).recurrent_source().is_none());
     }
 
     #[test]
@@ -1702,6 +1771,16 @@ mod alias_tests {
         assert!(work.device_query_panel(true, true).is_none());
         work.n -= 1;
         assert!(work.device_query_panel(true, false).is_none());
+        // A narrower block packs in the same dead plane.
+        for n in [512, 1024, 1792] {
+            let narrow = Workspace::new(9, n, true).within(&Workspace::new(9, HALF_FULL_WIDTH, true));
+            let packed = narrow.device_query_panel(false, false).unwrap();
+            assert_eq!(packed, narrow.qkv.at(n));
+            assert!(packed.byte_offset + n * HIDDEN * 2 <= narrow.mixed.slice.byte_offset);
+            let full = Workspace::new(9, HALF_FULL_WIDTH, true);
+            let beside = narrow.beside(Slice { buffer: 1, byte_offset: 0 }, &full, Turn::Layer).0;
+            assert_eq!(beside.device_query_panel(false, false), Some(full.z.slice));
+        }
         work.n += 1;
         work.z.slice = work.qkv.slice;
         assert!(work.device_query_panel(true, false).is_none());

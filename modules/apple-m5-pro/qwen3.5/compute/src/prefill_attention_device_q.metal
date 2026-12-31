@@ -103,7 +103,7 @@ kernel void lwie_prefill_pack_device_q(device const float *query_gate [[buffer(0
     constant uint2 &p [[buffer(2)]], uint group [[threadgroup_position_in_grid]],
     uint t [[thread_index_in_threadgroup]]) {
     constexpr uint R = 8, CHANNELS = 256, ROWS = 4 * R, LANES = 128;
-    const uint tiles = p.y / R, kv = group / tiles, tile = group % tiles;
+    const uint tiles = (p.y + R - 1) / R, kv = group / tiles, tile = group % tiles;
     for (uint i = t; i < ROWS * CHANNELS / 4; i += LANES) {
         const uint row = i / (CHANNELS / 4), col = (i % (CHANNELS / 4)) * 4;
         const uint position = tile * R + row / 4, head = kv * 4 + row % 4;

@@ -1,7 +1,6 @@
 #include <metal_stdlib>
 using namespace metal;
 
-constant uint width = 2048;
 constant uint channels = 8192;
 constant uint tile_rows = 64;
 constant uint rank_stride = 64;
@@ -22,17 +21,19 @@ kernel void lwie_prefill_recurrent_inputs_owned(device const float *raw_qkv [[bu
     device float *prepared_qkv [[buffer(1)]], device float *ring [[buffer(2)]],
     device const float4 *weights [[buffer(3)]], device float *rank [[buffer(4)]],
     device const float *dt_bias [[buffer(5)]], device const float *decay [[buffer(6)]],
-    constant uint2 &parameters [[buffer(7)]], uint group [[threadgroup_position_in_grid]],
+    constant uint4 &parameters [[buffer(7)]], uint group [[threadgroup_position_in_grid]],
     uint simd [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
     const uint tile = group / 16;
     const uint head = (group % 16) * 4 + simd;
     const uint channel = head * 128 + lane;
     const bool normalize = head < 32;
     const float epsilon = as_type<float>(parameters.x);
-    const uint start = parameters.y;
+    const uint start = parameters.y, width = parameters.z;
+    // The rows from one plane of the rank projections to the next.
+    const uint apart = parameters.w;
     const device float *alpha = rank;
-    const device float *beta = rank + width * rank_stride;
-    device float2 *gates = (device float2 *)(rank + 2 * width * rank_stride);
+    const device float *beta = rank + apart * rank_stride;
+    device float2 *gates = (device float2 *)(rank + 2 * apart * rank_stride);
     float3 history[4];
     float4 filter[4];
     #pragma unroll
@@ -77,6 +78,14 @@ kernel void lwie_prefill_recurrent_inputs_owned(device const float *raw_qkv [[bu
                 gates[row * 32 + head] = prefill_delta_gate(alpha[index], beta[index], dt_bias[head], decay[head]);
             }
         }
+#ifdef LWIE_PACKED_RECURRENCE
+        // The step reads the four elements of q or k that a lane owns as one vector.
+        if (normalize) {
+            *(device float4 *)(prepared_qkv + row * channels + head * 128 + lane * 4) =
+                float4(values[0], values[1], values[2], values[3]);
+            continue;
+        }
+#endif
         #pragma unroll
         for (uint part = 0; part < 4; ++part) destination[part * 32] = values[part];
     }

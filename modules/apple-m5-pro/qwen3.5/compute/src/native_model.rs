@@ -739,6 +739,7 @@ impl NativeModel {
             unsafe {
                 if forms.device_queries { self.pipelines.try_enable_prefill_device_q(self.device.0, self.queue.0); }
                 if forms.recurrent_inputs { self.pipelines.try_enable_recurrent_inputs(self.device.0); }
+                if forms.recurrent_inputs && forms.packed_recurrence { self.pipelines.try_enable_packed_recurrence(self.device.0); }
             }
         }
     }
@@ -752,14 +753,20 @@ impl NativeModel {
         let single = self.bindings.workspace.sequences() == 1;
         let staged = chosen.staged_inputs && p.supports_staged_inputs();
         #[cfg(feature = "sequences")]
-        let inputs = p.supports_recurrent_inputs() && p.supports_half_delta_four();
+        let (inputs, packs) = (p.supports_recurrent_inputs() && p.supports_half_delta_four(), p.supports_packed_recurrence());
         #[cfg(not(feature = "sequences"))]
-        let inputs = false;
+        let (inputs, packs) = (false, false);
+        let inputs = single && chosen.recurrent_inputs && inputs;
+        let queries = single && chosen.device_queries && p.supports_prefill_registers() && p.supports_prefill_device_q();
         crate::prompt_forms::PromptForms {
             staged_inputs: staged,
             added_residuals: staged && single && chosen.added_residuals && p.supports_added_residuals() && p.supports_half_ffn_rms(),
-            device_queries: single && chosen.device_queries && p.supports_prefill_registers() && p.supports_prefill_device_q(),
-            recurrent_inputs: single && chosen.recurrent_inputs && inputs,
+            device_queries: queries,
+            narrow_queries: queries && chosen.narrow_queries,
+            padded_tiles: single && chosen.tail_kernels && chosen.padded_tiles,
+            recurrent_inputs: inputs,
+            narrow_inputs: inputs && chosen.narrow_inputs && chosen.tail_kernels,
+            packed_recurrence: inputs && chosen.packed_recurrence && packs,
             ..chosen
         }
     }
@@ -1182,9 +1189,11 @@ impl NativeModel {
         if use_blocked {
             let forms = self.prompt_forms;
             let serves = hybrid_route && select && head.is_none() && self.half_prefill;
-            let added = serves && forms.staged_inputs && forms.added_residuals && self.bindings.workspace.sequences() == 1
+            let single = self.bindings.workspace.sequences() == 1;
+            let added = serves && forms.staged_inputs && forms.added_residuals && single
                 && self.pipelines.supports_added_residuals() && self.pipelines.supports_half_ffn_rms();
             if let Some(blocked) = self.blocked_prefill.as_mut() {
+                blocked.plan.padded_tiles = serves && single && forms.tail_kernels && forms.padded_tiles;
                 blocked.plan.added = added.then_some(crate::prefill::Added { tails: forms.tail_kernels });
             }
         }

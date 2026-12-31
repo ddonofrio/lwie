@@ -65,6 +65,8 @@ pub(crate) fn entry(kernel: Kernel) -> &'static str {
         #[cfg(feature = "prefill-fp16")]
         Kernel::PrefillStagedOutput => "lwie_prefill_staged_output",
         #[cfg(feature = "prefill-fp16")]
+        Kernel::PrefillPackedDelta => "lwie_prefill_packed_delta",
+        #[cfg(feature = "prefill-fp16")]
         Kernel::PrefillAddedNorm => "lwie_prefill_added_norm",
         #[cfg(feature = "prefill-fp16")]
         Kernel::PrefillAddedFfnNorm => "lwie_prefill_added_ffn_norm",
@@ -192,6 +194,9 @@ pub(crate) struct Pipelines {
     half_checked:bool,
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
     recurrent_inputs: Option<OwnedMetal>,
+    /// The kernel of the recurrent inputs that packs q and k, and the step that reads them so.
+    #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
+    packed_recurrence: Option<[OwnedMetal; 2]>,
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
     recurrent_inputs_checked: bool,
     /// The norm before a mixer and the output of the recurrence, with FP16 copies.
@@ -280,6 +285,8 @@ impl Pipelines {
             half_checked:false,
             #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
             recurrent_inputs: None,
+            #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
+            packed_recurrence: None,
             #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
             recurrent_inputs_checked: false,
             #[cfg(feature = "prefill-fp16")]
@@ -512,6 +519,20 @@ impl Pipelines {
     unsafe fn compile_recurrent_inputs(device: *const c_void, source: &str) -> Option<OwnedMetal> {
         unsafe { Self::compile_alone(device, source, "lwie_prefill_recurrent_inputs_owned", 128) }
     }
+
+    /// Compile the two kernels of `packed_recurrence` once. Without them the usual ones run.
+    #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
+    pub(crate) unsafe fn try_enable_packed_recurrence(&mut self, device: *const c_void) {
+        if self.packed_recurrence.is_some() { return; }
+        let inputs = format!("#define LWIE_PACKED_RECURRENCE\n{}", include_str!("prefill_recurrent_inputs_owned.metal"));
+        self.packed_recurrence = unsafe {
+            Self::compile_recurrent_inputs(device, &inputs).zip(Self::compile_alone(device,
+                include_str!("prefill_packed_delta.metal"), entry(Kernel::PrefillPackedDelta), 128))
+        }.map(<[OwnedMetal; 2]>::from);
+    }
+
+    #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
+    pub(crate) fn supports_packed_recurrence(&self) -> bool { self.packed_recurrence.is_some() }
 
     #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
     pub(crate) fn supports_recurrent_inputs(&self) -> bool { self.recurrent_inputs.is_some() }
@@ -841,6 +862,10 @@ impl Pipelines {
         }
         #[cfg(all(test, feature = "sequences"))]
         if kernel == Kernel::SpecPeak { return self.spec_peak.as_ref().map_or(ptr::null(), |p| p.0); }
+        #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
+        if kernel == Kernel::PrefillPackedDelta {
+            return self.packed_recurrence.as_ref().map_or(ptr::null(), |p| p[1].0);
+        }
         #[cfg(feature = "prefill-fp16")]
         if kernel == Kernel::PrefillHalfDeltaFour {
             return self.half.as_ref().and_then(|half| half.delta_four.as_ref()).map_or(ptr::null(), |p| p.0);
@@ -1023,17 +1048,19 @@ impl MetalEncoder<'_> {
 
 #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
 impl MetalEncoder<'_> {
-    pub(crate) fn prepare_recurrent_inputs(&mut self, slices: [Slice; 7], ring_start: u32) -> io::Result<()> {
-        let pipeline = self.pipelines.recurrent_inputs.as_ref()
+    pub(crate) fn prepare_recurrent_inputs(&mut self, slices: [Slice; 7], [ring_start, rows, apart]: [u32; 3], packed: bool) -> io::Result<()> {
+        let pipeline = if packed { self.pipelines.packed_recurrence.as_ref().map(|p| &p[0]) } else { self.pipelines.recurrent_inputs.as_ref() }
             .ok_or_else(|| io::Error::other("Missing recurrent input pipeline"))?;
-        let mut params = [0; 8];
+        let mut params = [0; 16];
         params[..4].copy_from_slice(&1e-6f32.to_le_bytes());
-        params[4..].copy_from_slice(&ring_start.to_le_bytes());
+        params[4..8].copy_from_slice(&ring_start.to_le_bytes());
+        params[8..12].copy_from_slice(&rows.to_le_bytes());
+        params[12..].copy_from_slice(&apart.to_le_bytes());
         let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "Invalid Metal recurrent binding");
         let mut bindings = [Binding { buffer: ptr::null(), offset: 0 }; 7];
         for (binding, slice) in bindings.iter_mut().zip(slices) { *binding = self.bind(slice)?; }
         let status = unsafe {
-            lwie_metal_dispatch(self.encoder, pipeline.0, 512, 128, bindings.as_ptr(),
+            lwie_metal_dispatch(self.encoder, pipeline.0, rows.div_ceil(64) * 16, 128, bindings.as_ptr(),
                 bindings.len(), params.as_ptr(), params.len())
         };
         match status {
