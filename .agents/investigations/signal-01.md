@@ -1,6 +1,6 @@
 # SIGNAL-01 · Token-level uncertainty as a signal for an agent
 
-**Status.** Open · **Stage.** Implementation · **Scope.** Chat route of `lwied`, Qwen3.5 module with OmniCoder-9B on Apple M5 Pro, driven by LittleWhale's Mini Coder · **Opened.** 2026-12-31
+**Status.** Open · **Stage.** Measurement · **Scope.** Chat route of `lwied`, Qwen3.5 module with OmniCoder-9B on Apple M5 Pro, driven by LittleWhale's Mini Coder · **Opened.** 2026-12-31
 
 ## Reason
 
@@ -38,15 +38,22 @@ This entry asks only the first question: **is anything visible?** A yes earns a 
 - [The fields of the chat route](../../daemon/README.md#token-scores) and [of a module's result](../../module-api/README.md)
 - [The statistics and the phase of a token](../../modules/apple-m5-pro/qwen3.5/plugin/src/logprobs.rs), with tests on Linux, and [the note of that change](../notes/2026-12-31-token-scores.md)
 - The recorder and the analysis scripts are in LittleWhale, in `experiments/perplexity-signal/` on the branch `claude/project-thread-u0hk8d`
-- [The device code of the module](../../modules/apple-m5-pro/qwen3.5/plugin/README.md#token-scores), written on Linux and not yet built or run on the Mac, and [its note](../notes/2026-12-31-qwen35-token-scores.md)
+- [The device code of the module](../../modules/apple-m5-pro/qwen3.5/plugin/README.md#token-scores), written on Linux, and [its note](../notes/2026-12-31-qwen35-token-scores.md)
 - [The runbook for the first build and checks on the Mac](signal-01/device-runbook.md), with [the timer of ordinary requests](signal-01/off_path.py)
-- **Missing.** Every build and check on the Mac. The runs, the markings and the report. Found on the way and still to be settled in the products: LittleWhale sends a custom provider no reply limit and no seed, Mini Coder does not expect a Qwen3.5 thought without its opening mark, and LWIE's model list names no input kinds.
+- **Device checks, 2026-12-31, Apple M5 Pro, commit `76a6d73`, OmniCoder-9B Q8_0.** Steps 1 to 5 of the runbook, with the release build alone in step 2. The code built without a change.
+  - Rows of scores: the four device checks passed. The first compared 78 rows with those of a pass and found no difference.
+  - Requests through the SDK, with drafts and with plain steps: no failure. A request that asks got the reply of one that does not, and left the next request as it was.
+  - Generated values against the same text read again: equal for a prompt of 12 tokens. For the text of 600 tokens the median distance was 0.00002 nats and the farthest 0.002, against limits of 0.02 and 0.5 fixed before the run.
+  - Phases seen: `thinking`, `text`, `tool_call` and `end`, with one tool call.
+  - One request through HTTP: 40 tokens written with 40 complete records, and 15 values for a prompt of 16 tokens.
+- **Missing.** The full check and the speed of ordinary requests on the Mac, steps 2 and 6 of the runbook, which come before any merge. The runs, the markings and the report. Found on the way and still to be settled in the products: LittleWhale sends a custom provider no reply limit and no seed, Mini Coder does not expect a Qwen3.5 thought without its opening mark, and LWIE's model list names no input kinds.
 
 ## History
 
 - 2026-12-31: Opened at the maintainer's request. The feature stays off unless a request asks, and this stage puts correct values before speed. The survey, the contract, the two plans and the analysis procedure were written. The part of LWIE that builds on Linux, the recorder and the analysis scripts were implemented and tested without a model.
 - 2026-12-31: The device code of the Qwen3.5 module and its checks were written on Linux, where the Apple parts were checked for types only. The stage stays Implementation until they run on the Mac.
+- 2026-12-31: The device code built on the Mac without a change and passed steps 1 to 5 of the runbook, so the values are taken as correct and the stage becomes Measurement. The recording of the three runs started.
 
 ## Next step
 
-Follow steps 1 to 5 of [the runbook](signal-01/device-runbook.md) on the Mac when the maintainer frees it; its tolerance is fixed. Step 6, the speed of ordinary requests, comes before any merge to `main`. Record the three runs, replay them, mark them blind and carry out the procedure. Reopen after a verdict of noise only with a new signal, a harder task or a different model, and say which.
+Record the three runs, replay them, mark them blind and carry out the procedure. The full check and step 6 of [the runbook](signal-01/device-runbook.md), the speed of ordinary requests, come before any merge to `main`. Reopen after a verdict of noise only with a new signal, a harder task or a different model, and say which.
