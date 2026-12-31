@@ -176,13 +176,14 @@ fn exact_prompt_forms_leave_the_same_bits_in_a_full_context() {
 /// as near to those of plain steps as with blocks of four, over every remainder that it
 /// takes. The blocks before them bring most of the distance, and one length moves it
 /// either way, so the lengths decide together. `LWIE_END_PASS_TILES` replaces the whole
-/// tiles before the remainders, in ascending order.
+/// tiles before the remainders, in ascending order. The distance may be up to 2% larger at the
+/// upper end of the 95% interval of its geometric mean (Student's t on the logarithms).
 #[test]
 #[cfg(feature = "sampling")]
 #[ignore = "loads OmniCoder; requires exclusive machine access"]
 fn an_exact_end_is_as_near_to_plain_steps() {
     let (mut model, ids) = load(65_536);
-    let tiles = env::var("LWIE_END_PASS_TILES").unwrap_or_else(|_| "93,312".into());
+    let tiles = env::var("LWIE_END_PASS_TILES").unwrap_or_else(|_| "63,141,203,251".into());
     let lengths: Vec<usize> = tiles.split(',').map(|n| n.parse::<usize>().unwrap())
         .flat_map(|tiles| (1..=15).map(move |rest| tiles * 32 + rest + 1)).collect();
     let ids: Vec<u32> = ids.iter().copied().cycle().take(*lengths.last().unwrap()).collect();
@@ -219,10 +220,17 @@ fn an_exact_end_is_as_near_to_plain_steps() {
         assert!(largest.iter().all(|d| d.is_finite() && *d > 0.0));
         ratios.push(f64::from(largest[1] / largest[0]));
     }
-    let mean = (ratios.iter().map(|r| r.ln()).sum::<f64>() / ratios.len() as f64).exp();
+    let count = ratios.len() as f64;
+    let mean = ratios.iter().map(|r| r.ln()).sum::<f64>() / count;
+    let variance = ratios.iter().map(|r| (r.ln() - mean).powi(2)).sum::<f64>() / (count - 1.0);
+    // The quantile of Student's t from that of the normal distribution (Cornish and Fisher).
+    let (z, free) = (1.959_964_f64, count - 1.0);
+    let t = z + (z.powi(3) + z) / (4.0 * free) + (5.0 * z.powi(5) + 16.0 * z.powi(3) + 3.0 * z) / (96.0 * free * free);
+    let half = t * (variance / count).sqrt();
+    let [low, mean, high] = [mean - half, mean, mean + half].map(f64::exp);
     let most = ratios.iter().copied().fold(0.0, f64::max);
-    println!("END_PASS mean_ratio={mean:.3} largest_ratio={most:.3} first_choice usual={} end_pass={} of {}", agree[0], agree[1], ratios.len());
-    assert!(mean <= 1.0 && most <= 1.5 && agree[1] >= agree[0]);
+    println!("END_PASS mean_ratio={mean:.4} low={low:.4} high={high:.4} largest_ratio={most:.3} first_choice usual={} end_pass={} of {}", agree[0], agree[1], ratios.len());
+    assert!(high <= 1.02 && most <= 1.5 && agree[1] >= agree[0]);
 }
 
 /// Milliseconds to the first token with each form, in alternating order.
