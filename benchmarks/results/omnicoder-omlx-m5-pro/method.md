@@ -8,7 +8,7 @@ The study keeps the prompts, the output budget of 1,024 tokens, the memory readi
 
 **[steady.py](../../steady.md) holds the fan at its maximum for every engine, LWIE and oMLX alike, and waits for the same cool GPU before each process of either.** It records clock, temperature and fan. A process whose timed request broke the rule is refused, listed in the report and run again.
 
-**Both engines answer the same short request before the timed one.** It loads oMLX's model and lets both prepare their first tokens. The timed request follows about 9 ms later, the pause that oMLX's client leaves. In LWIE a [changed runner](protocol/beside.py) does the same. The [comparison with llama.cpp](../omnicoder-m5-pro-v5/method.md) measures 0.59.3-beta, before the changes of the prompt path, and times the first request of a process. So LWIE's values of the two reports differ, and each belongs beside the engine of its own report.
+**Both engines answer the same short request before the timed one.** It loads oMLX's model and lets both prepare their first tokens. The timed request follows about 9 ms later, the pause that oMLX's client leaves. In LWIE a [changed runner](protocol/beside.py) does the same. The [comparison with llama.cpp](../omnicoder-m5-pro-v6/method.md) times the first request of a process. So LWIE's values of the two reports differ, and each belongs beside the engine of its own report.
 
 ## Rounds
 

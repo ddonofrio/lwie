@@ -6,7 +6,7 @@ Use [the module research method](../modules/research.md) to define a testable hy
 
 ## Measured results
 
-**The three comparisons of the beta are complete.** Read the closed reports of [Qwen3.5 beside llama.cpp](results/omnicoder-m5-pro-v5/report.md), [Qwen3.5 beside oMLX](results/omnicoder-omlx-m5-pro/report.md) and [Qwen4 beside Splash](results/qwen4-beside-splash-v2/report.md). [Other speeds are provisional](results/README.md#which-speeds-are-final), unless their page says that they were measured on the steady testbed. The [results index](results/README.md) links the studies and their evidence.
+**The three comparisons of the beta are complete.** Read the closed reports of [Qwen3.5 beside llama.cpp](results/omnicoder-m5-pro-v6/report.md), [Qwen3.5 beside oMLX](results/omnicoder-omlx-m5-pro/report.md) and [Qwen4 beside Splash](results/qwen4-beside-splash-v2/report.md). [Other speeds are provisional](results/README.md#which-speeds-are-final), unless their page says that they were measured on the steady testbed. The [results index](results/README.md) links the studies and their evidence.
 
 The two OmniCoder-9B Q8_0 studies, [v0.0.1](results/omnicoder-m5-pro-v2/README.md) and [0.5.0-alpha](results/omnicoder-m5-pro-v3/README.md), keep their raw data, methods, programs, output checks and memory.
 

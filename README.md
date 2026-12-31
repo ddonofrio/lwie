@@ -57,24 +57,20 @@ LWIE is ahead at every measured point of speed, from short prompts to 129,000 to
 
 ### Qwen3.5 (OmniCoder-9B) — LWIE vs. llama.cpp
 
-OmniCoder-9B Q8_0 · LWIE 0.59.3-beta vs. llama.cpp 7b923e60 · coding prompts of 10K to 125K tokens · 1,024 output tokens · temperature 0 · 2026-12-30.
+OmniCoder-9B Q8_0 · LWIE 0.59.18-beta vs. llama.cpp 7b923e60 · coding prompts of 10K to 125K tokens · 1,024 output tokens · temperature 0 · 2026-12-30 to 2026-12-31.
 
 <table>
 <tr>
-<td width="50%" valign="top"><img src="benchmarks/results/omnicoder-m5-pro-v5/data/results/figures/prefill-mtp-off.png" alt="Prompt reading (prefill) without MTP: 907.6 vs. 531.0 tokens/s at 125K (+70.9%)." width="100%"><br>Prompt reading (prefill) without MTP: 907.6 vs. 531.0 tokens/s at 125K (+70.9%).</td>
-<td width="50%" valign="top"><img src="benchmarks/results/omnicoder-m5-pro-v5/data/results/figures/generation-mtp-on.png" alt="Generation with MTP: 98.8 vs. 39.2 tokens/s at 125K (+152.2%), LWIE with adaptive MTP (its default) vs. llama.cpp with 4 drafts. With 4 drafts in both: 84.0 vs. 39.2 (+114.5%)." width="100%"><br>Generation with MTP: 98.8 vs. 39.2 tokens/s at 125K (+152.2%), LWIE with adaptive MTP (its default) vs. llama.cpp with 4 drafts. With 4 drafts in both: 84.0 vs. 39.2 (+114.5%).</td>
-</tr>
-<tr>
-<td width="50%" valign="top"><img src="benchmarks/results/omnicoder-m5-pro-v5/data/results/figures/speedup-mtp-off.png" alt="Full-request speedup without MTP: 1.56× llama.cpp at 125K." width="100%"><br>Full-request speedup without MTP: 1.56× llama.cpp at 125K.</td>
-<td width="50%" valign="top"><img src="benchmarks/results/omnicoder-m5-pro-v5/data/results/figures/speedup-mtp-on.png" alt="Full-request speedup with MTP: LWIE with adaptive MTP 1.96× vs. llama.cpp with 4 drafts 1.01× at 125K, relative to llama.cpp without MTP." width="100%"><br>Full-request speedup with MTP: LWIE with adaptive MTP 1.96× vs. llama.cpp with 4 drafts 1.01× at 125K, relative to llama.cpp without MTP.</td>
+<td width="50%" valign="top"><img src="benchmarks/results/omnicoder-m5-pro-v6/data/results/figures/generation-mtp-on.png" alt="Generation with MTP: 99.5 vs. 39.2 tokens/s at 125K (+154.0%), LWIE with adaptive MTP (its default) vs. llama.cpp with 4 drafts." width="100%"><br>Generation with MTP: 99.5 vs. 39.2 tokens/s at 125K (+154.0%), LWIE with adaptive MTP (its default) vs. llama.cpp with 4 drafts.</td>
+<td width="50%" valign="top"><img src="benchmarks/results/omnicoder-m5-pro-v6/data/results/figures/speedup-mtp-on.png" alt="Full-request speedup with MTP: LWIE with adaptive MTP 2.20× vs. llama.cpp with 4 drafts 1.01× at 125K, relative to llama.cpp without MTP. Without MTP, LWIE is at 1.71×." width="100%"><br>Full-request speedup with MTP: LWIE with adaptive MTP 2.20× vs. llama.cpp with 4 drafts 1.01× at 125K, relative to llama.cpp without MTP. Without MTP, LWIE is at 1.71×.</td>
 </tr>
 </table>
 
-MTP is multi-token prediction: the engine guesses the next tokens, called drafts, and checks them in one pass. **Adaptive MTP** is LWIE's default with a prediction head: it chooses the number of drafts. **MTP, 4 drafts** holds LWIE to the same four drafts as llama.cpp, to compare the engines alone.
+MTP is multi-token prediction: the engine guesses the next tokens, called drafts, and checks them in one pass. **Adaptive MTP** is LWIE's default with a prediction head: it chooses the number of drafts. llama.cpp runs with four.
 
-The advantages are particularly evident at longer contexts. In these coding replies nearly every draft is accepted, which is the best case for MTP. LWIE's generation lead with adaptive MTP is smaller on other text: at 10K tokens, +65% on code, +35% on conversation and +25% on prose. The full report also covers memory, variability and parallel requests.
+Without MTP, LWIE reads the prompt at 1,030.9 vs. 531.0 tokens/s at 125K (+94.1%). In these coding replies nearly every draft is accepted, which is the best case for MTP. LWIE's generation lead with adaptive MTP is smaller on other text: at 10K tokens, +67% on code, +37% on conversation and +26% on prose. LWIE is ahead in all 172 comparisons of speed, and the smallest lead is 3.9%. It uses more memory in 23 of 129 comparisons, by up to 1.3 GB, all through the driver of several requests. The report lists each. The full report also covers memory, variability and parallel requests.
 
-[Full performance report — LWIE vs. llama.cpp](benchmarks/results/omnicoder-m5-pro-v5/report.md) · [Method](benchmarks/results/omnicoder-m5-pro-v5/method.md) · [Reproduction](benchmarks/results/omnicoder-m5-pro-v5/reproduce.md)
+[Full performance report — LWIE vs. llama.cpp](benchmarks/results/omnicoder-m5-pro-v6/report.md) · [Method](benchmarks/results/omnicoder-m5-pro-v6/method.md) · [Reproduction](benchmarks/results/omnicoder-m5-pro-v6/reproduce.md)
 
 ### Qwen3.5 (OmniCoder-9B) — LWIE vs. oMLX
 
