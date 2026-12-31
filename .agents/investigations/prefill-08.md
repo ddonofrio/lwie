@@ -35,7 +35,6 @@ At 10,000 tokens the weights are expanded once, not again for the last block. Th
 | `staged_inputs` | The norm before a mixer and the output of the recurrence write the FP16 input of the next product. Z reuses the input of the QKV product | The same |
 | `added_residuals` | With `staged_inputs`, each product that ends in a residual adds it to the hidden state. The norm reads one plane, and a block holds 32 MiB between layers. `n` blocks become up to `2n - 1`, where that takes no more memory | The same |
 | `panel_inputs` | In a full block, the feed-forward up product writes the input of the down product in panels of 64 positions | The same |
-| `narrow_panels` | With `panel_inputs` and `tail_kernels`, the last block does it too | The same |
 | `end_pass` | A rest of up to 15 positions leaves the blocks of four for one exact pass | Those of plain steps |
 | `recurrent_blocks` | With `staged_inputs`, the recurrence takes 16 positions at a time in the matrix units, with FP32 sums. One kernel also makes its values and its gated output | Others: the state differs by rounding |
 | `padded_tail` | One last block, padded to 64, holds every position before the final one. A rest below 16 takes the pass | The same for rests of 0 and 16 to 31. Others change |
@@ -121,7 +120,17 @@ At 10,000 tokens the weights are expanded once, not again for the last block. Th
 - 2026-12-31 · Repeated the 30 shapes of the recurrence at `61d918f1` under the testbed. The one that `packed_recurrence` uses took 79.99 ms a block against 89.36 for the kernel before it, and no other shape less than 82.77. All keep the bits.
 - 2026-12-31 · Timed 25 shapes, orders and layouts of the FP16 product at `61d918f1`. All keep the bits, and one gains with ranges apart: panels that put the 64 positions of a tile side by side for each input column. The feed-forward down product that adds its result took 8.222 ms against 8.511, about 9 ms for the 31 of a full block. Products of 4,096 by 4,096 and the weights in panels are level.
 - 2026-12-31 · Wrote that layout as `panel_inputs`, which stays off until it is timed and its bits are checked. The up product writes the panels itself, by swapping its two operands, so that no pass packs them. Full blocks of 2,048 take it.
-- 2026-12-31 · `panel_inputs` at `e2338389` kept the state, the caches and the first 16 tokens in 72 comparisons up to 10,016 tokens, alone and with the served forms. Over the ten exact forms it took the GPU time from 6,552.0 ms to 6,502.2 at 10,000 tokens and from 37,660.1 to 37,386.1 at 50,000, with ranges apart, about 12 ms a full block against the 9 expected. `narrow_panels` gives the last block the same layout. The two serve by default if the last block's own timing and the longer bit checks hold. Peer review found that nothing checked the new kernels at run time, so a session now compares them with the usual ones over a small made plane before it takes them, and only a session of one sequence does.
+- 2026-12-31 · `panel_inputs` at `e2338389` kept the state, the caches and the first 16 tokens in 72 comparisons up to 10,016 tokens, alone and with the served forms. Over the ten exact forms it took the GPU time from 6,552.0 ms to 6,502.2 at 10,000 tokens and from 37,660.1 to 37,386.1 at 50,000, with ranges apart, about 12 ms a full block against the 9 expected. `narrow_panels` gives the last block the same layout. Each serves by default if its own timing and the longer bit checks hold. Peer review found that nothing checked the new kernels at run time, so a session now compares them with the usual ones over a small made plane before it takes them, and only a session of one sequence does.
+- 2026-12-31 · At `e3e0348e` the median GPU time of five requests over the served forms of 0.59.15-beta, with `panel_inputs` added, and with `narrow_panels` too:
+
+  | Tokens | 0.59.15-beta (ms) | `panel_inputs` (ms) | Both (ms) |
+  | ---: | ---: | ---: | ---: |
+  | 10,000 | 6,416.1 | 6,356.6 | 6,354.1 |
+  | 20,000 | 13,201.0 | 13,082.4 | 13,083.3 |
+  | 30,000 | 20,705.3 | 20,533.5 | 20,531.7 |
+  | 50,000 | 37,467.3 | 37,157.7 | 37,162.2 |
+
+  `panel_inputs` gains at each length with ranges apart, 0.8 to 0.9%. `narrow_panels` changes the median by -2.5 to 4.6 ms within the spread, so it is not served and its code is out. The two kept every bit in 42 comparisons, four in prompts of 51,201 to 110,600 tokens and two in full contexts. The check at load passed and took 22.7 ms, and it refused each of three kernels with a fault.
 - 2026-12-31 · `end_pass` gains at its smallest rests too: at 9,989 tokens, which leave 4 positions, 6,342.7 ms against 6,407.4, with the same first token.
 
 ## Next step
