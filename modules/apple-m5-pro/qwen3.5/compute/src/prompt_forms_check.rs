@@ -5,7 +5,7 @@ use crate::{attention_dispatch::MatrixReader, prompt_forms::PromptForms};
 use std::{env, time::Instant};
 
 /// The forms that keep every bit, alone and together.
-const EXACT: [&str; 13] = ["tail_kernels", "last_pass", "device_queries", "recurrent_inputs", "staged_inputs",
+const EXACT: [&str; 15] = ["tail_kernels", "last_pass", "device_queries", "recurrent_inputs", "staged_inputs",
     "tail_kernels,staged_inputs,added_residuals",
     "tail_kernels,last_pass,device_queries,recurrent_inputs,staged_inputs,added_residuals",
     "recurrent_inputs,packed_recurrence",
@@ -13,7 +13,9 @@ const EXACT: [&str; 13] = ["tail_kernels", "last_pass", "device_queries", "recur
     "tail_kernels,recurrent_inputs,narrow_inputs",
     "tail_kernels,padded_tiles",
     "tail_kernels,last_pass,device_queries,narrow_queries,recurrent_inputs,packed_recurrence,narrow_inputs,staged_inputs,added_residuals",
-    "tail_kernels,padded_tiles,last_pass,device_queries,narrow_queries,recurrent_inputs,packed_recurrence,narrow_inputs,staged_inputs,added_residuals"];
+    "tail_kernels,padded_tiles,last_pass,device_queries,narrow_queries,recurrent_inputs,packed_recurrence,narrow_inputs,staged_inputs,added_residuals",
+    "panel_inputs",
+    "tail_kernels,padded_tiles,last_pass,device_queries,narrow_queries,recurrent_inputs,packed_recurrence,narrow_inputs,staged_inputs,added_residuals,panel_inputs"];
 
 /// Take the forms `names`, `all` for the served ones and `exact` for those that keep the bits.
 fn choose(model: &mut NativeModel, names: &str) {
@@ -22,6 +24,14 @@ fn choose(model: &mut NativeModel, names: &str) {
         "exact" => PromptForms::EXACT,
         names => names.parse().unwrap(),
     });
+    if model.prompt_forms.panel_inputs && !model.prompt_forms().panel_inputs {
+        for name in ["lwie_prefill_panel_up", "lwie_prefill_panel_down", "lwie_prefill_panel_down_added"] {
+            // SAFETY: the model holds its device.
+            let built = unsafe { crate::native_encoder::trial_pipeline(model.device.0, include_str!("prefill_panel_inputs.metal"), name, 64) };
+            println!("{name}: {:?}", built.err());
+        }
+        panic!("`panel_inputs` is not in force");
+    }
 }
 
 /// The lists that the bit checks compare with `none`: `LWIE_FORMS_BITS`, with `;` between

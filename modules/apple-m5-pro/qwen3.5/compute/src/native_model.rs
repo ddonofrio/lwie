@@ -731,6 +731,7 @@ impl NativeModel {
     pub fn set_prompt_forms(&mut self, forms: crate::prompt_forms::PromptForms) {
         self.prompt_forms = forms;
         if self.half_prefill && forms.staged_inputs { unsafe { self.pipelines.try_enable_staged_inputs(self.device.0); } }
+        if self.half_prefill && forms.panel_inputs { unsafe { self.pipelines.try_enable_panel_inputs(self.device.0); } }
         if self.half_prefill && forms.staged_inputs && forms.added_residuals {
             unsafe { self.pipelines.try_enable_added_residuals(self.device.0); }
         }
@@ -761,6 +762,7 @@ impl NativeModel {
         crate::prompt_forms::PromptForms {
             staged_inputs: staged,
             added_residuals: staged && single && chosen.added_residuals && p.supports_added_residuals() && p.supports_half_ffn_rms(),
+            panel_inputs: chosen.panel_inputs && p.supports_panel_inputs(),
             device_queries: queries,
             narrow_queries: queries && chosen.narrow_queries,
             padded_tiles: single && chosen.tail_kernels && chosen.padded_tiles,
