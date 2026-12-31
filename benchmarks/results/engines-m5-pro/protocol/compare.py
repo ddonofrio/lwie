@@ -187,7 +187,7 @@ def frame(title, note, panels, heads, width=12.5, sharey=False):
 
 
 def save(fig, out, name, head, rows):
-    name = f"four-{name}"
+    name = f"engines-{name}"
     out.mkdir(parents=True, exist_ok=True)
     for ext in ("svg", "png"):
         fig.savefig(out / f"{name}.{ext}", dpi=140, facecolor="white", metadata={"Date": None} if ext == "svg" else None)
@@ -292,14 +292,16 @@ def headline(data, metric, out):
         mine = engine == LWIE4
         ax.bar(i, middle, width=0.62, color=LOOK[engine][0], zorder=2)
         ax.vlines(i, low, high, color=INK, lw=1.2, zorder=3)
-        text = number(middle) if mine else f"{number(middle)}\nLWIE {change(ours, middle):+.0f}%"
-        ax.text(i, high + top * 0.02, text, ha="center", va="bottom", fontsize=13 if mine else 10.5, color=INK, weight="bold" if mine else "normal")
+        ax.text(i, high + top * 0.02, number(middle), ha="center", va="bottom", fontsize=14 if mine else 11.5, color=INK, weight="bold" if mine else "normal")
+        if mine:
+            gains = "\n".join(f"{change(ours, v[0]):+.0f}% faster than {e}" for e, v in bars[:-1])
+            ax.text(i, high + top * 0.1, gains, ha="center", va="bottom", fontsize=10, color=INK)
     ax.set_xticks(range(len(bars)), [f"{e.split(',')[0]}\n{MODELS[e]}" for e, _ in bars], fontsize=11.5)
     for tick, (engine, _) in zip(ax.get_xticklabels(), bars):
         tick.set_color(INK)
         tick.set_weight("bold" if engine == LWIE4 else "normal")
     ax.set_xlim(-0.6, len(bars) - 0.4)
-    ax.set_ylim(0, top * 1.2)
+    ax.set_ylim(0, top * 1.38)
     ax.set_ylabel(unit)
     fig.subplots_adjust(bottom=0.2)
     fig.text(0.03, 0.035, "llama.cpp and oMLX ran OmniCoder-9B in 8 bits. Splash and LWIE ran Qwen4-35B-A3B.", fontsize=9.5, color=SOFT)
@@ -309,7 +311,7 @@ def headline(data, metric, out):
 def lead(data, out):
     """How much faster LWIE is than each engine at the common length, for each speed."""
     tokens = NOMINAL[common(data)[1]]
-    fig, axs = frame("How much faster LWIE is than each engine", SAID, 1, [f"Prompt of {tokens:,} tokens · Mac mini, M5 Pro, 24 GiB · higher is better"], width=10.5)
+    fig, axs = frame("How much faster LWIE (Qwen4-35B-A3B) is than each engine", "Each bar is one of the other three engines, and its height is how much faster LWIE is than that engine.", 1, [f"Prompt of {tokens:,} tokens · Mac mini, M5 Pro, 24 GiB · higher is better"], width=10.5)
     ax, rows, top = axs[0], [], 0
     for k, metric in enumerate(METRICS):
         bars = four(data, metric)
@@ -317,14 +319,14 @@ def lead(data, out):
         for i, (engine, value) in enumerate(bars[:-1]):
             gained = change(ours, value[0])
             x = k + (i - 1) * 0.27
-            ax.bar(x, gained, width=0.25, color=LOOK[engine][0], label=f"LWIE over {named(engine)}" if not k else None, zorder=2)
+            ax.bar(x, gained, width=0.25, color=LOOK[engine][0], label=named(engine) if not k else None, zorder=2)
             ax.text(x, gained, f"{gained:+.0f}%", ha="center", va="bottom", fontsize=10.5, color=INK)
             top = max(top, gained)
             rows.append([metric[0], engine, MODELS[engine], tokens, gained])
     ax.set_xticks(range(len(METRICS)), [SHOWN[m[0]][0] for m in METRICS], fontsize=11.5)
     ax.set_ylim(0, top * 1.12)
     ax.yaxis.set_major_formatter(lambda v, _: f"{v:+.0f}%")
-    ax.set_ylabel("LWIE faster by")
+    ax.set_ylabel("LWIE is faster than this engine by")
     legend(fig, ax)
     save(fig, out, "lead-by-length", ["measure", "engine", "model", "prompt_tokens", "lwie_faster_percent"], rows)
 
@@ -419,7 +421,7 @@ def behind(data):
 
 
 def figure(name, words):
-    return [f"![{words}](figures/four-{name}.png)", "", f"[CSV](figures/four-{name}.csv) · [SVG](figures/four-{name}.svg)", ""]
+    return [f"![{words}](figures/engines-{name}.png)", "", f"[CSV](figures/engines-{name}.csv) · [SVG](figures/engines-{name}.svg)", ""]
 
 
 def borrowed(folder, sub, names):
