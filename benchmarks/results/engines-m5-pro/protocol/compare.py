@@ -213,9 +213,9 @@ def series(data, metric, setting):
 
 def named(engine, setting):
     if engine in (SPLASH, LWIE4):
-        return f"{engine.split(',')[0]} · Qwen4"
+        return f"{engine.split(',')[0]} · Qwen4-35B-A3B"
     drafts = {LLAMA: "MTP, 4 drafts", OMLX: "adaptive MTP", LWIE: "adaptive MTP"}[engine]
-    return f"{engine} · {drafts}" if setting == DRAFTS else engine
+    return f"{engine} · OmniCoder-9B · {drafts}" if setting == DRAFTS else engine
 
 
 def by_length(data, metric, out, name=None, title=None, settings=(PLAIN, DRAFTS)):
@@ -223,8 +223,8 @@ def by_length(data, metric, out, name=None, title=None, settings=(PLAIN, DRAFTS)
     better = "higher is better" if higher else "lower is better"
     note = NOTE if metric[6] else "OmniCoder-9B in 8 bits · Mac mini, M5 Pro, 24 GiB · lower is better · the axis does not start at zero"
     fig, axs = frame(title or f"{words} by prompt length", note, len(settings),
-                     [f"{s}{'' if s == DRAFTS else ', Qwen3.5 alone'}" for s in settings],
-                     width=12.5 if len(settings) > 1 else 9.5)
+                     [f"{s}{'' if s == DRAFTS else ', Qwen3.5 alone'}" if len(settings) > 1 else "Every engine with its drafts on" for s in settings],
+                     width=12.5 if len(settings) > 1 else 10.5)
     rows = []
     for ax, setting in zip(axs, settings):
         ends, top = [], 0
@@ -347,7 +347,7 @@ def texts(data, out):
 def draw(data, out):
     chosen = {m[0]: headline(data, m, out) for m in METRICS}
     for metric in METRICS:
-        by_length(data, metric, out)
+        by_length(data, metric, out, settings=(DRAFTS,))
     lead_by_length(data, out)
     for metric in MEMORY:
         by_length(data, metric, out, title=metric[1] + ", Qwen3.5")
@@ -473,7 +473,7 @@ def report(data, chosen):
         text += [f"### {metric[1]}", "", *figure(f"lead-{metric[0]}", f"{metric[1]}: LWIE beside llama.cpp, oMLX and Splash")]
     text += ["### Whole request", "", *figure("lead-request", "Whole request: LWIE beside llama.cpp, oMLX and Splash"),
              "## The four engines by prompt length", "",
-             "Coding prompts of 10K to 125K tokens on OmniCoder-9B, and new texts of 4,000 to 129,000 tokens on Qwen4. Qwen4 has values with drafts alone.", ""]
+             "Every engine with its drafts on: adaptive MTP in LWIE and oMLX and MTP with 4 drafts in llama.cpp on OmniCoder-9B, DFlash2 in LWIE and Splash's own draft on Qwen4. Coding prompts of 10K to 125K tokens on OmniCoder-9B, and new texts of 4,000 to 129,000 tokens on Qwen4. The [tables](#qwen35-in-numbers-lwie-llamacpp-and-omlx) have the values without drafts.", ""]
     for metric in METRICS:
         text += [f"### {metric[1]}", "", *figure(f"{metric[0]}-by-length", f"{metric[1]} by prompt length")]
     text += ["### LWIE's lead", "", "The change of LWIE against each engine, on the same model in both. Above zero is faster generation. Below zero is a sooner first token and a shorter request.", "",

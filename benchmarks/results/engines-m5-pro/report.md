@@ -48,7 +48,7 @@ With drafts in every engine, at the prompt of each model where the lead is large
 
 ## The four engines by prompt length
 
-Coding prompts of 10K to 125K tokens on OmniCoder-9B, and new texts of 4,000 to 129,000 tokens on Qwen4. Qwen4 has values with drafts alone.
+Every engine with its drafts on: adaptive MTP in LWIE and oMLX and MTP with 4 drafts in llama.cpp on OmniCoder-9B, DFlash2 in LWIE and Splash's own draft on Qwen4. Coding prompts of 10K to 125K tokens on OmniCoder-9B, and new texts of 4,000 to 129,000 tokens on Qwen4. The [tables](#qwen35-in-numbers-lwie-llamacpp-and-omlx) have the values without drafts.
 
 ### Generation speed
 
@@ -131,7 +131,7 @@ OmniCoder-9B in 8 bits. The percentage beside a rival is the change of LWIE agai
 
 **Generation speed (tokens/s). With drafts**
 
-| Prompt | LWIE · adaptive MTP | llama.cpp · MTP, 4 drafts | oMLX · adaptive MTP |
+| Prompt | LWIE · OmniCoder-9B · adaptive MTP | llama.cpp · OmniCoder-9B · MTP, 4 drafts | oMLX · OmniCoder-9B · adaptive MTP |
 | --- | ---: | ---: | ---: |
 | 10K | 131.4 | 78.83 (+66.6%) | 97.24 (+35.1%) |
 | 20K | 127.8 | 72.91 (+75.3%) | 88.92 (+43.7%) |
@@ -167,7 +167,7 @@ OmniCoder-9B in 8 bits. The percentage beside a rival is the change of LWIE agai
 
 **Time to first token (s). With drafts**
 
-| Prompt | LWIE · adaptive MTP | llama.cpp · MTP, 4 drafts | oMLX · adaptive MTP |
+| Prompt | LWIE · OmniCoder-9B · adaptive MTP | llama.cpp · OmniCoder-9B · MTP, 4 drafts | oMLX · OmniCoder-9B · adaptive MTP |
 | --- | ---: | ---: | ---: |
 | 10K | 6.05 | 10.36 (-41.7%) | 6.56 (-7.9%) |
 | 20K | 12.53 | 22.36 (-43.9%) | 13.86 (-9.6%) |
@@ -203,7 +203,7 @@ OmniCoder-9B in 8 bits. The percentage beside a rival is the change of LWIE agai
 
 **Whole request (s). With drafts**
 
-| Prompt | LWIE · adaptive MTP | llama.cpp · MTP, 4 drafts | oMLX · adaptive MTP |
+| Prompt | LWIE · OmniCoder-9B · adaptive MTP | llama.cpp · OmniCoder-9B · MTP, 4 drafts | oMLX · OmniCoder-9B · adaptive MTP |
 | --- | ---: | ---: | ---: |
 | 10K | 13.83 | 23.34 (-40.7%) | 17.09 (-19.1%) |
 | 20K | 20.54 | 36.39 (-43.6%) | 25.37 (-19.1%) |
@@ -239,7 +239,7 @@ OmniCoder-9B in 8 bits. The percentage beside a rival is the change of LWIE agai
 
 **Memory while the prompt is read, peak (GiB). With drafts**
 
-| Prompt | LWIE · adaptive MTP | llama.cpp · MTP, 4 drafts | oMLX · adaptive MTP |
+| Prompt | LWIE · OmniCoder-9B · adaptive MTP | llama.cpp · OmniCoder-9B · MTP, 4 drafts | oMLX · OmniCoder-9B · adaptive MTP |
 | --- | ---: | ---: | ---: |
 | 10K | 13.34 | 13.74 (-2.9%) | 11.61 (+14.8%) |
 | 20K | 13.42 | 13.79 (-2.7%) | 11.92 (+12.6%) |
@@ -275,7 +275,7 @@ OmniCoder-9B in 8 bits. The percentage beside a rival is the change of LWIE agai
 
 **Memory while the reply is written, peak (GiB). With drafts**
 
-| Prompt | LWIE · adaptive MTP | llama.cpp · MTP, 4 drafts | oMLX · adaptive MTP |
+| Prompt | LWIE · OmniCoder-9B · adaptive MTP | llama.cpp · OmniCoder-9B · MTP, 4 drafts | oMLX · OmniCoder-9B · adaptive MTP |
 | --- | ---: | ---: | ---: |
 | 10K | 13.29 | 13.78 (-3.5%) | 11.07 (+20.1%) |
 | 20K | 13.34 | 13.79 (-3.3%) | 12.09 (+10.4%) |
