@@ -10,7 +10,7 @@
 
 The speed reports and charts of Qwen3.5 were withdrawn that day, because their runs controlled neither the rest nor the program before each process. Their raw data, checksums, methods and programs stay for the audit. The Qwen4 figures stay beside the decisions they led to, marked as provisional. Token agreement and memory allocation compare or count, and use no clock.
 
-**Where the raw runs are.** Each report has the data of its figures beside it. The raw files and programs of the short measurements before the beta, about 45 MB, are on the permanent branch [`benchmark-raw-data`](https://github.com/ddonofrio/lwie/tree/benchmark-raw-data/benchmarks/results): `beta-forms`, `omlx-gap/batch-1` and `omlx-100k`.
+**Where the raw runs are.** Each report has the data of its figures beside it. The raw files and programs of the short measurements before the beta, about 43 MB, are on the permanent branch [`benchmark-raw-data`](https://github.com/ddonofrio/lwie/tree/benchmark-raw-data/benchmarks/results): `beta-forms`, `omlx-gap/batch-1` and `omlx-100k`.
 
 ## Studies
 
