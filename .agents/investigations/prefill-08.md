@@ -20,7 +20,7 @@ The stages of LWIE at 10,000 tokens, by block, put the difference in five places
 
 At 10,000 tokens the weights are expanded once, not again for the last block. The profile books the expansions of a layer under the last block of the layer before.
 
-**Forms.** [`PromptForms`](../../modules/apple-m5-pro/qwen3.5/compute/src/prompt_forms.rs) switches each change by name with `LWIE_PROMPT_FORMS`, so one build times them all. The ones that keep the bits serve by default, and `end_pass` with them. The last two of the table change the rounding and are not in `main`: their source is at `9e64f85a`, and they wait for a fidelity run.
+**Forms.** [`PromptForms`](../../modules/apple-m5-pro/qwen3.5/compute/src/prompt_forms.rs) switches each change by name with `LWIE_PROMPT_FORMS`, so one build times them all. Without the variable nothing changes.
 
 | Form | What it does | Bits |
 | --- | --- | --- |
@@ -29,12 +29,10 @@ At 10,000 tokens the weights are expanded once, not again for the last block. Th
 | `last_pass` | The last block of four's rest and the final step run in one exact pass | The same |
 | `device_queries` | One sequence takes the reader of attention that packs its queries, at every full block after the first, with sampling too | The same |
 | `recurrent_inputs` | One sequence takes the kernel that joins the convolution, the norms and the gates, where the caches hold its 64 MiB | The same |
-| `narrow_queries` | With `device_queries`, the narrower blocks that run the kernels of a full one pack their queries too | The same |
 | `packed_recurrence` | With `recurrent_inputs`, that kernel writes the four elements that a lane reads of q and k side by side. A SIMD group of the step then keeps eight rows, which share what it reads | The same |
 | `narrow_inputs` | With `recurrent_inputs` and `tail_kernels`, the last block prepares its recurrent inputs in that kernel too | The same |
 | `staged_inputs` | The norm before a mixer and the output of the recurrence write the FP16 input of the next product. Z reuses the input of the QKV product | The same |
-| `added_residuals` | With `staged_inputs`, each product that ends in a residual adds it to the hidden state. The norm reads one plane, and a block holds 32 MiB between layers. `n` blocks become up to `2n - 1`, where that takes no more memory | The same |
-| `panel_inputs` | In a full block, the feed-forward up product writes the input of the down product in panels of 64 positions | The same, if its check passes |
+| `added_residuals` | With `staged_inputs`, each product that ends in a residual adds it to the hidden state. The norm reads one plane, and a block holds 32 MiB between layers. `n` blocks become `2n - 1` in the same memory | The same |
 | `end_pass` | A rest of up to 15 positions leaves the blocks of four for one exact pass | Those of plain steps |
 | `recurrent_blocks` | With `staged_inputs`, the recurrence takes 16 positions at a time in the matrix units, with FP32 sums. One kernel also makes its values and its gated output | Others: the state differs by rounding |
 | `padded_tail` | One last block, padded to 64, holds every position before the final one. A rest below 16 takes the pass | The same for rests of 0 and 16 to 31. Others change |
@@ -89,34 +87,17 @@ At 10,000 tokens the weights are expanded once, not again for the last block. Th
 - 2026-12-30 · The first request of a loaded model took 95 to 176 ms more than the second at 10,000 tokens. It is the first to bind the caches and the work space. The measurement `first_request_measure` is at `a9dcfe62`, outside this change.
 - 2026-12-30 · At `167ffc69` `recurrent_blocks` ran on the device and failed its check, which allowed the worst layer 1.1 times the distance of the usual blocks from plain steps. The ratios were 1.23, 0.88, 0.89 and 1.18 at 2,500, 4,161, 6,176 and 10,000 tokens. All twelve replies of 16 tokens equalled those of plain steps.
 - 2026-12-30 · Replaced that check before any further run, with limits set in advance. The distance is that of the FP16 operands, about 1e-2, and the worst of 24 layers moves by a fifth either way. One check now runs both kernels on the same inputs of a real prompt, in every recurrent layer, against the formulas in f64: the largest error may be twice that of the steps, or 1e-5 of the largest value. The other takes twelve lengths: the geometric mean of the worst-layer ratios may be 1.10, the median of all ratios 1.05, and the largest 1.5.
+- 2026-12-30 · Moved the two forms onto `main` with the six exact ones, for the run that decides them. They stay off.
 - 2026-12-31 · At `68b871ba` the first request of a loaded model took 113, 106 and 90 ms more than the second at 300, 2,000 and 10,000 tokens. With the caches and the work space in a residency set at load, 12, 9 and 3 ms remained and the load took 106 to 108 ms more. A request after 10 idle seconds took 142 to 176 ms more in every arm.
-- 2026-12-31 · Two causes can explain the idle cost. Metal lets a request for residency lapse after about two seconds, as [QWEN4-58](qwen4-58.md) found, or the device lowers its clock. `first_request_measure` at `62cc1eca` fills the pause in ways that tell them apart, outside this change.
-- 2026-12-31 · Taking that memory at load, and a thread that keeps it resident through pauses, are written outside this change. The first waits for its cost in memory: the set asks for the whole of each buffer, whatever the session has written.
+- 2026-12-31 · Two causes can explain the idle cost. Metal lets a request for residency lapse after about two seconds, as [QWEN4-58](qwen4-58.md) found, or the device lowers its clock. `first_request_measure` now fills the pause in ways that tell them apart. No device has run them yet.
+- 2026-12-31 · A server keeps the memory of the session and of the head in residency sets from load on. A thread asks for them every 500 ms until 10 minutes after the last command, as in Qwen4. It stays only if the run above shows that it pays.
 - 2026-12-31 · Timed 30 shapes of the serial recurrence on made values. All keep the bits of the served kernel, which took 89.3 ms for a block of 2,048 and 24 layers. Eight rows in a SIMD group with q and k packed took 79.9 ms, and without packing no shape won. The run was outside the testbed.
 - 2026-12-31 · Wrote that shape as `packed_recurrence`. The input kernel writes q and k in the packed order, so packing adds no pass and no read. `delta_eight` had split a row over four lanes and added across them by shuffles. This one keeps 32 lanes a row.
 - 2026-12-31 · The last 16 positions in one exact pass took 91 ms after 9,984 positions. `last_pass` leaves three blocks of four, about 150 ms more by the profile. `end_pass` takes all of them and gives the scores of plain steps. Peer review allows it before the long fidelity run if the scores come no farther from plain steps and 16 replies of 1,024 tokens stay the same.
 - 2026-12-31 · At 10,000 tokens 0.59.13-beta reads the prompt in 6.63 s and oMLX in 6.33, one run each. Wrote `narrow_inputs`, which gives the last block of 1,792 the kernel of the recurrent inputs. Expect 15 to 25 ms at each length that has such a block.
 - 2026-12-31 · At 30,000 tokens LWIE trailed oMLX by 0.43 s, more than at 10,000 or 20,000. The 1,327 positions after 14 full blocks fill 41 tiles of 32. That is no multiple of 64, so the last block ran without any of the forms, and its residuals kept a plane that costs the group a second expansion of the weights. Half of all lengths have an odd number of tiles. The timed ones of 10,000, 20,000 and 50,000 have an even one. Wrote `padded_tiles`.
-- 2026-12-31 · `narrow_queries` and `narrow_inputs` did not run on a last block beside a full one, the usual case. Such a block keeps the places of the full one, and both conditions asked for the places of its own width. The stage table at 10,000 tokens showed it: 112 ms of attention in the 1,792 positions with the form and without. A host test now covers the case.
-- 2026-12-31 · At `61d918f1` the four new forms kept every bit in 468 comparisons up to 10,016 tokens and in eight from 51,201 to 110,600, one with sampling.
-- 2026-12-31 · At `61d918f1` and 10,000 tokens, median GPU time of five requests, each form added to those before: 6,621.4 ms with the six of 0.59.13-beta, 6,600.1 with `narrow_queries`, 6,558.4 with `packed_recurrence`, 6,546.9 with `narrow_inputs` and 6,546.7 with `padded_tiles`, which has nothing to do at this length. On the clock 6,673.8 ms became 6,601.4. At 30,000 tokens an odd number of tiles costs about 256 ms, which `padded_tiles` should take away.
-- 2026-12-31 · Peer review found no fault that stops the four forms. No cut stretch loses `recurrent_inputs`: its blocks are 1,024 or 512 positions wide, and the form took only 2,048 before.
-- 2026-12-31 · At `61d918f1`, median GPU time with the six forms of 0.59.13-beta, with the ten exact ones and with `end_pass` added: 6,621.4, 6,546.7 and 6,393.0 ms at 10,000 tokens, 21,294.0, 20,851.3 and 20,669.9 at 30,000, and 37,944.8, 37,675.5 and 37,447.9 at 50,000. At 20,000 `padded_tiles` took 62.3 ms off the others.
-- 2026-12-31 · At `8be20b90` the ten exact forms kept every bit in 42 more comparisons, two of them in full contexts of 10,240 and 131,072.
-- 2026-12-31 · Tried whether the recurrence of a block can run while the GPU also takes a product. `product_and_recurrence_overlap_measure` at `61d918f1` ran eight pairs in each command, with 60 visits an arm in each of two rounds in opposite order. The table has the mean of the two medians.
-
-  | Arrangement | Product of 12,288 rows (ms) | Product of 3,072 rows (ms) |
-  | --- | ---: | ---: |
-  | Each alone, added | 89.91 | 42.99 |
-  | The longer of the two | 63.26 | 26.65 |
-  | One after the other | 90.07 | 43.18 |
-  | One concurrent encoder | 93.64 | 47.70 |
-  | Two queues | 87.78 | 39.36 |
-
-  Two queues save 2.3 to 3.8 ms of eight pairs, 8% and 22% of what a full overlap would. The mean power at 12,288 rows was 37.4 W for the product, 24.0 for the recurrence and 34.8 for two queues, as when the kernels take turns. In a block the recurrence needs a product of its own layer and feeds the next one, so two queues would also wait for each other in each of 24 layers. Single visits spread wider than the gain. No form was written.
-- 2026-12-31 · Repeated the 30 shapes of the recurrence at `61d918f1` under the testbed. The one that `packed_recurrence` uses took 79.99 ms a block against 89.36 for the kernel before it, and no other shape less than 82.77. All keep the bits.
-- 2026-12-31 · Timed 25 shapes, orders and layouts of the FP16 product at `61d918f1`. All keep the bits, and one gains with ranges apart: panels that put the 64 positions of a tile side by side for each input column. The feed-forward down product that adds its result took 8.222 ms against 8.511, about 9 ms for the 31 of a full block. Products of 4,096 by 4,096 and the weights in panels are level.
-- 2026-12-31 · Wrote that layout as `panel_inputs`, which stays off until it is timed and its bits are checked. The up product writes the panels itself, by swapping its two operands, so that no pass packs them. Full blocks of 2,048 take it.
+- 2026-12-31 · `narrow_queries` and `narrow_inputs` did not run on a last block beside a full one, the usual case. Such a block keeps the places of the full one, and both conditions asked for the places of its own width. The stage table at 10,000 tokens showed it: 112 ms of attention in the 1,792 positions with the form and without. A host test now covers the case. No device has run the fix yet.
+- 2026-12-31 · Per product of 2,048 positions MLX takes 8.01 ms for the feed-forward down product and LWIE 8.55. For the products of 4,096 by 4,096 it is 2.66 against 2.75, and LWIE's two wide ones are level or faster. Matching MLX there is worth about 22 ms a block. Wrote `product_kernels_measure`, which times 25 shapes, orders and layouts of the product and compares their results. No device has run it yet.
 
 ## Next step
 

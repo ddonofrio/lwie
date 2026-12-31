@@ -258,5 +258,3 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Name the Qwen3.5 family in the README list](2026-12-30-readme-qwen35-family.md)
 - [Switch the forms of the prompt pass one by one](2026-12-30-prompt-forms.md)
 - [Name the settings and requests in the Splash charts](2026-12-30-splash-chart-names.md)
-- [Four more prompt forms that keep the bits](2026-12-31-four-prompt-forms.md)
-- [Read the last positions of a prompt in one exact pass](2026-12-31-exact-prompt-end.md)

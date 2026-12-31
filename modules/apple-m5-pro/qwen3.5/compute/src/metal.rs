@@ -158,6 +158,9 @@ pub enum Kernel { Q8MatVec, PrepareHeads, Attention, Convolution, DeltaInputs, D
     #[cfg(feature = "prefill-fp16")] PrefillStagedNorm,
     #[cfg(feature = "prefill-fp16")] PrefillStagedOutput,
     #[cfg(feature = "prefill-fp16")] PrefillAddedNorm,
+    #[cfg(feature = "prefill-fp16")] PrefillRecurrentSolve,
+    #[cfg(feature = "prefill-fp16")] PrefillRecurrentScan,
+    #[cfg(feature = "prefill-fp16")] PrefillRecurrentKeep,
     #[cfg(feature = "prefill-fp16")] PrefillAddedFfnNorm,
     #[cfg(feature = "prefill-fp16")] PrefillHalfTile64Added,
     #[cfg(feature="prefill-fp16")] PrefillHalfTile128x32,
@@ -176,9 +179,6 @@ pub enum Kernel { Q8MatVec, PrepareHeads, Attention, Convolution, DeltaInputs, D
     #[cfg(feature = "prefill-fp16")]
     PrefillHalfDeltaFour,
     #[cfg(feature = "prefill-fp16")] PrefillPackedDelta,
-    #[cfg(feature = "prefill-fp16")] PrefillPanelUp,
-    #[cfg(feature = "prefill-fp16")] PrefillPanelDown,
-    #[cfg(feature = "prefill-fp16")] PrefillPanelDownAdded,
     #[cfg(feature="prefill-fp16")]
     PrefillAttentionBlock,
     #[cfg(feature="prefill-fp16")]

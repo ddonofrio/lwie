@@ -526,7 +526,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "lwie"
-version = "0.59.15-beta"
+version = "0.59.13-beta"
 dependencies = [
  "libc",
  "libloading",
@@ -539,7 +539,7 @@ dependencies = [
 
 [[package]]
 name = "lwie-cli"
-version = "0.59.15-beta"
+version = "0.59.13-beta"
 dependencies = [
  "clap",
  "ctrlc",
@@ -550,7 +550,7 @@ dependencies = [
 
 [[package]]
 name = "lwie-control"
-version = "0.59.15-beta"
+version = "0.59.13-beta"
 dependencies = [
  "libc",
  "serde",
@@ -559,7 +559,7 @@ dependencies = [
 
 [[package]]
 name = "lwie-fan"
-version = "0.59.15-beta"
+version = "0.59.13-beta"
 dependencies = [
  "libc",
  "serde_json",
@@ -567,7 +567,7 @@ dependencies = [
 
 [[package]]
 name = "lwie-grammar"
-version = "0.59.15-beta"
+version = "0.59.13-beta"
 dependencies = [
  "llguidance",
  "regex-syntax",
@@ -576,7 +576,7 @@ dependencies = [
 
 [[package]]
 name = "lwie-module-api"
-version = "0.59.15-beta"
+version = "0.59.13-beta"
 dependencies = [
  "serde",
  "serde_json",
@@ -584,7 +584,7 @@ dependencies = [
 
 [[package]]
 name = "lwie-module-qwen35"
-version = "0.59.15-beta"
+version = "0.59.13-beta"
 dependencies = [
  "libc",
  "lwie-grammar",
@@ -597,7 +597,7 @@ dependencies = [
 
 [[package]]
 name = "lwie-module-qwen4"
-version = "0.59.15-beta"
+version = "0.59.13-beta"
 dependencies = [
  "lwie-grammar",
  "lwie-module-api",
@@ -609,18 +609,18 @@ dependencies = [
 
 [[package]]
 name = "lwie-qwen35-metal"
-version = "0.59.15-beta"
+version = "0.59.13-beta"
 
 [[package]]
 name = "lwie-qwen4-metal"
-version = "0.59.15-beta"
+version = "0.59.13-beta"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "lwie-test-fixture"
-version = "0.59.15-beta"
+version = "0.59.13-beta"
 dependencies = [
  "lwie-module-api",
  "serde_json",
@@ -628,7 +628,7 @@ dependencies = [
 
 [[package]]
 name = "lwied"
-version = "0.59.15-beta"
+version = "0.59.13-beta"
 dependencies = [
  "async-stream",
  "axum",
