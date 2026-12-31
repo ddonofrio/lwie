@@ -57,4 +57,4 @@ This entry asks only the first question: **is anything visible?** A yes earns a 
 
 ## Next step
 
-Record the batch of 30 runs, replay it, mark it blind and carry out the procedure. The full check and step 6 of [the runbook](signal-01/device-runbook.md), the speed of ordinary requests, come before any merge to `main`. Reopen after a verdict of noise only with a new signal, a harder task or a different model, and say which.
+The batch of 30 runs is recorded and its outcomes are known: 21 games pass the checklist, 2 fail it, and 7 runs wrote no file. Record the third batch of 120 runs, decide its outcomes, and carry out the looks at whole runs, L6 to L8, on both batches. Then finish the replay of the batch of 30, check its two sides, mark it blind and carry out the first five looks. The full check and step 6 of [the runbook](signal-01/device-runbook.md), the speed of ordinary requests, come before any merge to `main`. Reopen after a verdict of noise only with a new signal, a harder task or a different model, and say which.
