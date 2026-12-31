@@ -151,7 +151,7 @@ A longer context leaves room for fewer experts. Of 10,240, the store held about 
 
 ### While no request runs
 
-LWIE keeps the memory of a loaded model ready until 10 minutes after the last request, so that the next reply starts fast. **That takes 6% to 7% of one processor core while idle.** After a pause of 60 seconds the first step takes 26 to 47 ms, instead of 127 to 141 without it. When the 10 minutes are over the cost ends, macOS can take the memory back, and the next request starts slower. `lwie eject qwen4-35b-a3b` frees the memory and ends the cost at once.
+LWIE keeps the memory of a loaded model ready until it unloads, so that the next reply starts fast. **That takes 6% to 7% of one processor core while idle.** After a pause of 60 seconds the first step takes 26 to 47 ms, instead of 127 to 141 without it. `LWIE_KEEP_RESIDENT_SECONDS` in the environment of the service sets a limit in seconds after the last request. Set it before the service starts, or run `lwie restart` with it set. Then the cost ends, macOS can take the memory back, and the next request starts slower. `lwie eject qwen4-35b-a3b` frees the memory and ends the cost at once.
 
 These figures are of the engine alone on the Mac mini, on 2026-12-25 ([issue #136](https://github.com/ddonofrio/lwie/issues/136)). Through the service they are not measured yet.
 

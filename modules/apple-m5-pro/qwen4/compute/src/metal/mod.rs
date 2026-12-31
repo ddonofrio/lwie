@@ -33,8 +33,9 @@ const POOL_PAGE: usize = 16_384;
 const MESSAGE: usize = 4096;
 /// Between two requests to keep the buffers resident. One holds for about two seconds.
 pub const BEAT: Duration = Duration::from_millis(500);
-/// How long the buffers stay resident after the last command, in seconds.
-const KEPT: f64 = 600.0;
+/// How long the buffers stay resident after the last command, in seconds. Without it they
+/// stay until the model unloads.
+const KEPT: &str = "LWIE_KEEP_RESIDENT_SECONDS";
 
 type Raw = *const c_void;
 
@@ -216,6 +217,15 @@ struct Keeper {
     /// The milliseconds between two requests, or zero for none. Another number than
     /// that of `BEAT` is for measurements.
     beat: AtomicU64,
+    /// The seconds from the last commit to the end of the requests.
+    kept: f64,
+}
+
+/// The seconds that `KEPT` holds, or no end.
+fn kept(limit: Option<&str>) -> io::Result<f64> {
+    let Some(limit) = limit else { return Ok(f64::INFINITY) };
+    limit.parse::<u64>().map(|seconds| seconds as f64)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, format!("{KEPT} takes whole seconds, not {limit:?}")))
 }
 
 impl Keeper {
@@ -230,7 +240,7 @@ impl Keeper {
     }
 
     fn idle(&self) -> bool {
-        self.beat.load(Ordering::Relaxed) == 0 || now() - f64::from_bits(self.used.load(Ordering::SeqCst)) >= KEPT
+        self.beat.load(Ordering::Relaxed) == 0 || now() - f64::from_bits(self.used.load(Ordering::SeqCst)) >= self.kept
     }
 }
 
@@ -281,6 +291,7 @@ pub struct Device(Arc<Opened>);
 
 impl Device {
     pub fn open() -> io::Result<Self> {
+        let kept = kept(std::env::var(KEPT).ok().as_deref())?;
         // SAFETY: each call returns an owned object or null, and takes live objects.
         unsafe {
             let device = Object::new(lwie_qwen4_device(), || "This machine has no Metal device".into())?;
@@ -289,7 +300,7 @@ impl Device {
             let residency = (!set.is_null()).then(|| Mutex::new(Object(set)));
             let attached = AtomicBool::new(residency.is_some());
             let keeper = Keeper {
-                thread: OnceLock::new(), used: AtomicU64::new(now().to_bits()), beats: AtomicBool::new(true), beat: AtomicU64::new(BEAT.as_millis() as u64),
+                thread: OnceLock::new(), used: AtomicU64::new(now().to_bits()), beats: AtomicBool::new(true), beat: AtomicU64::new(BEAT.as_millis() as u64), kept,
             };
             let opened = Arc::new(Opened {
                 residency, attached, keeper, addressed: Mutex::default(), bytes: AtomicU64::new(0),
@@ -1046,6 +1057,13 @@ impl Running {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_memory_stays_until_the_model_unloads_unless_the_setting_limits_it() {
+        assert_eq!(kept(None).unwrap(), f64::INFINITY);
+        assert_eq!([kept(Some("0")).unwrap(), kept(Some("600")).unwrap()], [0.0, 600.0]);
+        assert!(kept(Some("ten")).is_err() && kept(Some("-1")).is_err());
+    }
 
     /// Nothing may keep memory resident for a model that is gone.
     #[test]

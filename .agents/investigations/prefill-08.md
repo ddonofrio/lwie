@@ -152,6 +152,22 @@ At 10,000 tokens the weights are expanded once, not again for the last block. Th
 - 2026-12-31 · Wrote that thread. It asks every 500 ms, skips its beat during a command and for 250 ms after it, so that it never asks inside a reply, and rests ten minutes after the last request. A request that arrives later wakes it while the prompt is read into tokens. It must bring back half of the wait at 2,000 and 10,000 tokens after 10 and 60 s, take at most 0.1% of a core and 0.1 W, leave the memory within 0.12 GiB of `main` after a request, leave the speed of a reply as it was, cause no swap beside a process of 8 GB, and survive 100 unloads. The pull request of 0.59.18-beta has the figures.
 - 2026-12-31 · At `e86b6988` the loaded model held 3.8 GiB more than `main` before any request: a footprint of 12.355 GiB against 8.548, because the set of the caches and the work space was asked for at load. After requests of 300 and 10,000 tokens and 60 s idle, the footprints were within 0.003 GiB. After those 60 s, 12.2 GiB were still wired, against 0.01 on `main`. The thread took 0.026% of a core. So the set now waits for the first request, and that one keeps its wait. The time after the last request is three minutes in place of ten, as llama.cpp has it (`keep_alive_s` in `ggml-metal-device.m`).
 - 2026-12-31 · The coordinator of the work passed on the maintainer's decision: no limit of time by default. The memory stays resident until the model unloads, and `LWIE_KEEP_RESIDENT_SECONDS` sets a limit. The checks of `7c9415c5` hold for it, because its thread does the same within its three minutes.
+- 2026-12-31 · The checks of `7c9415c5` on the M5 Pro, once each, against `main` or against zero seconds:
+
+  | Check | With the thread | Without it |
+  | --- | ---: | ---: |
+  | Footprint after load, GiB | 8.549 | 8.548 |
+  | After 300 tokens | 12.479 | 12.475 |
+  | After 10,000 tokens | 12.519 | 12.516 |
+  | 60 s idle: footprint, wired | 12.472, 12.187 | 12.469, 0.010 |
+  | 2,000 tokens after 10 s idle, against no pause, ms | +19 | +166 |
+  | Two idle minutes: W, share of a core | 0.143, 0.025% | 0.187, 0.019% |
+  | Reply of 1,024 tokens with drafts, tokens/s | 131.23 | 131.13 |
+  | The same without drafts | 31.87 | 31.88 |
+  | Beside a process of 8 GB: swapped out, GiB | 3.48 | 2.87 |
+  | The next first token there, ms | 1,550 | 1,473 |
+
+  All 20 unloads during a beat passed. With the limit of three minutes, 0.002 GiB stayed wired 210 s after the last request. The limit for swap was not met: about 0.6 GiB more went out. The coordinator accepted that as the price of the maintainer's default, and the guide states it. The first token beside that process rests on one request each.
 
 ## Next step
 
