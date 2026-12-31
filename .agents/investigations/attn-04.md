@@ -16,14 +16,14 @@
 | Fidelity | Queries and softmax weights are rounded to FP16 and every sum is FP32. The comment of the kernel states that llama.cpp rounds its queries so too, which was not checked here. Several requests at once already use this reader |
 | Prediction | Equal bits between steps and passes. Fixed-depth MTP at 50,000 tokens generates 15% to 20% faster and at 10,000 about 3%. A plain step costs the same within 1% |
 | Falsifier | A reply with speculation differs from plain steps with the same reader, or a plain step takes over 1% longer |
-| Measurement | `one_reader_for_steps_and_passes` and `replies_by_attention_reader`, by [run.sh](https://github.com/ddonofrio/lwie/blob/claude/project-thread-nj20oc/benchmarks/results/beta-forms/run.sh) `readers` and `replies` |
+| Measurement | `one_reader_for_steps_and_passes` and `replies_by_attention_reader`, by [run.sh](https://github.com/ddonofrio/lwie/blob/benchmark-raw-data/benchmarks/results/beta-forms/run.sh) `readers` and `replies` |
 | Decision | If both hold, sessions with a head take it from the length where a pass gains and no step loses. Its replies may part from the split reader's at a near tie, so their agreement is reported beside the times |
 
 ## Evidence
 
 - Code: `MatrixReader::drafted` in [attention_dispatch.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/attention_dispatch.rs), chosen by [the plugin](../../modules/apple-m5-pro/qwen3.5/plugin/src/metal.rs) for `attention_matrix=auto` with a head
 - Checks: `one_reader_for_steps_and_passes` and `attention_rows_pass_times` in [attention_rows_check.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/attention_rows_check.rs), `replies_by_attention_reader` in [fixed_mtp.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/fixed_mtp.rs)
-- [Figures](https://github.com/ddonofrio/lwie/issues/63#issuecomment-8195103738) and [raw lines](https://github.com/ddonofrio/lwie/tree/claude/project-thread-nj20oc/benchmarks/results/beta-forms/raw) (`replies-*`, `rows-*`, `one-reader-*`): Mac mini with M5 Pro, 2026-12-29, steady testbed, every process accepted at 1,620 MHz
+- [Figures](https://github.com/ddonofrio/lwie/issues/63#issuecomment-8195103738) and [raw lines](https://github.com/ddonofrio/lwie/tree/benchmark-raw-data/benchmarks/results/beta-forms/raw) (`replies-*`, `rows-*`, `one-reader-*`): Mac mini with M5 Pro, 2026-12-29, steady testbed, every process accepted at 1,620 MHz
 
 **Whole replies** of 1,024 tokens, temperature 0, fixed depth, `context:16384`, seconds after the first token:
 
