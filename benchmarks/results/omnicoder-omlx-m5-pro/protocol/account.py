@@ -194,11 +194,14 @@ def draw(summary, out):
     look = {BEST: (GREEN, "-", "o"), BEST_MTP: (GREEN, "-", "o"), LWIE: (ORANGE, "-", "s"), DEFAULT: (ORANGE, "-", "s")}
     names = NAMES | {BEST: NAMES[OMLX], BEST_MTP: NAMES[OMLX_MTP]}
 
+    alone = {}
+
     def frame(title, s, panels):
+        few, many = alone.get(title, (s["rounds"]["raised"][0], s["rounds"]["omlx"][1]))
         fig, axs = charts.plt.subplots(1, panels, figsize=(12.5 if panels > 1 else 9, 5.4), squeeze=False, sharey=True)
         fig.subplots_adjust(left=0.075 if panels > 1 else 0.1, right=0.975, top=0.77, bottom=0.21, wspace=0.09)
         fig.text(0.03, 0.925, title, weight="bold", fontsize=17, color=charts.INK)
-        fig.text(0.03, 0.87, f"OmniCoder-9B, 8 bits · Mac mini, M5 Pro · LWIE {s['version']} ({s['rounds']['lwie'][0]} rounds), oMLX {s['omlx']} ({s['rounds']['raised'][0]} to {s['rounds']['omlx'][1]}) · {s['dates'][-1]}"
+        fig.text(0.03, 0.87, f"OmniCoder-9B, 8 bits · Mac mini, M5 Pro · LWIE {s['version']} ({s['rounds']['lwie'][0]} rounds), oMLX {s['omlx']} ({few} to {many}{' rounds' if title in alone else ''}) · {s['dates'][-1]}"
                  + (" · SYNTHETIC" if s["synthetic"] else ""), fontsize=10, color=charts.SOFT)
         return fig, axs[0]
 
@@ -210,6 +213,9 @@ def draw(summary, out):
         charts.line(index, summary, spec, out, PANELS)
     for name, whole, panel in SINGLES:
         spec = next(s for s in LINES if s[0] == whole)
+        # Of oMLX a chart shows the better memory limit alone, so it names the rounds of those values.
+        shown = [index.stat(c.name, PANELS[panel][1][0], spec[2]) for c in LENGTHS]
+        alone[title_of(whole, panel)] = [f(s["n"] for s in shown if s) for f in (min, max)]
         charts.line(index, summary, (name, title_of(whole, panel), *spec[2:]), out, PANELS[panel:panel + 1], ALONE)
     charts.bar(index, summary, ("texts-generation", "Generation speed by kind of text", "generation_tps", "Tokens per second", 1, KINDS, "One request of 10K", PANELS[1:]), out)
 
@@ -384,20 +390,26 @@ def front(root):
     found = [v for v in verdicts(summary) if FOUND[v["case"]].kind == "code"]
     leads = sorted((-(v["lwie"] / v["omlx"] - 1), v["case"], v["arm"]) for v in found if v["metric"] == "total_ns" and v["arm"] in (LWIE, DEFAULT))
     least = {arm: next((100 * lead, size(case)) for lead, case, a in leads if a == arm) for arm in (LWIE, DEFAULT)}
-    words = lambda lead, place: f"at {place} LWIE takes {abs(lead):.1f}% {'less' if lead > 0 else 'more'} time"
+    words = lambda lead, place: f"{abs(lead):.1f}% {'less' if lead > 0 else 'more'} time"
     first = sorted({FOUND[v["case"]].tokens // 1000 for v in found if v["result"] == "behind" and v["metric"] == "ttft_ns" and v["arm"] in (LWIE, DEFAULT)})
     lose = f" oMLX gives its first token sooner at {', '.join(f'{n}K' for n in first)}, in at least one of its forms." if first else ""
     beaten = lambda name, metric, best: index.value(name, DEFAULT, metric) / best(filter(None, (index.value(name, a, metric) for a in (OMLX_MTP, WIDE_MTP)))) - 1
-    texts = "On other text the drafts help less. At 10K LWIE generates " + " and ".join(
-        f"{100 * beaten(name, 'generation_tps', max):.1f}% faster and ends the request {-100 * beaten(name, 'total_ns', min):.1f}% sooner on {kind}"
-        for kind in ("prose", "conversation") for name in [f"text-{kind}-10000-x1"]) + "."
+    # The kinds of text beside each other, where the lead of the coding replies does not hold.
+    at_10k = {case.kind: case.name for case in KINDS}
+    gains = {kind: 100 * beaten(name, "generation_tps", max) for kind, name in at_10k.items()}
+    longer = {kind: 100 * beaten(name, "total_ns", min) for kind, name in at_10k.items()}
+    level = [kind for kind, gain in gains.items() if abs(gain) < 0.5]
+    texts = (f"On other text LWIE's lead is much smaller. At 10K tokens its generation speed is {gains['code']:+.1f}% on code, {gains['conversation']:+.1f}% on conversation and {gains['prose']:+.1f}% on prose"
+             + (f", so the two engines are practically level on {' and '.join(level)}" if level else "") + f". Its whole request takes "
+             + ", ".join(f"{abs(longer[kind]):.1f}% {'less' if longer[kind] < 0 else 'more'}{' time' if kind == 'code' else ''} on {kind}" for kind in ("code", "conversation"))
+             + f" and {abs(longer['prose']):.1f}% {'less' if longer['prose'] < 0 else 'more'} on prose.")
     heavy = max((v["lwie"] - v["omlx"], v["case"]) for v in verdicts(summary) if v["metric"] in MEMORY)
-    memory = f" LWIE uses more memory on short prompts, by up to {heavy[0] / GIB:.1f} GiB at {size(heavy[1])}, and less on the longest ones."
+    memory = f" LWIE uses more memory on short prompts, by up to {heavy[0] / GIB:.1f} GiB ({size(heavy[1])}), and less on the longest ones."
     return "\n".join([
         SECTION, "", f"OmniCoder-9B, 8 bits (Q8_0 in LWIE, MLX in oMLX) · LWIE {summary['version']} vs. oMLX {summary['omlx']} · coding prompts of 10K to {LENGTHS[-1].tokens // 1000}K tokens · 1,024 output tokens · temperature 0 · {dates}.", "",
         "<table>", "<tr>", *cells, "</tr>", "</table>", "",
-        f"Both engines choose their number of drafts: LWIE with adaptive MTP, its default, and oMLX with its own. OmniCoder comes without a prediction head, so both use the one of Qwen3.5-9B. The values are beside the better of oMLX's two memory limits, its default and `--memory-guard aggressive`.", "",
-        f"The coding replies accept nearly every draft, which favors MTP in both engines. {texts} The least favorable coding request of LWIE comes out as follows. Without MTP, {words(*least[LWIE])}. With MTP, {words(*least[DEFAULT])}.{lose}{memory} The report lists every point where LWIE does not lead.", "",
+        f"Both engines choose their number of drafts: LWIE with adaptive MTP, its default, and oMLX with its own. OmniCoder comes without a prediction head, so both use the one of Qwen3.5-9B. The values are beside the better of oMLX's two memory limits, its default and `--memory-guard aggressive`. LWIE is timed through its SDK and oMLX through its HTTP service.", "",
+        f"The coding replies accept nearly every draft, which is the best case for MTP. {texts} On the coding prompts, LWIE's smallest lead in a whole request is {words(*least[LWIE])} without MTP, at {least[LWIE][1]}, and {words(*least[DEFAULT])} with it, at {least[DEFAULT][1]}.{lose}{memory} The report lists every point where LWIE does not lead.", "",
         f"[Full performance report — LWIE vs. oMLX]({WHERE}/report.md) · [Method and differences]({WHERE}/method.md) · [Reproduction]({WHERE}/reproduce.md)", ""])
 
 
