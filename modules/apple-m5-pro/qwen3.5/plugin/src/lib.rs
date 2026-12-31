@@ -14,6 +14,7 @@ const HEAD_FILE: &str = "nextn-only.gguf";
 )]
 mod delivery;
 pub mod embeddings;
+pub mod logprobs;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod metal;
 pub mod template;

@@ -154,6 +154,60 @@ class LocalService(unittest.TestCase):
             ('output_text.delta', 1), ('output_text.delta', 1), ('output_text.done', 1),
             ('content_part.done', 1), ('output_item.done', 1)])
 
+    def test_token_scores(self):
+        self.load()
+
+        def ask(text='abc', path='chat/completions', code=200, **more):
+            body = {'input': text, 'prompt': text} if path != 'chat/completions' else {
+                'messages': [{'role': 'user', 'content': text}]}
+            return self.http(path, body | more, code=code)
+
+        def scores(reply):
+            # The sampling holds every generation setting: compare the ones that this test sets or knows.
+            sampling = reply.get('lwie_sampling')
+            sampling = sampling and {key: sampling.get(key) for key in (
+                'temperature', 'top_k', 'top_p', 'min_p', 'seed', 'rule')}
+            return (reply['choices'][0]['logprobs'], reply.get('lwie_prompt_logprobs'), sampling)
+        pieces = [(b'Hi ', 'Hi '), (b'\xc3', '\ufffd'), (b'\xa9', '\ufffd'), (b'!', '!')]
+        # The fixture counts each byte of the question as a token.
+        generated = {'content': [{
+            'token': text, 'bytes': list(raw), 'logprob': -.25 * (i + 1), 'top_logprobs': [
+                {'token': text, 'bytes': list(raw), 'logprob': -.25 * (i + 1), 'lwie_id': i},
+                {'token': '?', 'bytes': [63], 'logprob': -.25 * (i + 2), 'lwie_id': 101}],
+            'lwie_id': i, 'lwie_position': 3 + i, 'lwie_rank': 1, 'lwie_entropy': .5, 'lwie_margin': .25,
+            'lwie_phase': 'text'} for i, (raw, text) in enumerate(pieces)]}
+        prompt = {'first_position': 1, 'ids': [98, 99], 'bytes': [[98], [99]], 'text': ['b', 'c'],
+                  'logprob': [-.25, -.5], 'rank': [1, 2], 'entropy': [.5, .5], 'margin': [.25, .25]}
+        sampling = {'temperature': 0.6, 'top_k': 20, 'top_p': 0.95, 'min_p': 0.0, 'seed': 3, 'rule': False}
+        for asked, expected in (
+                ({'logprobs': True, 'top_logprobs': 2}, (generated, None)),
+                ({'lwie_prompt_logprobs': True}, (None, prompt)),
+                ({'logprobs': True, 'top_logprobs': 2, 'lwie_prompt_logprobs': True}, (generated, prompt))):
+            reply = ask(seed=3, temperature=.6, **asked)
+            self.assertEqual(reply['choices'][0]['message']['content'], 'Hi é!')
+            self.assertEqual(scores(reply), expected + (sampling,))
+            chunks = ask(seed=3, temperature=.6, stream=True, **asked)
+            self.assertEqual(''.join(c['choices'][0]['delta'].get('content', '') for c in chunks), 'Hi é!')
+            carrying = [i for i, c in enumerate(chunks) if 'lwie_sampling' in c]
+            self.assertEqual(carrying, [len(chunks) - 2])
+            self.assertEqual(scores(chunks[-2]), expected + (sampling,))
+            self.assertEqual(chunks[-2]['choices'][0]['delta'], {})
+            self.assertEqual(chunks[-1]['choices'][0]['finish_reason'], 'stop')
+            self.assertEqual({scores(c) for c in chunks[:-2] + chunks[-1:]}, {(None, None, None)})
+        phases = [i['lwie_phase'] for i in ask('think', logprobs=True)['choices'][0]['logprobs']['content']]
+        self.assertEqual(phases, ['thinking'] * 3 + ['text'] * 2)
+
+        # Without the fields nothing comes, and the same with their neutral values.
+        plain = ask()
+        self.assertEqual(sorted(plain), ['choices', 'created', 'id', 'model', 'object', 'usage'])
+        for neutral in ({'logprobs': False}, {'logprobs': None, 'lwie_prompt_logprobs': None}):
+            reply = ask(**neutral)
+            self.assertEqual({**reply, 'id': 0, 'created': 0}, {**plain, 'id': 0, 'created': 0})
+        for path in ('completions', 'responses'):
+            for key in ('logprobs', 'lwie_prompt_logprobs'):
+                self.assertIn(key, ask(path=path, code=400, **{key: True})['error']['message'])
+        ask(code=400, logprobs=True, top_logprobs=21)
+
     def test_a_failure_before_the_first_token_says_whose_it_is(self):
         self.load()
         for text, status, code, kind in (('refuse', 400, 'invalid_request', 'invalid_request_error'),

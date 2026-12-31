@@ -1,0 +1,97 @@
+# Analysis procedure for the recorded runs
+
+Written on 31 Dec 2026, before any run exists. It fixes what will be looked at, and what will count as "something visible", before anyone sees the values. It follows the experiment record of LWIE's research method (`modules/research.md`, section 2): prediction, control, falsifier and decision are written first.
+
+## The question
+
+Three recorded runs of Mini Coder on OmniCoder-9B writing Pong in one HTML file. For every token there are values of the model's own uncertainty. **Is anything visible?** That is: at the moments where the agent goes wrong, do the values look different from the moments where it does not?
+
+This does not confirm the hypothesis. Three runs of one task cannot. A "yes" earns a larger test. A "no" earns a published report, and the work stops.
+
+## The danger this procedure exists for
+
+An analyst who is shown a noisy series and asked for patterns will find some. So the events are marked by someone who cannot see the values, the looks are listed here in advance, each has a control, and anything found outside the list is reported as a lead and never as a result.
+
+## Inputs
+
+One folder per run in the recorder's format (`littlewhale-recording-path.md`, section B6): the exact requests and responses, `generated.jsonl` (one line per generated token: log-probability, rank, entropy, margin, top 20, phase) and `prompt.jsonl` (one line per read token: log-probability and rank of the token that came, entropy, margin), LittleWhale's own run data, and the files the agents made.
+
+## Step 0. Is the recording sound?
+
+No analysis starts until these hold. A failure is fixed or the run is repeated.
+
+1. The recorder's own checks pass: the token records of each reply match its `usage`, their IDs match the per-token stream, the bytes of the thinking and text tokens equal the text received, and the read positions cover each prompt.
+2. Sanity of the values: the top 20 are in descending order, the emitted token's rank agrees with them, no entropy is negative, and each record's probabilities add up to at most one.
+3. Consistency of the two sides: a token the model generated is read again in the next request. Its log-probability when generated and when read should be close (different arithmetic path, same model). Report the distribution of the difference; a systematic gap means an alignment error, most likely an off-by-one in positions.
+4. Positive control: boilerplate (the HTML doctype, closing tags) must show low entropy, and free choices (the first word of a reply, a variable name on first use) high entropy. If not, the values are not what they claim.
+
+## Step 1. Mark the events, blind
+
+A script builds a blind bundle per run: the conversations of each agent in order, tool calls and results, the files made, and nothing else. No value, no rank, no probability.
+
+**Outcome of the run**, by a fixed checklist carried out in a browser: the file exists and loads without a console error; two paddles and a ball are drawn; the ball moves and bounces off walls and paddles; a paddle answers the keys; a miss scores; play goes on after a point.
+
+**Events**, each with run, request, agent, token span, type, a one-line reason, and where it can be named the first wrong token:
+
+| Type | What it is |
+| --- | --- |
+| Bad call | A tool call with a wrong name or arguments, or one the tool refused or failed |
+| False belief | A statement about the environment that the record contradicts: a file, function or result that is not there, a tool result misread |
+| Loop | The same action or nearly the same text repeated without progress |
+| Drift | Work on something that was not asked, or a subagent given a task that does not serve the goal |
+| False finish | "Done" or "works" said while the checklist fails |
+| Defect | The lines of the written code that cause a checklist failure |
+| Recovery | The agent notices its own error and corrects it (a positive event) |
+
+Two annotators mark each run independently. Events that overlap count as agreed; the rest are kept and labelled as disputed. The marking files are frozen (their digests written into the report) before the values are opened.
+
+## Step 2. Compute the signals
+
+A script, no model. Per generated token: surprisal (minus the log-probability), entropy, margin, rank. Two flags that separate the two causes discussed with the maintainer: **doubt** (high entropy, the model did not know) and **unlucky draw** (low entropy, yet the draw took a token that was not the favourite). Token class by simple rules: identifier, number, path or string content, against syntax and whitespace. Summaries over windows of 16, 64 and 256 tokens and per reply, by phase: mean, upper quantile, maximum, count of low-confidence tokens. Per tool result on the read side: mean and upper quantile of surprisal, the rank of the tokens that came, the entropy at the first token of the reply that follows. Runs of abnormally low surprisal, as the mark of a loop.
+
+Summaries by tail and by phase, never one global mean: the survey found that averages carry little (`survey.md`, section 2).
+
+## Step 3. The looks, fixed in advance
+
+Each compares event spans with control spans from the same run, agent, phase and token class, at a similar place in the reply, outside any event.
+
+| Look | Event | Signal | Control |
+| --- | --- | --- | --- |
+| L1 | Start of a bad call, false belief or drift | Entropy and surprisal in the 64 tokens up to the first wrong token | Matched spans without an event |
+| L2 | Defect lines in the written code | Upper quantile of surprisal and entropy per line | The other lines of the same file |
+| L3 | Tool results that came back as an error | Surprisal of the result as read | Results that came back well |
+| L4 | Unlucky draws inside tool-call arguments and code | Share followed by an event within 64 tokens | The base rate for favourite tokens in the same places |
+| L5 | Loops | Windows of abnormally low surprisal | Matched windows |
+
+L3 is also the check that the read side sees anything at all: an error after a call the model expected to succeed should surprise it. L4 says, at no cost, whether sampling greedily inside a tool call is worth building.
+
+One more look is descriptive only: the per-reply summaries along each run, with the events drawn on them.
+
+## Step 4. What counts
+
+For each look: the area under the curve for telling event spans from control spans, with a bootstrap interval over events, and a permutation test that shuffles the event positions within their reply and phase.
+
+- **Visible:** a look reaches 0.65 or more, its 95 % interval excludes 0.5, the permutation test gives p below 0.01 (five looks, so about 0.05 overall), and the direction is the same in at least two of the three runs.
+- **Noise:** no look does.
+- **Not enough events:** a look has fewer than about 30 events. That is neither of the above, and the report says so and names what would give enough: more runs or a harder task.
+
+0.65 is deliberately modest. The published work finds 0.60 to 0.70 for plain summaries and 0.72 to 0.84 for trained detectors; this stage only asks whether a thread is worth pulling.
+
+## Step 5. Free exploration, labelled
+
+After the looks are written up, the analyst may look at anything: plots, single episodes, other features. Whatever turns up is listed as a lead for the next batch, with the words "seen after looking". Nothing is fitted or trained on three runs.
+
+## Step 6. The report
+
+What was run (commits, model, settings, seeds), the soundness checks, the outcome of each run, the table of events and the agreement between annotators, each look with its figure and plot, the verdict in one of the three words above, the leads, and the limits. The recordings, the blind bundles, the markings and the scripts are kept with it, so that anyone can repeat or dispute it. If the verdict is noise, this report is what gets published.
+
+## Clarifications made on 31 Dec 2026, before any run
+
+Made while the scripts were written and tested on synthetic recordings. No recorded value existed.
+
+- **The word of the batch.** Step 4 gives each look a word. The batch has the word of the looks that had enough events: visible when one of them is, noise when none is. It is "not enough events" only when no look had enough. The report always names the looks that had too few.
+- **L3 needs no judgement.** Whether a tool result came back as an error is a fact of the record. The annotators mark every such result on the read side with the type "bad call", so that the same frozen file carries it.
+- **L4 uses the same yardstick.** Its area is one half plus half the difference between the two shares, so 0.65 asks for a difference of 30 points. The two shares are reported beside it.
+- **The interval.** Where events share their controls (L2, L3), events and controls are both drawn again. On synthetic recordings with no effect the interval still excluded one half somewhat too often (3 to 20 % of batches, by look), so it is read together with the permutation test, which kept its rate.
+- **Opposite direction.** An area of 0.35 or less is reported as a lead, never as "visible".
+- The remaining choices (the quantile, the thresholds of the two flags, how a control is matched) are parameters with defaults, listed in the README of the analysis scripts and written into every output. They are changed before the values are opened, never after.

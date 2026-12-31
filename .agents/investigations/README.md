@@ -57,6 +57,7 @@ Entries dated before 23 December 2026 were backfilled from the repository at `ea
 | --- | --- | --- | --- |
 | [TESTBED-01](testbed-01.md) | Why does the same Mac give different times, and what holds its speed? | Confirmed | Mac mini with M5 Pro, LWIE and Splash |
 | [FAN-01](fan-01.md) | How can LWIE hold the Mac in its fastest state by itself? | Open | `lwied` on Apple M5 Pro |
+| [SIGNAL-01](signal-01.md) | Does the model's own uncertainty about each token show where an agent goes wrong? | Open | Chat route of `lwied`, Qwen3.5 with OmniCoder-9B on M5 Pro, LittleWhale's Mini Coder |
 | [STOCK-01](stock-01.md) | How does loaded LWIE 0.0.1 compare with stock llama.cpp across context sizes? | Inconclusive | OmniCoder-9B Q8_0, M5 Pro, SDK |
 | [STOCK-02](stock-02.md) | How does the current LWIE compare with 0.0.1 and stock llama.cpp? | Open | OmniCoder-9B Q8_0, M5 Pro, SDK |
 | [STOCK-03](stock-03.md) | How does LWIE compare with stock llama.cpp when every process starts from the same condition? | Confirmed | OmniCoder-9B Q8_0, M5 Pro, SDK |

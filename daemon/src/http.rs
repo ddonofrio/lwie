@@ -15,7 +15,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -255,6 +255,7 @@ pub(crate) fn translate(body: &mut Value, chat: bool) -> Result<(Value, Vec<u32>
         "function_call",
         "logit_bias",
         "logprobs",
+        "lwie_prompt_logprobs",
         "suffix",
         "echo",
     ] {
@@ -393,6 +394,70 @@ pub(crate) fn translate(body: &mut Value, chat: bool) -> Result<(Value, Vec<u32>
         }
     }
     Ok((req, ids))
+}
+
+/// Take the fields that ask for the scores of the tokens out of a chat request. `None` when
+/// it asks for none. Every other route leaves them to the refusal of [`translate`].
+fn take_scores(body: &mut Value) -> Result<Option<Map<String, Value>>> {
+    let asks = |key: &str| match &body[key] {
+        // The empty forms that `translate` lets through.
+        Value::Null | Value::Bool(false) => Ok(false),
+        Value::Array(list) if list.is_empty() => Ok(false),
+        Value::Object(map) if map.is_empty() => Ok(false),
+        Value::Bool(true) => Ok(true),
+        _ => Err(format!("Set {key} to true or false")),
+    };
+    let (generated, prompt) = (asks("logprobs")?, asks("lwie_prompt_logprobs")?);
+    if !generated && !prompt {
+        return Ok(None);
+    }
+    let top = &body["top_logprobs"];
+    if !top.is_null() && !(generated && top.as_u64().is_some_and(|n| n <= 20)) {
+        return Err("Set top_logprobs from 0 to 20, with logprobs true".into());
+    }
+    let mut asked = Map::new();
+    for key in ["logprobs", "top_logprobs", "lwie_prompt_logprobs"] {
+        let value = body[key].take();
+        if !value.is_null() {
+            asked.insert(key.into(), value);
+        }
+    }
+    Ok(Some(asked))
+}
+
+/// The text of a token, whose bytes can be a part of a character.
+fn lossy(bytes: &Value) -> String {
+    let bytes = bytes.as_array().into_iter().flatten();
+    let bytes: Vec<u8> = bytes.filter_map(|b| b.as_u64()).map(|b| b as u8).collect();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// Put the scores that a module returned into `reply`, a whole reply or the one chunk of a
+/// stream that carries them.
+fn place_scores(reply: &mut Value, stats: &Value) {
+    if let Some(records) = stats["logprobs"].as_array() {
+        let item = |r: &Value| {
+            let top = r["top"].as_array().into_iter().flatten();
+            let top: Vec<_> = top
+                .map(|t| {
+                    json!({"token":lossy(&t["bytes"]),"bytes":t["bytes"],"logprob":t["logprob"],
+                    "lwie_id":t["id"]})
+                })
+                .collect();
+            json!({"token":lossy(&r["bytes"]),"bytes":r["bytes"],"logprob":r["logprob"],"top_logprobs":top,
+                "lwie_id":r["id"],"lwie_position":r["position"],"lwie_rank":r["rank"],
+                "lwie_entropy":r["entropy"],"lwie_margin":r["margin"],"lwie_phase":r["phase"]})
+        };
+        let content: Vec<_> = records.iter().map(item).collect();
+        reply["choices"][0]["logprobs"] = json!({"content":content});
+    }
+    if let Some(columns) = stats["prompt_logprobs"].as_object() {
+        let bytes = columns.get("bytes").and_then(Value::as_array);
+        let text: Vec<_> = bytes.into_iter().flatten().map(lossy).collect();
+        reply["lwie_prompt_logprobs"] = json!(columns);
+        reply["lwie_prompt_logprobs"]["text"] = json!(text);
+    }
+    reply["lwie_sampling"] = stats["sampling"].clone();
 }
 
 /// Validate function tools and apply `tool_choice`. Returns the tools to
@@ -573,10 +638,28 @@ pub(crate) async fn generate(app: App, req: Request, chat: bool) -> Response {
             return error(400, &e);
         }
     }
-    let (request, ids) = match translate(&mut body, chat) {
+    let asked = if chat && !responses {
+        match take_scores(&mut body) {
+            Ok(asked) => asked,
+            Err(e) => return error(400, &e),
+        }
+    } else {
+        None
+    };
+    let (mut request, ids) = match translate(&mut body, chat) {
         Ok(v) => v,
         Err(e) => return error(400, &e),
     };
+    let scores = asked.is_some();
+    if let Some(asked) = asked {
+        request.as_object_mut().unwrap().extend(asked);
+        // The SDK checks the model that serves the request. A stream would learn that too
+        // late for a status if it has to wait.
+        let resident = app.shared.state.read().unwrap().model.clone();
+        if let Err(e) = lwie::check_token_scores(&request, &resident.unwrap_or_default()) {
+            return failed(&e.into());
+        }
+    }
     let mut rx = match app.generate(model.clone(), request, ids, arrival) {
         Ok(v) => v,
         Err(e) => return failed(&e),
@@ -644,6 +727,11 @@ pub(crate) async fn generate(app: App, req: Request, chat: bool) -> Response {
                             call["index"]=json!(i);
                             yield event(reply.chunk(json!({"tool_calls":[call]}),Value::Null));
                         }
+                        if scores{
+                            let mut v=reply.chunk(json!({}),Value::Null);
+                            place_scores(&mut v,&stats);
+                            yield event(v);
+                        }
                         let reason=if calls.is_empty(){stats["finish_reason"].clone()}else{json!("tool_calls")};
                         let mut v=reply.chunk(json!({}),reason);
                         if reply.details{v["lwie_timing"]=stats["timing"].clone();}
@@ -697,6 +785,9 @@ pub(crate) async fn generate(app: App, req: Request, chat: bool) -> Response {
                 }
                 let mut result = reply.message(json!([choice]), false);
                 result["usage"] = usage(&stats, &split);
+                if scores {
+                    place_scores(&mut result, &stats);
+                }
                 if reply.details {
                     result["lwie_token_ids"] = json!(tokens);
                     result["lwie_timing"] = stats["timing"].clone();

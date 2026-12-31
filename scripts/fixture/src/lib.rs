@@ -3,6 +3,49 @@ use lwie_module_api::{output_budget, Counter, Emit, Fault, Module, Result};
 use serde_json::{json, Value};
 
 struct Fixture;
+
+/// Add made-up scores to the `result` of a request that asks for them. Each of `tokens` is
+/// a generated token with its phase, and each byte of the question a token of the prompt.
+fn score<'a>(
+    result: &mut Value,
+    req: &Value,
+    question: &str,
+    tokens: impl Iterator<Item = (&'a [u8], &'static str)>,
+) {
+    let (generated, prompt) = (req["logprobs"] == true, req["lwie_prompt_logprobs"] == true);
+    if !generated && !prompt {
+        return;
+    }
+    let logprob = |n: usize| -0.25 * (n + 1) as f64;
+    let read = question.as_bytes();
+    result["prompt_tokens"] = json!(read.len());
+    if generated {
+        let top = req["top_logprobs"].as_u64().unwrap_or(0) as usize;
+        let records = tokens.enumerate().map(|(i, (bytes, phase))| {
+            let mut record = json!({"id":i,"position":read.len() + i,"bytes":bytes,"logprob":logprob(i),
+                "rank":1,"entropy":0.5,"margin":0.25,"phase":phase});
+            if top > 0 {
+                let others = (1..top)
+                    .map(|n| json!({"id":100 + n,"bytes":b"?","logprob":logprob(i + n)}));
+                let own = json!({"id":i,"bytes":bytes,"logprob":logprob(i)});
+                record["top"] = std::iter::once(own).chain(others).collect();
+            }
+            record
+        });
+        result["logprobs"] = records.collect();
+    }
+    if prompt {
+        let read = read.get(1..).unwrap_or_default();
+        let column = |value: &dyn Fn(usize) -> Value| (0..read.len()).map(value).collect::<Value>();
+        result["prompt_logprobs"] = json!({"first_position":1,"ids":read,
+            "bytes":column(&|i| json!([read[i]])),"logprob":column(&|i| json!(logprob(i))),
+            "rank":column(&|i| json!(i + 1)),"entropy":column(&|_| json!(0.5)),
+            "margin":column(&|_| json!(0.25))});
+    }
+    result["sampling"] = req["generation"].clone();
+    result["sampling"]["rule"] = json!(!req["response_format"].is_null());
+}
+
 impl Module for Fixture {
     type Prepared = ();
     fn describe() -> Value {
@@ -20,7 +63,7 @@ impl Module for Fixture {
         #[cfg(not(target_os = "macos"))]
         let hardware = std::env::consts::ARCH;
         json!({"hardware":hardware,"id":"test","architecture":"fixture","version":"0.0.1",
-        "features":["declared-output"],"embeddings":{"dimensions":4,"pooling":["last"]},
+        "features":["declared-output","token-scores"],"embeddings":{"dimensions":4,"pooling":["last"]},
         "options":{"context":{"scope":"load","default":256,"help":"Fixture capacity"},"interval":{"scope":"session","default":4,"help":"Step interval"}}})
     }
     fn probe(path: &str) -> Result<Value> {
@@ -77,12 +120,22 @@ impl Module for Fixture {
             } else {
                 "stop"
             };
-            return Ok(json!({"finish_reason":reason,"prompt_tokens":1,"completion_tokens":count}));
+            let mut result =
+                json!({"finish_reason":reason,"prompt_tokens":1,"completion_tokens":count});
+            let phase = |i| if i < 3 { "thinking" } else { "text" };
+            let tokens = (0..count).map(|i| (pieces[i], phase(i)));
+            score(&mut result, req, asked, tokens);
+            return Ok(result);
         }
         // A declared format comes back as it arrived.
         if let Some(format) = req.get("response_format") {
-            emit.token(0, format.to_string().as_bytes());
-            return Ok(json!({"finish_reason":"stop","prompt_tokens":1,"completion_tokens":1}));
+            let text = format.to_string();
+            emit.token(0, text.as_bytes());
+            let mut result =
+                json!({"finish_reason":"stop","prompt_tokens":1,"completion_tokens":1});
+            let token = std::iter::once((text.as_bytes(), "text"));
+            score(&mut result, req, asked, token);
+            return Ok(result);
         }
         let mut count = 0;
         let mut reason = "stop";
@@ -112,6 +165,8 @@ impl Module for Fixture {
         }
         let mut result = json!({"finish_reason":reason,"prompt_tokens":ids.len().max(1),"cached_tokens":ids.len() / 2,
             "completion_tokens":count});
+        let tokens = (0..count).map(|i| (pieces[i % 4], "text"));
+        score(&mut result, req, asked, tokens);
         // With tools, report one call per declared tool, as a module that
         // parsed its own output would. A query of "broken" returns an
         // incomplete call as text instead, and "half broken" returns both.

@@ -263,3 +263,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Pass the feed-forward activation in the order that its product reads](2026-12-31-panel-inputs.md)
 - [Read prompts with the recurrence in blocks of positions](2026-12-31-recurrence-in-blocks.md)
 - [Keep the memory of Qwen3.5 resident between requests](2026-12-31-qwen35-resident.md)
+- [Carry token scores from a module to the chat reply](2026-12-31-token-scores.md)

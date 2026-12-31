@@ -45,6 +45,12 @@ A manifest can list `features`. With `any-top-k` the SDK lets every `top_k` thro
 
 A module with the feature `declared-output` keeps to what a `run` request declares about its reply: `response_format`, `tool_choice` and `parallel_tool_calls` in the chat completions format, and `strict` in each of `tools`. The SDK refuses a format or a forced call for a module without it. [`lwie-grammar`](../modules/grammar/README.md) turns these fields into the tokens that can follow. A schema that cannot be held is an error of `run` before the first token.
 
+A module with the feature `token-scores` returns the uncertainty of single tokens, from the raw scores of the whole vocabulary, when a `run` request asks. The SDK refuses the request for a module without it. The fields of the request and the units are those of the [chat route](../daemon/README.md#token-scores), at the top level of the request. The result then holds
+
+- with `logprobs: true`, `logprobs`: a list with an object per generated token, the end token included. Its fields are `id`, `position`, `bytes`, `logprob`, `rank`, `entropy`, `margin`, `phase` and, when `top_logprobs` is above 0, `top`, a list of `id`, `bytes` and `logprob`.
+- with `lwie_prompt_logprobs: true`, `prompt_logprobs`: `first_position`, which is 1, and the columns `ids`, `bytes`, `logprob`, `rank`, `entropy` and `margin`, with an entry for each token of the prompt after the first.
+- in both cases, `sampling`: the `generation` settings of the request, and `rule`, which says whether a declared output held the reply.
+
 A host that wants the reasoning apart from the answer sets `mark_reasoning` in a `run` request. A module that knows it puts `<think>` before the first token of a reply that starts with reasoning, and `</think>` ends it. A module that does not know it changes nothing, and the host then passes the text on as it is.
 
 The SDK sets `seeded` in a `run` request: true when the application or its client chose the seed, and false for the seed of the profile, for a new one that the SDK drew, or for none. `generation.seed` is null when the profile sets no seed and nobody chose one. The module then draws its own. A module whose fastest path does not repeat a reply uses the one that does only when it is true.

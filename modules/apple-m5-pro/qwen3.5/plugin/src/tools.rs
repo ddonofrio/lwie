@@ -20,8 +20,8 @@
 use lwie_grammar::calls::Schema;
 use serde_json::{json, Map, Value};
 
-const OPEN: &[u8] = b"<tool_call>";
-const THINK_END: &[u8] = b"</think>";
+pub(crate) const OPEN: &[u8] = b"<tool_call>";
+pub(crate) const THINK_END: &[u8] = b"</think>";
 
 pub struct Calls {
     /// Reads the calls of a reply that a grammar holds, whose values can
@@ -36,12 +36,12 @@ pub struct Calls {
     withheld: Vec<u8>,
 }
 
-fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+pub(crate) fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
 /// The length of the longest suffix of `bytes` that starts `marker`.
-fn partial(bytes: &[u8], marker: &[u8]) -> usize {
+pub(crate) fn partial(bytes: &[u8], marker: &[u8]) -> usize {
     (1..marker.len().min(bytes.len() + 1))
         .rev()
         .find(|&n| bytes.ends_with(&marker[..n]))

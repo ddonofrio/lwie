@@ -79,6 +79,37 @@ reply = client.chat.completions.create(model=model, messages=messages, tools=too
 
 The Responses route accepts `function` tools, `function_call` and `function_call_output` input items and returns `function_call` output items. In a stream each call produces `response.function_call_arguments.delta` and `response.function_call_arguments.done`. Input `reasoning` items are ignored.
 
+### Token scores
+
+`/v1/chat/completions` can return how sure the model was of each token. That needs a module with the feature `token-scores`; with another one the request returns HTTP 400. Both Metal modules lack the feature so far. A request that does not ask is served as before.
+
+| Field | Value | Asks for |
+| --- | --- | --- |
+| `logprobs` | `true` | A record per generated token |
+| `top_logprobs` | 0 to 20, with `logprobs: true` | That many of the best tokens in each of these records |
+| `lwie_prompt_logprobs` | `true` | A record per token of the prompt after the first |
+
+All values describe the raw distribution of the model over its whole vocabulary: before a declared output, the penalties, `top_k`, `top_p`, `min_p` and the temperature. Log-probabilities are natural logarithms.
+
+| Value | Meaning |
+| --- | --- |
+| `logprob` | The log-probability of the token |
+| `lwie_rank` | Its place among all tokens, 1 for the favourite. Of two equal ones the smaller ID comes first |
+| `lwie_entropy` | The entropy of the distribution in nats |
+| `lwie_margin` | The log-probability of the first token minus that of the second, never negative |
+| `lwie_position` | The place of the token in the sequence, where the first token of the prompt is 0 |
+| `lwie_phase` | `thinking`, `text`, `tool_call` or `end` |
+| `lwie_id` | The token ID |
+
+`choices[0].logprobs.content` lists the generated tokens. Each item has `token`, `bytes`, `logprob` and `top_logprobs`, as OpenAI names them, and the values above. A token can hold a part of a character: `bytes` is exact, and `token` shows such a part as `�`. `lwie_prompt_logprobs` holds the columns `ids`, `text`, `bytes`, `logprob`, `rank`, `entropy` and `margin`. Entry `i` is the token at position `first_position + i`, judged by the tokens before it. `lwie_sampling` has every generation setting of the reply, such as its `temperature`, `top_k`, `top_p`, `min_p`, penalties, `seed` and `max_tokens`, and in `rule` whether a [declared output](#declared-output) held it.
+
+Two things differ from OpenAI:
+
+- The list covers every generated token, also those that `content` does not show: the text of tool calls and the end token. Align it by token, not by text.
+- A stream delivers all records once, at its end, in a chunk with an empty `delta` just before the one with `finish_reason`. Every other chunk has `"logprobs": null`.
+
+`/v1/completions` and `/v1/responses` refuse `logprobs: true` and `lwie_prompt_logprobs: true`. `/v1/messages` ignores both, like every field that it does not know.
+
 ### Declared output
 
 LWIE [holds the reply](../modules/grammar/README.md) to what a request declares, token by token, while the model writes it.

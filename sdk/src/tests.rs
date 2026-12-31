@@ -478,6 +478,30 @@ fn a_declared_output_needs_a_module_that_holds_it() {
     }
 }
 
+#[test]
+fn token_scores_need_a_module_that_gives_them() {
+    let mut e = engine();
+    e.load("a.gguf", &json!({})).unwrap();
+    for asked in [
+        json!({"logprobs":true}),
+        json!({"lwie_prompt_logprobs":true}),
+    ] {
+        events();
+        let error = e.run(&asked, &[1], &mut |_, _| true).unwrap_err();
+        assert_eq!(error.kind, FaultKind::Invalid);
+        assert!(error.message.contains("token-scores"), "{}", error.message);
+        assert!(events().is_empty(), "the request never reaches the module");
+    }
+    let silent = json!({"logprobs":false,"lwie_prompt_logprobs":null});
+    assert!(e.run(&silent, &[1], &mut |_, _| true).is_ok());
+    e.active.as_mut().unwrap().config["features"] = json!(["token-scores"]);
+    let asked = json!({"whole":true,"logprobs":true,"top_logprobs":3,"lwie_prompt_logprobs":true});
+    let seen = e.run(&asked, &[], &mut |_, _| true).unwrap();
+    for key in ["logprobs", "top_logprobs", "lwie_prompt_logprobs"] {
+        assert_eq!(seen[key], asked[key]);
+    }
+}
+
 struct Other(TestModel);
 impl Module for Other {
     type Prepared = <TestModel as Module>::Prepared;

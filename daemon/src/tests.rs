@@ -612,6 +612,9 @@ fn app() -> (App, mpsc::Receiver<worker::Job>) {
 }
 async fn ask(app: App, path: &str, stream: bool) -> (u16, String) {
     let body = json!({"model":"m","messages":[{"role":"user","content":"x"}],"input":"x","prompt":"x","stream":stream});
+    post(app, path, body).await
+}
+async fn post(app: App, path: &str, body: Value) -> (u16, String) {
     let request = axum::extract::Request::builder()
         .uri(path)
         .body(body.to_string().into())
@@ -812,5 +815,206 @@ fn an_error_of_the_engine_keeps_its_kind_whenever_it_comes() {
             })
         });
         assert_eq!(outcome.unwrap_err().kind, kind, "{fault:?} {tokens}");
+    }
+}
+
+/// The engine request that a route makes of `body`, its status and its reply without the ID
+/// and the time. The module emits two tokens and ends with `stats`. The first of the three
+/// is null when the request never reaches the engine.
+async fn exchange(path: &str, body: Value, features: Value, stats: Value) -> (Value, u16, String) {
+    let (app, mut jobs) = app();
+    app.shared.state.write().unwrap().model = Some(json!({"profile":"m","features":features}));
+    let worker = async {
+        let Some(worker::Job::Generate(req)) = jobs.recv().await else {
+            return Value::Null;
+        };
+        for (id, text) in [(7, "a"), (8, "b")] {
+            req.tx
+                .try_send(worker::Event::Token(id, text.into()))
+                .unwrap();
+        }
+        assert!(req.done.send(Ok(stats)).is_ok());
+        req.body
+    };
+    let ((status, text), request) = tokio::join!(post(app, path, body), worker);
+    let mut text = text;
+    for (key, end) in [("\"id\":\"", '"'), ("\"created\":", ',')] {
+        let parts = text.split(key).collect::<Vec<_>>();
+        let rest = parts[1..].iter().map(|p| &p[p.find(end).unwrap()..]);
+        text = [parts[0]]
+            .into_iter()
+            .chain(rest)
+            .collect::<Vec<_>>()
+            .join(key);
+    }
+    (request, status, text)
+}
+const CHAT: &str = "/v1/chat/completions";
+fn question(more: Value) -> Value {
+    let mut body =
+        json!({"model":"m","messages":[{"role":"user","content":"x"}],"temperature":0.5});
+    body.as_object_mut()
+        .unwrap()
+        .extend(more.as_object().unwrap().clone());
+    body
+}
+/// The bodies below were taken before the daemon knew the token scores.
+#[tokio::test]
+async fn a_request_without_token_scores_is_served_as_before() {
+    let stats = json!({"finish_reason":"stop","tail":"","prompt_tokens":3,"completion_tokens":2});
+    for same in [
+        json!({}),
+        json!({"logprobs":false}),
+        json!({"logprobs":null,"top_logprobs":null,"lwie_prompt_logprobs":null}),
+        json!({"logprobs":false,"top_logprobs":4,"lwie_prompt_logprobs":false}),
+    ] {
+        let body = question(same.clone());
+        let (request, status, text) = exchange(CHAT, body, Value::Null, stats.clone()).await;
+        assert_eq!(request.to_string(), REQUEST, "{same}");
+        assert_eq!((status, text.as_str()), (200, REPLY), "{same}");
+        let mut body = question(same.clone());
+        body["stream"] = json!(true);
+        let (request, status, text) = exchange(CHAT, body, Value::Null, stats.clone()).await;
+        assert_eq!(request.to_string(), REQUEST, "{same}");
+        assert_eq!((status, text.as_str()), (200, STREAM), "{same}");
+    }
+}
+const REQUEST: &str = r#"{"overrides":{"temperature":0.5},"messages":[{"role":"user","content":"x"}],"mark_reasoning":true}"#;
+const REPLY: &str = r#"{"id":"","object":"chat.completion","created":,"model":"m","choices":[{"index":0,"finish_reason":"stop","logprobs":null,"message":{"role":"assistant","content":"ab"}}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5,"prompt_tokens_details":{"cached_tokens":0},"completion_tokens_details":{"reasoning_tokens":0}}}"#;
+const STREAM: &str = r#"data: {"id":"","object":"chat.completion.chunk","created":,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null,"logprobs":null}]}
+
+data: {"id":"","object":"chat.completion.chunk","created":,"model":"m","choices":[{"index":0,"delta":{"content":"a"},"finish_reason":null,"logprobs":null}]}
+
+data: {"id":"","object":"chat.completion.chunk","created":,"model":"m","choices":[{"index":0,"delta":{"content":"b"},"finish_reason":null,"logprobs":null}]}
+
+data: {"id":"","object":"chat.completion.chunk","created":,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"stop","logprobs":null}]}
+
+data: [DONE]
+
+"#;
+
+fn scored() -> Value {
+    json!({"finish_reason":"tool_calls","tail":"","prompt_tokens":3,"completion_tokens":2,
+        "logprobs":[
+            {"id":7,"position":3,"bytes":[195],"logprob":-0.5,"rank":2,"entropy":0.75,"margin":0.25,"phase":"text",
+                "top":[{"id":9,"bytes":[97,98],"logprob":-0.25},{"id":7,"bytes":[195],"logprob":-0.5}]},
+            {"id":8,"position":4,"bytes":[],"logprob":-1.5,"rank":1,"entropy":2.5,"margin":0.0,"phase":"end"}],
+        "prompt_logprobs":{"first_position":1,"ids":[4,5],"bytes":[[104,105],[255]],"logprob":[-1.0,-2.0],
+            "rank":[1,40],"entropy":[0.5,3.5],"margin":[1.0,0.125]},
+        "sampling":{"temperature":0.5,"top_k":20,"top_p":0.95,"min_p":0.0,"seed":3,"rule":false}})
+}
+fn features() -> Value {
+    json!(["declared-output", "token-scores"])
+}
+fn scores_of(reply: &Value) -> [Value; 3] {
+    [
+        reply["choices"][0]["logprobs"].clone(),
+        reply["lwie_prompt_logprobs"].clone(),
+        reply["lwie_sampling"].clone(),
+    ]
+}
+#[tokio::test]
+async fn token_scores_come_with_the_reply_and_once_in_a_stream() {
+    let generated = json!({"content":[
+        {"token":"\u{fffd}","bytes":[195],"logprob":-0.5,
+            "top_logprobs":[{"token":"ab","bytes":[97,98],"logprob":-0.25,"lwie_id":9},
+                {"token":"\u{fffd}","bytes":[195],"logprob":-0.5,"lwie_id":7}],
+            "lwie_id":7,"lwie_position":3,"lwie_rank":2,"lwie_entropy":0.75,"lwie_margin":0.25,"lwie_phase":"text"},
+        {"token":"","bytes":[],"logprob":-1.5,"top_logprobs":[],
+            "lwie_id":8,"lwie_position":4,"lwie_rank":1,"lwie_entropy":2.5,"lwie_margin":0.0,"lwie_phase":"end"}]});
+    let mut prompt = scored()["prompt_logprobs"].clone();
+    prompt["text"] = json!(["hi", "\u{fffd}"]);
+    let sampling = scored()["sampling"].clone();
+    for (asked, columns) in [
+        (
+            json!({"logprobs":true,"top_logprobs":2}),
+            ["logprobs"].as_slice(),
+        ),
+        (json!({"lwie_prompt_logprobs":true}), &["prompt_logprobs"]),
+        (
+            json!({"logprobs":true,"top_logprobs":2,"lwie_prompt_logprobs":true}),
+            &["logprobs", "prompt_logprobs"],
+        ),
+    ] {
+        let mut stats = scored();
+        stats["tool_calls"] = json!([{"name":"f","arguments":{}}]);
+        let mut expected = [generated.clone(), prompt.clone(), sampling.clone()];
+        for (i, name) in ["logprobs", "prompt_logprobs"].into_iter().enumerate() {
+            if !columns.contains(&name) {
+                stats.as_object_mut().unwrap().remove(name);
+                expected[i] = Value::Null;
+            }
+        }
+        let body = question(asked.clone());
+        let (request, status, text) = exchange(CHAT, body, features(), stats.clone()).await;
+        assert_eq!(status, 200, "{text}");
+        for (key, value) in asked.as_object().unwrap() {
+            assert_eq!(request[key], *value);
+        }
+        assert_eq!(request["overrides"], json!({"temperature":0.5}));
+        let reply: Value = serde_json::from_str(&text.replace("\"created\":,", "")).unwrap();
+        assert_eq!(scores_of(&reply), expected);
+
+        let mut body = question(asked);
+        body["stream"] = json!(true);
+        body["stream_options"] = json!({"include_usage":true});
+        let (_, status, text) = exchange(CHAT, body, features(), stats).await;
+        assert_eq!(status, 200);
+        let chunks = events(CHAT, &text.replace("\"created\":,", ""));
+        let carries = |c: &Value| c.get("lwie_sampling").is_some();
+        assert_eq!(chunks.iter().filter(|c| carries(c)).count(), 1);
+        let at = chunks.iter().position(carries).unwrap();
+        assert_eq!(scores_of(&chunks[at]), expected);
+        assert_eq!(chunks[at]["choices"][0]["delta"], json!({}));
+        assert!(chunks[at]["choices"][0]["finish_reason"].is_null());
+        assert_eq!(chunks[at + 1]["choices"][0]["finish_reason"], "tool_calls");
+        for (i, chunk) in chunks.iter().enumerate().filter(|(i, _)| *i != at) {
+            assert_eq!(
+                scores_of(chunk),
+                [Value::Null, Value::Null, Value::Null],
+                "{i}"
+            );
+        }
+    }
+}
+#[tokio::test]
+async fn token_scores_are_refused_where_nothing_gives_them() {
+    for asked in [
+        json!({"logprobs":true}),
+        json!({"lwie_prompt_logprobs":true}),
+    ] {
+        // A module without the feature, also in a stream, before the request waits.
+        for (listed, stream) in [(Value::Null, false), (json!(["declared-output"]), true)] {
+            let mut body = question(asked.clone());
+            body["stream"] = json!(stream);
+            let (request, status, text) = exchange(CHAT, body, listed, scored()).await;
+            assert_eq!((&request, status), (&Value::Null, 400));
+            assert!(text.contains("token-scores"), "{text}");
+        }
+        for path in ["/v1/completions", "/v1/responses"] {
+            let mut body = json!({"model":"m","input":"x","prompt":"x"});
+            let (_, status, _) = exchange(path, body.clone(), features(), scored()).await;
+            assert_eq!(status, 200, "{path}");
+            let (key, value) = asked.as_object().unwrap().iter().next().unwrap();
+            body[key] = value.clone();
+            let (request, status, text) = exchange(path, body, features(), scored()).await;
+            assert_eq!((&request, status), (&Value::Null, 400), "{path}");
+            let says = format!("This route does not support {key}");
+            assert!(text.contains(&says), "{text}");
+        }
+    }
+    for wrong in [
+        json!({"logprobs":"yes"}),
+        json!({"logprobs":5}),
+        json!({"lwie_prompt_logprobs":1}),
+        json!({"logprobs":true,"top_logprobs":21}),
+        json!({"logprobs":true,"top_logprobs":-1}),
+        json!({"logprobs":true,"top_logprobs":1.5}),
+        json!({"logprobs":true,"top_logprobs":true}),
+        json!({"lwie_prompt_logprobs":true,"top_logprobs":3}),
+    ] {
+        let body = question(wrong.clone());
+        let (request, status, _) = exchange(CHAT, body, features(), scored()).await;
+        assert_eq!((request, status), (Value::Null, 400), "{wrong}");
     }
 }

@@ -67,6 +67,24 @@ fn declares_output(req: &Value) -> bool {
         || !(choice.is_null() || choice == "auto" || choice == "none")
 }
 
+/// The feature of a module that returns the scores of the tokens it reads and writes.
+const TOKEN_SCORES: &str = "token-scores";
+
+/// Refuse a request for the scores of its tokens if the loaded model, with the
+/// configuration that `Engine::info` returns, has a module that gives none.
+pub fn check_token_scores(req: &Value, config: &Value) -> Result<()> {
+    let asked = req["logprobs"] == true || req["lwie_prompt_logprobs"] == true;
+    if asked && !has_feature(config, TOKEN_SCORES) {
+        return Err(Fault::invalid(format!("This module does not have the feature {TOKEN_SCORES}. Send the request without logprobs and lwie_prompt_logprobs")));
+    }
+    Ok(())
+}
+
+fn has_feature(config: &Value, name: &str) -> bool {
+    let listed = config["features"].as_array();
+    listed.is_some_and(|all| all.iter().any(|feature| feature == name))
+}
+
 struct Resident {
     backend: Backend,
     config: Value,
@@ -400,11 +418,10 @@ impl Engine {
             Some(changes) => self.resolve(changes)?,
             None => self.info()?,
         };
-        let listed = config["features"].as_array();
-        if declares_output(req) && !listed.is_some_and(|all| all.contains(&json!(DECLARED_OUTPUT)))
-        {
+        if declares_output(req) && !has_feature(&config, DECLARED_OUTPUT) {
             return Err(Fault::invalid("This module does not hold the output to a declared format. Use plain text, and tool_choice auto or none"));
         }
+        check_token_scores(req, &config)?;
         log::debug!("Starting generation with {}", config["profile"]);
         let mut body = req.clone();
         body["op"] = json!("run");
