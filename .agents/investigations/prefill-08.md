@@ -34,6 +34,7 @@ At 10,000 tokens the weights are expanded once, not again for the last block. Th
 | `narrow_inputs` | With `recurrent_inputs` and `tail_kernels`, the last block prepares its recurrent inputs in that kernel too | The same |
 | `staged_inputs` | The norm before a mixer and the output of the recurrence write the FP16 input of the next product. Z reuses the input of the QKV product | The same |
 | `added_residuals` | With `staged_inputs`, each product that ends in a residual adds it to the hidden state. The norm reads one plane, and a block holds 32 MiB between layers. `n` blocks become up to `2n - 1`, where that takes no more memory | The same |
+| `panel_inputs` | In a full block, the feed-forward up product writes the input of the down product in panels of 64 positions | The same, if its check passes |
 | `end_pass` | A rest of up to 15 positions leaves the blocks of four for one exact pass | Those of plain steps |
 | `recurrent_blocks` | With `staged_inputs`, the recurrence takes 16 positions at a time in the matrix units, with FP32 sums. One kernel also makes its values and its gated output | Others: the state differs by rounding |
 | `padded_tail` | One last block, padded to 64, holds every position before the final one. A rest below 16 takes the pass | The same for rests of 0 and 16 to 31. Others change |
@@ -113,6 +114,9 @@ At 10,000 tokens the weights are expanded once, not again for the last block. Th
   | Two queues | 87.78 | 39.36 |
 
   Two queues save 2.3 to 3.8 ms of eight pairs, 8% and 22% of what a full overlap would. The mean power at 12,288 rows was 37.4 W for the product, 24.0 for the recurrence and 34.8 for two queues, as when the kernels take turns. In a block the recurrence needs a product of its own layer and feeds the next one, so two queues would also wait for each other in each of 24 layers. Single visits spread wider than the gain. No form was written.
+- 2026-12-31 · Repeated the 30 shapes of the recurrence at `61d918f1` under the testbed. The one that `packed_recurrence` uses took 79.99 ms a block against 89.36 for the kernel before it, and no other shape less than 82.77. All keep the bits.
+- 2026-12-31 · Timed 25 shapes, orders and layouts of the FP16 product at `61d918f1`. All keep the bits, and one gains with ranges apart: panels that put the 64 positions of a tile side by side for each input column. The feed-forward down product that adds its result took 8.222 ms against 8.511, about 9 ms for the 31 of a full block. Products of 4,096 by 4,096 and the weights in panels are level.
+- 2026-12-31 · Wrote that layout as `panel_inputs`, which stays off until it is timed and its bits are checked. The up product writes the panels itself, by swapping its two operands, so that no pass packs them. Full blocks of 2,048 take it.
 
 ## Next step
 
