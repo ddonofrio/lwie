@@ -5,6 +5,10 @@ use std::{ffi::c_void, io, ptr};
 use crate::metal::{self, Encoder, Kernel, Slice};
 use crate::pipelines::{pipeline_index, PIPELINE_SLOTS, PIPELINE_SPECS};
 
+#[cfg(feature = "prefill-fp16")]
+#[path = "panel_inputs.rs"]
+mod panel_inputs;
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Binding {
@@ -32,6 +36,22 @@ extern "C" {
     #[cfg(any(feature = "prefill-fp16", feature = "sequences"))]
     fn lwie_metal_probe_lanes(queue: *const c_void, pipeline: *const c_void, threads: u32) -> i32;
     fn lwie_metal_release(object: *const c_void);
+}
+
+/// One kernel of a library of its own, for a measurement.
+///
+/// # Safety
+/// `device` is a live MTLDevice.
+#[cfg(all(test, feature = "prefill-fp16", feature = "speculative"))]
+pub(crate) unsafe fn trial_pipeline(device: *const c_void, source: &str, name: &str, threads: u32) -> io::Result<OwnedMetal> {
+    let mut error = [0_u8; 1024];
+    let library = OwnedMetal(unsafe { lwie_metal_library(device, source.as_ptr(), source.len(), error.as_mut_ptr(), error.len()) });
+    if library.0.is_null() { return Err(setup_error("Trial library", &error)); }
+    let pipeline = OwnedMetal(unsafe {
+        lwie_metal_pipeline(device, library.0, name.as_ptr(), name.len(), threads, error.as_mut_ptr(), error.len())
+    });
+    if pipeline.0.is_null() { return Err(setup_error("Trial pipeline", &error)); }
+    Ok(pipeline)
 }
 
 /// The Metal entry point of a kernel, in the library that serves it.
@@ -66,6 +86,12 @@ pub(crate) fn entry(kernel: Kernel) -> &'static str {
         Kernel::PrefillStagedOutput => "lwie_prefill_staged_output",
         #[cfg(feature = "prefill-fp16")]
         Kernel::PrefillPackedDelta => "lwie_prefill_packed_delta",
+        #[cfg(feature = "prefill-fp16")]
+        Kernel::PrefillPanelUp => "lwie_prefill_panel_up",
+        #[cfg(feature = "prefill-fp16")]
+        Kernel::PrefillPanelDown => "lwie_prefill_panel_down",
+        #[cfg(feature = "prefill-fp16")]
+        Kernel::PrefillPanelDownAdded => "lwie_prefill_panel_down_added",
         #[cfg(feature = "prefill-fp16")]
         Kernel::PrefillAddedNorm => "lwie_prefill_added_norm",
         #[cfg(feature = "prefill-fp16")]
@@ -151,7 +177,6 @@ struct HalfPipelines {
     states: [OwnedMetal; HALF_ENTRIES.len()],
     delta_four: Option<OwnedMetal>,
     ffn_rms: Option<OwnedMetal>,
-    #[cfg(test)]
     cooperative_up: bool,
 }
 
@@ -205,6 +230,11 @@ pub(crate) struct Pipelines {
     /// The product that adds its output to the hidden state, and the norms after it.
     #[cfg(feature = "prefill-fp16")]
     added_residuals: Option<[OwnedMetal; 3]>,
+    /// The kernels of `panel_inputs::KERNELS`, once they are checked.
+    #[cfg(feature = "prefill-fp16")]
+    panel_inputs: Option<[OwnedMetal; 3]>,
+    #[cfg(feature = "prefill-fp16")]
+    panel_checked: bool,
     #[cfg(feature = "prefill-fp16")]
     registers: Option<OwnedMetal>,
     #[cfg(feature = "prefill-fp16")]
@@ -293,6 +323,10 @@ impl Pipelines {
             staged_inputs: None,
             #[cfg(feature = "prefill-fp16")]
             added_residuals: None,
+            #[cfg(feature = "prefill-fp16")]
+            panel_inputs: None,
+            #[cfg(feature = "prefill-fp16")]
+            panel_checked: false,
             #[cfg(feature = "prefill-fp16")]
             registers: None,
             #[cfg(feature = "prefill-fp16")]
@@ -397,7 +431,6 @@ impl Pipelines {
             (!handle.0.is_null()).then_some(handle)
         };
         let mut states = std::array::from_fn(|_| OwnedMetal(ptr::null()));
-        #[cfg(test)]
         let mut cooperative_up = false;
         for (index, &(kernel, threads)) in HALF_ENTRIES.iter().enumerate() {
             if kernel == Kernel::PrefillHalfUp {
@@ -405,8 +438,7 @@ impl Pipelines {
                     unsafe { lwie_metal_probe_lanes(queue, probe.0, threads) == 1 }
                 });
                 let selected = if verified { pipeline(entry(kernel), threads) } else { None };
-                #[cfg(test)]
-                { cooperative_up = selected.is_some(); }
+                cooperative_up = selected.is_some();
                 states[index] = selected.or_else(|| pipeline("lwie_prefill_half_up_scalar", threads))?;
             } else {
                 states[index] = pipeline(entry(kernel), threads)?;
@@ -416,7 +448,6 @@ impl Pipelines {
             states,
             delta_four: has_delta_four.then(|| pipeline(entry(Kernel::PrefillHalfDeltaFour), 128)).flatten(),
             ffn_rms: has_ffn_rms.then(|| pipeline(entry(Kernel::PrefillHalfFfnRms), crate::residual_rms::THREADS)).flatten(),
-            #[cfg(test)]
             cooperative_up,
         })
     }
@@ -437,7 +468,8 @@ impl Pipelines {
         }
     }
 
-    #[cfg(all(test, feature = "prefill-fp16"))]
+    /// Whether the fused up product stores through its cooperative result.
+    #[cfg(feature = "prefill-fp16")]
     pub(crate) fn cooperative_up(&self) -> Option<bool> {
         self.half.as_ref().map(|half| half.cooperative_up)
     }
@@ -869,6 +901,10 @@ impl Pipelines {
         #[cfg(feature = "prefill-fp16")]
         if kernel == Kernel::PrefillHalfDeltaFour {
             return self.half.as_ref().and_then(|half| half.delta_four.as_ref()).map_or(ptr::null(), |p| p.0);
+        }
+        #[cfg(feature = "prefill-fp16")]
+        if let Some(i) = panel_inputs::KERNELS.iter().position(|&k| k == kernel) {
+            return self.panel_inputs.as_ref().map_or(ptr::null(), |p| p[i].0);
         }
         #[cfg(feature = "prefill-fp16")]
         if let Some(i) = [Kernel::PrefillAddedNorm, Kernel::PrefillAddedFfnNorm, Kernel::PrefillHalfTile64Added]
