@@ -1948,12 +1948,12 @@ mod alias_tests {
     }
 
     /// Every dispatch of a prompt path, and nothing executed.
-    #[cfg(feature = "speculative")]
+    #[cfg(all(feature = "speculative", feature = "prefill-hybrid"))]
     #[derive(Default)]
     struct Trace(Vec<(Kernel, u32, u32, Vec<Slice>, Vec<u8>)>);
-    #[cfg(feature = "speculative")]
+    #[cfg(all(feature = "speculative", feature = "prefill-hybrid"))]
     impl PrefillEncoder for Trace {}
-    #[cfg(feature = "speculative")]
+    #[cfg(all(feature = "speculative", feature = "prefill-hybrid"))]
     impl Encoder for Trace {
         fn dispatch(&mut self, k: Kernel, groups: u32, threads: u32, bindings: &[Slice],
             inline: Option<(usize, &[u8])>) -> io::Result<()>
@@ -1964,7 +1964,7 @@ mod alias_tests {
         fn buffer_barrier(&mut self) -> io::Result<()> { Ok(()) }
     }
 
-    #[cfg(feature = "speculative")]
+    #[cfg(all(feature = "speculative", feature = "prefill-hybrid"))]
     #[test]
     fn a_resumed_prompt_dispatches_the_rest_of_the_whole_prompt() {
         let b = Bindings::new(&crate::test_directory::directory(), 8192, 2 * 1024 * 1024 * 1024).unwrap();
@@ -2043,7 +2043,7 @@ mod alias_tests {
         }
     }
 
-    #[cfg(feature = "speculative")]
+    #[cfg(all(feature = "speculative", feature = "prefill-hybrid"))]
     #[test]
     fn copies_hold_every_recurrent_range_at_the_end_of_their_block() {
         let b = Bindings::new(&crate::test_directory::directory(), 8192, 2 * 1024 * 1024 * 1024).unwrap();

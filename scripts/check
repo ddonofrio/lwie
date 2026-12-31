@@ -19,6 +19,11 @@ fi
 if [ "${1:-}" != --staged ]; then
     if [ "$(uname -s)" = Darwin ]; then
         cargo test --quiet --locked --manifest-path modules/apple-m5-pro/qwen3.5/compute/Cargo.toml
+        # The tests of the smaller feature sets compile too.
+        for features in mtp mtp,sampling; do
+            RUSTFLAGS=-Awarnings cargo check --quiet --locked --tests --manifest-path modules/apple-m5-pro/qwen3.5/compute/Cargo.toml \
+                --no-default-features --features "$features"
+        done
     else
         # The pipelines of each feature set, alone and together. They need no Metal.
         for features in '' batch-verify batch-verify,prefill-fp16 sampling attention-matrix speculative sequences,mtp default; do

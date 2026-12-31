@@ -268,4 +268,5 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Correct the README after an independent review](2026-12-31-readme-review.md)
 - [Say which Qwen4 files LWIE accepts](2026-12-31-qwen4-guide-files.md)
 - [Publish the final comparison of Qwen3.5 with llama.cpp](2026-12-31-beside-llama-final.md)
+- [Compile the Qwen3.5 tests with fewer features, and hold a reader in a Qwen4 test](2026-12-31-test-gates.md)
 - [Refresh the report of the four engines with the final llama.cpp series](2026-12-31-four-engines-final.md)
