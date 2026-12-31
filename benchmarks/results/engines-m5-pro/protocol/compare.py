@@ -350,7 +350,7 @@ def draw(data, out):
         by_length(data, metric, out, settings=(DRAFTS,))
     lead_by_length(data, out)
     for metric in MEMORY:
-        by_length(data, metric, out, title=metric[1] + ", Qwen3.5")
+        by_length(data, metric, out, title=metric[1] + ", Qwen3.5", settings=(DRAFTS,))
     texts(data, out)
     return chosen
 
