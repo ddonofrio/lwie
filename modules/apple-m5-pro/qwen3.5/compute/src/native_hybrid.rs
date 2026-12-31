@@ -1634,7 +1634,7 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
         #[cfg(feature="prefill-fp16")]
         half_activation_source: None,
         #[cfg(feature = "prefill-fp16")]
-        panel_inputs: [forms.panel_inputs && model.pipelines.supports_panel_inputs(), false],
+        panel_inputs: [forms.panel_inputs && model.bindings.workspace.sequences() == 1 && model.pipelines.supports_panel_inputs(), false],
         #[cfg(feature="prefill-fp16")]
         staged_half_input: None,
         #[cfg(feature = "prefill-fp16")]

@@ -5,6 +5,10 @@ use std::{ffi::c_void, io, ptr};
 use crate::metal::{self, Encoder, Kernel, Slice};
 use crate::pipelines::{pipeline_index, PIPELINE_SLOTS, PIPELINE_SPECS};
 
+#[cfg(feature = "prefill-fp16")]
+#[path = "panel_inputs.rs"]
+mod panel_inputs;
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Binding {
@@ -49,10 +53,6 @@ pub(crate) unsafe fn trial_pipeline(device: *const c_void, source: &str, name: &
     if pipeline.0.is_null() { return Err(setup_error("Trial pipeline", &error)); }
     Ok(pipeline)
 }
-
-/// The up product that writes its FP16 plane in panels, and the down products that read it.
-#[cfg(feature = "prefill-fp16")]
-const PANELS: [Kernel; 3] = [Kernel::PrefillPanelUp, Kernel::PrefillPanelDown, Kernel::PrefillPanelDownAdded];
 
 /// The Metal entry point of a kernel, in the library that serves it.
 #[allow(dead_code)] // Only the optional libraries and the tests ask by kernel.
@@ -230,9 +230,11 @@ pub(crate) struct Pipelines {
     /// The product that adds its output to the hidden state, and the norms after it.
     #[cfg(feature = "prefill-fp16")]
     added_residuals: Option<[OwnedMetal; 3]>,
-    /// The kernels of `PANELS`.
+    /// The kernels of `panel_inputs::KERNELS`, once they are checked.
     #[cfg(feature = "prefill-fp16")]
     panel_inputs: Option<[OwnedMetal; 3]>,
+    #[cfg(feature = "prefill-fp16")]
+    panel_checked: bool,
     #[cfg(feature = "prefill-fp16")]
     registers: Option<OwnedMetal>,
     #[cfg(feature = "prefill-fp16")]
@@ -323,6 +325,8 @@ impl Pipelines {
             added_residuals: None,
             #[cfg(feature = "prefill-fp16")]
             panel_inputs: None,
+            #[cfg(feature = "prefill-fp16")]
+            panel_checked: false,
             #[cfg(feature = "prefill-fp16")]
             registers: None,
             #[cfg(feature = "prefill-fp16")]
@@ -518,18 +522,6 @@ impl Pipelines {
 
     #[cfg(feature = "prefill-fp16")]
     pub(crate) fn supports_added_residuals(&self) -> bool { self.added_residuals.is_some() && self.supports_staged_inputs() }
-
-    /// Compile the feed-forward products that pass their FP16 plane in panels.
-    #[cfg(feature = "prefill-fp16")]
-    pub(crate) unsafe fn try_enable_panel_inputs(&mut self, device: *const c_void) {
-        // The up product stores through the coordinates that the layout probe has verified.
-        if self.panel_inputs.is_some() || self.cooperative_up() != Some(true) { return; }
-        let compile = |kernel| unsafe { Self::compile_alone(device, include_str!("prefill_panel_inputs.metal"), entry(kernel), 64) };
-        self.panel_inputs = (|| { let [up, down, added] = PANELS; Some([compile(up)?, compile(down)?, compile(added)?]) })();
-    }
-
-    #[cfg(feature = "prefill-fp16")]
-    pub(crate) fn supports_panel_inputs(&self) -> bool { self.panel_inputs.is_some() }
 
     /// The entry `name` of a library with `source` alone, in threadgroups of `threads`.
     #[cfg(feature = "prefill-fp16")]
@@ -911,7 +903,7 @@ impl Pipelines {
             return self.half.as_ref().and_then(|half| half.delta_four.as_ref()).map_or(ptr::null(), |p| p.0);
         }
         #[cfg(feature = "prefill-fp16")]
-        if let Some(i) = PANELS.iter().position(|&k| k == kernel) {
+        if let Some(i) = panel_inputs::KERNELS.iter().position(|&k| k == kernel) {
             return self.panel_inputs.as_ref().map_or(ptr::null(), |p| p[i].0);
         }
         #[cfg(feature = "prefill-fp16")]
