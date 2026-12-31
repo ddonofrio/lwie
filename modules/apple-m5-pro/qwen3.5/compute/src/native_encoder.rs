@@ -34,6 +34,22 @@ extern "C" {
     fn lwie_metal_release(object: *const c_void);
 }
 
+/// One kernel of a library of its own, for a measurement.
+///
+/// # Safety
+/// `device` is a live MTLDevice.
+#[cfg(all(test, feature = "prefill-fp16", feature = "speculative"))]
+pub(crate) unsafe fn trial_pipeline(device: *const c_void, source: &str, name: &str, threads: u32) -> io::Result<OwnedMetal> {
+    let mut error = [0_u8; 1024];
+    let library = OwnedMetal(unsafe { lwie_metal_library(device, source.as_ptr(), source.len(), error.as_mut_ptr(), error.len()) });
+    if library.0.is_null() { return Err(setup_error("Trial library", &error)); }
+    let pipeline = OwnedMetal(unsafe {
+        lwie_metal_pipeline(device, library.0, name.as_ptr(), name.len(), threads, error.as_mut_ptr(), error.len())
+    });
+    if pipeline.0.is_null() { return Err(setup_error("Trial pipeline", &error)); }
+    Ok(pipeline)
+}
+
 /// The up product that writes its FP16 plane in panels, and the down products that read it.
 #[cfg(feature = "prefill-fp16")]
 const PANELS: [Kernel; 3] = [Kernel::PrefillPanelUp, Kernel::PrefillPanelDown, Kernel::PrefillPanelDownAdded];
