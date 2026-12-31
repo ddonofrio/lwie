@@ -47,4 +47,5 @@ jobs:
       - run: PYTHONPATH=benchmarks python -B -m unittest discover -s benchmarks/tests
       - run: cd benchmarks/results/omnicoder-m5-pro-v5/protocol && python -B -m unittest
       - run: cd benchmarks/results/omnicoder-omlx-m5-pro/protocol && python -B -m unittest
+      - run: cd benchmarks/results/engines-m5-pro/protocol && python -B -m unittest
       - run: python -B benchmarks/benchmark.py fixture
