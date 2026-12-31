@@ -24,6 +24,9 @@ mod table_check;
 #[cfg(all(test, feature = "mtp", feature = "prefill-fp16"))]
 #[path = "prompt_forms_check.rs"]
 mod prompt_forms_check;
+#[cfg(all(test, feature = "mtp", feature = "prefill-fp16"))]
+#[path = "recurrent_blocks_check.rs"]
+mod recurrent_blocks_check;
 #[cfg(all(test, feature = "prefill-fp16", feature = "mtp"))]
 #[path = "prompt_space_check.rs"]
 mod prompt_space_check;
@@ -731,6 +734,10 @@ impl NativeModel {
     pub fn set_prompt_forms(&mut self, forms: crate::prompt_forms::PromptForms) {
         self.prompt_forms = forms;
         if self.half_prefill && forms.staged_inputs { unsafe { self.pipelines.try_enable_staged_inputs(self.device.0); } }
+        if self.half_prefill && forms.staged_inputs && forms.recurrent_blocks && self.bindings.workspace.sequences() == 1 {
+            // Without it the recurrence goes on step by step.
+            let _ = unsafe { self.pipelines.try_enable_recurrent_blocks(self.device.0) };
+        }
         if self.half_prefill && forms.panel_inputs && self.bindings.workspace.sequences() == 1 {
             unsafe { self.pipelines.try_enable_panel_inputs(self.device.0, self.queue.0); }
         }
@@ -765,6 +772,8 @@ impl NativeModel {
         crate::prompt_forms::PromptForms {
             staged_inputs: staged,
             added_residuals: staged && single && chosen.added_residuals && p.supports_added_residuals() && p.supports_half_ffn_rms(),
+            recurrent_blocks: staged && single && chosen.recurrent_blocks && p.supports_recurrent_blocks(),
+            padded_tail: single && chosen.padded_tail,
             panel_inputs: panels,
             device_queries: queries,
             narrow_queries: queries && chosen.narrow_queries,
@@ -1207,10 +1216,11 @@ impl NativeModel {
             let added = serves && forms.staged_inputs && forms.added_residuals && single
                 && self.pipelines.supports_added_residuals() && self.pipelines.supports_half_ffn_rms();
             // The pass takes the rest only if it reads attention as plain steps do.
-            let rest = serves && forms.end_pass
+            let rest = serves && (forms.end_pass || (single && forms.padded_tail))
                 && (2..crate::prefill::MIN_PROMPT).all(|count| self.ends_in_a_pass(end - count, count));
             if let Some(blocked) = self.blocked_prefill.as_mut() {
                 blocked.plan.leave_rest = rest;
+                blocked.plan.padded_tail = rest && single && forms.padded_tail;
                 blocked.plan.padded_tiles = serves && single && forms.tail_kernels && forms.padded_tiles;
                 blocked.plan.added = added.then_some(crate::prefill::Added { tails: forms.tail_kernels });
             }

@@ -81,7 +81,7 @@ do
 done
 ```
 
-Require bit-identical passes, vectors within the tolerance and unchanged generated IDs. The measurement prints the median time of each route by prompt size. Keep `SHORT_PROMPT` at the largest size where the passes win. Only embeddings take the padded tail and FP16 operands below 257 IDs, because both change some generated tokens. Compare generation with `main` over 1,024 tokens after any change to its routes. The long measurement runs the former route twice; the difference between those two is the noise.
+Require bit-identical passes, vectors within the tolerance and unchanged generated IDs. The measurement prints the median time of each route by prompt size. Keep `SHORT_PROMPT` at the largest size where the passes win. Below 257 IDs only embeddings take the padded tail and FP16 operands, because both change some generated tokens. Longer generation prompts take both ([forms](#check-the-prompt-forms)). Compare generation with `main` over 1,024 tokens after any change to its routes. The long measurement runs the former route twice; the difference between those two is the noise.
 
 ## Check the prompt forms
 
@@ -95,13 +95,16 @@ for check in \
   exact_prompt_forms_leave_the_same_bits_in_a_full_context \
   exact_prompt_forms_leave_the_same_bits_before_a_draw_and_under_a_rule \
   an_exact_end_is_as_near_to_plain_steps \
+  a_padded_tail_keeps_the_bits_of_a_padded_rest \
+  the_recurrence_in_blocks_follows_the_formulas_as_the_steps_do \
+  the_recurrence_in_blocks_is_as_near_to_plain_steps \
   prompt_forms_measure
 do
   cargo test --locked --release --lib "$check" -- --ignored --test-threads=1 --nocapture || exit 1
 done
 ```
 
-The first check also breaks each panel kernel and requires that the session refuses it. Require equal state, caches, scores and replies from the four bit checks. Set `LWIE_FORMS_BITS=exact` to compare only the forms that keep the bits, together, with the plain path in the first two. `end_pass` changes the last positions, so `an_exact_end_is_as_near_to_plain_steps` measures its distance from plain steps instead. The measurement alternates the arms in one process and times the usual pass twice. Set `LWIE_FORMS_TOKENS`, `LWIE_FORMS_ARMS` and `LWIE_FORMS_VISITS` to change its lengths, arms and visits. `LWIE_FORMS_BLOCKS` sets the blocks that share an expansion.
+The first check also breaks each panel kernel and requires that the session refuses it. Require equal state, caches, scores and replies from the four bit checks. Set `LWIE_FORMS_BITS=exact` to compare only the forms that keep the bits, together, with the plain path in the first two. `end_pass` changes the last positions, so `an_exact_end_is_as_near_to_plain_steps` measures its distance from plain steps instead. Two more checks do that for `recurrent_blocks`: one for its kernels on the inputs of a real prompt, against the formulas in FP64, and one for the state after twelve lengths. Compare long replies token by token too before a change to either form. The measurement alternates the arms in one process and times the usual pass twice. Set `LWIE_FORMS_TOKENS`, `LWIE_FORMS_ARMS` and `LWIE_FORMS_VISITS` to change its lengths, arms and visits. `LWIE_FORMS_BLOCKS` sets the blocks that share an expansion.
 
 ## Check paired generation defaults
 

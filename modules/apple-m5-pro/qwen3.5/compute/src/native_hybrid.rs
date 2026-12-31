@@ -138,6 +138,13 @@ fn stage(kernel: Kernel, inline: Option<(usize, &[u8])>) -> Stage {
     #[cfg(feature = "prefill-fp16")]
     if kernel == Kernel::PrefillDictionaryInputs { return Stage::DictionaryInputs; }
     #[cfg(feature = "prefill-fp16")]
+    match kernel {
+        Kernel::PrefillRecurrentSolve => return Stage::DeltaInputs,
+        Kernel::PrefillRecurrentScan => return Stage::DeltaStep,
+        Kernel::PrefillRecurrentKeep => return Stage::Convolution,
+        _ => {}
+    }
+    #[cfg(feature = "prefill-fp16")]
     if kernel == Kernel::PrefillDictionaryScatter { return Stage::DictionaryScatter; }
     #[cfg(feature = "prefill-fp16")]
     if matches!(kernel, Kernel::PrefillHalfUp | Kernel::PrefillPanelUp) { let (m, k) = shape(inline); return Stage::UpActivate(m, k); }
@@ -319,6 +326,9 @@ struct HybridEncoder<'a> {
     tail_block: bool,
     #[cfg(feature = "prefill-fp16")]
     forms: crate::prompt_forms::PromptForms,
+    /// One sequence takes its recurrence in blocks of positions (`PromptForms::recurrent_blocks`).
+    #[cfg(feature = "prefill-fp16")]
+    recurrent_blocks: bool,
     /// The position up to which such a block reads attention with the register reader.
     #[cfg(feature = "prefill-fp16")]
     tail_register_end: usize,
@@ -1265,6 +1275,39 @@ impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
     }
 
     #[cfg(feature = "prefill-fp16")]
+    fn solves_recurrence(&self) -> bool {
+        self.recurrent_blocks && self.pipelines.supports_recurrent_blocks()
+    }
+
+    #[cfg(feature = "prefill-fp16")]
+    fn solve_recurrence(&mut self, n: u32, start: u32, r: crate::prefill::Recurrence) -> io::Result<()> {
+        let (_, x) = self.half_slots.ok_or_else(|| io::Error::other("Missing room for staged inputs"))?;
+        if self.gate_half_norm || self.up_gate.is_some() || self.half_activation_source.is_some() || self.staged_only || n < 3 {
+            return Err(io::Error::other("Incomplete FP16 projection"));
+        }
+        let chunk = [n, start % 3].map(u32::to_le_bytes);
+        for (kernel, groups, threads, bindings) in r.dispatches(n, x) {
+            let inline = Some((bindings.len(), chunk.as_flattened()));
+            self.observe(kernel, groups, inline)?;
+            self.encoder()?.dispatch(kernel, groups, threads, &bindings, inline)?;
+            self.encoder()?.buffer_barrier()?;
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "prefill-fp16")]
+    fn stage_solved_recurrence(&mut self, stored: u32, mixed: Slice) {
+        const WIDTH: u32 = crate::qwen35::WIDTH as u32;
+        self.staged_half_input = Some(HalfInput { source: mixed, positions: stored, columns: WIDTH, stride: WIDTH });
+        (self.share_half_input, self.staged_only) = (true, true);
+    }
+
+    #[cfg(all(test, feature = "prefill-fp16", feature = "mtp"))]
+    fn capture_recurrence(&mut self, start: usize, layer: usize, inputs: [Slice; 6]) -> io::Result<()> {
+        super::recurrent_blocks_check::capture(&mut self.live()?, start, layer, inputs)
+    }
+
+    #[cfg(feature = "prefill-fp16")]
     fn stage_recurrent_output(&mut self, [n, stored]: [u32; 2], [mixed, z, weights]: [Slice; 3]) -> io::Result<()> {
         self.stage_input(Kernel::PrefillStagedOutput, [n * (crate::qwen35::WIDTH as u32 / 128), 32], stored, mixed, &[mixed, z, weights])?;
         self.staged_only = true;
@@ -1566,6 +1609,8 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
         handles.to_mut().push(extra);
     }
     #[cfg(all(test, feature = "prefill-fp16", feature = "mtp"))]
+    if let Some(buffer) = super::recurrent_blocks_check::handle(handles.len()) { handles.to_mut().push(buffer); }
+    #[cfg(all(test, feature = "prefill-fp16", feature = "mtp"))]
     if let Some(rows) = KEPT_ROWS_BUFFER.get() {
         crate::prefill::KEPT_ROWS.set(Some(Slice { buffer: handles.len(), byte_offset: 0 }));
         handles.to_mut().push(rows);
@@ -1616,6 +1661,8 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
         tail_block: false,
         #[cfg(feature = "prefill-fp16")]
         forms,
+        #[cfg(feature = "prefill-fp16")]
+        recurrent_blocks: forms.recurrent_blocks && model.bindings.workspace.sequences() == 1,
         #[cfg(feature = "prefill-fp16")]
         tail_register_end,
         #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
@@ -1712,6 +1759,8 @@ pub(super) fn profile_step(model:&NativeModel,position:usize,token:u32,mode:Prof
         tail_block: false,
         #[cfg(feature = "prefill-fp16")]
         forms: Default::default(),
+        #[cfg(feature = "prefill-fp16")]
+        recurrent_blocks: false,
         #[cfg(feature = "prefill-fp16")]
         tail_register_end: 0,
         #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]

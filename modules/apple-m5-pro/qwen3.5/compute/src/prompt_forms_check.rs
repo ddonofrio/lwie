@@ -24,6 +24,10 @@ fn choose(model: &mut NativeModel, names: &str) {
         "exact" => PromptForms::EXACT,
         names => names.parse().unwrap(),
     });
+    if model.prompt_forms.recurrent_blocks && !model.prompt_forms().recurrent_blocks {
+        // SAFETY: the model holds its device.
+        panic!("`recurrent_blocks` is not in force: {:?}", unsafe { model.pipelines.try_enable_recurrent_blocks(model.device.0) });
+    }
     if model.prompt_forms.panel_inputs && !model.prompt_forms().panel_inputs {
         for name in ["lwie_prefill_panel_up", "lwie_prefill_panel_down", "lwie_prefill_panel_down_added"] {
             // SAFETY: the model holds its device.
@@ -172,6 +176,30 @@ fn exact_prompt_forms_leave_the_same_bits_in_a_full_context() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// One padded block in place of the tiles and a padded rest of 16 to 31
+/// positions leaves the same bits. Shorter rests change arithmetic, so the
+/// check only prints what they change.
+#[test]
+#[ignore = "loads OmniCoder; requires exclusive machine access"]
+fn a_padded_tail_keeps_the_bits_of_a_padded_rest() {
+    let (mut model, ids) = load(65_536);
+    let mut failures = Vec::new();
+    for rest in [0, 1, 4, 8, 15, 16, 17, 24, 31] {
+        for tiles in [2, 9, 56, 63] {
+            let n = 2 * 2_048 + tiles * 32 + rest + 1;
+            let usual = answer(&mut model, &ids[..n], "none");
+            for names in ["end_pass", "padded_tail", "padded_tail,tail_kernels"] {
+                let form = answer(&mut model, &ids[..n], names);
+                let differ = differing(&usual.0, &form.0);
+                println!("PADDED_TAIL n={n} rest={rest} tiles={tiles} forms={names} differ={} reply_equal={}",
+                    differ.len(), usual.1 == form.1);
+                if (rest == 0 || rest >= 16) && (!differ.is_empty() || usual.1 != form.1) { failures.push(format!("{n} {names}")); }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// The scores after a prompt whose last positions run in one exact pass (`end_pass`) are
 /// as near to those of plain steps as with blocks of four, over every remainder that it
 /// takes. The blocks before them bring most of the distance, and one length moves it
@@ -231,6 +259,75 @@ fn an_exact_end_is_as_near_to_plain_steps() {
     let most = ratios.iter().copied().fold(0.0, f64::max);
     println!("END_PASS mean_ratio={mean:.4} low={low:.4} high={high:.4} largest_ratio={most:.3} first_choice usual={} end_pass={} of {}", agree[0], agree[1], ratios.len());
     assert!(high <= 1.02 && most <= 1.5 && agree[1] >= agree[0]);
+}
+
+/// How far the recurrent state after a prompt is from that of plain steps, with the
+/// recurrence in blocks of positions and without, as a share of its root mean square.
+/// The distance is mostly that of the FP16 operands, and one length moves it either way,
+/// so the lengths decide together.
+#[test]
+#[ignore = "loads OmniCoder; requires exclusive machine access"]
+fn the_recurrence_in_blocks_is_as_near_to_plain_steps() {
+    const LENGTHS: [usize; 12] = [2_500, 3_000, 4_161, 5_000, 6_176, 8_000, 10_000, 12_000, 16_000, 20_000, 30_000, 50_000];
+    const USUAL: &str = "tail_kernels,staged_inputs";
+    const BLOCKS: &str = "tail_kernels,staged_inputs,recurrent_blocks";
+    let (mut model, ids) = load(65_536);
+    let ids: Vec<u32> = ids.iter().copied().cycle().take(LENGTHS[LENGTHS.len() - 1]).collect();
+    let ranges: Vec<_> = model.bindings.workspace.persistent().iter().filter_map(|p| match *p {
+        crate::decode_workspace::Persistent::Recurrent { state, .. } => Some(state),
+        _ => None,
+    }).collect();
+    let states = |model: &mut NativeModel| -> Vec<Vec<u8>> {
+        ranges.iter().map(|r| buffer_bytes(&mut model.buffers, r.start, r.byte_len).unwrap().to_vec()).collect()
+    };
+    // Every prompt starts as the longest one does, so its plain steps pass each length.
+    model.set_blocked_prefill(false).unwrap();
+    model.reset().unwrap();
+    let mut from = 0;
+    let steps = LENGTHS.map(|n| {
+        model.greedy(&ids[from..n]).unwrap();
+        from = n;
+        states(&mut model)
+    });
+    model.set_blocked_prefill(true).unwrap();
+    model.set_fp16_prefill(true).unwrap();
+    let mut run = |n: usize, names: &str| {
+        choose(&mut model, names);
+        model.reset().unwrap();
+        model.greedy(&ids[..n]).unwrap();
+        states(&mut model)
+    };
+    let error = |exact: &[u8], state: &[u8]| {
+        let values = |bytes: &[u8]| bytes.chunks_exact(4).map(|v| f64::from(f32::from_le_bytes(v.try_into().unwrap()))).collect::<Vec<_>>();
+        let (exact, state) = (values(exact), values(state));
+        let apart: f64 = exact.iter().zip(&state).map(|(a, b)| (a - b) * (a - b)).sum();
+        let error = (apart / exact.iter().map(|v| v * v).sum::<f64>()).sqrt();
+        assert!(error.is_finite() && error > 0.0);
+        error
+    };
+    let (mut worst, mut pairs) = (Vec::new(), Vec::new());
+    for (n, steps) in LENGTHS.into_iter().zip(&steps) {
+        let (usual, blocks) = (run(n, USUAL), run(n, BLOCKS));
+        // Where the residuals are added does not change a bit.
+        if n <= 10_000 { assert!(blocks == run(n, "tail_kernels,staged_inputs,added_residuals,recurrent_blocks"), "{n}"); }
+        let mut largest = [0.0_f64; 2];
+        for (layer, exact) in steps.iter().enumerate() {
+            let errors = [error(exact, &usual[layer]), error(exact, &blocks[layer])];
+            let ratio = errors[1] / errors[0];
+            println!("RECURRENT_BLOCKS_LAYER n={n} recurrent_layer={layer} usual={:.3e} blocks={:.3e} ratio={ratio:.3}", errors[0], errors[1]);
+            pairs.push(ratio);
+            for (largest, error) in largest.iter_mut().zip(errors) { *largest = largest.max(error); }
+        }
+        let ratio = largest[1] / largest[0];
+        println!("RECURRENT_BLOCKS n={n} worst_usual={:.3e} worst_blocks={:.3e} ratio={ratio:.3}", largest[0], largest[1]);
+        worst.push(ratio);
+    }
+    let mean = (worst.iter().map(|r| r.ln()).sum::<f64>() / worst.len() as f64).exp();
+    pairs.sort_by(f64::total_cmp);
+    let median = (pairs[pairs.len() / 2 - 1] + pairs[pairs.len() / 2]) / 2.0;
+    let largest = worst.iter().copied().fold(0.0, f64::max);
+    println!("RECURRENT_BLOCKS_TOTAL mean_of_worst={mean:.3} median_of_pairs={median:.3} largest_of_worst={largest:.3}");
+    assert!(mean <= 1.10 && median <= 1.05 && largest <= 1.5);
 }
 
 /// Milliseconds to the first token with each form, in alternating order.
