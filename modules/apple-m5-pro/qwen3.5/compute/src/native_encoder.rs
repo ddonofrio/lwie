@@ -25,10 +25,6 @@ extern "C" {
     fn lwie_metal_library_4_1(
         device: *const c_void, source: *const u8, length: usize, error: *mut u8, capacity: usize,
     ) -> *const c_void;
-    #[cfg(feature = "prefill-fp16")]
-    fn lwie_metal_library_safe(
-        device: *const c_void, source: *const u8, length: usize, error: *mut u8, capacity: usize,
-    ) -> *const c_void;
     fn lwie_metal_pipeline(
         device: *const c_void, library: *const c_void, name: *const u8, length: usize,
         threads: u32, error: *mut u8, capacity: usize,
@@ -36,37 +32,6 @@ extern "C" {
     #[cfg(any(feature = "prefill-fp16", feature = "sequences"))]
     fn lwie_metal_probe_lanes(queue: *const c_void, pipeline: *const c_void, threads: u32) -> i32;
     fn lwie_metal_release(object: *const c_void);
-}
-
-/// One kernel of a library of its own, for a measurement.
-///
-/// # Safety
-/// `device` is a live MTLDevice.
-#[cfg(all(test, feature = "prefill-fp16", feature = "speculative"))]
-pub(crate) unsafe fn trial_pipeline(device: *const c_void, source: &str, name: &str, threads: u32) -> io::Result<OwnedMetal> {
-    let mut error = [0_u8; 1024];
-    let library = OwnedMetal(unsafe { lwie_metal_library(device, source.as_ptr(), source.len(), error.as_mut_ptr(), error.len()) });
-    if library.0.is_null() { return Err(setup_error("Trial library", &error)); }
-    let pipeline = OwnedMetal(unsafe {
-        lwie_metal_pipeline(device, library.0, name.as_ptr(), name.len(), threads, error.as_mut_ptr(), error.len())
-    });
-    if pipeline.0.is_null() { return Err(setup_error("Trial pipeline", &error)); }
-    Ok(pipeline)
-}
-
-/// Encode one dispatch of a trial kernel, `inline` after the whole `buffers`.
-///
-/// # Safety
-/// Every handle is live, and the encoder is open.
-#[cfg(all(test, feature = "prefill-fp16", feature = "speculative"))]
-pub(crate) unsafe fn trial_dispatch(encoder: *const c_void, pipeline: *const c_void, groups: u32, threads: u32,
-    buffers: &[*const c_void], inline: &[u8]) -> io::Result<()> {
-    let bindings: Vec<_> = buffers.iter().map(|&buffer| Binding { buffer, offset: 0 }).collect();
-    match unsafe { lwie_metal_dispatch(encoder, pipeline, groups, threads, bindings.as_ptr(), bindings.len(),
-        inline.as_ptr(), inline.len()) } {
-        0 => Ok(()),
-        code => Err(io::Error::other(format!("Trial dispatch refused: {code}"))),
-    }
 }
 
 /// The Metal entry point of a kernel, in the library that serves it.
@@ -103,12 +68,6 @@ pub(crate) fn entry(kernel: Kernel) -> &'static str {
         Kernel::PrefillPackedDelta => "lwie_prefill_packed_delta",
         #[cfg(feature = "prefill-fp16")]
         Kernel::PrefillAddedNorm => "lwie_prefill_added_norm",
-        #[cfg(feature = "prefill-fp16")]
-        Kernel::PrefillRecurrentSolve => "lwie_prefill_recurrent_solve",
-        #[cfg(feature = "prefill-fp16")]
-        Kernel::PrefillRecurrentScan => "lwie_prefill_recurrent_scan",
-        #[cfg(feature = "prefill-fp16")]
-        Kernel::PrefillRecurrentKeep => "lwie_prefill_recurrent_keep",
         #[cfg(feature = "prefill-fp16")]
         Kernel::PrefillAddedFfnNorm => "lwie_prefill_added_ffn_norm",
         #[cfg(feature = "prefill-fp16")]
@@ -246,9 +205,6 @@ pub(crate) struct Pipelines {
     /// The product that adds its output to the hidden state, and the norms after it.
     #[cfg(feature = "prefill-fp16")]
     added_residuals: Option<[OwnedMetal; 3]>,
-    /// The recurrence in blocks of positions.
-    #[cfg(feature = "prefill-fp16")]
-    recurrent_blocks: Option<[OwnedMetal; 3]>,
     #[cfg(feature = "prefill-fp16")]
     registers: Option<OwnedMetal>,
     #[cfg(feature = "prefill-fp16")]
@@ -337,8 +293,6 @@ impl Pipelines {
             staged_inputs: None,
             #[cfg(feature = "prefill-fp16")]
             added_residuals: None,
-            #[cfg(feature = "prefill-fp16")]
-            recurrent_blocks: None,
             #[cfg(feature = "prefill-fp16")]
             registers: None,
             #[cfg(feature = "prefill-fp16")]
@@ -536,31 +490,6 @@ impl Pipelines {
 
     #[cfg(feature = "prefill-fp16")]
     pub(crate) fn supports_added_residuals(&self) -> bool { self.added_residuals.is_some() && self.supports_staged_inputs() }
-
-    /// Compile the recurrence in blocks of positions, with the reason when it fails.
-    #[cfg(feature = "prefill-fp16")]
-    pub(crate) unsafe fn try_enable_recurrent_blocks(&mut self, device: *const c_void) -> io::Result<()> {
-        if self.recurrent_blocks.is_some() { return Ok(()); }
-        let mut error = [0; 4096];
-        let source = include_str!("prefill_recurrent_blocks.metal");
-        let library = OwnedMetal(unsafe {
-            lwie_metal_library_safe(device, source.as_ptr(), source.len(), error.as_mut_ptr(), error.len())
-        });
-        if library.0.is_null() { return Err(setup_error("Recurrence in blocks", &error)); }
-        let mut pipeline = |kernel, threads| {
-            let name = entry(kernel);
-            let handle = OwnedMetal(unsafe {
-                lwie_metal_pipeline(device, library.0, name.as_ptr(), name.len(), threads, error.as_mut_ptr(), error.len())
-            });
-            if handle.0.is_null() { Err(setup_error(name, &error)) } else { Ok(handle) }
-        };
-        self.recurrent_blocks = Some([pipeline(Kernel::PrefillRecurrentSolve, 128)?, pipeline(Kernel::PrefillRecurrentScan, 256)?,
-            pipeline(Kernel::PrefillRecurrentKeep, 128)?]);
-        Ok(())
-    }
-
-    #[cfg(feature = "prefill-fp16")]
-    pub(crate) fn supports_recurrent_blocks(&self) -> bool { self.recurrent_blocks.is_some() }
 
     /// The entry `name` of a library with `source` alone, in threadgroups of `threads`.
     #[cfg(feature = "prefill-fp16")]
@@ -942,12 +871,6 @@ impl Pipelines {
             return self.half.as_ref().and_then(|half| half.delta_four.as_ref()).map_or(ptr::null(), |p| p.0);
         }
         #[cfg(feature = "prefill-fp16")]
-        if let Some(i) = [Kernel::PrefillRecurrentSolve, Kernel::PrefillRecurrentScan, Kernel::PrefillRecurrentKeep]
-            .iter().position(|&k| k == kernel)
-        {
-            return self.recurrent_blocks.as_ref().map_or(ptr::null(), |p| p[i].0);
-        }
-        #[cfg(feature = "prefill-fp16")]
         if let Some(i) = [Kernel::PrefillAddedNorm, Kernel::PrefillAddedFfnNorm, Kernel::PrefillHalfTile64Added]
             .iter().position(|&k| k == kernel)
         {
@@ -1021,8 +944,8 @@ impl Encoder for MetalEncoder<'_> {
     ) -> io::Result<()> {
         // The paired split attention reader binds two K/V sets.
         // Keep the bindings on the stack for every dispatch.
-        // The recurrence in blocks binds up to nine ranges.
-        const MAX_BINDINGS: usize = if cfg!(feature = "prefill-fp16") { 9 } else { 6 } + cfg!(all(feature = "sequences", feature = "attention-chunked", feature = "kv-fp16")) as usize;
+        const MAX_BINDINGS: usize =
+            6 + cfg!(all(feature = "sequences", feature = "attention-chunked", feature = "kv-fp16")) as usize;
         let mut bindings = [Binding { buffer: ptr::null(), offset: 0 }; MAX_BINDINGS];
         let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "Invalid Metal binding");
         if buffers.len() > bindings.len() {

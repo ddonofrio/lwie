@@ -807,7 +807,7 @@ impl MtpHead {
     }
 
     /// [`NativeModel::keep_ready`] for the model and this head.
-    pub fn keep_ready(&self, model: &mut NativeModel) -> io::Result<bool> {
+    pub fn keep_ready(&self, model: &mut NativeModel) -> bool {
         model.keep_ready_with(self.buffer_handles().collect())
     }
 

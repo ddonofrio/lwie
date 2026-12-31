@@ -92,23 +92,6 @@ const void *lwie_metal_library_4_1(const void *raw_device, const uint8_t *source
     return NULL;
 }
 
-// The newest language and safe math, for a source that depends on the written order.
-const void *lwie_metal_library_safe(const void *raw_device, const uint8_t *source,
-                                    size_t length, uint8_t *error, size_t capacity) {
-#if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 270000
-    if (@available(macOS 27.0, *)) {
-        @autoreleasepool {
-            MTLCompileOptions *options = [MTLCompileOptions new];
-            options.languageVersion = MTLLanguageVersion4_1;
-            options.mathMode = MTLMathModeSafe;
-            return compile_library(raw_device, source, length, error, capacity, options);
-        }
-    }
-#endif
-    copy_error(error, capacity, @"Safe math with Metal 4.1 needs macOS 27");
-    return NULL;
-}
-
 const void *lwie_metal_pipeline(const void *raw_device, const void *raw_library,
                                 const uint8_t *name, size_t length, uint32_t threads,
                                 uint8_t *error, size_t capacity) {
@@ -213,17 +196,6 @@ const void *lwie_metal_prepare_weights(const void *raw_device, const void *raw_q
 #endif
     // Keep ordinary command residency when the set is unavailable.
     return NULL;
-}
-
-// Ask again for what a lease holds. Metal lets one request lapse after about two idle seconds.
-void lwie_metal_residency_request(const void *raw_lease) {
-#if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
-    if (@available(macOS 15.0, *)) {
-        @autoreleasepool {
-            [((__bridge LwieWeightResidency *)raw_lease).set requestResidency];
-        }
-    }
-#endif
 }
 
 const void *lwie_metal_shared_buffer(const void *raw_device, size_t length) {

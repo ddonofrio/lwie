@@ -305,8 +305,8 @@ impl State {
         }
         // Without it the first request waits for the memory instead.
         match &head {
-            Some(head) => head.keep_ready(&mut model)?,
-            None => model.keep_ready()?,
+            Some(head) => head.keep_ready(&mut model),
+            None => model.keep_ready(),
         };
         Ok(Self {
             model,

@@ -54,7 +54,7 @@ The designer of a change is its Git author. Use the person's configured name and
 
 ## Releases
 
-LWIE has one version across its components, currently `0.59.13-beta`. Increment it in every change merged to `main`: raise minor for a feature and patch for a fix, documentation or maintenance. Keep the current [stage suffix](#version-stages) in every increment. Update the workspace and compute manifests, every lock file and the [README](README.md) together. The [installation guide](docs/install.md) names the version of the commit that it pins. At a release, pin the tag there and in the [Qwen4 guide](modules/apple-m5-pro/qwen4/guide.md). Before stability, implement the current contract directly and reset saved development data when formats change.
+LWIE has one version across its components, currently `0.59.14-beta`. Increment it in every change merged to `main`: raise minor for a feature and patch for a fix, documentation or maintenance. Keep the current [stage suffix](#version-stages) in every increment. Update the workspace and compute manifests, every lock file and the [README](README.md) together. The [installation guide](docs/install.md) names the version of the commit that it pins. At a release, pin the tag there and in the [Qwen4 guide](modules/apple-m5-pro/qwen4/guide.md). Before stability, implement the current contract directly and reset saved development data when formats change.
 
 ### Version stages
 

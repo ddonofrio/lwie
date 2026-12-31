@@ -16,17 +16,11 @@ use crate::{
 
 #[path = "table_file.rs"]
 mod table_file;
-#[cfg(all(feature = "prefill-blocked", feature = "speculative"))]
-#[path = "residency.rs"]
-mod residency;
 pub use table_file::ModelSource;
 
 #[cfg(all(test, feature = "mtp", feature = "prefill-fp16"))]
 #[path = "table_check.rs"]
 mod table_check;
-#[cfg(all(test, feature = "mtp", feature = "prefill-fp16"))]
-#[path = "recurrent_blocks_check.rs"]
-mod recurrent_blocks_check;
 #[cfg(all(test, feature = "mtp", feature = "prefill-fp16"))]
 #[path = "prompt_forms_check.rs"]
 mod prompt_forms_check;
@@ -84,8 +78,6 @@ extern "C" {
     fn lwie_metal_queue(device: *const c_void) -> *const c_void;
     fn lwie_metal_prepare_weights(device: *const c_void, queue: *const c_void,
                                   weights: *const *const c_void, count: usize) -> *const c_void;
-    #[cfg(all(feature = "prefill-blocked", feature = "speculative"))]
-    fn lwie_metal_residency_request(lease: *const c_void);
     fn lwie_metal_shared_buffer(device: *const c_void, len: usize) -> *const c_void;
     fn lwie_metal_mapped_buffer(device: *const c_void, bytes: *const c_void, len: usize) -> *const c_void;
     fn lwie_metal_buffer_range(buffer: *const c_void, offset: usize, len: usize) -> *mut u8;
@@ -222,10 +214,8 @@ fn resident_bytes(bindings: &Bindings, device: &OwnedMetal) -> io::Result<u64> {
 pub struct NativeModel {
     // Release the queue-scoped leases before dropping the model's Metal owners.
     #[cfg(all(feature = "prefill-blocked", feature = "speculative"))]
-    kept: Option<residency::Kept>,
-    _weight_residency: Option<OwnedMetal>,
-    #[cfg(all(test, feature = "prefill-blocked", feature = "speculative"))]
     workspace_residency: Option<OwnedMetal>,
+    _weight_residency: Option<OwnedMetal>,
     #[cfg(all(feature = "sequences", feature = "sampling"))]
     paired_sampling: Option<paired_sampling::Side>,
     #[cfg(feature="prefill-fp16")]
@@ -394,10 +384,8 @@ impl NativeModel {
         let handles = buffers.iter().map(|object| object.0).collect();
         let mut model = Self {
             #[cfg(all(feature = "prefill-blocked", feature = "speculative"))]
-            kept: None,
-            _weight_residency: (!lease.is_null()).then_some(OwnedMetal(lease)),
-            #[cfg(all(test, feature = "prefill-blocked", feature = "speculative"))]
             workspace_residency: None,
+            _weight_residency: (!lease.is_null()).then_some(OwnedMetal(lease)),
             #[cfg(all(feature = "sequences", feature = "sampling"))]
             paired_sampling: None,
             #[cfg(feature="prefill-fp16")]
@@ -450,19 +438,16 @@ impl NativeModel {
     }
 
     /// Have the system back and map the caches and the work space, which the first command
-    /// that binds them would otherwise wait for, and keep them and the weights resident
-    /// while requests come. Whether the system took them.
+    /// that binds them would otherwise wait for. They stay in a residency set, as the weights
+    /// do. Whether the system took them.
     #[cfg(all(feature = "prefill-blocked", feature = "speculative"))]
-    pub fn keep_ready(&mut self) -> io::Result<bool> { self.keep_ready_with(Vec::new()) }
+    pub fn keep_ready(&mut self) -> bool { self.keep_ready_with(Vec::new()) }
 
     /// [`Self::keep_ready`] with the buffers `others` too.
     #[cfg(all(feature = "prefill-blocked", feature = "speculative"))]
-    fn keep_ready_with(&mut self, others: Vec<*const c_void>) -> io::Result<bool> {
-        if self.kept.is_some() { return Ok(true); }
-        let Some(lease) = self.lease_workspace(others) else { return Ok(false) };
-        let leases = self._weight_residency.take().into_iter().chain([lease]).collect();
-        self.kept = Some(residency::Kept::new(leases)?);
-        Ok(true)
+    fn keep_ready_with(&mut self, others: Vec<*const c_void>) -> bool {
+        if self.workspace_residency.is_none() { self.workspace_residency = self.lease_workspace(others); }
+        self.workspace_residency.is_some()
     }
 
     /// A residency set of the caches, the work space and `others`.
@@ -477,15 +462,6 @@ impl NativeModel {
         // SAFETY: every handle is a live buffer of this device, which the lease retains.
         let lease = unsafe { lwie_metal_prepare_weights(self.device.0, self.queue.0, memory.as_ptr(), memory.len()) };
         (!lease.is_null()).then_some(OwnedMetal(lease))
-    }
-
-    /// Lease the work space without the thread that asks for it again, for a measurement.
-    #[cfg(all(test, feature = "prefill-blocked", feature = "speculative"))]
-    fn ready_workspace(&mut self, keep: bool) -> bool {
-        let lease = self.lease_workspace(Vec::new());
-        let ready = lease.is_some();
-        self.workspace_residency = lease.filter(|_| keep);
-        ready
     }
 
     /// Positions the session holds, prompt and generation together.
@@ -786,12 +762,6 @@ impl NativeModel {
     pub fn set_prompt_forms(&mut self, forms: crate::prompt_forms::PromptForms) {
         self.prompt_forms = forms;
         if self.half_prefill && forms.staged_inputs { unsafe { self.pipelines.try_enable_staged_inputs(self.device.0); } }
-        if self.half_prefill && forms.staged_inputs && forms.recurrent_blocks {
-            // Without it the recurrence goes on step by step.
-            let _ready = unsafe { self.pipelines.try_enable_recurrent_blocks(self.device.0) };
-            #[cfg(test)]
-            _ready.unwrap();
-        }
         if self.half_prefill && forms.staged_inputs && forms.added_residuals {
             unsafe { self.pipelines.try_enable_added_residuals(self.device.0); }
         }
@@ -824,6 +794,7 @@ impl NativeModel {
             added_residuals: staged && single && chosen.added_residuals && p.supports_added_residuals() && p.supports_half_ffn_rms(),
             device_queries: queries,
             narrow_queries: queries && chosen.narrow_queries,
+            padded_tiles: single && chosen.tail_kernels && chosen.padded_tiles,
             recurrent_inputs: inputs,
             narrow_inputs: inputs && chosen.narrow_inputs && chosen.tail_kernels,
             packed_recurrence: inputs && chosen.packed_recurrence && packs,
@@ -1182,14 +1153,6 @@ impl NativeModel {
         dispatch.attention().as_plain_steps(start, count)
     }
 
-    #[cfg(feature = "prefill-fp16")]
-    fn ends_in_a_pass(&self, _start: usize, _count: usize) -> bool {
-        #[cfg(feature = "speculative")]
-        return Self::prompt_end_pass(&self.dispatch, _start, _count).is_some();
-        #[cfg(not(feature = "speculative"))]
-        false
-    }
-
     /// Whether a prompt of `count` IDs runs in exact passes: it is short and
     /// a pass reads attention with the arithmetic of plain steps.
     #[cfg(feature = "speculative")]
@@ -1254,21 +1217,15 @@ impl NativeModel {
         #[cfg(all(feature = "prefill-blocked", not(feature = "prefill-hybrid")))]
         let hybrid_route=false;
         #[cfg(feature = "prefill-fp16")]
-        if let Some(blocked) = self.blocked_prefill.as_ref().filter(|_| use_blocked) {
+        if use_blocked {
             let forms = self.prompt_forms;
             let serves = hybrid_route && select && head.is_none() && self.half_prefill;
-            // The pass can end a prompt only if it reads attention as plain steps do.
-            let end = !blocked.plan.one_tail && (2..=crate::prefill::MIN_PROMPT - 1)
-                .all(|count| self.ends_in_a_pass(end - count, count));
-            let (rest, tail) = (serves && end && forms.leaves_rest(), serves && end && forms.padded_tail);
             let single = self.bindings.workspace.sequences() == 1;
             let added = serves && forms.staged_inputs && forms.added_residuals && single
                 && self.pipelines.supports_added_residuals() && self.pipelines.supports_half_ffn_rms();
             if let Some(blocked) = self.blocked_prefill.as_mut() {
-                let plan = &mut blocked.plan;
-                (plan.leave_rest, plan.padded_tail) = (rest, tail);
-                plan.padded_tiles = serves && forms.tail_kernels && forms.padded_tiles && single;
-                plan.added = added.then_some(crate::prefill::Added { tails: forms.tail_kernels });
+                blocked.plan.padded_tiles = serves && single && forms.tail_kernels && forms.padded_tiles;
+                blocked.plan.added = added.then_some(crate::prefill::Added { tails: forms.tail_kernels });
             }
         }
         #[cfg(feature = "prefill-fp16")]
@@ -1446,8 +1403,6 @@ impl Pending {
 
     /// With `concurrent`, only a barrier orders the dispatches.
     fn begin_as(queue: &OwnedMetal, concurrent: bool) -> io::Result<Self> {
-        #[cfg(all(feature = "prefill-blocked", feature = "speculative"))]
-        residency::used();
         let mut buffer = OwnedMetal(ptr::null());
         let mut encoder = OwnedMetal(ptr::null());
         if unsafe { lwie_metal_begin(queue.0, i32::from(concurrent), &mut buffer.0, &mut encoder.0) } != 0 {
@@ -1492,14 +1447,6 @@ impl Drop for Pending {
 #[cfg(all(test, feature = "prefill-fp16", feature = "speculative"))]
 #[path = "prefill_shared_check.rs"]
 mod prefill_shared_check;
-
-#[cfg(all(test, feature = "prefill-fp16", feature = "speculative"))]
-#[path = "recurrence_kernels_check.rs"]
-mod recurrence_kernels_check;
-
-#[cfg(all(test, feature = "prefill-fp16", feature = "speculative"))]
-#[path = "product_kernels_check.rs"]
-mod product_kernels_check;
 
 #[cfg(all(test, feature = "speculative"))]
 #[path = "spec_q8_check.rs"]
