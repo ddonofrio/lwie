@@ -24,17 +24,23 @@ With drafts in every engine, at the prompt of each model where the lead is large
 
 ### Generation speed
 
+**Figure 1. Generation speed: LWIE beside llama.cpp, oMLX and Splash**
+
 ![Generation speed: LWIE beside llama.cpp, oMLX and Splash](figures/lead-generation.png)
 
 [CSV](figures/lead-generation.csv) · [SVG](figures/lead-generation.svg)
 
 ### Time to first token
 
+**Figure 2. Time to first token: LWIE beside llama.cpp, oMLX and Splash**
+
 ![Time to first token: LWIE beside llama.cpp, oMLX and Splash](figures/lead-first-token.png)
 
 [CSV](figures/lead-first-token.csv) · [SVG](figures/lead-first-token.svg)
 
 ### Whole request
+
+**Figure 3. Whole request: LWIE beside llama.cpp, oMLX and Splash**
 
 ![Whole request: LWIE beside llama.cpp, oMLX and Splash](figures/lead-request.png)
 
@@ -46,17 +52,23 @@ Coding prompts of 10K to 125K tokens on OmniCoder-9B, and new texts of 4,000 to 
 
 ### Generation speed
 
+**Figure 4. Generation speed by prompt length**
+
 ![Generation speed by prompt length](figures/generation-by-length.png)
 
 [CSV](figures/generation-by-length.csv) · [SVG](figures/generation-by-length.svg)
 
 ### Time to first token
 
+**Figure 5. Time to first token by prompt length**
+
 ![Time to first token by prompt length](figures/first-token-by-length.png)
 
 [CSV](figures/first-token-by-length.csv) · [SVG](figures/first-token-by-length.svg)
 
 ### Whole request
+
+**Figure 6. Whole request by prompt length**
 
 ![Whole request by prompt length](figures/request-by-length.png)
 
@@ -66,11 +78,15 @@ Coding prompts of 10K to 125K tokens on OmniCoder-9B, and new texts of 4,000 to 
 
 The change of LWIE against each engine, on the same model in both. Above zero is faster generation. Below zero is a sooner first token and a shorter request.
 
+**Figure 7. LWIE’s lead over each engine by prompt length**
+
 ![LWIE’s lead over each engine by prompt length](figures/lead-by-length.png)
 
 [CSV](figures/lead-by-length.csv) · [SVG](figures/lead-by-length.svg)
 
 ### Generation speed by kind of text
+
+**Figure 8. Generation speed by kind of text**
 
 ![Generation speed by kind of text](figures/texts-generation.png)
 
@@ -80,9 +96,13 @@ The change of LWIE against each engine, on the same model in both. Above zero is
 
 On Qwen3.5 the memory is the wired memory of the Mac above its level before the process. LWIE sets aside the memory of a context of 131,072 tokens for a prompt of any length, and oMLX's grows with the prompt. On Qwen4 the Splash study reads the peak of the process and the wired memory of the whole Mac, which are other quantities, so they are in the [tables](#qwen4-lwie-and-splash) alone.
 
+**Figure 9. Memory while the prompt is read, peak**
+
 ![Memory while the prompt is read, peak](figures/memory-prompt-by-length.png)
 
 [CSV](figures/memory-prompt-by-length.csv) · [SVG](figures/memory-prompt-by-length.svg)
+
+**Figure 10. Memory while the reply is written, peak**
 
 ![Memory while the reply is written, peak](figures/memory-reply-by-length.png)
 
@@ -346,79 +366,79 @@ Memory is reported as measured. LWIE sets aside the memory of its whole context 
 
 From the [report](../omnicoder-m5-pro-v5/report.md) of LWIE 0.59.3-beta, with that version of LWIE in every chart.
 
-**Acceptance**
+**Figure 11. Acceptance**
 
 ![Acceptance](../omnicoder-m5-pro-v5/data/results/figures/acceptance.png)
 
-**Generation mtp on**
+**Figure 12. Generation mtp on**
 
 ![Generation mtp on](../omnicoder-m5-pro-v5/data/results/figures/generation-mtp-on.png)
 
-**Generation**
+**Figure 13. Generation**
 
 ![Generation](../omnicoder-m5-pro-v5/data/results/figures/generation.png)
 
-**Memory prompt**
+**Figure 14. Memory prompt**
 
 ![Memory prompt](../omnicoder-m5-pro-v5/data/results/figures/memory-prompt.png)
 
-**Memory reply**
+**Figure 15. Memory reply**
 
 ![Memory reply](../omnicoder-m5-pro-v5/data/results/figures/memory-reply.png)
 
-**Pair generation**
+**Figure 16. Pair generation**
 
 ![Pair generation](../omnicoder-m5-pro-v5/data/results/figures/pair-generation.png)
 
-**Pair prefill**
+**Figure 17. Pair prefill**
 
 ![Pair prefill](../omnicoder-m5-pro-v5/data/results/figures/pair-prefill.png)
 
-**Prefill mtp off**
+**Figure 18. Prefill mtp off**
 
 ![Prefill mtp off](../omnicoder-m5-pro-v5/data/results/figures/prefill-mtp-off.png)
 
-**Prefill**
+**Figure 19. Prefill**
 
 ![Prefill](../omnicoder-m5-pro-v5/data/results/figures/prefill.png)
 
-**Prose generation**
+**Figure 20. Prose generation**
 
 ![Prose generation](../omnicoder-m5-pro-v5/data/results/figures/prose-generation.png)
 
-**Prose throughput**
+**Figure 21. Prose throughput**
 
 ![Prose throughput](../omnicoder-m5-pro-v5/data/results/figures/prose-throughput.png)
 
-**Several generation**
+**Figure 22. Several generation**
 
 ![Several generation](../omnicoder-m5-pro-v5/data/results/figures/several-generation.png)
 
-**Several memory**
+**Figure 23. Several memory**
 
 ![Several memory](../omnicoder-m5-pro-v5/data/results/figures/several-memory.png)
 
-**Several throughput**
+**Figure 24. Several throughput**
 
 ![Several throughput](../omnicoder-m5-pro-v5/data/results/figures/several-throughput.png)
 
-**Speedup mtp off**
+**Figure 25. Speedup mtp off**
 
 ![Speedup mtp off](../omnicoder-m5-pro-v5/data/results/figures/speedup-mtp-off.png)
 
-**Speedup mtp on**
+**Figure 26. Speedup mtp on**
 
 ![Speedup mtp on](../omnicoder-m5-pro-v5/data/results/figures/speedup-mtp-on.png)
 
-**Speedup**
+**Figure 27. Speedup**
 
 ![Speedup](../omnicoder-m5-pro-v5/data/results/figures/speedup.png)
 
-**Texts generation**
+**Figure 28. Texts generation**
 
 ![Texts generation](../omnicoder-m5-pro-v5/data/results/figures/texts-generation.png)
 
-**Throughput**
+**Figure 29. Throughput**
 
 ![Throughput](../omnicoder-m5-pro-v5/data/results/figures/throughput.png)
 
@@ -426,39 +446,39 @@ From the [report](../omnicoder-m5-pro-v5/report.md) of LWIE 0.59.3-beta, with th
 
 From the [report](../omnicoder-omlx-m5-pro/report.md) of LWIE 0.59.18-beta.
 
-**First token**
+**Figure 30. First token**
 
 ![First token](../omnicoder-omlx-m5-pro/data/results/figures/first-token.png)
 
-**Generation mtp on**
+**Figure 31. Generation mtp on**
 
 ![Generation mtp on](../omnicoder-omlx-m5-pro/data/results/figures/generation-mtp-on.png)
 
-**Generation**
+**Figure 32. Generation**
 
 ![Generation](../omnicoder-omlx-m5-pro/data/results/figures/generation.png)
 
-**Memory prompt**
+**Figure 33. Memory prompt**
 
 ![Memory prompt](../omnicoder-omlx-m5-pro/data/results/figures/memory-prompt.png)
 
-**Memory reply**
+**Figure 34. Memory reply**
 
 ![Memory reply](../omnicoder-omlx-m5-pro/data/results/figures/memory-reply.png)
 
-**Request mtp on**
+**Figure 35. Request mtp on**
 
 ![Request mtp on](../omnicoder-omlx-m5-pro/data/results/figures/request-mtp-on.png)
 
-**Request**
+**Figure 36. Request**
 
 ![Request](../omnicoder-omlx-m5-pro/data/results/figures/request.png)
 
-**Speedup**
+**Figure 37. Speedup**
 
 ![Speedup](../omnicoder-omlx-m5-pro/data/results/figures/speedup.png)
 
-**Texts generation**
+**Figure 38. Texts generation**
 
 ![Texts generation](../omnicoder-omlx-m5-pro/data/results/figures/texts-generation.png)
 
@@ -466,94 +486,94 @@ From the [report](../omnicoder-omlx-m5-pro/report.md) of LWIE 0.59.18-beta.
 
 From the [report](../qwen4-beside-splash-v2/report.md) of Qwen4.
 
-**First token edit greedy**
+**Figure 39. First token edit greedy**
 
 ![First token edit greedy](../qwen4-beside-splash-v2/charts/first-token-edit-greedy.png)
 
-**First token edit sampled**
+**Figure 40. First token edit sampled**
 
 ![First token edit sampled](../qwen4-beside-splash-v2/charts/first-token-edit-sampled.png)
 
-**First token length long**
+**Figure 41. First token length long**
 
 ![First token length long](../qwen4-beside-splash-v2/charts/first-token-length-long.png)
 
-**First token length short**
+**Figure 42. First token length short**
 
 ![First token length short](../qwen4-beside-splash-v2/charts/first-token-length-short.png)
 
-**First token second turn**
+**Figure 43. First token second turn**
 
 ![First token second turn](../qwen4-beside-splash-v2/charts/first-token-second-turn.png)
 
-**First token short greedy**
+**Figure 44. First token short greedy**
 
 ![First token short greedy](../qwen4-beside-splash-v2/charts/first-token-short-greedy.png)
 
-**First token short sampled**
+**Figure 45. First token short sampled**
 
 ![First token short sampled](../qwen4-beside-splash-v2/charts/first-token-short-sampled.png)
 
-**Generation edit greedy**
+**Figure 46. Generation edit greedy**
 
 ![Generation edit greedy](../qwen4-beside-splash-v2/charts/generation-edit-greedy.png)
 
-**Generation edit sampled**
+**Figure 47. Generation edit sampled**
 
 ![Generation edit sampled](../qwen4-beside-splash-v2/charts/generation-edit-sampled.png)
 
-**Generation length long**
+**Figure 48. Generation length long**
 
 ![Generation length long](../qwen4-beside-splash-v2/charts/generation-length-long.png)
 
-**Generation length short**
+**Figure 49. Generation length short**
 
 ![Generation length short](../qwen4-beside-splash-v2/charts/generation-length-short.png)
 
-**Generation short greedy**
+**Figure 50. Generation short greedy**
 
 ![Generation short greedy](../qwen4-beside-splash-v2/charts/generation-short-greedy.png)
 
-**Generation short sampled**
+**Figure 51. Generation short sampled**
 
 ![Generation short sampled](../qwen4-beside-splash-v2/charts/generation-short-sampled.png)
 
-**Memory length long**
+**Figure 52. Memory length long**
 
 ![Memory length long](../qwen4-beside-splash-v2/charts/memory-length-long.png)
 
-**Memory short sampled**
+**Figure 53. Memory short sampled**
 
 ![Memory short sampled](../qwen4-beside-splash-v2/charts/memory-short-sampled.png)
 
-**Request edit greedy**
+**Figure 54. Request edit greedy**
 
 ![Request edit greedy](../qwen4-beside-splash-v2/charts/request-edit-greedy.png)
 
-**Request edit sampled**
+**Figure 55. Request edit sampled**
 
 ![Request edit sampled](../qwen4-beside-splash-v2/charts/request-edit-sampled.png)
 
-**Request length long**
+**Figure 56. Request length long**
 
 ![Request length long](../qwen4-beside-splash-v2/charts/request-length-long.png)
 
-**Request length short**
+**Figure 57. Request length short**
 
 ![Request length short](../qwen4-beside-splash-v2/charts/request-length-short.png)
 
-**Request short greedy**
+**Figure 58. Request short greedy**
 
 ![Request short greedy](../qwen4-beside-splash-v2/charts/request-short-greedy.png)
 
-**Request short sampled**
+**Figure 59. Request short sampled**
 
 ![Request short sampled](../qwen4-beside-splash-v2/charts/request-short-sampled.png)
 
-**Wired length long**
+**Figure 60. Wired length long**
 
 ![Wired length long](../qwen4-beside-splash-v2/charts/wired-length-long.png)
 
-**Wired short sampled**
+**Figure 61. Wired short sampled**
 
 ![Wired short sampled](../qwen4-beside-splash-v2/charts/wired-short-sampled.png)

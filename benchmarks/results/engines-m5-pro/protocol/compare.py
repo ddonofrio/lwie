@@ -416,7 +416,7 @@ def borrowed(folder, sub, names):
     """The charts of a study, shown from its own folder."""
     out = []
     for name, words in names:
-        out += [f"**{words}**", "", f"![{words}](../{folder}/{sub}/{name}.png)", ""]
+        out += [f"![{words}](../{folder}/{sub}/{name}.png)", ""]
     return out
 
 
@@ -429,6 +429,17 @@ def source_charts(data):
              *borrowed(data.sources["llama"], three, llama),
              "### Beside oMLX", "", f"From the [report](../{data.sources['omlx']}/report.md) of LWIE {data.omlx.summary['version']}.", "", *borrowed(data.sources["omlx"], three, omlx),
              "### Beside Splash", "", f"From the [report](../{data.sources['splash']}/report.md) of Qwen4.", "", *borrowed(data.sources["splash"], "charts", four)])
+
+
+def numbered(lines):
+    """Every figure gets its number and name above it, so that a reader can point at one."""
+    out, count = [], 0
+    for line in lines:
+        if line.startswith("!["):
+            count += 1
+            out += [f"**Figure {count}. {line[2:line.index(']')]}**", ""]
+        out.append(line)
+    return out
 
 
 def report(data, chosen):
@@ -483,7 +494,7 @@ def report(data, chosen):
              f"Speed: {'none' if not lost else len(lost)} of {count} comparisons of this report, by the median." + ("" if not lost else " " + "; ".join(lost) + "."), "",
              "Memory is reported as measured. LWIE sets aside the memory of its whole context at the start, so it uses more than an engine whose memory grows with the prompt on short prompts. The tables above have every value.", "",
              "## Every chart of the three comparisons", "", *source_charts(data)]
-    return "\n".join(text).rstrip() + "\n"
+    return "\n".join(numbered(text)).rstrip() + "\n"
 
 
 def main():
