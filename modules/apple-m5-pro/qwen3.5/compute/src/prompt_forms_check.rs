@@ -175,13 +175,17 @@ fn exact_prompt_forms_leave_the_same_bits_in_a_full_context() {
 /// The scores after a prompt whose last positions run in one exact pass (`end_pass`) are
 /// as near to those of plain steps as with blocks of four, over every remainder that it
 /// takes. The blocks before them bring most of the distance, and one length moves it
-/// either way, so the lengths decide together.
+/// either way, so the lengths decide together. `LWIE_END_PASS_TILES` replaces the whole
+/// tiles before the remainders, in ascending order.
 #[test]
 #[cfg(feature = "sampling")]
 #[ignore = "loads OmniCoder; requires exclusive machine access"]
 fn an_exact_end_is_as_near_to_plain_steps() {
     let (mut model, ids) = load(65_536);
-    let lengths: Vec<usize> = [93, 312].iter().flat_map(|tiles| (1..=15).map(move |rest| tiles * 32 + rest + 1)).collect();
+    let tiles = env::var("LWIE_END_PASS_TILES").unwrap_or_else(|_| "93,312".into());
+    let lengths: Vec<usize> = tiles.split(',').map(|n| n.parse::<usize>().unwrap())
+        .flat_map(|tiles| (1..=15).map(move |rest| tiles * 32 + rest + 1)).collect();
+    let ids: Vec<u32> = ids.iter().copied().cycle().take(*lengths.last().unwrap()).collect();
     let scores = |model: &mut NativeModel| {
         let ranked = model.every_score().unwrap();
         let mut scores = vec![0.0_f32; ranked.len()];
