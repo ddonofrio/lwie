@@ -479,6 +479,37 @@ impl NativeModel {
         (!lease.is_null()).then_some(OwnedMetal(lease))
     }
 
+    /// One residency set for each group of `names`, for a measurement: the `caches`, the work
+    /// space of a step (`step`), the short prompt's (`short`) and the one of wide passes (`wide`).
+    #[cfg(all(test, feature = "prefill-blocked", feature = "speculative"))]
+    fn lease_group(&self, name: &str) -> OwnedMetal {
+        let weights: std::collections::BTreeSet<_> = self.bindings.uploads().iter().map(|u| u.destination.buffer)
+            .chain(self.bindings.embedding.held_buffers().map(|[rows, _]| rows.buffer))
+            .chain(self._table.as_ref().map(|_| self.bindings.buffer_lengths().len())).collect();
+        let caches: std::collections::BTreeSet<_> = self.bindings.workspace.persistent().iter().flat_map(|p| match *p {
+            crate::decode_workspace::Persistent::Recurrent { history, state } => [history.start.buffer, state.start.buffer],
+            crate::decode_workspace::Persistent::Attention { key, value } => [key.start.buffer, value.start.buffer],
+        }).collect();
+        let memory: Vec<_> = match name {
+            "caches" => caches.iter().map(|&i| self.buffers[i].0).collect(),
+            "short" => vec![self.buffers[self.prompt_slot].0],
+            "wide" => vec![self.speculation.as_ref().unwrap()._buffer.0],
+            "step" => (0..self.buffers.len()).filter(|i| !weights.contains(i) && !caches.contains(i) && *i != self.prompt_slot)
+                .map(|i| self.buffers[i].0).collect(),
+            name => panic!("no group {name}"),
+        };
+        self.lease_handles(&memory)
+    }
+
+    /// A residency set of `memory`, live buffers of this device, for a measurement.
+    #[cfg(all(test, feature = "prefill-blocked", feature = "speculative"))]
+    fn lease_handles(&self, memory: &[*const c_void]) -> OwnedMetal {
+        println!("FIRST_GROUP buffers={}", memory.len());
+        let lease = unsafe { lwie_metal_prepare_weights(self.device.0, self.queue.0, memory.as_ptr(), memory.len()) };
+        assert!(!lease.is_null());
+        OwnedMetal(lease)
+    }
+
     /// Lease the work space without the thread that asks for it again, for a measurement.
     #[cfg(all(test, feature = "prefill-blocked", feature = "speculative"))]
     fn ready_workspace(&mut self, keep: bool) -> bool {

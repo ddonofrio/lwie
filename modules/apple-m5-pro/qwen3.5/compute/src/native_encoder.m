@@ -269,11 +269,25 @@ void lwie_metal_end(const void *raw_encoder) {
     [(__bridge id<MTLComputeCommandEncoder>)raw_encoder endEncoding];
 }
 
+// Only for a measurement: the first command since a mark, in milliseconds from its commit to
+// the start and end of its scheduling by the kernel and to its start and end on the GPU, and
+// how many commands there were.
+double lwie_metal_host_seconds(void);
+static double first_command[4];
+static int commands_since_mark;
+void lwie_metal_mark(void) { commands_since_mark = 0; memset(first_command, 0, sizeof first_command); }
+int lwie_metal_marked(double *out) { memcpy(out, first_command, sizeof first_command); return commands_since_mark; }
+
 int lwie_metal_submit(const void *raw_command, uint8_t *error, size_t capacity) {
     @autoreleasepool {
         id<MTLCommandBuffer> cb = (__bridge id<MTLCommandBuffer>)raw_command;
+        double committed = lwie_metal_host_seconds();
         [cb commit];
         [cb waitUntilCompleted];
+        if (commands_since_mark++ == 0) {
+            double at[4] = {cb.kernelStartTime, cb.kernelEndTime, cb.GPUStartTime, cb.GPUEndTime};
+            for (int i = 0; i < 4; ++i) first_command[i] = (at[i] - committed) * 1e3;
+        }
         if (cb.status == MTLCommandBufferStatusCompleted) return 0;
         copy_error(error, capacity, cb.error.localizedDescription ?: @"Metal command did not complete");
         return 1;
