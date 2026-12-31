@@ -303,11 +303,6 @@ impl State {
             "blocked" => model.set_blocked_prefill(true)?,
             _ => (),
         }
-        // Without it the first request, and one after a pause, waits for the memory.
-        match &head {
-            Some(head) => head.keep_ready(&mut model)?,
-            None => model.keep_ready()?,
-        };
         Ok(Self {
             model,
             text,
@@ -349,7 +344,6 @@ impl State {
         inputs: &[Input<'_>],
         emit: &mut Emit<'_>,
     ) -> Result<Value> {
-        self.model.arrive();
         // Special spellings parse as their tokens, as in llama.cpp.
         let mut prompts = Vec::with_capacity(inputs.len());
         for input in inputs {
@@ -392,7 +386,6 @@ impl State {
         emit: &mut Emit<'_>,
     ) -> Result<Value> {
         let (max, params) = sampling(&req["generation"])?;
-        self.model.arrive();
         let (owned, stable) = if ids.is_empty() {
             self.text.tokenize(req)?
         } else {
