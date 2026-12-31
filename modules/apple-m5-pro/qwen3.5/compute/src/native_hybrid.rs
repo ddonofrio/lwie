@@ -1277,12 +1277,11 @@ impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
     }
 
     #[cfg(feature = "prefill-fp16")]
-    fn solve_recurrence(&mut self, [n, stored]: [u32; 2], start: u32, r: crate::prefill::Recurrence) -> io::Result<()> {
+    fn solve_recurrence(&mut self, n: u32, start: u32, r: crate::prefill::Recurrence) -> io::Result<()> {
         let (_, x) = self.half_slots.ok_or_else(|| io::Error::other("Missing room for staged inputs"))?;
         if self.gate_half_norm || self.up_gate.is_some() || self.half_activation_source.is_some() || self.staged_only || n < 3 {
             return Err(io::Error::other("Incomplete FP16 projection"));
         }
-        const WIDTH: u32 = crate::qwen35::WIDTH as u32;
         let chunk = [n, start % 3].map(u32::to_le_bytes);
         for (kernel, groups, threads, bindings) in r.dispatches(n, x) {
             let inline = Some((bindings.len(), chunk.as_flattened()));
@@ -1290,9 +1289,14 @@ impl crate::prefill::PrefillEncoder for HybridEncoder<'_> {
             self.encoder()?.dispatch(kernel, groups, threads, &bindings, inline)?;
             self.encoder()?.buffer_barrier()?;
         }
-        self.staged_half_input = Some(HalfInput { source: r.mixed, positions: stored, columns: WIDTH, stride: WIDTH });
-        (self.share_half_input, self.staged_only) = (true, true);
         Ok(())
+    }
+
+    #[cfg(feature = "prefill-fp16")]
+    fn stage_solved_recurrence(&mut self, stored: u32, mixed: Slice) {
+        const WIDTH: u32 = crate::qwen35::WIDTH as u32;
+        self.staged_half_input = Some(HalfInput { source: mixed, positions: stored, columns: WIDTH, stride: WIDTH });
+        (self.share_half_input, self.staged_only) = (true, true);
     }
 
     #[cfg(all(test, feature = "prefill-fp16", feature = "mtp"))]

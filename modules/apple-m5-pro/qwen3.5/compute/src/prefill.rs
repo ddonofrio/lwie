@@ -200,10 +200,15 @@ pub(crate) trait PrefillEncoder: Encoder {
     fn solves_recurrence(&self) -> bool { false }
 
     /// Run the convolution, the recurrence and its gated output in blocks of
-    /// positions, from absolute position `start`. The output is the input of
-    /// the next projection, which names `mixed`.
+    /// positions, from absolute position `start`. A caller that copies the state
+    /// does so before `stage_solved_recurrence`.
     #[cfg(feature = "prefill-fp16")]
-    fn solve_recurrence(&mut self, _rows: [u32; 2], _start: u32, _ranges: Recurrence) -> io::Result<()> { Err(unsupported()) }
+    fn solve_recurrence(&mut self, _positions: u32, _start: u32, _ranges: Recurrence) -> io::Result<()> { Err(unsupported()) }
+
+    /// Make that output, of `_stored` positions, the input of the next projection,
+    /// which names `_mixed`. Only that projection may follow.
+    #[cfg(feature = "prefill-fp16")]
+    fn stage_solved_recurrence(&mut self, _stored: u32, _mixed: Slice) {}
 
     /// Keep what the recurrence is about to read: the raw projections, Z, the two gates,
     /// the ring and the state.
@@ -718,13 +723,18 @@ impl Workspace {
                         #[cfg(feature = "prefill-fp16")]
                         {
                             let [pairs, solved] = self.recurrence_scratch();
-                            e.solve_recurrence(rows, start as u32, Recurrence {
+                            e.solve_recurrence(self.n as u32, start as u32, Recurrence {
                                 qkv: self.qkv.slice, z: self.z.slice, alpha: self.alpha.slice, beta: self.beta.slice,
                                 history: work.history, state: work.state, convolution: w.convolution, a: w.a, dt_bias: w.dt_bias,
                                 norm: w.norm, pairs, solved, mixed: self.mixed.slice,
                             })?;
+                            // The next block may write the state before this block's next barrier.
                             #[cfg(feature = "speculative")]
-                            copy_state(e, &mut copy)?;
+                            if copy.is_some() {
+                                copy_state(e, &mut copy)?;
+                                e.buffer_barrier()?;
+                            }
+                            e.stage_solved_recurrence(self.storage_n as u32, self.mixed.slice);
                             if adds { e.add_next_projection()?; }
                             self.project(e, w.output, self.mixed, residual, HIDDEN, HIDDEN)?;
                         }
