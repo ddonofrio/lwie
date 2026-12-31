@@ -1,5 +1,7 @@
 **What was measured.** LWIE 0.59.3-beta, commit [`49b680a86861cdd20a98cfbd6f7a500315b8183f`](https://github.com/ddonofrio/lwie/tree/49b680a86861cdd20a98cfbd6f7a500315b8183f) of `main` with its default settings, and Splash 1.9.1 at `4250b866`, both with Qwen4-35B-A3B UD-IQ4_XS, one request at a time, on a Mac mini with M5 Pro and 24 GB, on 30 December 2026. LWIE guesses with incoai's DFlash2 draft and Splash with the draft of its own launch. [The steady testbed](../../steady.md) watched the clock, with the fan at its maximum. This is one of the two series of the beta. [The other](../omnicoder-m5-pro-v5/report.md) measures Qwen3.5 beside llama.cpp at the same commit.
 
+**What changed since.** The LWIE of the [comparison with oMLX](../omnicoder-omlx-m5-pro/report.md) is 0.59.18-beta, commit [`fb37050a8a72e28e221bddad1d372e86da663d0d`](https://github.com/ddonofrio/lwie/tree/fb37050a8a72e28e221bddad1d372e86da663d0d). Between `49b680a8` and that commit the code of the Qwen4 module changed in one rule: an idle model now keeps its memory resident until it unloads, and before it let go ten minutes after the last request. The longest process of LWIE in this series lasted under six minutes, so the rule could not act in it, and its values stand for both commits.
+
 **Speed.** LWIE is ahead at every point: tokens a second, first token and whole request, on short prompts, on rewritten texts, on new texts of 64 to 129,000 tokens and on second turns.
 
 **Replies behind each point.** Each engine made 8 in four processes, in mirrored order.

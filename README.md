@@ -6,7 +6,7 @@ LWIE, pronounced *Louie*, is an inference optimization framework that combines a
 
 LWIE began as a small experiment to test a simple hypothesis: could a specialized inference engine extract more performance from a specific model and hardware combination than existing general-purpose engines? What started as an investigation into memory layout and GPU efficiency evolved into a framework for systematically discovering, implementing, and validating inference optimizations.
 
-**Beta · 0.59.18-beta.** [Build, install and verify LWIE on a Mac](docs/install.md). Try the [Rust SDK](sdk/README.md) on Apple M5 Pro. Explore the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
+**Beta · 0.59.19-beta.** [Build, install and verify LWIE on a Mac](docs/install.md). Try the [Rust SDK](sdk/README.md) on Apple M5 Pro. Explore the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
 
 ## Features
 
@@ -47,15 +47,11 @@ Qwen4-35B-A3B UD-IQ4_XS · LWIE 0.59.3-beta vs. Splash 1.9.1, each engine with i
 <table>
 <tr>
 <td width="50%" valign="top"><img src="benchmarks/results/qwen4-beside-splash-v2/charts/generation-short-sampled.png" alt="Short-prompt generation: up to 182.1 vs. 113.2 tokens/s on the Go function (+33.8% to +60.8% across the four prompts)." width="100%"><br>Short-prompt generation: up to 182.1 vs. 113.2 tokens/s on the Go function (+33.8% to +60.8% across the four prompts).</td>
-<td width="50%" valign="top"><img src="benchmarks/results/qwen4-beside-splash-v2/charts/first-token-short-sampled.png" alt="Time to first token, prompts of about 40 tokens: 0.08 vs. 0.52 s on the Go function (83.8% lower; lower is better). From 4,000 to 129,000 tokens, at temperature 0, it is 6% to 10% lower." width="100%"><br>Time to first token, prompts of about 40 tokens: 0.08 vs. 0.52 s on the Go function (83.8% lower; lower is better). From 4,000 to 129,000 tokens, at temperature 0, it is 6% to 10% lower.</td>
-</tr>
-<tr>
-<td width="50%" valign="top"><img src="benchmarks/results/qwen4-beside-splash-v2/charts/generation-edit-sampled.png" alt="Edited text generation: LWIE 420–474 vs. Splash 195–218 tokens/s." width="100%"><br>Edited text generation: LWIE 420–474 vs. Splash 195–218 tokens/s.</td>
 <td width="50%" valign="top"><img src="benchmarks/results/qwen4-beside-splash-v2/charts/request-short-sampled.png" alt="Whole request: 5.71 vs. 9.56 s on the Go function (40.3% lower; lower is better)." width="100%"><br>Whole request: 5.71 vs. 9.56 s on the Go function (40.3% lower; lower is better).</td>
 </tr>
 </table>
 
-LWIE is ahead at every measured point of speed, from short prompts to 129,000 tokens. These are selected results, not a claim of superiority on every workload. Splash uses less memory in most measured cases: by at most 0.8 GB in the process, and by up to 1.4 GB in the wired memory of the whole Mac. This build passes the output fidelity protocol.
+LWIE is ahead at every measured point of speed, from short prompts to 129,000 tokens. The first token of a prompt of about 40 tokens comes after 0.08 vs. 0.52 s on the Go function, and rewritten texts run at 420–474 vs. 195–218 tokens/s. These are selected results, not a claim of superiority on every workload. Splash uses less memory in most measured cases: by at most 0.8 GB in the process, and by up to 1.4 GB in the wired memory of the whole Mac. This build passes the output fidelity protocol.
 
 [Full performance report — LWIE vs. Splash](benchmarks/results/qwen4-beside-splash-v2/report.md) · [Method](benchmarks/qwen4-comparison.md#the-short-plan-with-the-default-settings) · [Reproduction](benchmarks/qwen4-comparison.md#run-it)
 
@@ -79,6 +75,23 @@ MTP is multi-token prediction: the engine guesses the next tokens, called drafts
 The advantages are particularly evident at longer contexts. In these coding replies nearly every draft is accepted, which is the best case for MTP. LWIE's generation lead with adaptive MTP is smaller on other text: at 10K tokens, +65% on code, +35% on conversation and +25% on prose. The full report also covers memory, variability and parallel requests.
 
 [Full performance report — LWIE vs. llama.cpp](benchmarks/results/omnicoder-m5-pro-v5/report.md) · [Method](benchmarks/results/omnicoder-m5-pro-v5/method.md) · [Reproduction](benchmarks/results/omnicoder-m5-pro-v5/reproduce.md)
+
+### Qwen3.5 (OmniCoder-9B) — LWIE vs. oMLX
+
+OmniCoder-9B, 8 bits (Q8_0 in LWIE, MLX in oMLX) · LWIE 0.59.18-beta vs. oMLX 0.8.10.dev1 · coding prompts of 10K to 125K tokens · 1,024 output tokens · temperature 0 · 2026-12-30 to 2026-12-31.
+
+<table>
+<tr>
+<td width="50%" valign="top"><img src="benchmarks/results/omnicoder-omlx-m5-pro/data/results/figures/generation-mtp-on.png" alt="Generation with MTP: 99.5 vs. 41.9 tokens/s at 125K (+137.2%)." width="100%"><br>Generation with MTP: 99.5 vs. 41.9 tokens/s at 125K (+137.2%).</td>
+<td width="50%" valign="top"><img src="benchmarks/results/omnicoder-omlx-m5-pro/data/results/figures/request-mtp-on.png" alt="Whole request with MTP: 131.5 vs. 165.6 s at 125K (20.6% lower; lower is better)." width="100%"><br>Whole request with MTP: 131.5 vs. 165.6 s at 125K (20.6% lower; lower is better).</td>
+</tr>
+</table>
+
+Both engines choose their number of drafts: LWIE with adaptive MTP, its default, and oMLX with its own. OmniCoder comes without a prediction head, so both use the one of Qwen3.5-9B. The values are beside the better of oMLX's two memory limits, its default and `--memory-guard aggressive`.
+
+The coding replies accept nearly every draft, which favors MTP in both engines. On other text the drafts help less. At 10K LWIE generates 0.1% faster and ends the request 2.0% sooner on prose and 1.3% faster and ends the request 2.9% sooner on conversation. The least favorable coding request of LWIE comes out as follows. Without MTP, at 10K LWIE takes 2.2% less time. With MTP, at 20K LWIE takes 19.1% less time. LWIE uses more memory on short prompts, by up to 2.5 GiB at 10K conversation, and less on the longest ones. The report lists every point where LWIE does not lead.
+
+[Full performance report — LWIE vs. oMLX](benchmarks/results/omnicoder-omlx-m5-pro/report.md) · [Method and differences](benchmarks/results/omnicoder-omlx-m5-pro/method.md) · [Reproduction](benchmarks/results/omnicoder-omlx-m5-pro/reproduce.md)
 
 Every other speed figure in this repository is [provisional, unless its page says that it was measured on the steady testbed](benchmarks/results/README.md#which-speeds-are-final).
 
