@@ -260,3 +260,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Name the settings and requests in the Splash charts](2026-12-30-splash-chart-names.md)
 - [Four more prompt forms that keep the bits](2026-12-31-four-prompt-forms.md)
 - [Read the last positions of a prompt in one exact pass](2026-12-31-exact-prompt-end.md)
+- [Pass the feed-forward activation in the order that its product reads](2026-12-31-panel-inputs.md)

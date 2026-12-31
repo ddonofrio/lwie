@@ -32,13 +32,18 @@ pub struct PromptForms {
     /// With `staged_inputs`, each product that ends in a residual adds it to the hidden
     /// state. Nearly twice as many blocks then share an expansion in the same memory.
     pub added_residuals: bool,
+    /// In a full block, the feed-forward up product writes the input of the down product in
+    /// panels of 64 positions, the order in which its tiles read it.
+    pub panel_inputs: bool,
+    /// With `panel_inputs` and `tail_kernels`, the last block does it too.
+    pub narrow_panels: bool,
 }
 
 impl PromptForms {
     /// The forms that keep every bit.
     pub const EXACT: Self = Self {
         tail_kernels: true, padded_tiles: true, last_pass: true, end_pass: false, device_queries: true, narrow_queries: true, recurrent_inputs: true,
-        packed_recurrence: true, narrow_inputs: true, staged_inputs: true, added_residuals: true,
+        packed_recurrence: true, narrow_inputs: true, staged_inputs: true, added_residuals: true, panel_inputs: true, narrow_panels: true,
     };
 
     /// What a session takes unless told otherwise.
@@ -48,7 +53,8 @@ impl PromptForms {
     pub fn names(self) -> Vec<&'static str> {
         [("tail_kernels", self.tail_kernels), ("padded_tiles", self.padded_tiles), ("last_pass", self.last_pass), ("end_pass", self.end_pass),
             ("device_queries", self.device_queries), ("narrow_queries", self.narrow_queries), ("recurrent_inputs", self.recurrent_inputs), ("packed_recurrence", self.packed_recurrence),
-            ("narrow_inputs", self.narrow_inputs), ("staged_inputs", self.staged_inputs), ("added_residuals", self.added_residuals)]
+            ("narrow_inputs", self.narrow_inputs), ("staged_inputs", self.staged_inputs), ("added_residuals", self.added_residuals),
+            ("panel_inputs", self.panel_inputs), ("narrow_panels", self.narrow_panels)]
             .into_iter().filter_map(|(name, on)| on.then_some(name)).collect()
     }
 
@@ -80,6 +86,8 @@ impl std::str::FromStr for PromptForms {
                 "narrow_inputs" => &mut forms.narrow_inputs,
                 "staged_inputs" => &mut forms.staged_inputs,
                 "added_residuals" => &mut forms.added_residuals,
+                "panel_inputs" => &mut forms.panel_inputs,
+                "narrow_panels" => &mut forms.narrow_panels,
                 _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{VARIABLE} has no form {name:?}"))),
             } = true;
         }
@@ -95,7 +103,7 @@ mod tests {
     fn forms_come_by_name_and_the_served_ones_add_the_pass_at_the_end() {
         let forms = |names: &str| names.parse::<PromptForms>().unwrap();
         assert_eq!(forms("none"), PromptForms::default());
-        assert_eq!(forms("tail_kernels,padded_tiles,last_pass,device_queries,narrow_queries,recurrent_inputs,packed_recurrence,narrow_inputs,staged_inputs,added_residuals"), PromptForms::EXACT);
+        assert_eq!(forms("tail_kernels,padded_tiles,last_pass,device_queries,narrow_queries,recurrent_inputs,packed_recurrence,narrow_inputs,staged_inputs,added_residuals,panel_inputs,narrow_panels"), PromptForms::EXACT);
         assert_eq!(PromptForms { end_pass: false, ..PromptForms::SERVED }, PromptForms::EXACT);
         assert_eq!(forms(&PromptForms::SERVED.names().join(",")), PromptForms::SERVED);
         assert!(forms("none").names().is_empty());
