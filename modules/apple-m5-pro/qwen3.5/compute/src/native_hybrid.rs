@@ -301,7 +301,7 @@ pub(super) struct Seats {
 
 struct HybridEncoder<'a> {
     profile: Option<Profile>,
-    queue: &'a OwnedMetal,
+    queue: &'a super::residency::Queue,
     pending: Option<Pending>,
     pipelines: &'a Pipelines,
     handles: &'a [*const c_void],

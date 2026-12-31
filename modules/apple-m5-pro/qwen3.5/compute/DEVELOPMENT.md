@@ -106,6 +106,18 @@ done
 
 The first check also breaks each panel kernel and requires that the session refuses it. Require equal state, caches, scores and replies from the four bit checks. Set `LWIE_FORMS_BITS=exact` to compare only the forms that keep the bits, together, with the plain path in the first two. `end_pass` changes the last positions, so `an_exact_end_is_as_near_to_plain_steps` measures its distance from plain steps instead. Two more checks do that for `recurrent_blocks`: one for its kernels on the inputs of a real prompt, against the formulas in FP64, and one for the state after twelve lengths. Compare long replies token by token too before a change to either form. The measurement alternates the arms in one process and times the usual pass twice. Set `LWIE_FORMS_TOKENS`, `LWIE_FORMS_ARMS` and `LWIE_FORMS_VISITS` to change its lengths, arms and visits. `LWIE_FORMS_BLOCKS` sets the blocks that share an expansion.
 
+## Check the memory between requests
+
+Set `LWIE_TEST_GGUF` to OmniCoder-9B Q8_0 and `LWIE_MTP_GGUF` to its prediction head, on an idle Apple M5 Pro.
+
+```sh
+for check in a_model_unloads_during_a_beat idle_request_measure; do
+  cargo test --locked --release --lib "$check" -- --ignored --test-threads=1 --nocapture || exit 1
+done
+```
+
+The first loads and drops a model 100 times at different moments of a beat (`LWIE_UNLOADS`). The second times requests after pauses with only the weights in a residency set (`main`), with the rest too but no thread (`ready`) and as served (`beat`). `LWIE_IDLE_TOKENS`, `LWIE_IDLE_SECONDS`, `LWIE_IDLE_ARMS`, `LWIE_IDLE_VISITS` and `LWIE_IDLE_CONTEXT` change its lengths, pauses, arms, visits and context. Compare the memory of the process, its processor time and the idle power on a loaded daemon.
+
 ## Check paired generation defaults
 
 Set `LWIE_TEST_GGUF` to OmniCoder-9B Q8_0. Run the three device checks sequentially on an idle Apple M5 Pro with the standard features.
