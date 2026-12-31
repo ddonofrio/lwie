@@ -26,8 +26,18 @@ class Joined(unittest.TestCase):
                 case = next(c for c in self.data.lengths() if compare.label_of(c) == f"{row['x']}K")
                 self.assertAlmostEqual(self.data.value(compare.OMLX, case, setting, metric)[0], float(row["value"]), places=4)
 
-    def test_lwie_on_qwen35_is_the_newest_version(self):
-        self.assertEqual(self.data.ours.summary["version"], max(self.data.llama.summary["version"], self.data.omlx.summary["version"], key=lambda v: tuple(map(int, v.split("-")[0].split(".")))))
+    def test_lwie_beside_a_rival_is_the_one_of_that_study(self):
+        """Each study times its own request, so LWIE's first token beside llama.cpp is not the one beside oMLX."""
+        self.assertEqual(self.data.llama.summary["version"], self.data.omlx.summary["version"])
+        first, case = compare.METRICS[1], "sweep-code-100000-x1"
+        for rival, study in ((compare.LLAMA, self.data.llama), (compare.OMLX, self.data.omlx)):
+            self.assertEqual(self.data.value(compare.LWIE, case, compare.DRAFTS, first, rival), study.stat(case, "lwie-default", "ttft_ns", 1e9))
+            rows = [r for r in published(compare.SOURCES["llama" if rival == compare.LLAMA else "omlx"], "generation") if r["arm"] == "lwie-default"]
+            self.assertTrue(rows)
+            for row in rows:
+                found = next(c for c in self.data.lengths() if compare.label_of(c) == f"{row['x']}K")
+                self.assertAlmostEqual(self.data.value(compare.LWIE, found, compare.DRAFTS, compare.METRICS[0], rival)[0], float(row["value"]), places=4)
+        self.assertNotEqual(self.data.value(compare.LWIE, case, compare.DRAFTS, first, compare.LLAMA), self.data.value(compare.LWIE, case, compare.DRAFTS, first, compare.OMLX))
 
     def test_llama_keeps_the_values_of_its_report(self):
         rows = [r for r in published(compare.SOURCES["llama"], "generation") if r["arm"] == "llama-mtp"]

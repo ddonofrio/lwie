@@ -1411,8 +1411,8 @@ z
    <g id="patch_3">
     <path d="M 103.68 322.56 
 L 204.12 322.56 
-L 204.12 291.791095 
-L 103.68 291.791095 
+L 204.12 291.812396 
+L 103.68 291.812396 
 z
 " clip-path="url(#p02b629287d)" style="fill: #006a96"/>
    </g>
@@ -1451,28 +1451,13 @@ L 737.1 322.56
 " style="fill: none; stroke: #9fb0c0; stroke-width: 0.8; stroke-linejoin: miter; stroke-linecap: square"/>
    </g>
    <g id="LineCollection_1">
-    <path d="M 153.9 291.812396 
+    <path d="M 153.9 291.822826 
 L 153.9 291.769765 
 " clip-path="url(#p02b629287d)" style="fill: none; stroke: #182738; stroke-width: 1.2"/>
    </g>
    <g id="text_14">
-    <!-- 541.0 -->
+    <!-- 540.7 -->
     <g style="fill: #182738" transform="translate(137.438828 286.105776) scale(0.115 -0.115)">
-     <use xlink:href="#DejaVuSans-35"/>
-     <use xlink:href="#DejaVuSans-34" transform="translate(63.623047 0)"/>
-     <use xlink:href="#DejaVuSans-31" transform="translate(127.246094 0)"/>
-     <use xlink:href="#DejaVuSans-2e" transform="translate(190.869141 0)"/>
-     <use xlink:href="#DejaVuSans-30" transform="translate(222.65625 0)"/>
-    </g>
-   </g>
-   <g id="LineCollection_2">
-    <path d="M 315.9 267.005584 
-L 315.9 266.942413 
-" clip-path="url(#p02b629287d)" style="fill: none; stroke: #182738; stroke-width: 1.2"/>
-   </g>
-   <g id="text_15">
-    <!-- 977.4 -->
-    <g style="fill: #182738" transform="translate(299.438828 261.278424) scale(0.115 -0.115)">
      <defs>
       <path id="DejaVuSans-37" d="M 525 4666 
 L 3525 4666 
@@ -1485,6 +1470,21 @@ L 525 4666
 z
 " transform="scale(0.015625)"/>
      </defs>
+     <use xlink:href="#DejaVuSans-35"/>
+     <use xlink:href="#DejaVuSans-34" transform="translate(63.623047 0)"/>
+     <use xlink:href="#DejaVuSans-30" transform="translate(127.246094 0)"/>
+     <use xlink:href="#DejaVuSans-2e" transform="translate(190.869141 0)"/>
+     <use xlink:href="#DejaVuSans-37" transform="translate(222.65625 0)"/>
+    </g>
+   </g>
+   <g id="LineCollection_2">
+    <path d="M 315.9 267.005584 
+L 315.9 266.942413 
+" clip-path="url(#p02b629287d)" style="fill: none; stroke: #182738; stroke-width: 1.2"/>
+   </g>
+   <g id="text_15">
+    <!-- 977.4 -->
+    <g style="fill: #182738" transform="translate(299.438828 261.278424) scale(0.115 -0.115)">
      <use xlink:href="#DejaVuSans-39"/>
      <use xlink:href="#DejaVuSans-37" transform="translate(63.623047 0)"/>
      <use xlink:href="#DejaVuSans-37" transform="translate(127.246094 0)"/>

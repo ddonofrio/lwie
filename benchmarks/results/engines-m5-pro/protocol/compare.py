@@ -17,8 +17,8 @@ import matplotlib.pyplot as plt  # noqa: E402
 STUDY = Path(__file__).resolve().parent.parent
 RESULTS = STUDY.parent
 # The folder of each study. A newer series of an engine changes its line here alone.
-SOURCES = {"llama": "omnicoder-m5-pro-v5", "omlx": "omnicoder-omlx-m5-pro", "splash": "qwen4-beside-splash-v2"}
-# The study whose LWIE stands in the charts of Qwen3.5: the newest measured version.
+SOURCES = {"llama": "omnicoder-m5-pro-v6", "omlx": "omnicoder-omlx-m5-pro", "splash": "qwen4-beside-splash-v2"}
+# The study whose LWIE stands in the charts of memory of Qwen3.5.
 NEWEST = "omlx"
 
 LLAMA, OMLX, SPLASH, LWIE, LWIE4 = "llama.cpp", "oMLX", "Splash", "LWIE", "LWIE, Qwen4"
@@ -142,15 +142,21 @@ class Data:
         self.ours = self.omlx if newest == "omlx" else self.llama
         self.splash = splash(results / sources["splash"])
 
-    def value(self, engine, case, setting, metric):
-        """One engine at one case of Qwen3.5."""
+    def study(self, rival):
+        """The study that measured LWIE beside this engine. Each one times its own request, so LWIE's value belongs beside that rival alone."""
+        return self.llama if rival == LLAMA else self.omlx
+
+    def value(self, engine, case, setting, metric, beside=None):
+        """One engine at one case of Qwen3.5. `beside` names the rival whose study gives LWIE's value."""
         _, _, column, scale, _, higher, _ = metric
         if engine == OMLX:
             return self.omlx.better(case, setting, column, scale, higher)
-        study = self.ours if engine == LWIE else self.llama
+        study = (self.study(beside) if beside else self.ours) if engine == LWIE else self.llama
         return study.stat(case, ARMS[engine][setting == DRAFTS], column, scale)
 
-    def cases(self):
+    def cases(self, rival=None):
+        if rival:
+            return self.study(rival).cases()
         return [c for c in self.ours.cases() if c in self.llama.cases() or c in self.omlx.cases()]
 
     def lengths(self):
@@ -159,9 +165,9 @@ class Data:
     def leads(self, metric, setting):
         """LWIE's change against each rival at each case of Qwen3.5, in percent."""
         out = {}
-        for case in self.cases():
-            ours = self.value(LWIE, case, setting, metric)
-            for rival in (LLAMA, OMLX):
+        for rival in (LLAMA, OMLX):
+            for case in self.cases(rival):
+                ours = self.value(LWIE, case, setting, metric, rival)
                 theirs = self.value(rival, case, setting, metric)
                 if ours and theirs:
                     out[case, rival] = change(ours[0], theirs[0])
@@ -372,21 +378,20 @@ def cell(stat, ours=None):
     return number(stat[0]) + (f" ({change(ours[0], stat[0]):+.1f}%)" if ours else "")
 
 
-def tables3(data, metrics):
-    """One table for each measure and setting: the three engines of Qwen3.5, and LWIE's change in parentheses beside each rival."""
+def tables3(data, metrics, rival):
+    """One table for each measure and setting: LWIE and one rival of Qwen3.5, both from the study of that rival, with LWIE's change in parentheses."""
     out = []
+    drafts = {LLAMA: "MTP, 4 drafts", OMLX: "adaptive MTP", LWIE: "adaptive MTP"}
     for metric in metrics:
         for setting in (PLAIN, DRAFTS):
             rows = []
-            for case in data.cases():
-                ours = data.value(LWIE, case, setting, metric)
-                rivals = [data.value(e, case, setting, metric) for e in (LLAMA, OMLX)]
-                if ours and any(rivals):
-                    rows.append(f"| {label_of(case)} | {cell(ours)} | {cell(rivals[0], ours)} | {cell(rivals[1], ours)} |")
+            for case in data.cases(rival):
+                ours, theirs = data.value(LWIE, case, setting, metric, rival), data.value(rival, case, setting, metric)
+                if ours and theirs:
+                    rows.append(f"| {label_of(case)} | {cell(ours)} | {cell(theirs, ours)} |")
             if rows:
-                drafts = {LLAMA: "MTP, 4 drafts", OMLX: "adaptive MTP", LWIE: "adaptive MTP"}
-                head = [f"{e} · {drafts[e]}" if setting == DRAFTS else e for e in (LWIE, LLAMA, OMLX)]
-                out += [f"**{metric[1]} ({metric[4]}). {setting}**", "", f"| Prompt | {head[0]} | {head[1]} | {head[2]} |", "| --- | ---: | ---: | ---: |", *rows, ""]
+                head = [f"{e} · {drafts[e]}" if setting == DRAFTS else e for e in (LWIE, rival)]
+                out += [f"**{metric[1]} ({metric[4]}). {setting}**", "", f"| Prompt | {head[0]} | {head[1]} |", "| --- | ---: | ---: |", *rows, ""]
     return out
 
 
@@ -468,18 +473,19 @@ def report(data, chosen):
         "So in those charts LWIE and Splash share a model, and the distance from LWIE to llama.cpp and oMLX joins the engine and the model. "
         "The [tables](#qwen35-in-numbers-lwie-llamacpp-and-omlx) and the [charts of each comparison](#every-chart-of-the-three-comparisons) have LWIE beside llama.cpp and oMLX on OmniCoder-9B itself.", "",
         "| Engine | Version | Model and weights | Drafts | Source of its values |", "| --- | --- | --- | --- | --- |",
-        f"| LWIE on Qwen3.5 | {ours} | OmniCoder-9B, GGUF Q8_0 | Adaptive MTP, its default | [Comparison with oMLX](../{data.sources['omlx']}/report.md) |" if data.ours is data.omlx else
-        f"| LWIE on Qwen3.5 | {ours} | OmniCoder-9B, GGUF Q8_0 | Adaptive MTP, its default | [Comparison with llama.cpp](../{data.sources['llama']}/report.md) |",
-        f"| llama.cpp | `7b923e60` | OmniCoder-9B, GGUF Q8_0 | MTP with 4 drafts | [Comparison with llama.cpp](../{data.sources['llama']}/report.md), {data.llama.summary['rounds']} rounds |",
+        f"| LWIE on Qwen3.5 | {ours} | OmniCoder-9B, GGUF Q8_0 | Adaptive MTP, its default | Beside each engine, the comparison with that engine: [llama.cpp](../{data.sources['llama']}/report.md), {data.llama.summary['rounds']['lwie']} rounds, and [oMLX](../{data.sources['omlx']}/report.md), {rounds['lwie'][0] if isinstance(rounds['lwie'], list) else rounds['lwie']} rounds |",
+        f"| llama.cpp | `7b923e60` | OmniCoder-9B, GGUF Q8_0 | MTP with 4 drafts | [Comparison with llama.cpp](../{data.sources['llama']}/report.md), {data.llama.summary['rounds']['llama']} rounds |",
         f"| oMLX | {data.omlx.summary['omlx']} | OmniCoder-9B, MLX 8 bits | Its own adaptive MTP | [Comparison with oMLX](../{data.sources['omlx']}/report.md), {rounds['omlx'][0]} to {rounds['omlx'][1]} rounds |",
         f"| Splash | 1.9.1 | Qwen4-35B-A3B, UD-IQ4_XS | The draft of its own launch | [Comparison with Splash](../{data.sources['splash']}/report.md), 8 replies in 4 processes |",
         f"| LWIE on Qwen4 | 0.59.3-beta | Qwen4-35B-A3B, UD-IQ4_XS | DFlash2 | The same. [Its values stand for {ours}](../{data.sources['splash']}/report.md) |", "",
         "MTP is multi-token prediction: the engine guesses the next tokens, called drafts, and checks them in one pass. Every reply has 1,024 tokens, and each engine answers one request at a time. "
         "The fan is at its maximum for every engine. Each value is the median of its rounds or replies, and its line joins the lowest and the highest.", "",
     ]
-    if data.ours is not data.llama and ours != old:
-        text += [f"In the tables LWIE on Qwen3.5 has its newest values, those of {ours}. llama.cpp was measured beside LWIE {old}, and its values are those of that series. "
-                 "The [method](method.md#one-value-of-lwie-on-qwen35) states what differs between the two series.", ""]
+    if ours != old:
+        raise SystemExit(f"LWIE on Qwen3.5 is {old} beside llama.cpp and {ours} beside oMLX: the report states one version")
+    text += ["LWIE on Qwen3.5 was measured twice at this version, beside llama.cpp and beside oMLX. The two comparisons time different requests: beside llama.cpp the first request of a new process, for both engines, "
+             "and beside oMLX the request after a short one. So the tables have LWIE's values of each comparison beside the engine of that comparison alone. "
+             "The [method](method.md#two-values-of-lwie-on-qwen35) states it.", ""]
     text += ["## The four engines at one prompt length", "",
              f"A prompt of {NOMINAL[chosen[1]]:,} tokens, the length at which all four engines have a value. "
              "Higher is better in every chart of speed: the charts show the time to the first token as the prompt tokens read in a second, and the time of the whole request as the requests finished in an hour. The tables have the times in seconds.", ""]
@@ -493,13 +499,18 @@ def report(data, chosen):
              *figure("lead-by-length", "How much faster LWIE is than each engine"),
              "### Generation speed by kind of text", "", *figure("texts-generation", "Generation speed by kind of text"),
              "## Memory", "",
-             "The three engines that ran OmniCoder-9B, LWIE among them, with MTP. The memory is the wired memory of the Mac above its level before the process. LWIE sets aside the memory of a context of 131,072 tokens for a prompt of any length, and oMLX's grows with the prompt. "
+             "The three engines that ran OmniCoder-9B, LWIE among them, with MTP. The memory is the wired memory of the Mac above its level before the process. LWIE sets aside the memory of a context of 131,072 tokens for a prompt of any length, and oMLX's grows with the prompt. LWIE's line is the one of its comparison with oMLX, and the tables have its memory in each comparison. "
              "On Qwen4 the Splash study reads the peak of the process and the wired memory of the whole Mac, which are other quantities, so they are in the [tables](#qwen4-lwie-and-splash) alone.", ""]
     for metric in MEMORY:
         text += [*figure(f"{metric[0]}-by-length", metric[1])]
     text += ["## Qwen3.5 in numbers: LWIE, llama.cpp and oMLX", "",
-             f"OmniCoder-9B in 8 bits. The percentage beside a rival is the change of LWIE against it. LWIE is {ours}. Each value of oMLX is the better one of its two memory limits.", "",
-             *tables3(data, METRICS), *tables3(data, MEMORY),
+             f"OmniCoder-9B in 8 bits. The percentage beside a rival is the change of LWIE against it. LWIE is {ours} in both comparisons.", "",
+             "### LWIE and llama.cpp", "",
+             "Both engines answer the timed request as the first one of a new process, so the time to the first token and the whole request hold what a first request costs each engine.", "",
+             *tables3(data, METRICS, LLAMA), *tables3(data, MEMORY, LLAMA),
+             "### LWIE and oMLX", "",
+             "Both engines answer a short request before the timed one. Each value of oMLX is the better one of its two memory limits.", "",
+             *tables3(data, METRICS, OMLX), *tables3(data, MEMORY, OMLX),
              "## Qwen4: LWIE and Splash", "",
              "Qwen4-35B-A3B. The percentage beside Splash is the change of LWIE against it. The replies that repeat their request stand apart, as in the report of that study: "
              "an engine can guess such a reply from the request at almost no cost.", "", *tables4(data),

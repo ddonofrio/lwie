@@ -1317,8 +1317,8 @@ z
    <g id="patch_3">
     <path d="M 103.68 322.56 
 L 204.12 322.56 
-L 204.12 274.274772 
-L 103.68 274.274772 
+L 204.12 274.273497 
+L 103.68 274.273497 
 z
 " clip-path="url(#p02b629287d)" style="fill: #006a96"/>
    </g>
@@ -1358,12 +1358,12 @@ L 737.1 322.56
    </g>
    <g id="LineCollection_1">
     <path d="M 153.9 274.276047 
-L 153.9 274.273497 
+L 153.9 274.221721 
 " clip-path="url(#p02b629287d)" style="fill: none; stroke: #182738; stroke-width: 1.2"/>
    </g>
    <g id="text_15">
     <!-- 44.31 -->
-    <g style="fill: #182738" transform="translate(137.438828 268.609509) scale(0.115 -0.115)">
+    <g style="fill: #182738" transform="translate(137.438828 268.557733) scale(0.115 -0.115)">
      <use xlink:href="#DejaVuSans-34"/>
      <use xlink:href="#DejaVuSans-34" transform="translate(63.623047 0)"/>
      <use xlink:href="#DejaVuSans-2e" transform="translate(127.246094 0)"/>

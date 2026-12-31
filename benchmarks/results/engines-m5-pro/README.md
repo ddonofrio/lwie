@@ -8,7 +8,7 @@ This folder joins the three closed comparisons of LWIE on Apple M5 Pro into one 
 
 | Engine | Study |
 | --- | --- |
-| llama.cpp | [Qwen3.5 of the beta beside llama.cpp](../omnicoder-m5-pro-v5/README.md) |
+| llama.cpp | [The final version of Qwen3.5 beside llama.cpp](../omnicoder-m5-pro-v6/README.md) |
 | oMLX | [OmniCoder in LWIE and oMLX](../omnicoder-omlx-m5-pro/README.md) |
 | Splash | [The beta and Splash on Qwen4-35B-A3B](../qwen4-beside-splash-v2/README.md) |
 
