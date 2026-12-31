@@ -125,3 +125,24 @@ What had been seen when this was fixed: everything named in the section above, a
 - **Details settled while the script was written, the same evening and before any value was read.** The call is a whole write of the file: a later edit of it is not scored, and the write before it is. A write counts even when the tool refused it. When the reply holds other calls beside it, their tokens are scored with it. A run whose scored tokens hold an impossible value, by the sanity check of step 0, is left out and counted. The digest of each outcomes file is written beside the result, as the freeze does for the markings.
 - **Item 4 of the checklist reads "a paddle answers the player".** Step 1 says "a paddle answers the keys". Some games of the second batch are played with the mouse alone, say so on the page, and can be played; the task asked for a game to open and play, not for keys. So the item is passed when a paddle moves in answer to the keys or to the pointer, and failed when it answers neither. The script records what it saw of each beside the items. This was settled when the first outcomes of the second batch showed such games, before any value was read.
 - L1 to L5 stay as they are, on the second batch.
+
+## Two more looks, fixed on 31 Dec 2026 when the outcomes of the second batch were known and no value had been read
+
+The second batch was recorded: 30 runs, 212 requests, 114,832 generated tokens, no recorder check failed. By the checklist, 21 games pass every item, 2 fail one, and 7 runs wrote no file. In each of those seven the lead called a tool that does not exist, read the error, and never got the Builder to write: it put the code into the chat, or asked for it to be saved by hand. The other runs begin with the same wrong call and then find the right one.
+
+So a broken game is rare, 2 of 23, and the sixth look cannot reach its 30 events in any batch that one night allows. It stays as fixed and will say "not enough events". The common way to fail is the other one, and it has a place in the record: the wrong call that the runs share, and the lead's reply to the error, where a run recovers or does not.
+
+What had been seen when this was fixed: the outcomes of the second batch and what each run without a file did, read from the conversations. The replay of the second batch was running, its soundness had not been computed, and no value of it had been read.
+
+| Look | Events | Score | Compared with |
+| --- | --- | --- | --- |
+| L7 | Runs that end without the file | Upper quantile of surprisal and of entropy over the generated tokens of the lead's reply to the error | The runs that end with the file |
+| L8 | The same runs | The same over the tokens of the lead's first reply, the one with the wrong call | The same runs |
+
+- **Which runs.** Those of the second and third batch whose first request is the lead's and whose reply holds a call to a tool that the request did not offer. The others are left out and counted, and so is a run without an outcome.
+- **Which replies.** L8: the first reply of the run. L7: the reply to the first request that goes on from it. Every generated token of the reply but its end token: thought, text and call.
+- **The outcome** is the one line of the outcomes file: no file is an event, a file is a control, whatever the game does.
+- **The baseline** is the number of tokens of the reply, reported as in L6.
+- **What counts** is step 4, as for L6: the quantile of L2, 0.65, the interval with the runs drawn again, the permutation test below 0.01 with the outcomes moved among the runs, two of three groups of consecutive runs, and 30 runs without the file as events enough. With eight looks the chance of one false "visible" is about 0.08 overall.
+- **What each can show.** L8 is the question of foresight: all these runs make the same wrong call, so a difference there would tell, before anything has failed, which runs will not recover. L7 is the question of the moment: the reply scored is the one that takes the right or the wrong turn, and the two turns are different text, so a difference there says that the model is less sure while it goes wrong and nothing about foresight.
+- **The third batch has 120 runs**, 31 to 150, in place of the size given for L6. The share of runs without a file in the second batch, 7 of 30, lets about 35 such runs be expected in 150. The third batch is recorded before the replay of the second goes on, since these looks need only the written side.
