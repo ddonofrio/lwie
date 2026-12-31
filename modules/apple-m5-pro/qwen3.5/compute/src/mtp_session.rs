@@ -806,12 +806,6 @@ impl MtpHead {
         model.handles.iter().copied().chain(self.buffer_handles()).collect()
     }
 
-    /// [`NativeModel::keep_ready`] for the model and this head.
-    #[cfg(feature = "prefill-blocked")]
-    pub fn keep_ready(&self, model: &mut NativeModel) -> io::Result<bool> {
-        model.keep_ready_with(self.buffer_handles().collect())
-    }
-
     /// The head's own buffers, in the order its slices number them.
     pub(crate) fn buffer_handles(&self) -> impl Iterator<Item = *const c_void> + '_ {
         self.buffers.iter().map(|b| b.0)
