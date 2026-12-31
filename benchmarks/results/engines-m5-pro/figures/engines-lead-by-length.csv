@@ -1,0 +1,10 @@
+measure,engine,model,prompt_tokens,lwie_faster_percent
+generation,llama.cpp,OmniCoder-9B,100000,218.73318147912158
+generation,oMLX,OmniCoder-9B,100000,187.59996054977913
+generation,Splash,Qwen4-35B-A3B,100000,31.257922774095448
+first-token,llama.cpp,OmniCoder-9B,100000,430.61874092107007
+first-token,oMLX,OmniCoder-9B,100000,193.71716513461217
+first-token,Splash,Qwen4-35B-A3B,100000,6.479413436529313
+request,llama.cpp,OmniCoder-9B,100000,393.36233398903266
+request,oMLX,OmniCoder-9B,100000,192.3007880256173
+request,Splash,Qwen4-35B-A3B,100000,10.688294461990377

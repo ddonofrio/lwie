@@ -264,4 +264,5 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Read prompts with the recurrence in blocks of positions](2026-12-31-recurrence-in-blocks.md)
 - [Keep the memory of Qwen3.5 resident between requests](2026-12-31-qwen35-resident.md)
 - [Publish the comparison of Qwen3.5 with oMLX](2026-12-31-beside-omlx.md)
+- [Join the four engines in one report](2026-12-31-four-engines.md)
 - [Correct the README after an independent review](2026-12-31-readme-review.md)
