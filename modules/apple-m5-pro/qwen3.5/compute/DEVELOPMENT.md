@@ -99,7 +99,7 @@ do
 done
 ```
 
-Require equal state, caches, scores and replies from the four bit checks. The measurement alternates the arms in one process and times the usual pass twice. Set `LWIE_FORMS_TOKENS`, `LWIE_FORMS_ARMS` and `LWIE_FORMS_VISITS` to change its lengths, arms and visits. `LWIE_FORMS_BLOCKS` sets the blocks that share an expansion.
+Require equal state, caches, scores and replies from the four bit checks. Set `LWIE_FORMS_BITS=all` to compare only the served forms with the plain path in the first two. The measurement alternates the arms in one process and times the usual pass twice. Set `LWIE_FORMS_TOKENS`, `LWIE_FORMS_ARMS` and `LWIE_FORMS_VISITS` to change its lengths, arms and visits. `LWIE_FORMS_BLOCKS` sets the blocks that share an expansion.
 
 ## Check paired generation defaults
 

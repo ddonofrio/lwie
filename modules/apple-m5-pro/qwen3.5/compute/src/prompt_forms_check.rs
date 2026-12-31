@@ -15,7 +15,17 @@ const EXACT: [&str; 13] = ["tail_kernels", "last_pass", "device_queries", "recur
     "tail_kernels,last_pass,device_queries,narrow_queries,recurrent_inputs,packed_recurrence,narrow_inputs,staged_inputs,added_residuals",
     "tail_kernels,padded_tiles,last_pass,device_queries,narrow_queries,recurrent_inputs,packed_recurrence,narrow_inputs,staged_inputs,added_residuals"];
 
-fn choose(model: &mut NativeModel, names: &str) { model.set_prompt_forms(names.parse::<PromptForms>().unwrap()); }
+/// Take the forms `names`, `all` for the served ones.
+fn choose(model: &mut NativeModel, names: &str) {
+    model.set_prompt_forms(if names == "all" { PromptForms::SERVED } else { names.parse().unwrap() });
+}
+
+/// The lists that the bit checks compare with `none`: `LWIE_FORMS_BITS`, with `;` between
+/// them, such as `all` for a short run, or else `usual`.
+fn compared(usual: &[&str]) -> Vec<String> {
+    env::var("LWIE_FORMS_BITS").map_or_else(|_| usual.iter().map(|&names| names.into()).collect(),
+        |lists| lists.split(';').map(str::to_owned).collect())
+}
 
 /// The state, caches and scores after `ids`, and the first 16 tokens.
 fn answer(model: &mut NativeModel, ids: &[u32], names: &str) -> (Vec<Vec<u8>>, Vec<u32>) {
@@ -48,7 +58,7 @@ fn exact_prompt_forms_leave_the_same_bits() {
         model.set_matrix_reader(reader).unwrap();
         for n in [300, 1_100, 2_049, 2_500, 4_161, 6_176, 8_225, 8_240, 8_289, 8_304, 9_505, 9_520, 9_530, 9_985, 9_986, 10_000, 10_001, 10_016] {
             let usual = answer(&mut model, &ids[..n], "none");
-            for names in EXACT {
+            for names in &compared(&EXACT) {
                 let form = answer(&mut model, &ids[..n], names);
                 let differ = differing(&usual.0, &form.0);
                 println!("PROMPT_FORM {reader:?} n={n} forms={names} differ={differ:?} reply_equal={}", usual.1 == form.1);
@@ -76,7 +86,7 @@ fn exact_prompt_forms_leave_the_same_bits_in_long_prompts() {
             (digests(&state), reply)
         };
         let usual = digest("none");
-        for names in ["device_queries", EXACT[EXACT.len() - 1]] {
+        for names in &compared(&["device_queries", EXACT[EXACT.len() - 1]]) {
             let form = digest(names);
             let differ: Vec<_> = usual.0.iter().zip(&form.0).enumerate().filter(|(_, (a, b))| a != b).map(|(i, _)| i).collect();
             println!("PROMPT_FORM_LONG n={n} sampled={sampled} forms={names} differ={differ:?} reply_equal={}", usual.1 == form.1);
@@ -125,7 +135,8 @@ fn exact_prompt_forms_leave_the_same_bits_before_a_draw_and_under_a_rule() {
 }
 
 /// The same where the prompt and its reply fill the context, so that the ends of the
-/// caches have no room: a small context, and the longest one.
+/// caches have no room: a small context, and the longest one. Both leave 63 tiles and 15
+/// positions after the full blocks, so `padded_tiles` pads up to the end of the context.
 #[test]
 #[ignore = "loads OmniCoder twice; requires exclusive machine access"]
 fn exact_prompt_forms_leave_the_same_bits_in_a_full_context() {
