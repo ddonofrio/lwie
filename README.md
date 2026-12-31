@@ -6,7 +6,7 @@ LWIE, pronounced *Louie*, is an inference optimization framework that combines a
 
 LWIE began as a small experiment to test a simple hypothesis: could a specialized inference engine extract more performance from a specific model and hardware combination than existing general-purpose engines? What started as an investigation into memory layout and GPU efficiency evolved into a framework for systematically discovering, implementing, and validating inference optimizations.
 
-**Beta · 0.59.20-beta.** [Build, install and verify LWIE on a Mac](docs/install.md). Try the [Rust SDK](sdk/README.md) on Apple M5 Pro. Explore the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
+**Beta · 0.59.21-beta.** [Build, install and verify LWIE on a Mac](docs/install.md). Try the [Rust SDK](sdk/README.md) on Apple M5 Pro. Explore the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
 
 ## Features
 
@@ -51,7 +51,7 @@ Qwen4-35B-A3B UD-IQ4_XS · LWIE 0.59.3-beta vs. Splash 1.9.1, each engine with i
 </tr>
 </table>
 
-LWIE is ahead at every measured point of speed, from short prompts to 129,000 tokens. The first token of a prompt of about 40 tokens comes after 0.08 vs. 0.52 s on the Go function, and rewritten texts run at 420–474 vs. 195–218 tokens/s. These are selected results, not a claim of superiority on every workload. Splash uses less memory in most measured cases: by at most 0.8 GB in the process, and by up to 1.4 GB in the wired memory of the whole Mac. This build passes the output fidelity protocol.
+LWIE is ahead at every measured point of speed, from short prompts to 129,000 tokens. The first token of a prompt of about 40 tokens comes after 0.08 vs. 0.52 s on the Go function. After 4,000 to 129,000 tokens, at temperature 0, it comes 6% to 10% sooner. Rewritten texts run at 420–474 vs. 195–218 tokens/s. These are selected results, not a claim of superiority on every workload. Splash uses less memory in most measured cases: by at most 0.8 GB in the process, and by up to 1.4 GB in the wired memory of the whole Mac. LWIE 0.59.3-beta passes the output fidelity protocol.
 
 [Full performance report — LWIE vs. Splash](benchmarks/results/qwen4-beside-splash-v2/report.md) · [Method](benchmarks/qwen4-comparison.md#the-short-plan-with-the-default-settings) · [Reproduction](benchmarks/qwen4-comparison.md#run-it)
 
@@ -87,9 +87,9 @@ OmniCoder-9B, 8 bits (Q8_0 in LWIE, MLX in oMLX) · LWIE 0.59.18-beta vs. oMLX 0
 </tr>
 </table>
 
-Both engines choose their number of drafts: LWIE with adaptive MTP, its default, and oMLX with its own. OmniCoder comes without a prediction head, so both use the one of Qwen3.5-9B. The values are beside the better of oMLX's two memory limits, its default and `--memory-guard aggressive`.
+Both engines choose their number of drafts: LWIE with adaptive MTP, its default, and oMLX with its own. OmniCoder comes without a prediction head, so both use the one of Qwen3.5-9B. The values are beside the better of oMLX's two memory limits, its default and `--memory-guard aggressive`. LWIE is timed through its SDK and oMLX through its HTTP service.
 
-The coding replies accept nearly every draft, which favors MTP in both engines. On other text the drafts help less. At 10K LWIE generates 0.1% faster and ends the request 2.0% sooner on prose and 1.3% faster and ends the request 2.9% sooner on conversation. The least favorable coding request of LWIE comes out as follows. Without MTP, at 10K LWIE takes 2.2% less time. With MTP, at 20K LWIE takes 19.1% less time. LWIE uses more memory on short prompts, by up to 2.5 GiB at 10K conversation, and less on the longest ones. The report lists every point where LWIE does not lead.
+The coding replies accept nearly every draft, which is the best case for MTP. On other text LWIE's lead is much smaller. At 10K tokens its generation speed is +35.1% on code, +1.3% on conversation and +0.1% on prose, so the two engines are practically level on prose. Its whole request takes 19.1% less time on code, 2.9% less on conversation and 2.0% less on prose. On the coding prompts, LWIE's smallest lead in a whole request is 2.2% less time without MTP, at 10K, and 19.1% less time with it, at 20K. LWIE uses more memory on short prompts, by up to 2.5 GiB (10K conversation), and less on the longest ones. The report lists every point where LWIE does not lead.
 
 [Full performance report — LWIE vs. oMLX](benchmarks/results/omnicoder-omlx-m5-pro/report.md) · [Method and differences](benchmarks/results/omnicoder-omlx-m5-pro/method.md) · [Reproduction](benchmarks/results/omnicoder-omlx-m5-pro/reproduce.md)
 
