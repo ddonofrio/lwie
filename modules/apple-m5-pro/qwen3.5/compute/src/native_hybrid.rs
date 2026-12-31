@@ -140,7 +140,7 @@ fn stage(kernel: Kernel, inline: Option<(usize, &[u8])>) -> Stage {
     #[cfg(feature = "prefill-fp16")]
     if kernel == Kernel::PrefillDictionaryScatter { return Stage::DictionaryScatter; }
     #[cfg(feature = "prefill-fp16")]
-    if matches!(kernel, Kernel::PrefillHalfUp | Kernel::PrefillPanelUp) { let (m, k) = shape(inline); return Stage::UpActivate(m, k); }
+    if kernel == Kernel::PrefillHalfUp { let (m, k) = shape(inline); return Stage::UpActivate(m, k); }
     #[cfg(feature = "speculative")]
     if matches!(kernel, Kernel::Spec(..) | Kernel::SpecRecurrentTwo) { let (m, k) = shape(inline); return Stage::Multiply(m, k); }
     match kernel {
@@ -340,9 +340,6 @@ struct HybridEncoder<'a> {
     up_gate: Option<Slice>,
     #[cfg(feature="prefill-fp16")]
     half_activation_source: Option<Slice>,
-    /// Whether the up products write that plane in panels, and whether the last one did.
-    #[cfg(feature = "prefill-fp16")]
-    panel_inputs: [bool; 2],
     #[cfg(feature="prefill-fp16")]
     staged_half_input: Option<HalfInput>,
     #[cfg(feature = "prefill-fp16")]
@@ -1150,20 +1147,16 @@ impl Encoder for HybridEncoder<'_> {
                         {
                             return Err(io::Error::other("Invalid fused up projection"));
                         }
-                        // The panels take the whole plane, so a tensor in parts keeps its rows.
-                        let panels = self.panel_inputs[0] && n == DIRECT_HALF_POSITIONS && !self.cut;
-                        let up = if panels { Kernel::PrefillPanelUp } else { Kernel::PrefillHalfUp };
-                        self.observe(up, 0, Some((4, &args)))?;
+                        self.observe(Kernel::PrefillHalfUp, 0, Some((4, &args)))?;
                         for part in weight_parts(self.cut, m, k) {
                             args[..4].copy_from_slice(&part.rows.to_le_bytes());
                             let [w, gate, y] = [(w, part.at), (gate, part.first as usize * size_of::<f32>()),
                                 (bindings[2], part.first as usize * size_of::<u16>())]
                                 .map(|(slice, bytes)| Slice { byte_offset: slice.byte_offset + bytes, ..slice });
-                            self.encoder()?.dispatch(up, part.rows / 64 * (n / 64), 64,
+                            self.encoder()?.dispatch(Kernel::PrefillHalfUp, part.rows / 64 * (n / 64), 64,
                                 &[w, x, gate, y], Some((4, &args)))?;
                         }
                         self.half_activation_source = Some(bindings[2]);
-                        self.panel_inputs[1] = panels;
                         #[cfg(test)]
                         {
                             FUSED_ACTIVATIONS.set(FUSED_ACTIVATIONS.get() + 1);
@@ -1174,12 +1167,9 @@ impl Encoder for HybridEncoder<'_> {
                     // The preceding up tile wrote the half input to its own
                     // output plane. The usual x plane was live throughout it.
                     let x = if direct_half_input { bindings[1] } else { x };
-                    let panels = direct_half_input && std::mem::take(&mut self.panel_inputs[1]);
                     let (tile,rows,positions,workers)=if std::mem::take(&mut self.adds_output) {
                         if n % 64 != 0 { return Err(io::Error::other("A product that adds its output fills tiles of 64")); }
-                        (if panels { Kernel::PrefillPanelDownAdded } else { Kernel::PrefillHalfTile64Added },64,64,64)
-                    } else if panels {
-                        (Kernel::PrefillPanelDown,64,64,64)
+                        (Kernel::PrefillHalfTile64Added,64,64,64)
                     } else if n%64==0 {
                         (Kernel::PrefillHalfTile64,64,64,64)
                     } else if m%128==0 {
@@ -1632,8 +1622,6 @@ pub(super) fn execute(model: &mut NativeModel, tokens: &[u32], end: usize, dense
         up_gate: None,
         #[cfg(feature="prefill-fp16")]
         half_activation_source: None,
-        #[cfg(feature = "prefill-fp16")]
-        panel_inputs: [forms.panel_inputs && model.pipelines.supports_panel_inputs(), false],
         #[cfg(feature="prefill-fp16")]
         staged_half_input: None,
         #[cfg(feature = "prefill-fp16")]
@@ -1728,8 +1716,6 @@ pub(super) fn profile_step(model:&NativeModel,position:usize,token:u32,mode:Prof
         up_gate: None,
         #[cfg(feature="prefill-fp16")]
         half_activation_source: None,
-        #[cfg(feature = "prefill-fp16")]
-        panel_inputs: [false; 2],
         #[cfg(feature="prefill-fp16")]
         staged_half_input: None,
         #[cfg(feature = "prefill-fp16")]
