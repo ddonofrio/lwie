@@ -1497,6 +1497,10 @@ mod prefill_shared_check;
 #[path = "recurrence_kernels_check.rs"]
 mod recurrence_kernels_check;
 
+#[cfg(all(test, feature = "prefill-fp16", feature = "speculative"))]
+#[path = "product_kernels_check.rs"]
+mod product_kernels_check;
+
 #[cfg(all(test, feature = "speculative"))]
 #[path = "spec_q8_check.rs"]
 mod spec_q8_check;
