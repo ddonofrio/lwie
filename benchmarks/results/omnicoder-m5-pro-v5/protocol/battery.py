@@ -294,7 +294,7 @@ def once(work, bed, level, base, iteration, case, arm, attempt, series="runs"):
           f"generation {one['generation_tps']:.1f} tokens/s, wired prompt {one['prompt_peak'] / 2**30:.2f}, reply {one['reply_held'] / 2**30:.2f}",
           f"to {one['reply_peak'] / 2**30:.2f} GiB, swapped {found['swapped_pages']} pages, first difference {[v['parts_at'] for v in found['visits']]}", flush=True)
     wrong = [p for v in found["visits"] for p in v["parts_at"] if p is not None]
-    require(case.group not in EXACT or not wrong, name + " differs from the stock reference. Tell the coordinator")
+    require(case.group not in EXACT or not wrong, name + " differs from the stock reference. Check the engine")
     return found["accepted"]
 
 

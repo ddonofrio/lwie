@@ -30,7 +30,7 @@ This is a baseline measurement. It tests no change to LWIE, so the mechanism fie
 
 ### Plan for the main visits, fixed before they run
 
-The pilot gave n between 119 and 8,607, above the ticket's limit of 64. The coordinating session decided on 2026-12-24 to stop at 64 visits per prompt and series.
+The pilot gave n between 119 and 8,607, above the ticket's limit of 64. The project decided on 2026-12-24 to stop at 64 visits per prompt and series.
 
 - **The number to beat comes from 64 fresh visits** per prompt and series. The pilot visits stay apart and serve only the noise analysis.
 - Four fresh processes of 16 rounds each. Every round holds the four prompts in series L and G, and the order rotates by one place per round. One warm-up per process is kept and left out of the figures.
@@ -40,7 +40,7 @@ The pilot gave n between 119 and 8,607, above the ticket's limit of 64. The coor
 
 ### Plan for the sampler check, fixed before it runs
 
-The coordinating session set the count to 64 visits on 2026-12-24.
+The project set the count to 64 visits on 2026-12-24.
 
 - **Comparison.** G `code` with the sampler on against off: 32 visits each in one fresh process, after one warm-up that stays out of the figures. The order repeats on, off, off, on. The full `/status` and host reads before and after each visit stay in both arms.
 - **Quantities.** Time per cycle is the primary one, because it varies less with the text. Tokens/s and time to the first token stand beside it. Medians are reported per arm.
@@ -52,7 +52,7 @@ The coordinating session set the count to 64 visits on 2026-12-24.
 
 ### Plan for the repeat of the sampler check, fixed before it runs
 
-The first check ran with 5,637 expert slots. The coordinating session asked on 2026-12-24 for a repeat under the baseline's plan.
+The first check ran with 5,637 expert slots. A repeat was asked for on 2026-12-24 under the baseline's plan.
 
 - **Same plan.** The comparison, quantities, block interval, rule for a cost and detection sizes are those of the first check: G `code`, one fresh process, one warm-up, 32 visits with the sampler and 32 without, on, off, off, on.
 - **Conditions to start.** The Mac is free of other work, at least 16 GiB of disk are free, and the startup log says 6,614 slots before the first visit. If one is missing, the run stops there and is reported.
@@ -73,7 +73,7 @@ The first check ran with 5,637 expert slots. The coordinating session asked on 2
 - 2026-12-24 · The plan at start equals the expected one. Pilot run in two processes: standard deviations from 2.2 to 18.6 tokens/s, no process effect beyond the range inside one process. Series D run in three fresh processes.
 - 2026-12-24 · Plan for the main visits fixed before they ran.
 - 2026-12-24 · Confirmed. All 512 main visits completed with zero cached tokens and the expected plan. The predictions held. The precision reached is stated in the report.
-- 2026-12-24 · The coordinating session relayed how the project counts the 1 GB: option A, 20.03 GB of process footprint provided swap does not grow. Diego was asked, did not pick an option, and answered that the documentation already settles it. Option A is the project's reading of that documentation.
+- 2026-12-24 · How the project counts the 1 GB: option A, 20.03 GB of process footprint provided swap does not grow. The maintainer was asked, did not pick an option, and answered that the documentation already settles it. Option A is the project's reading of that documentation.
 - 2026-12-24 · Follow-up to the [peer review](https://github.com/ddonofrio/lwie/pull/70). The report states the sampler, the bound on the rate, the detection odds, the source of the ceiling and the time per cycle. The client gained `--sampler`. The figures of the baseline are unchanged.
 - 2026-12-24 · Sampler check run with 64 visits. The rate falls by 2.4 tokens/s with the sampler (0.6 to 4.3) and the time per cycle shows no difference. The process had 5,637 expert slots, because low free disk turned the SSD cache off. Every baseline process had 6,614. The published figures stay as measured.
 - 2026-12-24 · Repeat of the sampler check run with 64 visits after the disk had 49 GiB free. The process planned 6,614 slots with the SSD cache on, as the free-disk rule predicted. No cost detected: −0.9 tokens/s with the sampler (−4.0 to +2.2) and −0.07 ms per cycle (−0.37 to +0.23). This run applies to the baseline, and its sampled median of 123.2 tokens/s matches the baseline's 123.3. The published figures stay as measured.

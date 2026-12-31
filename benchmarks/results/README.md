@@ -21,7 +21,7 @@ The speed reports and charts of Qwen3.5 were withdrawn that day, because their r
 - [Fifth OmniCoder study](omnicoder-m5-pro-v6/README.md) measures 0.59.18-beta at the same points beside three rounds of llama.cpp. It has the current [report](omnicoder-m5-pro-v6/report.md).
 - [OmniCoder in LWIE and oMLX](omnicoder-omlx-m5-pro/README.md) measures the same version beside oMLX, one request at a time from 10K to 125K tokens. It has the current [report](omnicoder-omlx-m5-pro/report.md).
 - [LWIE beside llama.cpp, oMLX and Splash](engines-m5-pro/README.md) joins the three comparisons: the four engines in the same charts, with the model that each ran. It has a [report](engines-m5-pro/report.md).
-- [The end of the beta](beta-series/README.md) has the short measurements before the two series of the beta, the checklist of the improvements and the runbook.
+- [The end of the beta](beta-series/README.md) has the short measurements before the two series of the beta and the checklist of the improvements.
 - [Paired generation qualification](paired-0.0.1/README.md) records output verification and the decision about the two defaults.
 - [Splash with Qwen4-35B-A3B on Apple M5 Pro](qwen4-splash-baseline/README.md) gives the speed and memory that LWIE is compared with, and the precision of the figures.
 - [The beta and Splash on Qwen4-35B-A3B](qwen4-beside-splash-v2/report.md) is the final series of 30 December, 0.59.3-beta with its default settings: short and rewritten texts, new texts to 129,000 tokens, second turns and fidelity, with [all tables](qwen4-beside-splash-v2/README.md).

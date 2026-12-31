@@ -246,10 +246,10 @@ The first 64 cycles of a run are dropped: Splash learns the price of a row and f
 
 ## Commands
 
-Use an idle Mac with Splash's server and `lwied` stopped. The copy leaves `/Users/diego/code/splash` untouched. The build needs `host-step.metallib` by name: without it Splash only warns and runs its host steps without the spin, which changes the result.
+Use an idle Mac with Splash's server and `lwied` stopped. The copy leaves the checkout of Splash untouched. The build needs `host-step.metallib` by name: without it Splash only warns and runs its host steps without the spin, which changes the result.
 
 ```sh
-SPLASH=/Users/diego/code/splash
+SPLASH=$HOME/code/splash
 COPY="$HOME/lwie-splash-profile/src"
 OUT="$HOME/lwie-splash-profile/out"
 LWIE="$PWD"
@@ -267,7 +267,7 @@ make -C "$COPY" -j10 build/splash.metallib build/host-step.metallib build/engine
 PYTHON="$SPLASH/src/.venv/bin/python"
 MODEL_ROOT="$SPLASH/home/Library/Application Support/Splash/models/.resolved/2f199c0c85f48bcd8c0654d2682fa4a14c53c92b90126d301818b5f7d7678a39"
 TOKENIZER="$MODEL_ROOT/tokenizer/tokenizer.json"
-PROMPTS=/Users/diego/code/lwie/.build/qwen4-baseline-evidence/prompts
+PROMPTS=$HOME/code/lwie/.build/qwen4-baseline-evidence/prompts
 for name in code code-new prose prose-new code-100k; do
   "$PYTHON" -B scripts/splash_profile.py ids "$TOKENIZER" "$PROMPTS/$name.txt" "$OUT/$name.ids"
 done
