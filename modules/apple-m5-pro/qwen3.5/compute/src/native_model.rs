@@ -766,7 +766,6 @@ impl NativeModel {
             staged_inputs: staged,
             added_residuals: staged && single && chosen.added_residuals && p.supports_added_residuals() && p.supports_half_ffn_rms(),
             panel_inputs: panels,
-            narrow_panels: panels && chosen.narrow_panels && chosen.tail_kernels,
             device_queries: queries,
             narrow_queries: queries && chosen.narrow_queries,
             padded_tiles: single && chosen.tail_kernels && chosen.padded_tiles,

@@ -1151,8 +1151,7 @@ impl Encoder for HybridEncoder<'_> {
                             return Err(io::Error::other("Invalid fused up projection"));
                         }
                         // The panels take the whole plane, so a tensor in parts keeps its rows.
-                        let panels = self.panel_inputs[0] && !self.cut
-                            && (n == DIRECT_HALF_POSITIONS || (self.tail_block && self.forms.narrow_panels));
+                        let panels = self.panel_inputs[0] && n == DIRECT_HALF_POSITIONS && !self.cut;
                         let up = if panels { Kernel::PrefillPanelUp } else { Kernel::PrefillHalfUp };
                         self.observe(up, 0, Some((4, &args)))?;
                         for part in weight_parts(self.cut, m, k) {
