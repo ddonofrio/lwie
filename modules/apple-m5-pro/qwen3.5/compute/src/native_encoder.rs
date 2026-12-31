@@ -1125,19 +1125,19 @@ impl MetalEncoder<'_> {
 
 #[cfg(all(feature = "prefill-fp16", feature = "sequences"))]
 impl MetalEncoder<'_> {
-    pub(crate) fn prepare_recurrent_inputs(&mut self, slices: [Slice; 7], [ring_start, rows, stored]: [u32; 3], packed: bool) -> io::Result<()> {
+    pub(crate) fn prepare_recurrent_inputs(&mut self, slices: [Slice; 7], [ring_start, rows, apart]: [u32; 3], packed: bool) -> io::Result<()> {
         let pipeline = if packed { self.pipelines.packed_recurrence.as_ref().map(|p| &p[0]) } else { self.pipelines.recurrent_inputs.as_ref() }
             .ok_or_else(|| io::Error::other("Missing recurrent input pipeline"))?;
         let mut params = [0; 16];
         params[..4].copy_from_slice(&1e-6f32.to_le_bytes());
         params[4..8].copy_from_slice(&ring_start.to_le_bytes());
         params[8..12].copy_from_slice(&rows.to_le_bytes());
-        params[12..].copy_from_slice(&stored.to_le_bytes());
+        params[12..].copy_from_slice(&apart.to_le_bytes());
         let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "Invalid Metal recurrent binding");
         let mut bindings = [Binding { buffer: ptr::null(), offset: 0 }; 7];
         for (binding, slice) in bindings.iter_mut().zip(slices) { *binding = self.bind(slice)?; }
         let status = unsafe {
-            lwie_metal_dispatch(self.encoder, pipeline.0, stored / 64 * 16, 128, bindings.as_ptr(),
+            lwie_metal_dispatch(self.encoder, pipeline.0, rows.div_ceil(64) * 16, 128, bindings.as_ptr(),
                 bindings.len(), params.as_ptr(), params.len())
         };
         match status {

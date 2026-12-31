@@ -28,10 +28,12 @@ kernel void lwie_prefill_recurrent_inputs_owned(device const float *raw_qkv [[bu
     const uint channel = head * 128 + lane;
     const bool normalize = head < 32;
     const float epsilon = as_type<float>(parameters.x);
-    const uint start = parameters.y, width = parameters.z, stored = parameters.w;
+    const uint start = parameters.y, width = parameters.z;
+    // The rows from one plane of the rank projections to the next.
+    const uint apart = parameters.w;
     const device float *alpha = rank;
-    const device float *beta = rank + stored * rank_stride;
-    device float2 *gates = (device float2 *)(rank + 2 * stored * rank_stride);
+    const device float *beta = rank + apart * rank_stride;
+    device float2 *gates = (device float2 *)(rank + 2 * apart * rank_stride);
     float3 history[4];
     float4 filter[4];
     #pragma unroll
