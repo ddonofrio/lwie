@@ -96,7 +96,7 @@ Both adapters use pretokenized input, a greedy sampler, the named model profile,
 
 ## Compare Qwen4 with Splash in one session
 
-[The protocol](qwen4-comparison.md) alternates both engines, checks the conditions first and writes the report with its acceptance. [versus.py](tools/versus.py) runs it. No engine has run under it yet.
+[The protocol](qwen4-comparison.md) alternates both engines, checks the conditions first and writes the report with its acceptance. [versus.py](tools/versus.py) runs it. The [report of 30 December 2026](results/qwen4-beside-splash-v2/report.md) comes from it.
 
 ## Draft models on Qwen4
 

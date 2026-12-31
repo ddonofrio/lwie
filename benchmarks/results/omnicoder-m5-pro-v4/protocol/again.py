@@ -98,7 +98,7 @@ def measure(work):
                                engine_of(work, built, arm), note)
                     last = found()[-1]
                     for v in last["visits"].values():
-                        require(all(v["same"]), "Outputs differ from the stock reference: tell the coordinator")
+                        require(all(v["same"]), "Outputs differ from the stock reference: check the engine")
                         require(not ours or all(r["joint"]["matrix"] == (width >= MATRIX_FROM) for r in v["requests"]), "Products in the matrix units")
 
 

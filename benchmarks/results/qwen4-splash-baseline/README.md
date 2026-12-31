@@ -22,7 +22,7 @@ Splash's processes peak at 18.11 GB in a short request and at 19.03 GB in a requ
 ## Deviations and limits, read first
 
 1. **Every visit ran with the sampler active. Its cost is undetected and bounded.** During the reply the client reads the process footprints ten times a second and Splash's `/status` once a second. Under the baseline's plan, the [sampler check](#sampler) detected no cost, and up to 4.0 tokens/s stays compatible with it, 3.2% of the mean sampled rate. An earlier check with a smaller expert store found 2.4 tokens/s less, 95% interval 0.6 to 4.3. The figures here are published as measured. Measure LWIE with the same client and the same sampler.
-2. **The run count is 64, below what the formula asks.** The pilot's spread gave n = 119 to 8,607 per prompt and series. The ticket caps n at 64 until the instrument improves. The coordinating session decided on 24 December 2026 to stop at 64, before the main visits ran.
+2. **The run count is 64, below what the formula asks.** The pilot's spread gave n = 119 to 8,607 per prompt and series. The ticket caps n at 64 until the instrument improves. The project decided on 24 December 2026 to stop at 64, before the main visits ran.
 3. **The noise budget of 0.4 tokens/s is missed.** The 95% intervals reach ±1.0 to ±1.6 tokens/s for three prompts of series L and ±4.6 for `code-new`. The [noise section](#noise) gives each one.
 4. **None of the improvements that the ticket names has a demonstrated benefit here:**
    - *Longer replies.* A reply twice as long takes as long as two replies and is worth about two of them while its parts vary independently. Split by characters, the times of the two halves correlate between −0.50 and 0.26 in seven of the eight cells and at 0.83 in `L code-new`, where a longer reply helps least. The negative values, in prose above all, leave room for some saving. Joining recorded replies in pairs [shows no gain](#noise). Real replies of 2,048 tokens remain unmeasured.
@@ -155,7 +155,7 @@ Row (b) is the highest `current_bytes` among the `/status` samples of the visit.
 
 The native engine alone holds 17.43, 17.79 and 18.52 GB of (a). The Python server holds the rest, 0.3 to 0.8 GB, and gives part of it back with use: later short requests of the main visits peak near 17.75 GB. The K/V cache accounts for the growth with length: 0.10, 0.46 and 1.18 GB allocated. Swap went from 280.69 MB before the main visits to 254.94 MB after them.
 
-**The ceiling the project works with is option A of the ticket:** Splash's process footprint at the 100,000-token request plus 1 GB, which is 19.03 + 1 = **20.03 GB**, provided system swap does not grow. The 19.03 GB is the median of three processes. The lowest read 18.96 GB, so the ceiling lies 1.07 GB above that one. Diego was asked, did not pick an option, and answered that the documentation already settles it. Option A is the project's reading of the documented allowance of up to 1 GB above the competitor, and the ticket's own suggestion. The coordinating session relayed that answer on 24 December 2026.
+**The ceiling the project works with is option A of the ticket:** Splash's process footprint at the 100,000-token request plus 1 GB, which is 19.03 + 1 = **20.03 GB**, provided system swap does not grow. The 19.03 GB is the median of three processes. The lowest read 18.96 GB, so the ceiling lies 1.07 GB above that one. The maintainer was asked, did not pick an option, and answered that the documentation already settles it. Option A is the project's reading of the documented allowance of up to 1 GB above the competitor, and the ticket's own suggestion. The answer is of 24 December 2026.
 
 ## Noise
 
@@ -266,7 +266,7 @@ Idle caches do not enter this figure for this launch. The room is the free bytes
 
 ## Evidence
 
-The raw data stay on the maintainer's Mac in `/Users/diego/code/lwie/.build/qwen4-baseline-evidence`.
+The raw data stay on the maintainer's Mac in `.build/qwen4-baseline-evidence` of its checkout.
 
 | Path | Content |
 | --- | --- |

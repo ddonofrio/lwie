@@ -270,7 +270,7 @@ Use an idle Mac with Splash's server and `lwied` stopped. From [the compute libr
 
 ```sh
 OUT="$HOME/lwie-expert-pass"
-MODEL=/Users/diego/code/splash/models/gguf/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
+MODEL=$HOME/code/splash/models/gguf/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf
 KERNELS=file-rows,file-mixed,file-split4,columns-walk-split4,nibbles-split4,tiles-split4,tiles-walk-split4
 mkdir -p "$OUT"
 cargo run --release --locked --example expert_fixture -- "$OUT/fixture" "$MODEL"

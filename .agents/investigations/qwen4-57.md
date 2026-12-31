@@ -113,7 +113,7 @@ Fixed before the run: two prompts, three processes each, 12 visits, 256 tokens, 
 
 **Result.** The rule would turn them off, and the default stays on all the same. The machine takes +0.5 ± 0.6% over 66 pairs. The upper end, 1.06%, misses the limit, and the interval holds zero. The other six pairs, the first of each process, are misread, because the sensor gives a new value only once a second and had not followed yet. With them the figure is +6.9 ± 5.0%. The counter of the process gives +7.8 ± 1.9%, in five of six processes about +9%. The time falls by 0.9 ± 0.3% over all pairs. [The table](../../benchmarks/results/qwen4-miss-cost/README.md#what-the-small-reads-cost-in-energy) has each figure.
 
-**The rule was set aside after the run was seen**, by the review of the pull request and the coordinator. The +1% was this journal's own limit. Rule 1 of [AGENTS.md](../../AGENTS.md) asks for the fastest verified configuration, and no document makes energy a condition of a default.
+**The rule was set aside after the run was seen**, by the review of the pull request and the project. The +1% was this journal's own limit. Rule 1 of [AGENTS.md](../../AGENTS.md) asks for the fastest verified configuration, and no document makes energy a condition of a default.
 
 Two limits of the run. The second reply of a pair repeats the text of the first and so reads no expert, which the alternating order evens out over the pairs. In the first process the counter gave less energy with the small reads up to visit 8 and more from visit 9 on. The cause is not known, and it may be the same as in the session that gave 8% to 9% less.
 
