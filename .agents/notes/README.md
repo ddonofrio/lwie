@@ -265,4 +265,5 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Keep the memory of Qwen3.5 resident between requests](2026-12-31-qwen35-resident.md)
 - [Publish the comparison of Qwen3.5 with oMLX](2026-12-31-beside-omlx.md)
 - [Join the four engines in one report](2026-12-31-four-engines.md)
+- [Correct the README after an independent review](2026-12-31-readme-review.md)
 - [Say which Qwen4 files LWIE accepts](2026-12-31-qwen4-guide-files.md)
