@@ -95,3 +95,14 @@ Made while the scripts were written and tested on synthetic recordings. No recor
 - **The interval.** Where events share their controls (L2, L3), events and controls are both drawn again. On synthetic recordings with no effect the interval still excluded one half somewhat too often (3 to 20 % of batches, by look), so it is read together with the permutation test, which kept its rate.
 - **Opposite direction.** An area of 0.35 or less is reported as a lead, never as "visible".
 - The remaining choices (the quantile, the thresholds of the two flags, how a control is matched) are parameters with defaults, listed in the README of the analysis scripts and written into every output. They are changed before the values are opened, never after.
+
+## Changes made on 31 Dec 2026, after the pilot and before the second batch
+
+The first three runs were recorded on 31 Dec 2026. Each ended in about three minutes, with 7 or 8 requests and 3,600 to 4,900 generated tokens, where up to two hours had been allowed. Three such runs cannot give a look its 30 events. Step 4 names the remedy, more runs, so a second batch of 30 runs was started with the same task, settings and commits. The three runs are kept as the pilot and are not part of the verdict.
+
+What had been seen when these changes were made: the recorder's checks, the lengths of the runs and the soundness figures of the pilot. No marking existed, and no value had been set against an event. The second batch was still being recorded.
+
+- **The two sides are matched by their bytes (step 0, item 3).** The model writes some text as one token, such as `=file`, that is two tokens when the reply is read again in the next request. From there the positions of the two sides part by one, and the check, which matched by position, counted 81 to 88 % of the pilot's tokens as different. Up to that token the median difference was under 0.0001 nats against a limit of 0.05. The check now matches a generated token with the read token that covers the same bytes, starting at the position where the reply begins, so that an error of one position is still found. Its parameters and limits are unchanged.
+- **The direction (step 4).** "The same in at least two of the three runs" is kept for a batch of up to three runs. A larger batch is cut into three groups of consecutive runs, as even in size as they can be, and the direction has to be the same in at least two of the three groups. For 30 runs these are runs 1 to 10, 11 to 20 and 21 to 30.
+- **The outcome of a run (step 1)** is taken by a script that carries out the fixed checklist in a headless browser, the same for every run. An item that the script cannot decide is recorded as unknown.
+- **Where the records are.** The recordings of the pilot hold paths of the machine they were made on and stay on that machine. The second batch is recorded in a neutral folder, so that its blind bundle can be kept with the scripts.

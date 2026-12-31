@@ -53,7 +53,8 @@ This entry asks only the first question: **is anything visible?** A yes earns a 
 - 2026-12-31: Opened at the maintainer's request. The feature stays off unless a request asks, and this stage puts correct values before speed. The survey, the contract, the two plans and the analysis procedure were written. The part of LWIE that builds on Linux, the recorder and the analysis scripts were implemented and tested without a model.
 - 2026-12-31: The device code of the Qwen3.5 module and its checks were written on Linux, where the Apple parts were checked for types only. The stage stays Implementation until they run on the Mac.
 - 2026-12-31: The device code built on the Mac without a change and passed steps 1 to 5 of the runbook, so the values are taken as correct and the stage becomes Measurement. The recording of the three runs started.
+- 2026-12-31: The three runs ended in about three minutes each and became a pilot. It showed a flaw in the check that compares the two sides, which matched tokens by position. [The procedure](signal-01/analysis-procedure.md) records that correction and the batch of 30 runs that followed, both made before any marking existed.
 
 ## Next step
 
-Record the three runs, replay them, mark them blind and carry out the procedure. The full check and step 6 of [the runbook](signal-01/device-runbook.md), the speed of ordinary requests, come before any merge to `main`. Reopen after a verdict of noise only with a new signal, a harder task or a different model, and say which.
+Record the batch of 30 runs, replay it, mark it blind and carry out the procedure. The full check and step 6 of [the runbook](signal-01/device-runbook.md), the speed of ordinary requests, come before any merge to `main`. Reopen after a verdict of noise only with a new signal, a harder task or a different model, and say which.
