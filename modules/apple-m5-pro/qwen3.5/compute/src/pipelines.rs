@@ -268,6 +268,7 @@ pipelines! {
         | Kernel::PrefillStagedNorm | Kernel::PrefillStagedOutput | Kernel::PrefillPackedDelta
         | Kernel::PrefillPanelUp | Kernel::PrefillPanelDown | Kernel::PrefillPanelDownAdded
         | Kernel::PrefillAddedNorm | Kernel::PrefillAddedFfnNorm | Kernel::PrefillHalfTile64Added
+        | Kernel::PrefillRecurrentSolve | Kernel::PrefillRecurrentScan | Kernel::PrefillRecurrentKeep
         | Kernel::PrefillHalfFfnRms | Kernel::PrefillDictionaryInputs | Kernel::PrefillDictionaryScatter
         | Kernel::PrefillAttentionBlock | Kernel::PrefillAttentionBlockHalf
         | Kernel::PrefillAttentionBlockHalfHeadMajor | Kernel::PrefillAttentionBlockHalfRegisters =>
