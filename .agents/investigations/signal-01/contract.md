@@ -51,6 +51,8 @@ Non-streamed reply:
 
 Streamed reply: exactly one extra chunk, sent before the finish chunk. Its `choices[0].delta` is `{}`, its `choices[0].logprobs` is the object above, and it carries `lwie_prompt_logprobs` and `lwie_sampling` at the top level. Every other chunk keeps `"logprobs": null`.
 
+- A tool call that the daemon could not read comes back to the client as text in `content`. Its tokens keep the phase `tool_call`, so the text of the `thinking` and `text` tokens then lacks it.
+
 Differences from OpenAI, to be stated in the daemon's README: the list covers tokens that `content` does not show (tool-call text, the end token), so it is aligned by token index and not by text; and a stream delivers the records once, at the end.
 
 ## 4. What the recorder stores

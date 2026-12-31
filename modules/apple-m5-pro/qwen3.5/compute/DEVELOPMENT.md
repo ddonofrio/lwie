@@ -65,6 +65,16 @@ cargo test --locked --release --lib hidden_state_ -- --ignored --test-threads=1 
 
 Require bit-identical vectors up to 16 IDs and a cosine similarity of at least 0.999 above, equal Metal allocation and unchanged generated IDs, also with the head loaded and drafting.
 
+## Check the token scores
+
+Set `LWIE_TEST_GGUF` to OmniCoder-9B Q8_0 and run the check on an idle Apple M5 Pro. It has not run yet.
+
+```sh
+cargo test --locked --release --lib sampling_scores_equal_the_rows_of_a_pass -- --ignored --test-threads=1 --nocapture
+```
+
+Require `failures=0`. The check compares `NativeModel::scores` bit by bit with the scores of a verification pass and with those that the pruned selection left, after prompts of 13 and 3,100 IDs, greedy and with two samplers. It repeats each token from its row, and requires the same reply and the same Metal allocation as without the call. Then it reads the short reply again, one ID at a time, and requires the same rows with each sampler.
+
 ## Check short prompts
 
 Set `LWIE_TEST_GGUF` to OmniCoder-9B Q8_0 and run each check alone on an idle Apple M5 Pro.

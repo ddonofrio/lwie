@@ -34,6 +34,17 @@ A resumed prompt runs the blocks a request from position zero would run after th
 
 Each copy takes about 53 MB, allocated when a prompt first needs it and used again by later prompts. Set `prefix_snapshots` between requests to keep 0 to 8 copies. Zero releases them and processes every prompt in full, which prompt measurements need. The reply reports `cached_tokens`, and `device.prefix_snapshot_bytes` reports the memory. When several clients share one daemon, that count and the latency reveal how much of a prompt matched the previous request, whoever sent it.
 
+## Token scores
+
+A request with `logprobs` or `lwie_prompt_logprobs` gets [the values of its tokens](../../../../daemon/README.md#token-scores) from the raw distribution over the whole vocabulary. **This path has not been built or run on the device yet.** [The runbook](../../../../.agents/investigations/signal-01/device-runbook.md) holds the first checks.
+
+[A branch of its own](src/metal.rs) serves such a request. Every other request takes the path that it took before.
+
+- **Generated tokens.** The prompt runs as usual, with its blocks and its shared prefix. The reply comes in plain steps without drafts, and one more command per token reads [the exact scores](../compute/README.md) of all 248,320 tokens. The verified tokens of a drafted reply are those of plain steps, so the reply is the same one.
+- **Read tokens.** The whole prompt runs one token at a time from position zero, with one row of scores for each. It reuses no prefix, `cached_tokens` is zero, and the next request finds none. By estimate a token takes 35 to 40 ms, so a prompt of 10,000 tokens takes six to seven minutes. A client that leaves during this time is noticed at the first token of the reply.
+
+[The statistics](src/logprobs.rs) run on the processor. A row lives for one token and takes no device memory. The blocks of a prompt round differently from plain steps, so the value of a token that was generated is close to its value when it is read later, and equal after prompts of up to 16 tokens. The result of an asking request has no `speculation` and no `native_timing`.
+
 ## Embeddings
 
 The module pools one 4,096-value vector per input. It is the output-normalized hidden state of the final token, the vector that the vocabulary projection reads during generation. [The request reader](src/embeddings.rs) accepts texts or token IDs and the pooling mode `last`. Special spellings in a text parse as their tokens, and no token is added. Every input starts from a reset and may use the full context. The model learned to predict text, so measure the vectors for your task before you prefer them over a purpose-trained embedding model. The [embeddings decision](../../../../docs/architecture/embeddings.md) records the design and the device measurements.

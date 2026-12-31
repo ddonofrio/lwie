@@ -264,3 +264,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Read prompts with the recurrence in blocks of positions](2026-12-31-recurrence-in-blocks.md)
 - [Keep the memory of Qwen3.5 resident between requests](2026-12-31-qwen35-resident.md)
 - [Carry token scores from a module to the chat reply](2026-12-31-token-scores.md)
+- [Read the scores of every token in the Qwen3.5 module](2026-12-31-qwen35-token-scores.md)

@@ -164,6 +164,126 @@ fn sampling_top_candidates_equal_the_full_scores() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// The score vector that the decode step left: minus infinity for a token
+/// that its pruned selection did not score.
+fn left_scores(model: &mut NativeModel) -> Vec<f32> {
+    let at = model.bindings.workspace.output().logits;
+    buffer_bytes(&mut model.buffers, at, VOCABULARY as usize * 4).unwrap()
+        .chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect()
+}
+
+fn same_bits(a: &[f32], b: &[f32]) -> bool { a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits()) }
+
+/// `NativeModel::scores` against the scores that a verification pass computes
+/// for the same state, against what the pruned selection left and against the
+/// token that came, after a prompt of plain arithmetic and after one in FP16
+/// blocks that passes the 3,000 positions where a session with a head changes
+/// its reader. Then the same IDs one step at a time, as a request that scores
+/// its prompt reads them: the rows do not depend on the sampler, and those of
+/// the short reply are the ones it was generated from.
+#[cfg(feature = "prefill-fp16")]
+#[test]
+#[ignore = "loads OmniCoder; requires exclusive machine access"]
+fn sampling_scores_equal_the_rows_of_a_pass() {
+    const STEPS: usize = 12;
+    let (bpe, _) = tokenizer();
+    let code = crate::text::encode(&bpe, include_str!("../tests/fixtures/python_decode_3000.py")).unwrap();
+    let ids: Vec<u32> = code.iter().copied().cycle().take(3_100).collect();
+    let mut model = load(ids.len() + STEPS + 2);
+    model.enable_speculation().unwrap();
+    model.set_fp16_prefill(true).unwrap();
+    // The plugin's automatic choice with a head.
+    model.set_matrix_reader(MatrixReader::drafted()).unwrap();
+    assert!(model.scores().is_err(), "a session without a step has no scores");
+    let samplers = [None, Some(Params::recommended(7)),
+        Some(Params { temperature: 1.2, top_k: 40, repeat_penalty: 1.1, ..Params::recommended(8) })];
+    let mut failures = Vec::new();
+    let mut short = None;
+    for n in [13, ids.len()] {
+        let prompt = &ids[..n];
+        for (s, &params) in samplers.iter().enumerate() {
+            let mut fail = |step: usize, what: &str| failures.push(format!("prompt {n} sampler {s} step {step}: {what}"));
+            model.set_sampling(params).unwrap();
+            // The reply without a look at the scores.
+            model.reset().unwrap();
+            let mut plain = vec![model.greedy(prompt).unwrap()];
+            while plain.len() <= STEPS { plain.push(model.greedy(&plain[plain.len() - 1..]).unwrap()); }
+            let allocated = model.metal_allocated_bytes();
+            model.set_sampling(params).unwrap();
+            model.reset().unwrap();
+            let mut reply = vec![model.greedy(prompt).unwrap()];
+            let mut rows: Vec<Vec<f32>> = Vec::new();
+            let mut pass_row: Option<Vec<f32>> = None;
+            loop {
+                let (step, id) = (rows.len(), reply[reply.len() - 1]);
+                // Before `scores`, which writes over both.
+                let listed = params.map(|_| model.first_selection().unwrap());
+                let left = left_scores(&mut model);
+                let row = model.scores().unwrap();
+                if row.len() != VOCABULARY as usize || row.iter().any(|v| !v.is_finite()) { fail(step, "the row is not complete"); }
+                if pass_row.as_ref().is_some_and(|want| !same_bits(want, &row)) { fail(step, "the row differs from the pass's"); }
+                let kept = left.iter().filter(|v| v.is_finite()).count();
+                if kept == 0 || left.iter().zip(&row).any(|(l, r)| l.is_finite() && l.to_bits() != r.to_bits()) {
+                    fail(step, "a score of the pruned selection differs");
+                }
+                let all: Vec<_> = row.iter().enumerate().map(|(id, &score)| (id as u32, score)).collect();
+                // Ranks, margins and the best tokens follow from the order of the best scores.
+                // A list that overflowed has no cutoff and is not complete.
+                if let Some((known, _)) = listed.as_ref().filter(|(_, below)| below.is_finite()) {
+                    let best = sample::top(all.clone(), known.len());
+                    if known.is_empty() || known.iter().zip(&best).any(|(a, b)| a.0 != b.0 || a.1.to_bits() != b.1.to_bits()) {
+                        fail(step, "the listed candidates are not the best of the row");
+                    }
+                }
+                let history: Vec<u32> = prompt.iter().chain(&reply[..step]).copied().collect();
+                let chosen = match &params {
+                    None => Some(sample::top(all, 1)[0].0),
+                    Some(p) => sample::choose(p, &sample::top(all, p.candidates()), &history, history.len() as u64),
+                };
+                if chosen != Some(id) { fail(step, "the token is not the one that the row gives"); }
+                println!("SAMPLING_SCORES prompt={n} sampler={s} step={step} id={id} kept={kept} listed={} pass={}",
+                    listed.as_ref().map_or(0, |(known, _)| known.len()), pass_row.is_some());
+                rows.push(row);
+                if rows.len() > STEPS { break; }
+                // The full scores of a pass over the same ID, and then the plain step.
+                let start = model.position;
+                let ranges: Vec<_> = model.bindings.reset_ranges().collect();
+                let saved: Vec<Vec<u8>> = ranges.iter()
+                    .map(|r| buffer_bytes(&mut model.buffers, r.start, r.byte_len).unwrap().to_vec()).collect();
+                model.run_pass(&[id, id]).unwrap();
+                let at = model.speculation.as_ref().unwrap().scratch.logits(0);
+                pass_row = Some(model.speculation_bytes(at, VOCABULARY as usize * 4).unwrap()
+                    .chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect());
+                for (r, bytes) in ranges.iter().zip(&saved) {
+                    buffer_bytes(&mut model.buffers, r.start, r.byte_len).unwrap().copy_from_slice(bytes);
+                }
+                model.position = start;
+                reply.push(model.greedy(&[id]).unwrap());
+            }
+            if reply != plain { fail(0, "reading the scores changed the reply"); }
+            if model.sampling_counts().whole != 0 { fail(0, "`scores` counts as a selection"); }
+            if model.metal_allocated_bytes() != allocated { fail(0, "`scores` took device memory"); }
+            if n == 13 && params.is_none() { short = Some((reply, rows)); }
+        }
+    }
+    let (reply, rows) = short.unwrap();
+    let text: Vec<u32> = ids[..13].iter().chain(&reply[..STEPS]).copied().collect();
+    let mut read = samplers.map(|params| {
+        model.set_sampling(params).unwrap();
+        model.reset().unwrap();
+        text.iter().map(|&id| { model.greedy(&[id]).unwrap(); model.scores().unwrap() }).collect::<Vec<_>>()
+    }).into_iter();
+    let first = read.next().unwrap();
+    for (s, other) in read.enumerate() {
+        if first.iter().zip(&other).any(|(a, b)| !same_bits(a, b)) { failures.push(format!("the rows depend on sampler {}", s + 1)); }
+    }
+    if first[12..].len() != rows.len() || first[12..].iter().zip(&rows).any(|(a, b)| !same_bits(a, b)) {
+        failures.push("the rows of a reply that is read again differ from those it was generated from".into());
+    }
+    println!("SAMPLING_SCORES failures={}", failures.len());
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// Temperature 0 and top-k 1 return today's greedy output, token for
 /// token, on every dump (plain steps; the prompt consumed serially, as the
 /// dumps were made).

@@ -7,6 +7,7 @@ See [development](DEVELOPMENT.md) for the local test matrix. This private Rust p
 - [Prefill](src/native_hybrid.rs) processes blocks of prompt tokens. [Decode](src/forward.rs) advances the sequence. [The Metal bridge](src/native_encoder.m) encodes the module's kernels on the device.
 - [Prefix plans](src/prefix.rs) choose which copies of the recurrent state a prompt takes and resumes from. [The session's half](src/native_prefix.rs) takes and restores them.
 - `NativeModel::hidden` runs the same prompt path and returns the final normalized hidden state in place of a token.
+- [`NativeModel::scores`](src/native_sampling.rs) returns the exact raw score of every token after a prompt or a plain step. It runs the step that a declared output takes when its candidates are too few, and the steps after it go on as without it. Its [check](DEVELOPMENT.md#check-the-token-scores) has not run on the device yet.
 - [Sampling](src/sample.rs) and [chat encoding](src/chat.rs) implement operations used with a resolved profile. The [fixtures](tests/fixtures/qwen35.rs) let contributors exercise the contract with synthetic directories.
 
 The feature set in the [manifest](Cargo.toml) compiles tiled and split feed-forward weights, FP16 K/V storage, matrix attention, prepared recurrent gates, FP16 prompt operations and exact vocabulary selection. Runtime selection depends on the request shape.

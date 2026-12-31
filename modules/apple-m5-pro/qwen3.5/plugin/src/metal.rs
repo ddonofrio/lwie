@@ -1,6 +1,7 @@
 use super::{
     delivery::Delivery,
     embeddings::{Input, DIMENSIONS, POOLING},
+    logprobs::{Asked, Phases, Records},
     tools::Calls,
     Settings,
 };
@@ -392,6 +393,7 @@ impl State {
         emit: &mut Emit<'_>,
     ) -> Result<Value> {
         let (max, params) = sampling(&req["generation"])?;
+        let asked = Asked::read(req)?;
         self.model.arrive();
         let (owned, stable) = if ids.is_empty() {
             self.text.tokenize(req)?
@@ -438,6 +440,11 @@ impl State {
             self.model.begin(input, &stable)?
         };
         self.model.set_attention_path(s.attention.parse()?)?;
+        if let Some(asked) = asked {
+            let mut result = self.run_scored(req, ids, input, max, asked, emit)?;
+            result["cached_tokens"] = json!(if asked.prompt { 0 } else { reused });
+            return Ok(result);
+        }
         let prefill_start = native_phase_clock(measured);
         #[cfg(feature = "bench-mtp")]
         if let Some(head) = self.head.as_mut().filter(|_| fixed_depth) {
@@ -527,6 +534,76 @@ impl State {
             result["native_timing"] = json!({"prefill_start_ns":a,"prefill_end_ns":z,
                 "reset_ns":reset_start.map_or(0, |t| a-t)});
         }
+        Ok(result)
+    }
+
+    /// The rest of `run` for a request that asks for the scores of its tokens, once its
+    /// settings are in force. It writes without drafts, because the rows of a pass stay
+    /// inside the drafted loop, and reads the whole vocabulary for every token with a record.
+    fn run_scored(
+        &mut self,
+        req: &Value,
+        ids: &[u32],
+        input: &[u32],
+        max: usize,
+        asked: Asked,
+        emit: &mut Emit<'_>,
+    ) -> Result<Value> {
+        let chat = req["messages"].is_array() && ids.is_empty();
+        // The session already holds this rule. A prompt read below needs it again.
+        let rule = if chat { self.text.rule(req)? } else { None };
+        let held = rule.is_some();
+        let thinking = chat && thinks(req);
+        let calls = if chat {
+            Calls::new(&req["tools"], thinking, held)
+        } else {
+            None
+        };
+        let mut records = Records::new(asked, Phases::new(thinking, calls.is_some()));
+        let model = &mut self.model;
+        let Text { bpe, specials, .. } = &self.text;
+        let spell = |id: u32| specials.decode(bpe, id).unwrap_or_default();
+        let mut id = if asked.prompt {
+            // One plain step for each token leaves the row that judges the next one. The
+            // sampler and the rule wait for the last, whose choice begins the reply.
+            let sampler = model.sampling();
+            model.set_sampling(None)?;
+            model.reset()?;
+            for pair in input.windows(2) {
+                model.greedy(&pair[..1])?;
+                records.read(&model.scores()?, pair[1], spell(pair[1]))?;
+            }
+            model.set_sampling(sampler)?;
+            if let Some(rule) = rule {
+                model.set_rule(Box::new(rule), input.len())?;
+            }
+            model.greedy(&input[input.len() - 1..])?
+        } else {
+            model.prompt(input)?
+        };
+        let mut sink = |id: u32, bytes: &[u8]| emit.token(id, bytes);
+        let mut delivery = Delivery::new(max, calls, &mut sink);
+        let mut position = input.len();
+        loop {
+            let end = qwen35::ends_generation(id, bpe.eos());
+            if asked.generated.is_some() {
+                records.wrote(&model.scores()?, position, id, end, spell)?;
+            }
+            let more = if end {
+                delivery.token(id, None)
+            } else {
+                delivery.token(id, Some(&specials.decode(bpe, id)?))
+            };
+            if !more {
+                break;
+            }
+            id = model.greedy(&[id])?;
+            position += 1;
+        }
+        let mut result = delivery.finish();
+        result["prompt_tokens"] = json!(input.len());
+        result["device"] = self.status();
+        records.finish(&mut result, &req["generation"], held);
         Ok(result)
     }
 }

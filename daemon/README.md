@@ -81,7 +81,7 @@ The Responses route accepts `function` tools, `function_call` and `function_call
 
 ### Token scores
 
-`/v1/chat/completions` can return how sure the model was of each token. That needs a module with the feature `token-scores`; with another one the request returns HTTP 400. Both Metal modules lack the feature so far. A request that does not ask is served as before.
+`/v1/chat/completions` can return how sure the model was of each token. That needs a module with the feature `token-scores`; with another one the request returns HTTP 400. The [Qwen3.5 module](../modules/apple-m5-pro/qwen3.5/plugin/README.md#token-scores) lists it and the Qwen4 module lacks it. The code that reads the scores on the device has not run on a Mac yet. An asking request is slow, because it writes without drafts. A request that does not ask is served as before.
 
 | Field | Value | Asks for |
 | --- | --- | --- |

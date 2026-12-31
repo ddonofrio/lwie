@@ -181,8 +181,32 @@ impl NativeModel {
         command.finish()
     }
 
+    /// The exact raw score of every token, by ID, after a completed prompt or
+    /// plain step: what the rule, the penalties and the sampler start from. It
+    /// takes one more command and no device memory, and the steps after it
+    /// select as they do without it. [`Counts`] does not count it.
+    pub fn scores(&mut self) -> io::Result<Vec<f32>> {
+        if self.poisoned || self.position == 0 {
+            return Err(io::Error::other("Complete a prompt or a step before reading its scores"));
+        }
+        self.poisoned = true;
+        let scores = self.score_every_token()?;
+        let bytes = buffer_bytes(&mut self.buffers, scores, VOCABULARY as usize * 4)?;
+        let row = bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+        self.poisoned = false;
+        Ok(row)
+    }
+
     /// The exact score of every token after a completed decode step.
     pub(super) fn every_score(&mut self) -> io::Result<Vec<Candidate>> {
+        let scores = self.score_every_token()?;
+        self.sampling.counts.whole += 1;
+        self.listed(scores, false)
+    }
+
+    /// Score every token of a completed decode step on the device. Returns
+    /// where the full score vector is.
+    fn score_every_token(&mut self) -> io::Result<Slice> {
         let (area, scores) = self.decode_area()?;
         // A cutoff below every bound prunes nothing. The count starts again.
         let header = buffer_bytes(&mut self.buffers, area, 8)?;
@@ -204,8 +228,7 @@ impl NativeModel {
             )?;
         }
         command.finish()?;
-        self.sampling.counts.whole += 1;
-        self.listed(scores, false)
+        Ok(scores)
     }
 
     /// The tokens of a full score vector, in the sampler's order.
