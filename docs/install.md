@@ -208,14 +208,14 @@ On 29 December 2026 the whole guide ran on the Mac mini at `5c0292e3`, 0.58.36-b
 
 - The service reached `Ready`, the console and HTTP answered 42, and the SDK example answered 9.
 - `scripts/check` passed 707 Rust tests, with 109 ignored, and 43 and 19 Python tests. The tokenizer check passed.
-- Homebrew stopped at a question, so section 8 now skips it. The corrected line itself has not run on the Mac.
+- Homebrew stopped at a question, so section 8 now skips it. The corrected line had not run on the Mac that day.
 - The download of the GGUF ran in full on Linux, and its sum matched. The one of the prediction head ran on both.
 
 On 31 December 2026 the whole guide ran again on the Mac mini, in an empty home folder, at `83c6fef5`, 0.59.24-beta. No command failed. The tag `v0.59.25-beta` has the same engine, client and service code, and adds a newer report, the tag in the guides and the version number.
 
 - The service reached `Ready` with multi-token prediction on. The console and HTTP answered 42, and the SDK example answered 9.
 - `scripts/check` passed 761 Rust tests, with 125 ignored, and 47 and 25 Python tests. The tokenizer check passed. The corrected Homebrew line of section 8 ran too.
-- Command Line Tools and rustup were already there, so their installers did not run. The GGUF was a link to an existing file that passed the checksum.
+- Xcode, with the macOS SDK 27.3, and rustup were already there, so the installers of section 2 did not run. The GGUF was a link to an existing file that passed the checksum.
 
 The earlier record is of the 0.0.1 base.
 
