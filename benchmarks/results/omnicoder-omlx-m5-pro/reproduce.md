@@ -67,4 +67,4 @@ export STUDY="$PWD/benchmarks/results/omnicoder-omlx-m5-pro"
 "$BENCHPY" -B "$PROTO/account.py" readme "$STUDY" README.md
 ```
 
-`package` leaves out the names of the other programs of the Mac and the local folders. `reproduce` checks every published byte and rebuilds the values and charts from the records.
+`package` leaves out the names of the other programs of the Mac and the folders of the setup. The job files of LWIE keep the path of the work folder. `reproduce` checks every published byte and rebuilds the values and charts from the records.
