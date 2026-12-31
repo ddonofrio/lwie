@@ -94,7 +94,7 @@ Every interval includes zero. In first choices the two of 4 and 8 at once end at
 - 2026-12-29 · A sampled reply changes at a near tie. The first approval had assumed unchanged replies, so it was withdrawn and the reader taken out.
 - 2026-12-29 · At 20:51 (Madrid) the maintainer decided, knowing that case, to switch the reader on as it is, with a head from 3,000 positions. A sampled reply may differ at a near tie. This is the approval that rule 3 of [AGENTS.md](../../AGENTS.md) asks for.
 - 2026-12-29 · The price of a pass follows the reader of the session.
-- 2026-12-29 · The merge waits for the fidelity run, by [a rule fixed before it](https://github.com/ddonofrio/lwie/issues/311#issuecomment-8200771223). The project's coordinator set it, by delegation of the maintainer.
+- 2026-12-29 · The merge waits for the fidelity run, by [a rule fixed before it](https://github.com/ddonofrio/lwie/issues/311#issuecomment-8200771223). The project set it, by delegation of the maintainer.
 - 2026-12-29 · The count is complete for one request: 3 of 7 sampled replies part and no greedy one. The maintainer's decision was taken when 1 of 3 was known.
 - 2026-12-30 · The fidelity run finds no measurable loss for one request, 3,000 to 100,000 tokens, or for 2 to 8 at once. The condition of the merge is met.
 

@@ -272,3 +272,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Refresh the report of the four engines with the final llama.cpp series](2026-12-31-four-engines-final.md)
 - [Pin the tag of the beta in both install guides](2026-12-31-pin-beta-tag.md)
 - [Give the raw measurements a permanent branch](2026-12-31-raw-data-home.md)
+- [Take leftovers of the work out of the public pages](2026-12-31-public-leftovers.md)

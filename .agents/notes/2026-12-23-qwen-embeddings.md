@@ -1,6 +1,6 @@
 # Return embeddings from the Qwen3.5 module
 
-Diego asked to carry out what remained of [issue 23](https://github.com/ddonofrio/lwie/issues/23): the Qwen3.5 half of the [embeddings decision](../../docs/architecture/embeddings.md). The [previous change](2026-12-23-embeddings.md) shipped the host side and a plan. The investigation is [EMBED-01](../investigations/embed-01.md).
+The maintainer asked to carry out what remained of [issue 23](https://github.com/ddonofrio/lwie/issues/23): the Qwen3.5 half of the [embeddings decision](../../docs/architecture/embeddings.md). The [previous change](2026-12-23-embeddings.md) shipped the host side and a plan. The investigation is [EMBED-01](../investigations/embed-01.md).
 
 The plan was checked against the code at `930c5bf` and held, with three changes:
 

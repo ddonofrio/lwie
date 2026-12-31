@@ -2,7 +2,7 @@
 
 [Return to the index](README.md)
 
-Go through this list on the frozen commit and its binary, **before** the long series. An earlier series of two days was lost because improvements were not merged, or merged and not on.
+This list belongs to the frozen commit of the series of 30 December 2026, 0.59.3-beta, and keeps the state from before it. The issues have what came later.
 
 **Every row ends in one of two ways: on by default, or removed from the code with its figure in the issue.** A form that is in the code and off is a failed row. A row that is open stops the series, but for those of the last two tables and [those decided on 2026-12-30](#the-series-starts-with-open-rows).
 
@@ -10,7 +10,7 @@ Go through this list on the frozen commit and its binary, **before** the long se
 
 1. **Merged.** The commit that closed the issue is in the frozen one: `git merge-base --is-ancestor COMMIT FROZEN && echo in`.
 2. **On.** Read the default in the place that the row names, at the frozen commit. A setting is on when an ordinary load takes it: the plugin sets nothing, no environment variable is set, and no benchmark arm is needed.
-3. **In the binary.** The binary comes from that commit: `git -C WORK rev-parse HEAD` beside the build, a clean `git status`, and the digests in the [runbook](runbook.md#1-freeze-and-build). No file of an older build is in the folder.
+3. **In the binary.** The binary comes from that commit: `git -C WORK rev-parse HEAD` beside the build, and a clean `git status`. No file of an older build is in the folder.
 4. **Removed.** `git grep` for the name of the form gives nothing outside of the journal, the notes and the reports. The issue has the figure and the independent review.
 
 Three checks over the whole tree:
