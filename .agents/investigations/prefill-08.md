@@ -1,6 +1,6 @@
 # PREFILL-08 · Why does oMLX read a prompt sooner than LWIE?
 
-**Status.** Open · **Stage.** Prototype · **Scope.** Prompts of 10,000 tokens and more, Qwen3.5 (OmniCoder 9B Q8_0) on Apple M5 Pro · **Opened.** 2026-12-30
+**Status.** Confirmed · **Stage.** Used by default · **Scope.** Prompts of 10,000 tokens and more, Qwen3.5 (OmniCoder 9B Q8_0) on Apple M5 Pro · **Opened.** 2026-12-30
 
 ## Reason
 
@@ -168,7 +168,12 @@ At 10,000 tokens the weights are expanded once, not again for the last block. Th
   | The next first token there, ms | 1,550 | 1,473 |
 
   All 20 unloads during a beat passed. With the limit of three minutes, 0.002 GiB stayed wired 210 s after the last request. The limit for swap was not met: about 0.6 GiB more went out. The coordinator accepted that as the price of the maintainer's default, and the guide states it. The first token beside that process rests on one request each.
+- 2026-12-31 · The [comparison with oMLX](../../benchmarks/results/omnicoder-omlx-m5-pro/report.md) at `887809e8` ends the question. At 10,000 tokens the first token comes after 6,056 ms against 6,326 without drafts, and after 6,045 against 6,561 with them. LWIE gives it first at every length up to 125,000 tokens, and no two ranges meet.
+
+## Decision
+
+oMLX was sooner for the five causes above and for the memory that an idle session gave back. Their removal is in 0.59.13-beta to 0.59.18-beta. LWIE now gives the first token sooner than oMLX at every length measured.
 
 ## Next step
 
-Compare the served forms with oMLX at each length again.
+None.
