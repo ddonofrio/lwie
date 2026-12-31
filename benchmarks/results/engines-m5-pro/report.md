@@ -4,7 +4,7 @@ Four inference engines on one Mac mini with Apple M5 Pro and 24 GiB, macOS 27.2.
 
 [Method](method.md) · [How to rebuild it](README.md#rebuild)
 
-**The engines ran different models.** llama.cpp and oMLX ran OmniCoder-9B in 8 bits, a model of the Qwen3.5 family. Splash ran Qwen4-35B-A3B. LWIE ran both. So a chart compares LWIE with llama.cpp and oMLX on one model and with Splash on the other, and the speeds of the two models stand in one chart only to be seen together. Solid lines are OmniCoder-9B and dashed lines are Qwen4.
+**The engines ran different models.** llama.cpp and oMLX ran OmniCoder-9B in 8 bits, a model of the Qwen3.5 family. Splash ran Qwen4-35B-A3B. LWIE ran both. The charts of the four engines show each engine once, with its drafts on and with the model named beside it: llama.cpp and oMLX with OmniCoder-9B, and Splash and LWIE with Qwen4-35B-A3B. So in those charts LWIE and Splash share a model, and the distance from LWIE to llama.cpp and oMLX joins the engine and the model. The [tables](#qwen35-in-numbers-lwie-llamacpp-and-omlx) and the [charts of each comparison](#every-chart-of-the-three-comparisons) have LWIE beside llama.cpp and oMLX on OmniCoder-9B itself.
 
 | Engine | Version | Model and weights | Drafts | Source of its values |
 | --- | --- | --- | --- | --- |
@@ -16,11 +16,11 @@ Four inference engines on one Mac mini with Apple M5 Pro and 24 GiB, macOS 27.2.
 
 MTP is multi-token prediction: the engine guesses the next tokens, called drafts, and checks them in one pass. Every reply has 1,024 tokens, and each engine answers one request at a time. The fan is at its maximum for every engine. Each value is the median of its rounds or replies, and its line joins the lowest and the highest.
 
-LWIE on Qwen3.5 has its newest values everywhere, those of 0.59.18-beta. llama.cpp was measured beside LWIE 0.59.3-beta, and its values are those of that series. The [method](method.md#one-value-of-lwie-on-qwen35) states what differs between the two series.
+In the tables LWIE on Qwen3.5 has its newest values, those of 0.59.18-beta. llama.cpp was measured beside LWIE 0.59.3-beta, and its values are those of that series. The [method](method.md#one-value-of-lwie-on-qwen35) states what differs between the two series.
 
-## Where LWIE's lead is largest
+## The four engines at one prompt length
 
-With drafts in every engine, at the prompt of each model where the lead is largest. On Qwen3.5 that is the length with the largest lead over both llama.cpp and oMLX. Higher is better in every chart of speed: the charts show the time to the first token as the prompt tokens read in a second, and the time of the whole request as the requests finished in an hour. The tables have the times in seconds.
+A prompt of 100,000 tokens, the length at which all four engines have a value. Higher is better in every chart of speed: the charts show the time to the first token as the prompt tokens read in a second, and the time of the whole request as the requests finished in an hour. The tables have the times in seconds.
 
 ### Generation speed
 
@@ -48,7 +48,7 @@ With drafts in every engine, at the prompt of each model where the lead is large
 
 ## The four engines by prompt length
 
-Every engine with its drafts on: adaptive MTP in LWIE and oMLX and MTP with 4 drafts in llama.cpp on OmniCoder-9B, DFlash2 in LWIE and Splash's own draft on Qwen4. Coding prompts of 10K to 125K tokens on OmniCoder-9B, and new texts of 4,000 to 129,000 tokens on Qwen4. The [tables](#qwen35-in-numbers-lwie-llamacpp-and-omlx) have the values without drafts.
+Coding prompts of 10K to 125K tokens in llama.cpp and oMLX, and new texts of 4,000, 32,000, 100,000 and 129,000 tokens in Splash and LWIE.
 
 ### Generation speed
 
@@ -74,13 +74,13 @@ Every engine with its drafts on: adaptive MTP in LWIE and oMLX and MTP with 4 dr
 
 [CSV](figures/request-by-length.csv) · [SVG](figures/request-by-length.svg)
 
-### LWIE's lead
+### How much faster LWIE is
 
-How much faster LWIE is than each engine, on the same model in both.
+At the prompt of 100,000 tokens.
 
-**Figure 7. LWIE’s lead over each engine by prompt length**
+**Figure 7. How much faster LWIE is than each engine**
 
-![LWIE’s lead over each engine by prompt length](figures/lead-by-length.png)
+![How much faster LWIE is than each engine](figures/lead-by-length.png)
 
 [CSV](figures/lead-by-length.csv) · [SVG](figures/lead-by-length.svg)
 
@@ -94,7 +94,7 @@ How much faster LWIE is than each engine, on the same model in both.
 
 ## Memory
 
-On Qwen3.5 the memory is the wired memory of the Mac above its level before the process. LWIE sets aside the memory of a context of 131,072 tokens for a prompt of any length, and oMLX's grows with the prompt. On Qwen4 the Splash study reads the peak of the process and the wired memory of the whole Mac, which are other quantities, so they are in the [tables](#qwen4-lwie-and-splash) alone.
+The three engines that ran OmniCoder-9B, LWIE among them, with MTP. The memory is the wired memory of the Mac above its level before the process. LWIE sets aside the memory of a context of 131,072 tokens for a prompt of any length, and oMLX's grows with the prompt. On Qwen4 the Splash study reads the peak of the process and the wired memory of the whole Mac, which are other quantities, so they are in the [tables](#qwen4-lwie-and-splash) alone.
 
 **Figure 9. Memory while the prompt is read, peak**
 
@@ -131,7 +131,7 @@ OmniCoder-9B in 8 bits. The percentage beside a rival is the change of LWIE agai
 
 **Generation speed (tokens/s). With drafts**
 
-| Prompt | LWIE · OmniCoder-9B · adaptive MTP | llama.cpp · OmniCoder-9B · MTP, 4 drafts | oMLX · OmniCoder-9B · adaptive MTP |
+| Prompt | LWIE · adaptive MTP | llama.cpp · MTP, 4 drafts | oMLX · adaptive MTP |
 | --- | ---: | ---: | ---: |
 | 10K | 131.4 | 78.83 (+66.6%) | 97.24 (+35.1%) |
 | 20K | 127.8 | 72.91 (+75.3%) | 88.92 (+43.7%) |
@@ -167,7 +167,7 @@ OmniCoder-9B in 8 bits. The percentage beside a rival is the change of LWIE agai
 
 **Time to first token (s). With drafts**
 
-| Prompt | LWIE · OmniCoder-9B · adaptive MTP | llama.cpp · OmniCoder-9B · MTP, 4 drafts | oMLX · OmniCoder-9B · adaptive MTP |
+| Prompt | LWIE · adaptive MTP | llama.cpp · MTP, 4 drafts | oMLX · adaptive MTP |
 | --- | ---: | ---: | ---: |
 | 10K | 6.05 | 10.36 (-41.7%) | 6.56 (-7.9%) |
 | 20K | 12.53 | 22.36 (-43.9%) | 13.86 (-9.6%) |
@@ -203,7 +203,7 @@ OmniCoder-9B in 8 bits. The percentage beside a rival is the change of LWIE agai
 
 **Whole request (s). With drafts**
 
-| Prompt | LWIE · OmniCoder-9B · adaptive MTP | llama.cpp · OmniCoder-9B · MTP, 4 drafts | oMLX · OmniCoder-9B · adaptive MTP |
+| Prompt | LWIE · adaptive MTP | llama.cpp · MTP, 4 drafts | oMLX · adaptive MTP |
 | --- | ---: | ---: | ---: |
 | 10K | 13.83 | 23.34 (-40.7%) | 17.09 (-19.1%) |
 | 20K | 20.54 | 36.39 (-43.6%) | 25.37 (-19.1%) |
@@ -239,7 +239,7 @@ OmniCoder-9B in 8 bits. The percentage beside a rival is the change of LWIE agai
 
 **Memory while the prompt is read, peak (GiB). With drafts**
 
-| Prompt | LWIE · OmniCoder-9B · adaptive MTP | llama.cpp · OmniCoder-9B · MTP, 4 drafts | oMLX · OmniCoder-9B · adaptive MTP |
+| Prompt | LWIE · adaptive MTP | llama.cpp · MTP, 4 drafts | oMLX · adaptive MTP |
 | --- | ---: | ---: | ---: |
 | 10K | 13.34 | 13.74 (-2.9%) | 11.61 (+14.8%) |
 | 20K | 13.42 | 13.79 (-2.7%) | 11.92 (+12.6%) |
@@ -275,7 +275,7 @@ OmniCoder-9B in 8 bits. The percentage beside a rival is the change of LWIE agai
 
 **Memory while the reply is written, peak (GiB). With drafts**
 
-| Prompt | LWIE · OmniCoder-9B · adaptive MTP | llama.cpp · OmniCoder-9B · MTP, 4 drafts | oMLX · OmniCoder-9B · adaptive MTP |
+| Prompt | LWIE · adaptive MTP | llama.cpp · MTP, 4 drafts | oMLX · adaptive MTP |
 | --- | ---: | ---: | ---: |
 | 10K | 13.29 | 13.78 (-3.5%) | 11.07 (+20.1%) |
 | 20K | 13.34 | 13.79 (-3.3%) | 12.09 (+10.4%) |

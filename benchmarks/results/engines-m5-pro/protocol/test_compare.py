@@ -35,17 +35,23 @@ class Joined(unittest.TestCase):
             case = next(c for c in self.data.lengths() if compare.label_of(c) == f"{row['x']}K")
             self.assertAlmostEqual(self.data.value(compare.LLAMA, case, compare.DRAFTS, compare.METRICS[0])[0], float(row["value"]), places=4)
 
-    def test_every_engine_has_every_length(self):
-        """No line of a chart misses a point, oMLX at 125K with drafts included."""
+    def test_a_chart_of_speed_has_each_engine_once(self):
+        """One line for each engine, LWIE on Qwen4, and no point of oMLX missing at 125K."""
         for metric in compare.METRICS:
-            lines = compare.series(self.data, metric, compare.DRAFTS)
-            self.assertEqual(set(lines), {compare.LLAMA, compare.OMLX, compare.LWIE, compare.SPLASH, compare.LWIE4})
-            self.assertEqual({len(lines[e]) for e in (compare.LLAMA, compare.OMLX, compare.LWIE)}, {12})
+            lines = compare.series(self.data, metric)
+            self.assertEqual(list(lines), [compare.LLAMA, compare.OMLX, compare.SPLASH, compare.LWIE4])
+            self.assertEqual({len(lines[e]) for e in (compare.LLAMA, compare.OMLX)}, {12})
             self.assertEqual({len(lines[e]) for e in (compare.SPLASH, compare.LWIE4)}, {4})
+            self.assertEqual([e for e, _ in compare.four(self.data, metric)], [compare.LLAMA, compare.OMLX, compare.SPLASH, compare.LWIE4])
 
-    def test_the_widest_lead_leaves_out_replies_that_repeat_the_request(self):
-        for metric in compare.METRICS:
-            self.assertNotIn(self.data.widest(metric)[1][0], compare.APART)
+    def test_the_four_engines_meet_at_one_length(self):
+        case, prompt = compare.common(self.data)
+        self.assertEqual(int(case.split("-")[2]), compare.NOMINAL[prompt])
+
+    def test_a_time_is_shown_as_a_rate(self):
+        """Higher is better: 100,000 tokens in 50 s are 2,000 a second, and a request of 36 s is 100 an hour."""
+        self.assertEqual(compare.shown(compare.METRICS[1], (50, 40, 100), 100_000), (2000, 1000, 2500))
+        self.assertEqual(compare.shown(compare.METRICS[2], (36, 30, 40), 0), (100, 90, 120))
 
     def test_the_report_is_the_one_of_the_published_values(self):
         """report.md and the CSV files in the folder are what the program writes now."""
