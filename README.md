@@ -6,7 +6,7 @@ LWIE, pronounced *Louie*, is an inference optimization framework that combines a
 
 LWIE began as a small experiment to test a simple hypothesis: could a specialized inference engine extract more performance from a specific model and hardware combination than existing general-purpose engines? What started as an investigation into memory layout and GPU efficiency evolved into a framework for systematically discovering, implementing, and validating inference optimizations.
 
-**Beta · 0.59.17-beta.** [Build, install and verify LWIE on a Mac](docs/install.md). Try the [Rust SDK](sdk/README.md) on Apple M5 Pro. Explore the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
+**Beta · 0.59.18-beta.** [Build, install and verify LWIE on a Mac](docs/install.md). Try the [Rust SDK](sdk/README.md) on Apple M5 Pro. Explore the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
 
 ## Features
 
@@ -20,6 +20,7 @@ Performance is LWIE's highest priority. Its objective is to outperform competing
 | **Adaptive Multi-Token Prediction** | Dynamically adjusts the number of speculative tokens proposed according to recent acceptance rates, verifying multiple candidates in a single target-model pass. | Generating multiple accepted tokens per verification pass can increase throughput by amortizing computation and memory access across several output tokens. |
 | **Automatic Module Selection** | Automatically selects a compatible execution module based on the detected hardware, model architecture, and actual model tensors. | Users benefit from specialized implementations without manually selecting hardware-specific execution paths or configuring architecture-specific optimizations. |
 | **Persistent Model Residency** | Keeps prepared model weights, optimized memory layouts, and GPU pipelines resident across successive requests. | Avoids repeated model loading, weight rearrangement, and GPU pipeline initialization, reducing request latency and amortizing initialization costs. |
+| **Resident model memory** | LWIE is built for maximum performance, so a loaded model keeps its memory resident from its first request until you unload it: no request pays a delay after an idle pause (today about 19 ms remain on the first request after a pause, which is not noticeable; the goal is zero). If you prefer to give memory back while idle, set `LWIE_KEEP_RESIDENT_SECONDS`: for example `180` behaves like llama.cpp (3 minutes) and `600` like Splash (10 minutes). LWIE reads it when the service starts, so set it before, or run `lwie restart` with it set. | We assume that a loaded model is a model you want to work with; if not, unload it. |
 
 All these features follow a common design principle: maximizing the utilization of available resources, avoiding redundant work, and dedicating as much computational capacity and memory as possible to inference. The following benchmarks demonstrate how this approach translates into real-world performance.
 

@@ -179,9 +179,10 @@ API_AVAILABLE(macos(15.0))
 @end
 #endif
 
-// Prepare existing weights without a command buffer or a token.
+// Prepare existing weights without a command buffer or a token. Without `now` the set only
+// waits on the queue, and takes no memory before a command or `lwie_metal_residency_request`.
 const void *lwie_metal_prepare_weights(const void *raw_device, const void *raw_queue,
-                                      const void *const *raw_weights, size_t count) {
+                                      const void *const *raw_weights, size_t count, int now) {
 #if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
     if (@available(macOS 15.0, *)) {
         @autoreleasepool {
@@ -191,7 +192,7 @@ const void *lwie_metal_prepare_weights(const void *raw_device, const void *raw_q
             MTLResidencySetDescriptor *descriptor = [MTLResidencySetDescriptor new];
             if (!descriptor) return NULL;
             descriptor.initialCapacity = count;
-            descriptor.label = @"LittleWhale model weights";
+            descriptor.label = @"LWIE model memory";
             id<MTLResidencySet> set = [device newResidencySetWithDescriptor:descriptor error:NULL];
             if (!set) return NULL;
             for (size_t i = 0; i < count; ++i) {
@@ -206,13 +207,24 @@ const void *lwie_metal_prepare_weights(const void *raw_device, const void *raw_q
             lease.queue = queue;
             lease.set = set;
             [queue addResidencySet:set];
-            [set requestResidency];
+            if (now) [set requestResidency];
             return (__bridge_retained const void *)lease;
         }
     }
 #endif
     // Keep ordinary command residency when the set is unavailable.
     return NULL;
+}
+
+// Ask again for what a lease holds. Metal lets a request lapse after one to two idle seconds.
+void lwie_metal_residency_request(const void *raw_lease) {
+#if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
+    if (@available(macOS 15.0, *)) {
+        @autoreleasepool {
+            [((__bridge LwieWeightResidency *)raw_lease).set requestResidency];
+        }
+    }
+#endif
 }
 
 const void *lwie_metal_shared_buffer(const void *raw_device, size_t length) {

@@ -130,7 +130,7 @@ At 10,000 tokens the weights are expanded once, not again for the last block. Th
   | 30,000 | 20,705.3 | 20,533.5 | 20,531.7 |
   | 50,000 | 37,467.3 | 37,157.7 | 37,162.2 |
 
-  `panel_inputs` gains at each length with ranges apart, 0.8 to 0.9%. `narrow_panels` changes the median by -2.5 to 4.6 ms within the spread, so it is not served and its code is out. The two kept every bit in 42 comparisons, four in prompts of 51,201 to 110,600 tokens and two in full contexts. The check at load passed and took 22.7 ms, and it refused each of three kernels with a fault.
+  `panel_inputs` gains at each length with ranges apart, 0.8 to 0.9%. The first column is up to 48 ms above the figures of the same forms at `61d918f1`, in another process, so only the arms of one process compare. `narrow_panels` changes the median by -2.5 to 4.6 ms within the spread, so it is not served and its code is out. The two kept every bit in 42 comparisons, four in prompts of 51,201 to 110,600 tokens and two in full contexts. The check at load passed and took 22.7 ms, and it refused each of three kernels with a fault.
 - 2026-12-31 · `end_pass` gains at its smallest rests too: at 9,989 tokens, which leave 4 positions, 6,342.7 ms against 6,407.4, with the same first token.
 - 2026-12-31 · The two forms left ran at `99c29267`, over the served forms of 0.59.16-beta. Median GPU time of six visits, with the smallest and largest, ms:
 
@@ -146,7 +146,29 @@ At 10,000 tokens the weights are expanded once, not again for the last block. Th
 - 2026-12-31 · The accuracy check that replaced the first one passed at `99c29267`, close to one limit. The geometric mean of the worst-layer ratios over twelve lengths is 1.088 (limit 1.10), the median of all layers 0.998 (1.05) and the largest 1.306, at 30,000 tokens (1.5). So a typical layer is as far from plain steps as before, and the worst of 24 about 9% farther.
 - 2026-12-31 · A prompt that keeps prefix copies failed with `recurrent_blocks`: the state was copied after the encoder had begun to refuse everything but the next product. `8ecfa8be` copies it first, with a barrier before the next block writes the state. One sequence takes the two forms. Several go on as before, because no check has covered them.
 - 2026-12-31 · The maintainer had approved the change of rounding of both forms on 30 December, on condition that the output is right token by token. The coordinator of the work recorded on 31 December that the maintainer doesn't require the long fidelity run. The gate is the resumed-prompt checks and one test with every form on: greedy replies of 1,024 tokens after prompts of 300 to 130,032, at lengths that trigger each mechanism, with prefix copies, a resumed prompt and drafts, equal token by token to those of the forms of 0.59.16-beta. The pull request of 0.59.17-beta has its result. If one reply differs, the fidelity run decides.
+- 2026-12-31 · That gate ran at `e56b4ecd`. 19 of 21 replies are identical, and the scores after the prompt moved at all 21 points. Two replies leave the earlier ones, both with a rest of 15 positions: at 2,992 tokens from position 19 and at 130,032 from position 9. llama.cpp's logits on the common prefix put the two tokens first and second, 0.0001 and 0.0003 apart, against a limit of 0.25 set before the run. So the coordinator of the work, to whom the maintainer had left the decision, accepted both forms without the fidelity run.
+- 2026-12-31 · The forms were split at those two places. At 2,992 tokens `recurrent_blocks` alone gives the other token. At 130,032 only the two forms together do. Without either, LWIE's own scores of the two tokens were already 0.0001 and 0.0004 apart. The rest passed at `e56b4ecd`: both checks of resumed prompts, 36 comparisons of the exact forms with none different, an identical reply after 99,984 tokens in a context of 102,400, and 12 embedding inputs with the same bits.
+- 2026-12-31 · A request after a pause waits for memory. At 2,000 tokens, with every set asked for once at load, the excess over a request without a pause was 3 ms after 0.1 s, 13 after 1 s, 152 after 2 s and 179 after 30 s. Asking for the sets every 500 ms brought it to 18 ms after 10 s, and asking when the request arrives only to 141, because the call itself blocks for 132 to 142 ms. By the rule set before the run, a thread that asks through the pause is the design.
+- 2026-12-31 · Wrote that thread. It asks every 500 ms, skips its beat during a command and for 250 ms after it, so that it never asks inside a reply, and rests ten minutes after the last request. A request that arrives later wakes it while the prompt is read into tokens. It must bring back half of the wait at 2,000 and 10,000 tokens after 10 and 60 s, take at most 0.1% of a core and 0.1 W, leave the memory within 0.12 GiB of `main` after a request, leave the speed of a reply as it was, cause no swap beside a process of 8 GB, and survive 100 unloads. The pull request of 0.59.18-beta has the figures.
+- 2026-12-31 · At `e86b6988` the loaded model held 3.8 GiB more than `main` before any request: a footprint of 12.355 GiB against 8.548, because the set of the caches and the work space was asked for at load. After requests of 300 and 10,000 tokens and 60 s idle, the footprints were within 0.003 GiB. After those 60 s, 12.2 GiB were still wired, against 0.01 on `main`. The thread took 0.026% of a core. So the set now waits for the first request, and that one keeps its wait. The time after the last request is three minutes in place of ten, as llama.cpp has it (`keep_alive_s` in `ggml-metal-device.m`).
+- 2026-12-31 · The coordinator of the work passed on the maintainer's decision: no limit of time by default. The memory stays resident until the model unloads, and `LWIE_KEEP_RESIDENT_SECONDS` sets a limit. The checks of `7c9415c5` hold for it, because its thread does the same within its three minutes.
+- 2026-12-31 · The checks of `7c9415c5` on the M5 Pro, once each, against `main` or against zero seconds:
+
+  | Check | With the thread | Without it |
+  | --- | ---: | ---: |
+  | Footprint after load, GiB | 8.549 | 8.548 |
+  | After 300 tokens | 12.479 | 12.475 |
+  | After 10,000 tokens | 12.519 | 12.516 |
+  | 60 s idle: footprint, wired | 12.472, 12.187 | 12.469, 0.010 |
+  | 2,000 tokens after 10 s idle, against no pause, ms | +19 | +166 |
+  | Two idle minutes: W, share of a core | 0.143, 0.025% | 0.187, 0.019% |
+  | Reply of 1,024 tokens with drafts, tokens/s | 131.23 | 131.13 |
+  | The same without drafts | 31.87 | 31.88 |
+  | Beside a process of 8 GB: swapped out, GiB | 3.48 | 2.87 |
+  | The next first token there, ms | 1,550 | 1,473 |
+
+  All 20 unloads during a beat passed. With the limit of three minutes, 0.002 GiB stayed wired 210 s after the last request. The limit for swap was not met: about 0.6 GiB more went out. The coordinator accepted that as the price of the maintainer's default, and the guide states it. The first token beside that process rests on one request each.
 
 ## Next step
 
-Measure the peak memory of the served forms, run the full-context check, and find what the first request waits for.
+Compare the served forms with oMLX at each length again.

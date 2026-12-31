@@ -262,3 +262,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Read the last positions of a prompt in one exact pass](2026-12-31-exact-prompt-end.md)
 - [Pass the feed-forward activation in the order that its product reads](2026-12-31-panel-inputs.md)
 - [Read prompts with the recurrence in blocks of positions](2026-12-31-recurrence-in-blocks.md)
+- [Keep the memory of Qwen3.5 resident between requests](2026-12-31-qwen35-resident.md)
