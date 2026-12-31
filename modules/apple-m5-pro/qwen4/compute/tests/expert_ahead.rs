@@ -349,12 +349,21 @@ fn a_guess_waits_in_its_room_until_its_block_asks() {
     assert!(!own.ahead.has(keys[0]) && own.check(keys[2], &stored[2]) && own.check(keys[1], &stored[1]));
 
     // A block that was lost takes its question back, and the guess stays good.
+    // A needed read passes a closed gate, so the end of another read holds the only thread.
     let own = bench(1, 1);
-    let gate = own.files.gate().close();
+    let ((holds, held), (release, released)) = (channel(), channel::<()>());
+    let other = Memory::new(1);
+    let ended = Box::new(move |_: std::io::Result<()>| {
+        holds.send(()).unwrap();
+        released.recv().unwrap();
+    });
+    // SAFETY: `other` has one room, and only this read uses it.
+    unsafe { own.files.guess(keys[0], other.0, Box::new(other.clone()), ended) }.unwrap();
+    held.recv().unwrap();
     own.guess(keys[3]);
     let told = own.ask(keys[3]).unwrap();
     own.ahead.leave(keys[3]);
-    drop(gate);
+    release.send(()).unwrap();
     own.rest(EXPERT_BYTES);
     assert!(told.recv().is_err(), "no answer comes after `leave`");
     assert_eq!(own.ahead.counters().late, 1);
