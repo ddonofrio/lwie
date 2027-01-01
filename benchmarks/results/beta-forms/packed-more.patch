@@ -1,0 +1,25 @@
+diff --git a/modules/apple-m5-pro/qwen3.5/compute/src/attention_rows_check.rs b/modules/apple-m5-pro/qwen3.5/compute/src/attention_rows_check.rs
+index 191a0e31..0c79c29c 100644
+--- a/modules/apple-m5-pro/qwen3.5/compute/src/attention_rows_check.rs
++++ b/modules/apple-m5-pro/qwen3.5/compute/src/attention_rows_check.rs
+@@ -120,7 +120,7 @@ fn packed_weights_bits_and_pass_times() {
+     let start_state = written(&mut model, context, MAX_WIDTH);
+     let ids: Vec<u32> = (0..MAX_WIDTH as u32).map(|i| 1000 + 7919 * i).collect();
+     let readers = [("split", ChunkedReader::Split, MatrixReader::Off), ("packed", ChunkedReader::Packed, MatrixReader::Off),
+-        ("matrix", ChunkedReader::Split, MatrixReader::From(std::num::NonZeroU32::MIN))];
++        ("again", ChunkedReader::Split, MatrixReader::Off), ("packed-again", ChunkedReader::Packed, MatrixReader::Off)];
+     // One row is a plain step.
+     let pass = |model: &mut NativeModel, reader: usize, rows: usize| {
+         model.set_chunked_reader(readers[reader].1);
+@@ -143,9 +143,9 @@ fn packed_weights_bits_and_pass_times() {
+         println!("PACKED_BITS context={context} rows={rows} equal=true");
+     }
+     for rows in [1, 2, 4, 5, 8] {
+-        let mut times = [const { Vec::new() }; 3];
++        let mut times = [const { Vec::new() }; 4];
+         for visit in 0..visits {
+-            for reader in if visit % 2 == 0 { [0, 1, 2] } else { [2, 1, 0] } {
++            for reader in [[0, 1, 2, 3], [3, 2, 1, 0], [1, 0, 3, 2], [2, 3, 0, 1]][visit % 4] {
+                 // The first pass after a change of reader is left out.
+                 pass(&mut model, reader, rows);
+                 times[reader].extend((0..PASSES).map(|_| pass(&mut model, reader, rows).0));

@@ -1,0 +1,782 @@
+diff --git a/modules/apple-m5-pro/qwen3.5/compute/src/attention_rows_check.rs b/modules/apple-m5-pro/qwen3.5/compute/src/attention_rows_check.rs
+index 067cbdb7..ba27ff7e 100644
+--- a/modules/apple-m5-pro/qwen3.5/compute/src/attention_rows_check.rs
++++ b/modules/apple-m5-pro/qwen3.5/compute/src/attention_rows_check.rs
+@@ -116,3 +116,111 @@ fn attention_rows_bits_and_pass_times() {
+         }
+     }
+ }
++
++/// Issue 295: today's shapes, the same once more, the three shapes of the sweep at two
++/// rows, and those with the three whose gain is under 1%, in whole passes. The other
++/// widths run the same kernels in every arm.
++#[test]
++#[ignore = "loads OmniCoder and times Metal passes; requires exclusive machine access"]
++fn trial_shapes_in_whole_passes() {
++    use crate::spec_q8::trial;
++    let context = setting("LWIE_ROWS_CONTEXT", 10_000);
++    let visits = setting("LWIE_ROWS_VISITS", 8);
++    let file = File::open(env::var_os("LWIE_TEST_GGUF").expect("point at OmniCoder Q8_0")).unwrap();
++    let len = file.metadata().unwrap().len();
++    let mut model = NativeModel::load(BufReader::new(file), len, context + MAX_WIDTH).unwrap();
++    model.enable_speculation().unwrap();
++    model.greedy(&[1642, 632, 32779]).unwrap();
++    fill(&mut model, context);
++    let saved = written(&mut model, context, MAX_WIDTH);
++    let pass = |model: &mut NativeModel, on: usize, rows: usize| {
++        trial::ON.set(on);
++        restore(model, &saved, context);
++        let ids: Vec<u32> = (0..rows as u32).map(|i| 1000 + 7919 * i).collect();
++        let t = Instant::now();
++        let tokens = model.run_pass(&ids).unwrap();
++        let ms = t.elapsed().as_secs_f64() * 1e3;
++        trial::ON.set(0);
++        (ms, tokens)
++    };
++    for rows in 2..=MAX_WIDTH {
++        trial::LAUNCHES.set([0; 6]);
++        let results = [0, 6].map(|on| {
++            let (_, tokens) = pass(&mut model, on, rows);
++            let scratch = &model.speculation.as_ref().unwrap().scratch;
++            let last: Vec<Vec<u8>> = (0..rows).map(|i|
++                model.speculation_bytes(scratch.final_row(i), crate::qwen35::WIDTH as usize * 4).unwrap().to_vec()).collect();
++            (tokens, last, written(&mut model, context, rows))
++        });
++        assert!(results[0] == results[1], "a shape changed a bit at {rows} rows");
++        println!("TRIAL_BITS context={context} rows={rows} equal=true launches={:?}", trial::LAUNCHES.get());
++        assert_eq!(trial::LAUNCHES.get()[..3].contains(&0), rows != 2);
++    }
++    let arms = [("today", 0), ("again", 0), ("trial", 3), ("all", 6)];
++    for rows in [2, 4, 5, 8] {
++        let mut times = [const { Vec::new() }; 4];
++        for visit in 0..visits {
++            for i in 0..4 {
++                let arm = if visit % 2 == 0 { (visit / 2 + i) % 4 } else { (visit / 2 + 3 - i) % 4 };
++                pass(&mut model, arms[arm].1, rows);
++                times[arm].extend((0..PASSES).map(|_| pass(&mut model, arms[arm].1, rows).0));
++            }
++        }
++        for (times, (name, _)) in times.iter_mut().zip(&arms) {
++            times.sort_by(f64::total_cmp);
++            println!("TRIAL_TIME context={context} rows={rows} arm={name} passes={} median_ms={:.3} min_ms={:.3} max_ms={:.3}",
++                times.len(), times[times.len() / 2], times[0], times[times.len() - 1]);
++        }
++    }
++}
++
++/// Whether a row gets the same bits from a pass as from a plain step when both
++/// use one reader, and what a plain step costs with each. A session with a head
++/// may use the matrix reader only if they do: its kernels have 8, 16 or 32 rows.
++#[test]
++#[ignore = "loads OmniCoder and times Metal passes; requires exclusive machine access"]
++fn one_reader_for_steps_and_passes() {
++    let context = setting("LWIE_ROWS_CONTEXT", 100_000);
++    let visits = setting("LWIE_ROWS_VISITS", 4);
++    let file = File::open(env::var_os("LWIE_TEST_GGUF").expect("point at OmniCoder Q8_0")).unwrap();
++    let len = file.metadata().unwrap().len();
++    let mut model = NativeModel::load(BufReader::new(file), len, context + MAX_WIDTH).unwrap();
++    model.enable_speculation().unwrap();
++    model.greedy(&[1642, 632, 32779]).unwrap();
++    fill(&mut model, context);
++    let start_state = written(&mut model, context, MAX_WIDTH);
++    let ids: Vec<u32> = (0..MAX_WIDTH as u32).map(|i| 1000 + 7919 * i).collect();
++    let readers = [("chunked", MatrixReader::Off), ("matrix", MatrixReader::From(std::num::NonZeroU32::MIN))];
++    for (name, reader) in readers {
++        model.set_matrix_reader(reader).unwrap();
++        for rows in 2..=MAX_WIDTH {
++            restore(&mut model, &start_state, context);
++            let stepped: Vec<u32> = ids[..rows].iter().map(|&id| model.greedy(&[id]).unwrap()).collect();
++            let expected = written(&mut model, context, rows);
++            restore(&mut model, &start_state, context);
++            let tokens = model.run_pass(&ids[..rows]).unwrap();
++            let found = written(&mut model, context, rows);
++            let differing = expected.iter().zip(&found).filter(|(a, b)| a.1 != b.1).count();
++            println!("ONE_READER context={context} reader={name} rows={rows} tokens_equal={} differing_states={differing} of={}",
++                tokens == stepped, expected.len());
++        }
++    }
++    let mut times = [const { Vec::new() }; 2];
++    for visit in 0..visits {
++        for reader in if visit % 2 == 0 { [0, 1] } else { [1, 0] } {
++            model.set_matrix_reader(readers[reader].1).unwrap();
++            for pass in 0..=PASSES {
++                restore(&mut model, &start_state, context);
++                let t = Instant::now();
++                model.greedy(&ids[..1]).unwrap();
++                // The first step after a change of reader is left out.
++                if pass > 0 { times[reader].push(t.elapsed().as_secs_f64() * 1e3); }
++            }
++        }
++    }
++    for (times, (name, _)) in times.iter_mut().zip(readers) {
++        times.sort_by(f64::total_cmp);
++        println!("ONE_READER_STEP context={context} reader={name} steps={} median_ms={:.3} min_ms={:.3} max_ms={:.3}",
++            times.len(), times[times.len() / 2], times[0], times[times.len() - 1]);
++    }
++}
+diff --git a/modules/apple-m5-pro/qwen3.5/compute/src/fixed_mtp.rs b/modules/apple-m5-pro/qwen3.5/compute/src/fixed_mtp.rs
+index 3db82635..160ca773 100644
+--- a/modules/apple-m5-pro/qwen3.5/compute/src/fixed_mtp.rs
++++ b/modules/apple-m5-pro/qwen3.5/compute/src/fixed_mtp.rs
+@@ -139,3 +139,166 @@ fn accepted_drafts_by_prompt_mode_and_vocabulary() {
+         }
+     }
+ }
++
++/// Whole requests by the product's draft loop, for each draft vocabulary and for
++/// each part of the prompt that the head sees: the milliseconds to the first token
++/// and from the start of the prompt to some counts of tokens. LWIE_TEST_ARMS has
++/// `PART@VOCABULARY`, where PART is `empty`, `again` (the same), `feed` or `lastN`, the
++/// last N positions. The first arm is the reference, and the order turns around
++/// every other round. LWIE_MTP_INPUTS lists files of IDs, or `.txt` texts with
++/// their chat marks. LWIE_MTP_TAIL keeps the last IDs of each prompt,
++/// LWIE_MTP_SAMPLED=1 draws with the recommended parameters.
++#[cfg(all(test, feature = "sampling"))]
++#[test]
++#[ignore = "loads OmniCoder and its head and requires exclusive GPU access"]
++fn request_times_by_prompt_mode_and_vocabulary() {
++    use super::{prefill_with_head_as, stream_mtp, CatchUp, PrefillHead};
++    use std::{env, fs::File, io::BufReader};
++    let gguf = env::var_os("LWIE_TEST_GGUF").expect("point at OmniCoder Q8_0");
++    let count = |name: &str, default: usize| env::var(name).map_or(default, |v| v.parse().unwrap());
++    let (max, rounds) = (count("LWIE_MTP_TOKENS", 1024), count("LWIE_TEST_ROUNDS", 2));
++    let sampled = (count("LWIE_MTP_SAMPLED", 0) != 0).then(|| crate::sample::Params::recommended(20261223));
++    let arms = env::var("LWIE_TEST_ARMS").expect("name the arms");
++    let arms: Vec<&str> = arms.split(',').collect();
++    let marks: Vec<usize> = [128, 256, 512, 1024, 2048].into_iter().filter(|&n| n < max).chain([max]).collect();
++    let open = || { let file = File::open(&gguf).unwrap(); let size = file.metadata().unwrap().len(); (BufReader::new(file), size) };
++    for path in env::var("LWIE_MTP_INPUTS").expect("point at prompts").split(',') {
++        let text = std::fs::read_to_string(path).unwrap();
++        let mut prompt: Vec<u32> = if path.ends_with(".txt") {
++            let (mut reader, size) = open();
++            let tokenizer = crate::bpe::ByteBpe::from_gguf(crate::gguf::read_tokenizer(&mut reader, size).unwrap()).unwrap();
++            let marks = [("<|im_start|>", 248045), ("<|im_end|>", 248046), ("<think>", 248068), ("</think>", 248069)];
++            let (mut ids, mut rest) = (Vec::new(), text.as_str());
++            while !rest.is_empty() {
++                let next = marks.iter().filter_map(|&(mark, id)| rest.find(mark).map(|at| (at, mark, id))).min();
++                let end = next.map_or(rest.len(), |(at, ..)| at);
++                if end > 0 { ids.extend(crate::text::encode(&tokenizer, &rest[..end]).unwrap()); }
++                rest = match next { Some((at, mark, id)) => { ids.push(id); &rest[at + mark.len()..] } None => "" };
++            }
++            ids
++        } else {
++            text.trim().trim_matches(['[', ']']).split(',').map(|s| s.trim().parse().unwrap()).collect()
++        };
++        prompt.drain(..prompt.len().saturating_sub(count("LWIE_MTP_TAIL", usize::MAX)));
++        let (reader, size) = open();
++        let mut model = NativeModel::load(reader, size, prompt.len() + max + 16).unwrap();
++        model.enable_speculation().unwrap();
++        let mut head = MtpHead::load(&model, env::var_os("LWIE_MTP_GGUF").expect("point at the MTP GGUF")).unwrap();
++        model.set_fp16_prefill(true).unwrap();
++        model.set_sampling(sampled).unwrap();
++        let mut reference: Option<Vec<u32>> = None;
++        // For each arm and round: the first token, then each mark.
++        let mut times = vec![Vec::<Vec<f64>>::new(); arms.len()];
++        // Round 0 is the first arm alone. It warms the pipelines up and is left out.
++        for round in 0..=rounds {
++            let mut order: Vec<usize> = (0..if round == 0 { 1 } else { arms.len() }).collect();
++            if round % 2 == 0 { order.reverse(); }
++            for arm in order {
++                let (part, vocab) = arms[arm].split_once('@').unwrap();
++                head.set_variants(&[vocab.parse().unwrap()]).unwrap();
++                model.reset().unwrap();
++                let last = match part {
++                    "empty" | "again" => 0,
++                    "feed" => prompt.len(),
++                    _ => part.strip_prefix("last").and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("unknown part {part}")),
++                };
++                let began = Instant::now();
++                let ms = || began.elapsed().as_secs_f64() * 1e3;
++                let first = if last == 0 {
++                    prefill_with_head_as(&mut model, &mut head, &prompt, PrefillHead::Empty).unwrap()
++                } else {
++                    let unseen = prompt.len().saturating_sub(last);
++                    if unseen > 0 { model.consume(&prompt[..unseen], None, false).unwrap(); }
++                    prefill_with_head_as(&mut model, &mut head, &prompt[unseen..], PrefillHead::Feed).unwrap()
++                };
++                let mut row = vec![ms()];
++                let mut output = vec![first];
++                let stats = stream_mtp(&mut model, &mut head, &prompt, first, max - 1, CatchUp::Lazy, |id| {
++                    output.push(id);
++                    if marks.contains(&output.len()) { row.push(ms()); }
++                    Ok(true)
++                }).unwrap();
++                // Another cut of the prompt rounds in another way, so a difference is a figure and not a failure.
++                let want = reference.get_or_insert_with(|| output.clone());
++                let differs = output.iter().zip(want.iter()).position(|(a, b)| a != b);
++                println!("MTP_REQUEST input={path} prompt={} sampled={} round={round} arm={} first_difference={differs:?} \
++                    first_and_marks_ms={row:.1?} passes={} head={:?} lookup={:?} drafted={}",
++                    prompt.len(), sampled.is_some(), arms[arm], stats.total(), stats.head, stats.lookup, stats.drafted);
++                if round > 0 { times[arm].push(row); }
++            }
++        }
++        let median = |mut v: Vec<f64>| { v.sort_by(f64::total_cmp); (v[(v.len() - 1) / 2] + v[v.len() / 2]) / 2.0 };
++        for (arm, rows) in arms.iter().zip(&times) {
++            for column in 0..=marks.len() {
++                let of = |rows: &[Vec<f64>]| rows.iter().map(|r| r[column]).collect::<Vec<_>>();
++                let more: Vec<f64> = of(rows).iter().zip(of(&times[0])).map(|(a, b)| a - b).collect();
++                println!("MTP_REQUEST_MEDIAN input={path} prompt={} sampled={} arm={arm} tokens={} median_ms={:.1} against_first_ms={:+.1} pairs={more:+.1?}",
++                    prompt.len(), sampled.is_some(), if column == 0 { 1 } else { marks[column - 1] }, median(of(rows)), median(more.clone()));
++            }
++        }
++    }
++}
++
++/// Whole replies with each attention reader, by plain steps and by the fixed
++/// loop: whether both give the same tokens, where the readers part, and the
++/// seconds after the first token. `LWIE_MTP_INPUTS` and `LWIE_MTP_TOKENS` as above.
++#[cfg(all(test, feature = "attention-matrix"))]
++#[test]
++#[ignore = "loads OmniCoder and its head and requires exclusive GPU access"]
++fn replies_by_attention_reader() {
++    use super::{prefill_with_head_as, PrefillHead};
++    use crate::attention_dispatch::MatrixReader;
++    use std::{env, fs::File, io::BufReader};
++    let gguf = env::var_os("LWIE_TEST_GGUF").expect("point at OmniCoder Q8_0");
++    let max: usize = env::var("LWIE_MTP_TOKENS").map_or(1024, |v| v.parse().unwrap());
++    let matrix = MatrixReader::From(std::num::NonZeroU32::new(MatrixReader::DEFAULT_FROM).unwrap());
++    for path in env::var("LWIE_MTP_INPUTS").expect("point at JSON arrays of IDs").split(',') {
++        let text = std::fs::read_to_string(path).unwrap();
++        let prompt: Vec<u32> = text.trim().trim_matches(['[', ']']).split(',').map(|s| s.trim().parse().unwrap()).collect();
++        let file = File::open(&gguf).unwrap();
++        let size = file.metadata().unwrap().len();
++        let mut model = NativeModel::load(BufReader::new(file), size, prompt.len() + max + 16).unwrap();
++        model.enable_speculation().unwrap();
++        let mut head = MtpHead::load(&model, env::var_os("LWIE_MTP_GGUF").expect("point at the MTP GGUF")).unwrap();
++        head.set_variants(&["context:16384".parse().unwrap()]).unwrap();
++        model.set_fp16_prefill(true).unwrap();
++        let mut replies: Vec<(String, Vec<u32>)> = Vec::new();
++        let stored: Option<Vec<u32>> = std::fs::read_to_string(path.replace("-d.json", ".json").replace(".json", "-ref.json")).ok()
++            .filter(|_| !path.ends_with("-d.json")).and_then(|text| {
++                let ids = text.split_once("\"ids\"")?.1.split_once('[')?.1.split_once(']')?.0;
++                Some(ids.split(',').map(|id| id.trim().parse().unwrap()).collect())
++            });
++        for (reader, policy) in [("chunked", MatrixReader::Off), ("matrix", matrix)] {
++            for drafted in [false, true] {
++                model.reset().unwrap();
++                model.set_matrix_reader(policy).unwrap();
++                let first = prefill_with_head_as(&mut model, &mut head, &prompt, PrefillHead::Empty).unwrap();
++                let mut output = vec![first];
++                let began = Instant::now();
++                let mut verifications = 0;
++                if drafted {
++                    verifications = run(&mut model, &mut head, &prompt, first, max - 1, |id| { output.push(id); Ok(true) }).unwrap().len();
++                } else {
++                    while output.len() < max { let next = model.greedy(&[*output.last().unwrap()]).unwrap(); output.push(next); }
++                }
++                let seconds = began.elapsed().as_secs_f64();
++                output.truncate(max);
++                let parts: Vec<String> = replies.iter().map(|(name, other)|
++                    format!("{name}:{:?}", output.iter().zip(other).position(|(a, b)| a != b))).collect();
++                // The stored reply of stock llama.cpp, or none.
++                let stock = stored.as_ref().map(|stock| output.iter().zip(stock).position(|(a, b)| a != b));
++                println!("READER_REPLY input={path} prompt={} reader={reader} drafted={drafted} seconds={seconds:.3} tokens_s={:.2} \
++                    verifications={verifications} first_difference={} from_stock={stock:?}", prompt.len(), (max - 1) as f64 / seconds, parts.join(","));
++                replies.push((format!("{reader}-{}", if drafted { "mtp" } else { "plain" }), output));
++            }
++            // First choices along one text, the stored reply or the first one here, so that one near tie counts once.
++            let text = stored.as_ref().unwrap_or(&replies[0].1);
++            model.reset().unwrap();
++            model.set_matrix_reader(policy).unwrap();
++            let first = prefill_with_head_as(&mut model, &mut head, &prompt, PrefillHead::Empty).unwrap();
++            let mut other = usize::from(first != text[0]);
++            for pair in text.windows(2) { other += usize::from(model.greedy(&pair[..1]).unwrap() != pair[1]); }
++            println!("READER_CHOICES input={path} prompt={} reader={reader} positions={} other_choice={other}", prompt.len(), text.len());
++        }
++    }
++}
+diff --git a/modules/apple-m5-pro/qwen3.5/compute/src/metal.rs b/modules/apple-m5-pro/qwen3.5/compute/src/metal.rs
+index e58b9aa3..789677be 100644
+--- a/modules/apple-m5-pro/qwen3.5/compute/src/metal.rs
++++ b/modules/apple-m5-pro/qwen3.5/compute/src/metal.rs
+@@ -239,6 +239,9 @@ pub enum Kernel { Q8MatVec, PrepareHeads, Attention, Convolution, DeltaInputs, D
+     AttentionMatrixMerge,
+     #[cfg(feature = "speculative")]
+     Spec(SpecLayout, SpecWidth),
++    /// The shapes of issue 295 for two positions: down, recurrent and attention.
++    #[cfg(all(test, feature = "speculative"))]
++    SpecTrial(u8),
+     /// A projection of eight positions in the matrix units, which round.
+     #[cfg(feature = "sequences")]
+     SpecMatrix(SpecLayout, SpecWidth),
+diff --git a/modules/apple-m5-pro/qwen3.5/compute/src/mtp.rs b/modules/apple-m5-pro/qwen3.5/compute/src/mtp.rs
+index 79629400..e2978d04 100644
+--- a/modules/apple-m5-pro/qwen3.5/compute/src/mtp.rs
++++ b/modules/apple-m5-pro/qwen3.5/compute/src/mtp.rs
+@@ -366,7 +366,8 @@ impl std::str::FromStr for DraftVocab {
+             _ => value.strip_prefix("rows:").and_then(rows).map(Self::Rows)
+                 .or_else(|| value.strip_prefix("high:").and_then(rows).map(Self::High))
+                 .or_else(|| value.strip_prefix("context:").and_then(rows)
+-                    .filter(|&n| n as usize <= CONTEXT_ROWS / 2).map(Self::Context)),
++                    // The checks may give the first rows the whole buffer, with no room for the context.
++                    .filter(|&n| n as usize <= if cfg!(test) { CONTEXT_ROWS } else { CONTEXT_ROWS / 2 }).map(Self::Context)),
+         }.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput,
+             "An MTP vocabulary variant is exact, rows:N, high, high:N or context:N, N a positive multiple of 4 up to 248,320 (16,384 for context)"))
+     }
+diff --git a/modules/apple-m5-pro/qwen3.5/compute/src/native_encoder.rs b/modules/apple-m5-pro/qwen3.5/compute/src/native_encoder.rs
+index 121a47a9..39c6f096 100644
+--- a/modules/apple-m5-pro/qwen3.5/compute/src/native_encoder.rs
++++ b/modules/apple-m5-pro/qwen3.5/compute/src/native_encoder.rs
+@@ -224,6 +224,8 @@ impl Pipelines {
+         }
+         #[cfg(feature = "speculative")]
+         source.push_str(&crate::spec_q8::instances());
++        #[cfg(all(test, feature = "speculative"))]
++        source.push_str(&crate::spec_q8::trial::instances());
+         let mut error = [0_u8; 1024];
+         let library = OwnedMetal(unsafe {
+             lwie_metal_library(device, source.as_ptr(), source.len(), error.as_mut_ptr(), error.len())
+diff --git a/modules/apple-m5-pro/qwen3.5/compute/src/native_model.rs b/modules/apple-m5-pro/qwen3.5/compute/src/native_model.rs
+index 4acc0284..fc099fa5 100644
+--- a/modules/apple-m5-pro/qwen3.5/compute/src/native_model.rs
++++ b/modules/apple-m5-pro/qwen3.5/compute/src/native_model.rs
+@@ -275,6 +275,12 @@ thread_local! {
+     static HYBRID_HOST_RESERVE_TEST_FAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+ }
+ 
++#[cfg(all(test, feature = "prefill-fp16"))]
++thread_local! {
++    /// Issue 264: how many blocks of 1,024 share an expansion in every prompt, or 0.
++    static NARROW_BLOCKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
++}
++
+ impl NativeModel {
+     /// Load the supported GGUF into shared GPU-visible memory. Read directly
+     /// into resident buffers, without a second copy of the complete model.
+@@ -841,6 +847,11 @@ impl NativeModel {
+         if !self.half_prefill || workspace.sequences() != 1 || !blocked.plan.has_wide_hybrid(crate::prefill::HALF_FULL_WIDTH) {
+             return Vec::new();
+         }
++        #[cfg(test)]
++        if let narrow @ 1.. = NARROW_BLOCKS.get() {
++            let stretch = |end| crate::prefill::Stretch { end, width: 1024, count: narrow, cut: true };
++            return (1..=prompt.div_ceil(1024 * narrow)).map(|n| stretch((n * 1024 * narrow).min(prompt))).collect();
++        }
+         let most = match self.shared_blocks { 0 => crate::prefill::auto_shared_blocks(prompt, self.is_tight()), count => count };
+         crate::prompt_space::stretches(workspace.persistent(), workspace.capacity(), end - prompt, prompt, most, &blocked.plan)
+     }
+diff --git a/modules/apple-m5-pro/qwen3.5/compute/src/pipelines.rs b/modules/apple-m5-pro/qwen3.5/compute/src/pipelines.rs
+index 355a7f93..c6bec22a 100644
+--- a/modules/apple-m5-pro/qwen3.5/compute/src/pipelines.rs
++++ b/modules/apple-m5-pro/qwen3.5/compute/src/pipelines.rs
+@@ -262,6 +262,18 @@ pipelines! {
+     TopExactKept => ("lwie_top_exact_kept", "", 128),
+     #[cfg(feature = "sampling")]
+     TopCompact => ("lwie_top_compact", "", 256),
++    #[cfg(all(test, feature = "speculative"))]
++    SpecTrialDown [Kernel::SpecTrial(0)] => ("lwie_spec_trial_0", "", 128),
++    #[cfg(all(test, feature = "speculative"))]
++    SpecTrialRecurrent [Kernel::SpecTrial(1)] => ("lwie_spec_trial_1", "", 128),
++    #[cfg(all(test, feature = "speculative"))]
++    SpecTrialAttention [Kernel::SpecTrial(2)] => ("lwie_spec_trial_2", "", 128),
++    #[cfg(all(test, feature = "speculative"))]
++    SpecTrialVocabTwo [Kernel::SpecTrial(3)] => ("lwie_spec_trial_3", "", 256),
++    #[cfg(all(test, feature = "speculative"))]
++    SpecTrialVocabFour [Kernel::SpecTrial(4)] => ("lwie_spec_vocab_4", "", 256),
++    #[cfg(all(test, feature = "speculative"))]
++    SpecTrialAttentionFour [Kernel::SpecTrial(5)] => ("lwie_spec_rows_4", "", 256),
+     ;
+     #[cfg(all(feature = "sequences", feature = "mtp"))]
+     MtpHighPair,
+@@ -280,6 +292,8 @@ pipelines! {
+         "The matrix attention reader uses a separate Metal library",
+     #[cfg(all(feature = "attention-chunked", feature = "kv-fp16"))]
+     Kernel::AttentionChunksRows(5..) => "The joint reader has five widths",
++    #[cfg(all(test, feature = "speculative"))]
++    Kernel::SpecTrial(6..) => "Six shapes are on trial",
+     #[cfg(feature = "speculative")]
+     Kernel::Spec(_, SpecWidth::ThirtyTwo) => "Only the matrix units take 32 positions",
+     #[cfg(feature = "sequences")]
+diff --git a/modules/apple-m5-pro/qwen3.5/compute/src/prefill_shared_check.rs b/modules/apple-m5-pro/qwen3.5/compute/src/prefill_shared_check.rs
+index f3a54e66..af43ba2a 100644
+--- a/modules/apple-m5-pro/qwen3.5/compute/src/prefill_shared_check.rs
++++ b/modules/apple-m5-pro/qwen3.5/compute/src/prefill_shared_check.rs
+@@ -38,9 +38,14 @@ fn shared_prompt_blocks_report_outputs_and_prompt_time() {
+     for name in names.split(',') {
+         arms.push(match name {
+             "wide" => (name, 1),
++            _ if name.starts_with("narrow") => (name, narrow(name)),
+             _ => (name, name.strip_prefix("shared").and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("unknown arm {name}"))),
+         });
+     }
++    let choose = |model: &mut NativeModel, (arm, count): (&str, usize)| {
++        NARROW_BLOCKS.set(narrow(arm));
++        model.set_shared_prompt_blocks(if narrow(arm) > 0 { 0 } else { count }).unwrap();
++    };
+     let width = |arm: &str| if arm == "wide" { 4096 } else { 0 };
+     let count = |name: &str, default: usize| env::var(name).map_or(default, |v| v.parse().unwrap());
+     let (outputs, rounds) = (count("LWIE_TEST_OUTPUTS", 1024), count("LWIE_TEST_ROUNDS", 0));
+@@ -65,13 +70,22 @@ fn shared_prompt_blocks_report_outputs_and_prompt_time() {
+     let longest = prompts.iter().map(|(_, ids)| ids.len()).max().unwrap().max(before.len());
+     let mut model = NativeModel::load(reader, size, longest + outputs + 1).unwrap();
+     model.set_fp16_prefill(true).unwrap();
++    // LWIE_TEST_HEAD=1 loads the head too, as the served session does. The arms name their blocks.
++    #[cfg(feature = "mtp")]
++    let _head = (count("LWIE_TEST_HEAD", 0) != 0).then(|| {
++        model.enable_speculation().unwrap();
++        let mut head = mtp::MtpHead::load(&model, env::var_os("LWIE_MTP_GGUF").expect("point at the MTP GGUF")).unwrap();
++        head.set_variants(&[mtp::DEFAULT_VOCAB.parse().unwrap()]).unwrap();
++        println!("PREFILL_HEAD head_bytes={}", head.resident_bytes());
++        head
++    });
+     for (name, prompt) in &prompts {
+         let n = prompt.len();
+         for (policy, params) in [("greedy", None), ("sampled", Some(Params::recommended(20261223)))] {
+             if outputs == 0 { break; }
+             let mut reference: Option<(Vec<u32>, Vec<Vec<u8>>)> = None;
+             for &(arm, choice) in &arms {
+-                model.set_shared_prompt_blocks(choice).unwrap();
++                choose(&mut model, (arm, choice));
+                 model.set_prefill_width(width(arm)).unwrap();
+                 model.reset().unwrap();
+                 model.set_sampling(params).unwrap();
+@@ -95,11 +109,11 @@ fn shared_prompt_blocks_report_outputs_and_prompt_time() {
+             if round % 2 == 1 { order.reverse(); }
+             for arm in order {
+                 // The same run precedes every sample, whatever its arm.
+-                model.set_shared_prompt_blocks(1).unwrap();
++                choose(&mut model, ("staged", 1));
+                 model.set_prefill_width(width(arms[arm].0)).unwrap();
+                 model.reset().unwrap();
+                 model.greedy(&before).unwrap();
+-                model.set_shared_prompt_blocks(arms[arm].1).unwrap();
++                choose(&mut model, arms[arm]);
+                 model.reset().unwrap();
+                 let start = Instant::now();
+                 model.greedy(prompt).unwrap();
+@@ -119,6 +133,10 @@ fn shared_prompt_blocks_report_outputs_and_prompt_time() {
+     model.set_shared_prompt_blocks(1).unwrap();
+ }
+ 
++/// Blocks of 1,024 that share an expansion in the arm `narrowN`, whose kernels are those of a full block.
++#[cfg(feature = "sampling")]
++fn narrow(arm: &str) -> usize { arm.strip_prefix("narrow").map_or(0, |n| n.parse().unwrap()) }
++
+ /// Minimum, median and maximum.
+ #[cfg(feature = "sampling")]
+ fn spread(mut all: Vec<f64>) -> [f64; 3] {
+diff --git a/modules/apple-m5-pro/qwen3.5/compute/src/spec_q8.rs b/modules/apple-m5-pro/qwen3.5/compute/src/spec_q8.rs
+index 0b9652cb..64eeef38 100644
+--- a/modules/apple-m5-pro/qwen3.5/compute/src/spec_q8.rs
++++ b/modules/apple-m5-pro/qwen3.5/compute/src/spec_q8.rs
+@@ -70,6 +70,47 @@ pub(crate) fn instances() -> String {
+     out
+ }
+ 
++/// The winners of the sweep of issue 295, together in whole passes: three at two
++/// positions, then three whose gain is under 1% in all four processes.
++#[cfg(test)]
++pub(crate) mod trial {
++    use super::*;
++    use std::cell::Cell;
++
++    pub(crate) const SHAPES: [(SpecLayout, usize, Shape); 6] = [
++        (SpecLayout::DownTile, 2, s(4, 1, 4, 1)), (SpecLayout::RowBlocks, 2, s(1, 0, 4, 1)), (SpecLayout::RowBlocks, 2, s(4, 0, 4, 1)),
++        (SpecLayout::Vocab, 2, s(1, 0, 8, 1)), (SpecLayout::Vocab, 4, s(2, 0, 8, 1)), (SpecLayout::RowBlocks, 4, s(2, 0, 8, 1))];
++
++    thread_local! {
++        /// The first shapes that are on.
++        pub(crate) static ON: Cell<usize> = const { Cell::new(0) };
++        /// Whether the row blocks that follow belong to an attention layer.
++        pub(crate) static ATTENTION: Cell<bool> = const { Cell::new(false) };
++        pub(crate) static LAUNCHES: Cell<[usize; 6]> = const { Cell::new([0; 6]) };
++    }
++
++    /// The last two are the kernels in use with twice the SIMD groups, so they need no instance.
++    pub(crate) fn instances() -> String {
++        SHAPES[..4].iter().enumerate().map(|(i, &(layout, n, shape))| instance(&format!("lwie_spec_trial_{i}"), layout, n, shape)).collect()
++    }
++
++    pub(super) fn choice(layout: SpecLayout, width: SpecWidth) -> Option<usize> {
++        let i = match (layout, width) {
++            (SpecLayout::DownTile, SpecWidth::Two) => 0,
++            (SpecLayout::RowBlocks, SpecWidth::Two) => 1 + usize::from(ATTENTION.get()),
++            (SpecLayout::Vocab, SpecWidth::Two) => 3,
++            (SpecLayout::Vocab, SpecWidth::Four) => 4,
++            (SpecLayout::RowBlocks, SpecWidth::Four) if ATTENTION.get() => 5,
++            _ => return None,
++        };
++        if i >= ON.get() { return None; }
++        let mut launches = LAUNCHES.get();
++        launches[i] += 1;
++        LAUNCHES.set(launches);
++        Some(i)
++    }
++}
++
+ /// A projection of `rows` outputs over `columns` inputs, for N positions.
+ /// X holds N columns of `x_stride` floats and Y N columns of `y_stride`.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+@@ -118,6 +159,11 @@ impl Projection {
+     pub(crate) fn encode(&self, encoder: &mut impl Encoder, weights: &[Slice], x: Slice, y: Slice)
+         -> io::Result<()>
+     {
++        #[cfg(test)]
++        if let Some(i) = trial::choice(self.layout, self.width) {
++            let shape = trial::SHAPES[i].2;
++            return self.launch(encoder, Kernel::SpecTrial(i as u8), self.threadgroups_for(shape)?, shape.threads(), weights, x, y);
++        }
+         self.launch(encoder, Kernel::Spec(self.layout, self.width), self.threadgroups()?,
+             shape(self.layout, self.width).threads(), weights, x, y)
+     }
+diff --git a/modules/apple-m5-pro/qwen3.5/compute/src/speculate.rs b/modules/apple-m5-pro/qwen3.5/compute/src/speculate.rs
+index 721d1a5e..d51cea3f 100644
+--- a/modules/apple-m5-pro/qwen3.5/compute/src/speculate.rs
++++ b/modules/apple-m5-pro/qwen3.5/compute/src/speculate.rs
+@@ -1052,6 +1052,8 @@ impl Scratch {
+         self.embed_lanes(e, &b.embedding, lanes, n, (!restores).then_some(first.norm))?;
+         let mut r = 0;
+         for (index, layer) in b.layers().iter().enumerate() {
++            #[cfg(test)]
++            crate::spec_q8::trial::ATTENTION.set(matches!(layer.mixer, BoundMixer::Attention { .. }));
+             match &layer.mixer {
+                 BoundMixer::Recurrent { weights: w, .. } => {
+                     let cached = cached_first.filter(|_| index == 0);
+diff --git a/modules/apple-m5-pro/qwen4/compute/examples/plain_step/main.rs b/modules/apple-m5-pro/qwen4/compute/examples/plain_step/main.rs
+index fba42f71..6247c55c 100644
+--- a/modules/apple-m5-pro/qwen4/compute/examples/plain_step/main.rs
++++ b/modules/apple-m5-pro/qwen4/compute/examples/plain_step/main.rs
+@@ -6,7 +6,7 @@
+ //!     cargo run --release --example plain_step -- MODEL prompt SEQUENCES [--tokens 1000,8000] [--arms best,wide] [--visits 2] [--after 1024] [--cold-rows]
+ //!     cargo run --release --example plain_step -- MODEL compare SEQUENCES [--tokens 4000] [--arms best-state_joined,best,steps] [--blocks]
+ //!     cargo run --release --example plain_step -- MODEL trace SEQUENCES [--tokens 3999] [--arms best-attention_tiles-pair_lists,best]
+-//!     cargo run --release --example plain_step -- MODEL prime SEQUENCES [--from 1000] [--steps 256] [--visits 2] [--cold]
++//!     cargo run --release --example plain_step -- MODEL prime SEQUENCES [--from 1000] [--steps 256] [--visits 2] [--cold [--other]]
+ //!     cargo run --release --example plain_step -- MODEL repeat SEQUENCES [--tokens 8192] [--visits 20]
+ //!     cargo run --release --example plain_step -- MODEL resume SEQUENCES [--tokens 9000] [--cuts 2048,2112,8000]
+ //!     cargo run --release --example plain_step -- MODEL time SEQUENCES [--line 0] [--other 2] [--from 850] [--steps 200] [--rounds 4]
+diff --git a/modules/apple-m5-pro/qwen4/compute/examples/plain_step/prompt.rs b/modules/apple-m5-pro/qwen4/compute/examples/plain_step/prompt.rs
+index 455a5e8e..122522da 100644
+--- a/modules/apple-m5-pro/qwen4/compute/examples/plain_step/prompt.rs
++++ b/modules/apple-m5-pro/qwen4/compute/examples/plain_step/prompt.rs
+@@ -167,6 +167,7 @@ fn list(arguments: &[String], name: &str, default: &str) -> Result<Vec<String>,
+ /// Times prompts cut from the longest text, and the first token after each. The
+ /// arms take turns, in an order that turns around each visit. With `--after 1024` each
+ /// of them follows that many tokens of another text, whose last 256, or `--keep`, choose what the store holds.
++/// With `--warm` each follows the same prompt, so that the store holds its experts.
+ /// With `--turn 24` the times are those of the last 24 tokens, as in the next turn of a
+ /// conversation. `--reply 200` reads the 200 tokens before them by steps.
+ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Result<(), Box<dyn Error>> {
+@@ -186,6 +187,10 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
+         }
+     };
+     let kept = number(arguments, "--keep", OTHER)?;
++    let warm = arguments.iter().any(|argument| argument == "--warm");
++    if warm && other.is_some() {
++        return Err("--warm and --after each say what the store holds".into());
++    }
+     let turn = number(arguments, "--turn", 0)?;
+     if turn > 0 && (turn < 2 || lengths.iter().any(|&length| length <= turn)) {
+         return Err("A turn has at least 2 tokens, and a prompt more than its turn".into());
+@@ -208,7 +213,7 @@ pub fn run(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> Res
+                 order.reverse();
+             }
+             for &(name, options) in &order {
+-                if let Some(other) = other {
++                if let Some(other) = other.or(warm.then(|| &text[..length])) {
+                     let primed = Options { prime: kept, ..Options::default() };
+                     let mut session = engine.session()?;
+                     engine.prompt(&mut session, other, &primed)?;
+@@ -279,7 +284,12 @@ pub fn prime(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> R
+     let (from, steps, visits) = (number(arguments, "--from", 800)?, number(arguments, "--steps", 256)?, number(arguments, "--visits", 2)?);
+     // The store of a new process, for one arm alone. Every other visit finds the experts of the one before.
+     let cold = arguments.iter().any(|argument| argument == "--cold");
+-    let texts = if cold { &texts[..1] } else { texts };
++    // With `--other` a cold process first reads the first text and its steps by the default, and times the second.
++    let other = cold && arguments.iter().any(|argument| argument == "--other");
++    if other && texts.len() < 2 {
++        return Err("--other needs two texts".into());
++    }
++    let texts = if cold { &texts[..1 + usize::from(other)] } else { texts };
+     if !cold && texts.len() < 2 || from < 2 || steps < 2 || texts.iter().any(|text| text.len() < from + steps) {
+         return Err(format!("Pass two texts, or one with --cold, of at least {} tokens", from + steps).into());
+     }
+@@ -303,7 +313,7 @@ pub fn prime(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> R
+     if cold && arms.len() != 1 {
+         return Err("Only the first arm of a process has a cold store".into());
+     }
+-    println!("text\tvisit\tinside\tanswer\tprimed tokens\thanded over\tfirst token ms\tnext token ms\tits reads\tpriming ms\texperts primed\tread apart\tms a step\treads a step\tfirst 64: ms a step\treads a step");
++    println!("text\tvisit\tinside\tanswer\tprimed tokens\thanded over\tfirst token ms\tnext token ms\tits reads\tpriming ms\texperts primed\tread apart\tms a step\treads a step\tfirst 64: ms a step\treads a step\tbusy ms\twaiting ms\texperts read\treading ms");
+     for visit in 0..=if cold { 0 } else { visits } {
+         let mut order = arms.clone();
+         if visit % 2 == 1 {
+@@ -311,6 +321,8 @@ pub fn prime(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> R
+         }
+         for options in order {
+             for (index, text) in texts.iter().enumerate() {
++                let before = other && index == 0;
++                let options = if before { Options::default() } else { options };
+                 let mut session = engine.session()?;
+                 let held = if turn > 0 { from - turn } else { 0 };
+                 if held > 0 {
+@@ -326,17 +338,17 @@ pub fn prime(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> R
+                     read
+                 };
+                 let first = start.elapsed().as_secs_f64() * 1e3;
+-                if cold {
++                if cold && !before {
+                     println!("begin\tsteps");
+                 }
+                 let stepped = text[from..from + steps].iter().map(|&token| {
+                     let stepped = engine.step(&mut session, token)?;
+                     Ok((stepped.total.as_secs_f64() * 1e3, stepped.reads as f64))
+                 }).collect::<std::io::Result<Vec<_>>>()?;
+-                if cold {
++                if cold && !before {
+                     println!("end\tsteps");
+                 }
+-                if visit == 0 && !cold {
++                if visit == 0 && !cold || before {
+                     continue;
+                 }
+                 let mean = |part: &[(f64, f64)]| {
+@@ -345,8 +357,9 @@ pub fn prime(engine: &mut Engine, texts: &[Vec<u32>], arguments: &[String]) -> R
+                 };
+                 let (all, early) = (mean(&stepped), mean(&stepped[..steps.min(EARLY)]));
+                 println!(
+-                    "{index}\t{visit}\t{}\t{answers}\t{}\t{}\t{first:.1}\t{:.2}\t{}\t{:.1}\t{}\t{}\t{:.3}\t{:.2}\t{:.3}\t{:.2}",
++                    "{index}\t{visit}\t{}\t{answers}\t{}\t{}\t{first:.1}\t{:.2}\t{}\t{:.1}\t{}\t{}\t{:.3}\t{:.2}\t{:.3}\t{:.2}\t{:.1}\t{:.1}\t{}\t{:.1}",
+                     options.inside, options.prime, options.hand_over, stepped[0].0, stepped[0].1, read.priming.as_secs_f64() * 1e3, read.primed, read.primed_apart, all.0, all.1, early.0, early.1,
++                    read.busy.as_secs_f64() * 1e3, read.waiting.as_secs_f64() * 1e3, read.reads, read.reading.as_secs_f64() * 1e3,
+                 );
+             }
+         }
+diff --git a/modules/apple-m5-pro/qwen4/compute/examples/verify_pass/chained.rs b/modules/apple-m5-pro/qwen4/compute/examples/verify_pass/chained.rs
+new file mode 100644
+index 00000000..d8a6a6cf
+--- /dev/null
++++ b/modules/apple-m5-pro/qwen4/compute/examples/verify_pass/chained.rs
+@@ -0,0 +1,57 @@
++//! Times blocks that chain their experts always, or only without a missing one.
++
++use super::compare::sizes;
++use super::time::{median, run, Text};
++use super::trees::Kind;
++use lwie_qwen4_metal::engine::{Engine, Form};
++use lwie_qwen4_metal::expert_step::{Chaining, ExpertStep, Options};
++use lwie_qwen4_metal::prompt;
++use std::error::Error;
++
++const ROUNDS: usize = 4;
++/// Tokens whose experts all go into the store. A prompt changes what it holds only by `prime`.
++const BETWEEN: usize = 8_192;
++
++/// `--between FILE` names a line of token IDs of another long text. Each visit reads it first, so that the
++/// store holds its experts and the passes miss their own again.
++///
++/// Every arm reads the same text and runs the same passes in a visit of its own, so that
++/// each reads its own missing experts. The differences are those from the first arm in
++/// the same pass: in all passes, and in those where the first arm missed an expert.
++pub fn time(engine: &mut Engine, text: &Text, arguments: &[String]) -> Result<(), Box<dyn Error>> {
++    let step = |chaining| ExpertStep::new(engine.device(), &Options { chaining, ..Options::default() });
++    let mut arms = [("usual", step(Chaining::Resident)?), ("usual again", step(Chaining::Resident)?), ("always", step(Chaining::Always)?)];
++    let at = arguments.iter().position(|argument| argument == "--between").ok_or("--between FILE names the text that empties the store")?;
++    let between = std::fs::read_to_string(arguments.get(at + 1).ok_or("--between takes a file")?)?;
++    let between = between.split_whitespace().take(BETWEEN).map(str::parse).collect::<Result<Vec<u32>, _>>()?;
++    println!("rows\tround\tarm\tpasses\tmedian\tmean\tmore\tmean more\tpasses that miss\tmore there\tmean more there\tmissing\tother best tokens");
++    for rows in sizes(arguments)? {
++        for round in 0..ROUNDS {
++            let mut found: [Vec<_>; 3] = Default::default();
++            for turn in 0..arms.len() {
++                // Odd rounds go the other way.
++                let place = if round % 2 == 0 { turn } else { arms.len() - 1 - turn };
++                let arm = (round / 2 + place) % arms.len();
++                engine.prompt(&mut engine.session()?, &between, &prompt::Options { prime: BETWEEN, ..prompt::Options::default() })?;
++                engine.exchange_experts(&mut arms[arm].1);
++                let passes = run(engine, text, Kind::Tree, rows, Form::default());
++                engine.exchange_experts(&mut arms[arm].1);
++                found[arm] = passes?.1;
++            }
++            let first = &found[0];
++            let mean = |values: &[f64]| values.iter().sum::<f64>() / values.len().max(1) as f64;
++            let middle = |values: &[f64]| if values.is_empty() { 0.0 } else { median(values.to_vec()) };
++            for ((name, _), own) in arms.iter().zip(&found) {
++                let times: Vec<_> = own.iter().map(|pass| 1e3 * pass.total.as_secs_f64()).collect();
++                let more: Vec<_> = first.iter().zip(&times).map(|(first, own)| own - 1e3 * first.total.as_secs_f64()).collect();
++                let missed: Vec<_> = first.iter().zip(&more).filter(|(first, _)| first.reads > 0).map(|(_, &more)| more).collect();
++                let reads = own.iter().map(|pass| pass.reads as f64).sum::<f64>() / own.len() as f64;
++                let ids = |pass: &Vec<Vec<lwie_qwen4_metal::output::Candidate>>| pass.iter().flatten().map(|one| (one.id, one.score.to_bits())).collect::<Vec<_>>();
++                let other = first.iter().zip(own).filter(|(first, own)| ids(&first.best) != ids(&own.best)).count();
++                println!("{rows}\t{round}\t{name}\t{}\t{:.3}\t{:.3}\t{:+.3}\t{:+.3}\t{}\t{:+.3}\t{:+.3}\t{reads:.2}\t{other}",
++                    own.len(), middle(&times), mean(&times), middle(&more), mean(&more), missed.len(), middle(&missed), mean(&missed));
++            }
++        }
++    }
++    Ok(())
++}
+diff --git a/modules/apple-m5-pro/qwen4/compute/examples/verify_pass/main.rs b/modules/apple-m5-pro/qwen4/compute/examples/verify_pass/main.rs
+index 2b977700..4f855585 100644
+--- a/modules/apple-m5-pro/qwen4/compute/examples/verify_pass/main.rs
++++ b/modules/apple-m5-pro/qwen4/compute/examples/verify_pass/main.rs
+@@ -8,6 +8,7 @@
+ //!     cargo run --release --example verify_pass -- MODEL kernels SEQUENCES [--line 0] [--from 800] [--passes 64]
+ //!     cargo run --release --example verify_pass -- MODEL short-mixes SEQUENCES [--line 0] [--from 800] [--passes 64] [--rows 1,2,4,8,16]
+ //!     cargo run --release --example verify_pass -- MODEL experts SEQUENCES [--forms usual,unrounded] [--line 0] [--from 800] [--passes 64] [--rows 1,2,4,8,16]
++//!     cargo run --release --example verify_pass -- MODEL chained SEQUENCES [--line 0] [--from 800] [--passes 64] [--rows 5,6,7,8]
+ //!
+ //! MODEL is the first file of the model, and SEQUENCES has a line of token IDs for
+ //! each text. `rows` times every size upward and then downward, and fits a line.
+@@ -16,7 +17,9 @@
+ //! `kernels` runs finished passes again in other orders, to tell what a change of kernel
+ //! costs.
+ //! `experts` runs each pass once with every form of the expert products, and `short-mixes`
+-//! with the mixes in short code and in the longer code before it.
++//! with the mixes in short code and in the longer code before it. `chained` compares
++//! blocks that chain the products of their experts always with those that do so only
++//! without a missing expert.
+ //! `../../DEVELOPMENT.md` explains them.
+ 
+ #[cfg_attr(not(all(target_os = "macos", target_arch = "aarch64")), allow(dead_code))]
+@@ -25,6 +28,8 @@ mod trees;
+ #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+ mod bf16;
+ #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
++mod chained;
++#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+ mod compare;
+ #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+ mod experts;
+diff --git a/modules/apple-m5-pro/qwen4/compute/examples/verify_pass/time.rs b/modules/apple-m5-pro/qwen4/compute/examples/verify_pass/time.rs
+index 3dd0dad6..aac69f96 100644
+--- a/modules/apple-m5-pro/qwen4/compute/examples/verify_pass/time.rs
++++ b/modules/apple-m5-pro/qwen4/compute/examples/verify_pass/time.rs
+@@ -89,7 +89,7 @@ pub fn visit(engine: &mut Engine, text: &Text, kind: Kind, rows: usize, form: Fo
+     run(engine, text, kind, rows, form).map(|(visit, _)| visit)
+ }
+ 
+-fn run(engine: &mut Engine, text: &Text, kind: Kind, rows: usize, form: Form) -> io::Result<(Visit, Vec<Verified>)> {
++pub fn run(engine: &mut Engine, text: &Text, kind: Kind, rows: usize, form: Form) -> io::Result<(Visit, Vec<Verified>)> {
+     // The tape takes its patience when the session starts.
+     engine.form = form;
+     let mut session = engine.session()?;
+@@ -135,7 +135,7 @@ fn run(engine: &mut Engine, text: &Text, kind: Kind, rows: usize, form: Form) ->
+ pub fn main() -> Result<(), Box<dyn Error>> {
+     let arguments: Vec<_> = std::env::args().skip(1).collect();
+     let [path, mode, sequences, rest @ ..] = arguments.as_slice() else {
+-        return Err("Pass the first file of the model, `rows`, `forms`, `parts`, `mixes`, `bf16`, `kernels`, `experts` or `short-mixes`, and a file of sequences".into());
++        return Err("Pass the first file of the model, `rows`, `forms`, `parts`, `mixes`, `bf16`, `kernels`, `experts`, `chained` or `short-mixes`, and a file of sequences".into());
+     };
+     let index = number(rest, "--line", 0)?;
+     let tokens = fs::read_to_string(sequences)?.lines().nth(index).ok_or_else(|| format!("There is no line {index}"))?
+@@ -168,6 +168,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
+         "kernels" => super::kernels::run(&mut engine, &text)?,
+         "parts" => parts(&mut engine, &text)?,
+         "experts" => super::experts::run(&mut engine, &text, rest)?,
++        "chained" => super::chained::time(&mut engine, &text, rest)?,
+         "short-mixes" => super::short_mixes::run(&mut engine, &text, rest)?,
+         _ => return Err(format!("Unknown mode {mode}").into()),
+     }
+diff --git a/modules/apple-m5-pro/qwen4/compute/src/engine/device/prompt.rs b/modules/apple-m5-pro/qwen4/compute/src/engine/device/prompt.rs
+index 379ec334..891ce937 100644
+--- a/modules/apple-m5-pro/qwen4/compute/src/engine/device/prompt.rs
++++ b/modules/apple-m5-pro/qwen4/compute/src/engine/device/prompt.rs
+@@ -2346,7 +2346,8 @@ impl Pass<'_> {
+             self.ends(command, "sort by expert")?;
+         }
+         self.product(command, shared(&experts.shared_down, INNER, ROW), shared_hidden, &chunk.output, rows);
+-        command.name("shared expert, down");
++        // Without `Options::apart` one command holds all from the block's mixes to here, and has one name.
++        command.name(if self.options.apart { "shared expert, down" } else { "a block up to its experts" });
+         Ok(())
+     }
+ 

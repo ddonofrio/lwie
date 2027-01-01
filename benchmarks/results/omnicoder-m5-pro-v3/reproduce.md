@@ -2,7 +2,7 @@
 
 [Return to the index](README.md) · [Method](method.md)
 
-Install the benchmark packages as described for the [v0.0.1 study](../omnicoder-m5-pro-v2/reproduce.md#rebuild-the-figures-offline). Run every command from the repository root.
+Install the benchmark packages as described for the [v0.0.1 study](../omnicoder-m5-pro-v2/reproduce.md#install-the-tools). Run every command from the repository root.
 
 ```sh
 export BENCHPY="$PWD/.build/benchmark-venv/bin/python"
@@ -12,7 +12,7 @@ export PROTO="$SERIES/protocol"
 
 ## Rehearse without a device
 
-The rehearsal builds a synthetic work folder from the published v0.0.1 observations, packages it and writes a report whose title and figures carry the synthetic label. It takes about a minute.
+The rehearsal builds a synthetic work folder from the published v0.0.1 observations, packages it and writes a report whose title and figures carry the synthetic label. It reads the records that the [package of the first study](../omnicoder-m5-pro-v2/reproduce.md#replay-the-preserved-parent-and-extend-the-run) and its parallel one put in `evidence`. Copy both folders beside the results of that study first, and keep them out of Git. The tests that need them are skipped without them.
 
 ```sh
 out=$(mktemp -d)
@@ -47,19 +47,15 @@ The [build](protocol/build.sh) makes both versions with the same compiler and re
 The report and the README section of this study were [withdrawn](../README.md#speed-is-being-measured-again). These commands wrote them.
 
 ```sh
-"$BENCHPY" -B "$PROTO/publish.py" package "$WORK" "$SERIES/data"
+"$BENCHPY" -B "$PROTO/publish.py" package "$WORK" "$WORK/release"
+"$BENCHPY" -B "$PROTO/publish.py" reproduce "$WORK/release" "$WORK/offline"
+rm -rf "$SERIES/data/results" && cp -R "$WORK/release/results" "$SERIES/data/"
+(cd "$WORK/release" && find evidence -name experiment.json | cpio -pdmu "$SERIES/data")
+grep -E " results/|/experiment.json$" "$WORK/release/SHA256SUMS" > "$SERIES/data/SHA256SUMS"
 "$BENCHPY" -B "$PROTO/publish.py" report "$SERIES" "$SERIES/report.md"
 "$BENCHPY" -B "$PROTO/publish.py" readme "$SERIES" README.md
 ```
 
 The last command replaced the Performance section of the repository README. It now stops, because the report and charts that the section links to are gone. When the machine processed prompts faster at the control points, the section states the shift beside its values. The command stops at any other failed control point.
 
-## Rebuild the figures offline
-
-After publication, this command checks every published file, replays the output validation and regenerates the tables and charts on any machine.
-
-```sh
-"$BENCHPY" -B "$PROTO/publish.py" reproduce "$SERIES/data" "$(mktemp -d)/offline"
-```
-
-It requires byte-identical JSON and CSV. The charts appear in the output folder. The release holds none.
+`reproduce` checks every file of the package, replays the output validation and regenerates the tables and charts. It requires equal JSON and CSV. Only the digests of the tools that a summary names may differ. The repository takes the results, the manifests and the checksums of both, and leaves the records out.

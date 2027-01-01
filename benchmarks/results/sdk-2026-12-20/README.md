@@ -35,4 +35,4 @@ OS values come from /usr/bin/time -l on the process owning the weights, includin
 
 ## Data
 
-[Measurements](visits.csv), [per-token delivery timestamps](visits.jsonl.gz) and the synthetic [isolated call results](boundary.csv) of the [V1 boundary experiment](../../../module-api/examples/boundary.rs). The archive holds one JSON line per visit with monotonic times relative to request start. Input and output content, local paths and raw logs stay on the test machine.
+[Measurements](visits.csv) and the synthetic [isolated call results](boundary.csv) of the [V1 boundary experiment](../../../module-api/examples/boundary.rs).

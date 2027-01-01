@@ -16,7 +16,7 @@ The prediction is a shorter request for LWIE at every point, except several simu
 
 - [Method](../../benchmarks/results/omnicoder-m5-pro-v4/method.md) and [commands](../../benchmarks/results/omnicoder-m5-pro-v4/reproduce.md)
 - Development note: [preparation](../notes/2026-12-25-third-benchmark-study.md)
-- [Report](../../benchmarks/results/omnicoder-m5-pro-v4/report.md) and [evidence](../../benchmarks/results/omnicoder-m5-pro-v4/data/evidence/release.json)
+- [Report](../../benchmarks/results/omnicoder-m5-pro-v4/report.md) and [summary](../../benchmarks/results/omnicoder-m5-pro-v4/data/results/summary.json)
 
 ## History
 

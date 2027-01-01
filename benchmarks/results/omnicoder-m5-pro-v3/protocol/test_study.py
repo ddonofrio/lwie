@@ -24,6 +24,7 @@ from tools.validate import HOME, read, write
 
 SHORT = "code-10000-1024-x1"
 ROOT = Path(__file__).resolve().parents[4]
+RECORDED = (HOME / "results/omnicoder-m5-pro-v2/data/evidence/m5-omnicoder-v2/runs.jsonl.gz").is_file()
 
 
 class Schedule(unittest.TestCase):
@@ -161,6 +162,7 @@ class Execution(unittest.TestCase):
         self.assertEqual(len(host.launched), 3)
 
 
+@unittest.skipUnless(RECORDED, "The records of the first study are not in the repository")
 class Values(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -217,6 +219,7 @@ class Values(unittest.TestCase):
             self.assertEqual(Study(bundle.root).key, key)
 
 
+@unittest.skipUnless(RECORDED, "The records of the first study are not in the repository")
 class SlowMachine(unittest.TestCase):
     def test_slower_control_points_fail(self):
         with tempfile.TemporaryDirectory() as tmp:

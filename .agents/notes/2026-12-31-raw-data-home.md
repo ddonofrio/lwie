@@ -1,9 +1,7 @@
 # Give the raw measurements a permanent branch
 
-[Development log](README.md) · [Where the raw runs are](../../benchmarks/results/README.md#which-speeds-are-final)
+[Development log](README.md)
 
-The raw files of the measurements before the beta were on a working branch with an automatic name. Four pages of `main` and many issues linked to it.
+The raw files of the measurements before the beta moved from a working branch with an automatic name to one with a permanent name. The links in the journal, the notes and the issues followed. `main` gained the [logs of both installation guides](../../benchmarks/results/beta-series/README.md), at the tag of the beta and just before it.
 
-**They are now on the permanent branch [`benchmark-raw-data`](https://github.com/ddonofrio/lwie/tree/benchmark-raw-data)**, with their whole history. It has about 43 MB in about 1,360 files that `main` lacks, nearly all of them raw lines and samples. In `main` they would enlarge every clone for data that few readers open. The data behind the published figures was in `main` already.
-
-`main` gains the [logs of both installation guides](../../benchmarks/results/beta-series/README.md), at the tag of the beta and just before it. The links in the journal, the notes and the issues name the new branch. `python3 -B scripts/check_docs.py` passes. No code changes, and nothing was measured.
+The maintainer withdrew this decision on 1 January 2027: [the repository holds no raw data](2027-01-01-no-raw-data.md), and that branch is deleted. `python3 -B scripts/check_docs.py` passed. No code changed, and nothing was measured.

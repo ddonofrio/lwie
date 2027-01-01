@@ -2,7 +2,7 @@
 
 [Return to the index](README.md) · [Method](method.md)
 
-Install the benchmark packages as described for the [first study](../omnicoder-m5-pro-v2/reproduce.md#rebuild-the-figures-offline). Run every command from the repository root unless it names another folder.
+Install the benchmark packages as described for the [first study](../omnicoder-m5-pro-v2/reproduce.md#install-the-tools). Run every command from the repository root unless it names another folder.
 
 ```sh
 export BENCHPY="$PWD/.build/benchmark-venv/bin/python"
@@ -61,10 +61,12 @@ The published values join four sessions of oMLX, and the last one has LWIE. `gat
 
 ```sh
 export STUDY="$PWD/benchmarks/results/omnicoder-omlx-m5-pro"
-"$BENCHPY" -B "$PROTO/account.py" package "$JOINED" "$STUDY/data"
-"$BENCHPY" -B "$PROTO/account.py" reproduce "$STUDY/data" /tmp/omnicoder-omlx-m5-pro
+"$BENCHPY" -B "$PROTO/account.py" package "$JOINED" "$JOINED/release"
+"$BENCHPY" -B "$PROTO/account.py" reproduce "$JOINED/release" /tmp/omnicoder-omlx-m5-pro
+rm -rf "$STUDY/data/results" && cp -R "$JOINED/release/results" "$STUDY/data/"
+grep -v ' evidence/' "$JOINED/release/SHA256SUMS" > "$STUDY/data/SHA256SUMS"
 "$BENCHPY" -B "$PROTO/account.py" report "$STUDY" "$STUDY/report.md"
 "$BENCHPY" -B "$PROTO/account.py" readme "$STUDY" README.md
 ```
 
-`package` leaves out the names of the other programs of the Mac and the folders of the setup. The job files of LWIE keep the path of the work folder. `reproduce` checks every published byte and rebuilds the values and charts from the records.
+`package` leaves out the names of the other programs of the Mac and the folders of the setup. The job files of LWIE keep the path of the work folder. `reproduce` checks every byte of the package and rebuilds the values and charts from its records. The repository takes the results and leaves the records out.

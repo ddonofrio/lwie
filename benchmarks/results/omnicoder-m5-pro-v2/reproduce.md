@@ -1,10 +1,10 @@
 # Reproduce the OmniCoder measurements
 
-The release includes the instruments, original token IDs, references, observations, host traces, compressed ledgers and their SHA-256 digests. A reader can verify them and regenerate the data tables and charts on a CPU. A new measurement needs the target hardware and locally supplied GGUF files. The [speed report was withdrawn](../README.md#speed-is-being-measured-again).
+The release includes the instruments, the prompts and stock replies as token IDs, the tables and their SHA-256 digests. A new measurement needs the target hardware and locally supplied GGUF files. The [speed report was withdrawn](../README.md#speed-is-being-measured-again).
 
-## Rebuild the figures offline
+## Install the tools
 
-Install the [pinned packages](../../requirements.txt) once with Python 3.13. The test and reproduction commands use the installed packages and the committed evidence.
+Install the [pinned packages](../../requirements.txt) once with Python 3.13. The test and reproduction commands use the installed packages.
 
 ```sh
 python3.13 -m venv .build/benchmark-venv
@@ -15,15 +15,8 @@ export PROTO="$SERIES/protocol"
 export PAR="$SERIES/parallel"
 export PYTHONPATH="$PWD:$PWD/benchmarks:$PROTO:$PAR"
 ( cd "$SERIES/data" && shasum -a 256 -c SHA256SUMS )
-out=$(mktemp -d)
-"$BENCHPY" -B "$PROTO/release.py" reproduce "$SERIES/data" "$out/regenerated"
 ( cd "$SERIES/parallel-data" && shasum -a 256 -c SHA256SUMS )
-"$BENCHPY" -B "$PAR/evidence.py" reproduce "$SERIES/parallel-data" "$out/parallel"
 ```
-
-The [reader](protocol/release.py) checks every release file before unpacking. The [archive reader](protocol/archive.py) checks each volume and restores regular files in an empty directory. Each `traces-*.tar.xz` is a complete tar archive. Read an individual ledger with `gzip -dc`. The absolute paths in each manifest identify the original binaries. Reproduction reads the relative inputs and the archived evidence.
-
-The reader replays output validation, recomputes summaries and regenerates the data tables, charts and coverage files in the output folder. It requires the complete set of data paths and equal JSON and CSV. Only the digests of the tools that a summary names may differ. The release holds no chart. The two visit directories keep first use and reset separate. Match CSV run IDs to ledger entries and then to `evidence/<run_id>/`. A reset directory links to the first visit for the shared process output, host samples and commands.
 
 ## Build a new run on the Mac
 
@@ -65,7 +58,7 @@ lockf -kt 0 "$LOCK" /usr/bin/caffeinate -i "$BENCHPY" -B \
 
 ## Replay the preserved parent and extend the run
 
-The original controller scheduled the standard 131,072-position matrix. The published parent ledger is a historical cut containing 228 visits. It preserves the 32 capacity records and the eight-round results for 10K and 20K. The CPU replay restores the cut byte for byte and validates it against `parent-cut.json`. Running the original controller without that cut would pursue the full original schedule.
+The original controller scheduled the standard 131,072-position matrix. The parent ledger is a historical cut containing 228 visits. It preserves the 32 capacity records and the eight-round results for 10K and 20K. The CPU replay restores the cut byte for byte and validates it against `parent-cut.json`. Running the original controller without that cut would pursue the full original schedule.
 
 In a local measurement workspace, the original preparation uses the commands below. Each measured task needs verified stock references and a pilot that passes the dispatch and output checks. The paired qualification runs separately before the pilot.
 
@@ -86,13 +79,15 @@ run_lwie_trial short
 "$BENCHPY" -B "$PROTO/release.py" reproduce "$WORK/release" "$WORK/offline"
 ```
 
+The [reader](protocol/release.py) checks every file of the package before unpacking, and the [archive reader](protocol/archive.py) checks each volume. It replays output validation, recomputes summaries and regenerates the data tables, charts and coverage files in the output folder. It requires the complete set of data paths and equal JSON and CSV. Only the digests of the tools that a summary names may differ. The two visit directories keep first use and reset separate.
+
 The combined individual package contains both the preserved parent and the short child. Its summaries and figure CSVs keep the source experiment and manifest for each point. Logs and final markers remain attached to their own schedules.
 
-The short ledger preserves both LWIE MTP conversation mismatches, including their raw observations and first differing token. The separate diagnostic summary links the replay with MTP disabled and the instrumented score probe. The offline release replay verifies both against the original streams, checks the common prefix and recomputes the token 770 margins. Stock favored token 49813 by 0.00114059 logit units and LWIE favored token 29262 by 0.00374413, with identical score bits on both visits within each engine. Figure 10 publishes code and prose. Its coverage file records both conversation arms as diagnostic evidence. [Conversation parity replay](data/results/conversation-replay.json) · [Diagnostic commands](diagnostic/README.md)
+The short ledger keeps both LWIE MTP conversation mismatches with their first differing token. The separate diagnostic summary links the replay with MTP disabled and the instrumented score probe. The offline release replay verifies both against the original streams, checks the common prefix and recomputes the token 770 margins. Stock favored token 49813 by 0.00114059 logit units and LWIE favored token 29262 by 0.00374413, with identical score bits on both visits within each engine. Figure 10 publishes code and prose. Its coverage file records both conversation arms as diagnostic evidence. [Conversation parity replay](data/results/conversation-replay.json) · [Diagnostic commands](diagnostic/README.md)
 
 ## Rebuild the parallel experiments
 
-The [parallel driver](parallel/series.py) uses the frozen inputs of the archived parent cut. The two child experiments reserve 51,200 positions for each 50K lane and 12,288 for each 10K lane. Each child regenerates every single-lane reference at its own capacity. Its matched single request uses the same adapter as the concurrent runs. All measurements use 1,024 real output tokens per lane. Each parallel workload and mode has one observed process with both visits.
+The [parallel driver](parallel/series.py) uses the frozen inputs of the parent cut. The two child experiments reserve 51,200 positions for each 50K lane and 12,288 for each 10K lane. Each child regenerates every single-lane reference at its own capacity. Its matched single request uses the same adapter as the concurrent runs. All measurements use 1,024 real output tokens per lane. Each parallel workload and mode has one observed process with both visits.
 
 Run from the LWIE checkout with the same environment as above. Use one exclusive machine lock for the build and every benchmark process. Supply the original stock checkout in `LLAMA`, the preserved parent workspace in `WORK` and the device lock in `LOCK`.
 
@@ -102,11 +97,12 @@ lockf -kt 0 "$LOCK" /usr/bin/caffeinate -i sh "$PAR/build.sh"
 lockf -kt 0 "$LOCK" /usr/bin/caffeinate -i \
   "$BENCHPY" -B "$PAR/series.py" "$PARALLEL_WORK"
 "$BENCHPY" -B "$PAR/evidence.py" package "$PARALLEL_WORK" "$PARALLEL_WORK/release"
+"$BENCHPY" -B "$PAR/evidence.py" reproduce "$PARALLEL_WORK/release" "$PARALLEL_WORK/offline"
 ```
 
 The [installer](parallel/install.py) prepares a private measurement module and SDK example inside an extracted source tree. The [stock adapter](parallel/stock/adapter.cpp) links the pinned parent libraries. Source and binary hashes, prompts, admission snapshots and both native visits accompany the measurements. The [parallel evidence reader](parallel/evidence.py) validates native lane clocks and reference outputs before it renders figures 2, 5 and 7. The [individual view](protocol/scope.py) supplies figures 1, 3, 4, 6, 8, 10 and 11. Figures 1 through 8 keep MTP on and MTP off in separate panels. Each panel keeps first and reset visits in separate files.
 
-The [report generator](protocol/closing.py) reads both packages with their charts, under `data/` and `parallel-data/` of one directory. It checks the parent cut, the two parallel capacities and the source of each point.
+The [report generator](protocol/closing.py) reads both packages with their records and charts, under `data/` and `parallel-data/` of one directory outside the repository. It checks the parent cut, the two parallel capacities and the source of each point.
 
 ## Verify the instruments
 
