@@ -81,3 +81,19 @@ Everything is computed from the first whole write of the task's file, cut into l
 5. **Whole programs.** Failed against passed programs of each hard task, as L6 computes it.
 
 Figures on fewer than 20 programs are given with their count and no area. Nothing here is a finding: what stands out becomes a look of the procedure, fixed before the runs that judge it.
+
+## Made exact with the code, on 1 Jan 2027 and before any run of these tasks existed
+
+The code is at commit `f7de251b` of the experiment's branch in LittleWhale (`tasks/`, `outcomes/check-task.mjs`, `analysis/file-profile.mjs`, `analysis/rule-lines.mjs`, and `fault-line.mjs` with `--task`, `--machine` and `--explore`). Writing it settled these points:
+
+- **Which write.** The figures of points 1 and 2 are of the first whole write of the file. A marked line, of a fault or of a rule, is scored in the first whole write that holds it, as T1 does. Point 5 uses the score of L6 unchanged, which is of the last whole write.
+- **Classes of token.** Names, numbers, the keywords of the language, punctuation, `string` (a token whose first visible character lies inside a string of the language, its quotes included) and `other` (white space and paths). `string` and `other` exist in the profile only.
+- **Kinds of line.** By patterns for each language, with the same names across languages: import, function, control, declaration, assignment, call, other. They are patterns, not a parser.
+- **Rule lines.** The annotator gives, for every program with a file, the lines of each of the six rules, and an empty list for a rule that nothing in the file decides. When the program does the usual thing instead of the rule, the lines that do the usual thing are the rule's lines. The line of any rule is no like line, whichever rule is looked at.
+- **Broken or followed.** A rule is broken in a program when the check's list of failures names it, followed when the program passes or fails without naming it, and not known when a base case fails, since the check then names no rule, or when the run is undecided. An interpreter whose `if` runs on odd values fails the base cases, so that fault reads as a base failure and not as R3.
+- **What the annotator sees.** The prompt, the file with numbered lines, the codes that failed, each failing hidden case with the output expected and the output printed, and the compiler's or the sanitizer's report. The lines the machine named are not shown apart.
+- **The machine's lines.** The sanitizer names both sides of a race, so its set holds lines that are not at fault (an unlocked `size()` gives five lines, one at fault). It is expected to be wider than a reader's set.
+- **By chance.** For "how many faults lie in the fifth of the lines with the largest peak", the number by chance is the sum over programs of the chance that at least one of the program's marked lines falls in the fifth.
+- **Few programs.** A group of fewer than 20 programs gets its count and each program's own area, and no pooled area.
+- **The check of an obvious program** compares the output after trimming, so a missing last newline passes.
+
