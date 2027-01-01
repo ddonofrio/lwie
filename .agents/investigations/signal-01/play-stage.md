@@ -103,6 +103,8 @@ On the maintainer's order each task starts with two runs, the first two numbers 
 
 These runs are recorded with LittleWhale's strict tools off, decided on 1 Jan 2027 at 19:20 before any of them existed. The first run of the strict check went round 183 calls of an offered tool before it launched the subagent, which no run without strict tools did, so strict tools would add a second change to every task and many minutes to a run. Without them the runs are recorded as Pong's were, whose figures stand beside them. Each run has a limit of 20 minutes.
 
+The invented language gets a limit of 40 minutes and two more runs, decided on 1 Jan 2027 at 20:10 from the calls and the clock of its first run, with no value of it opened. Run 1101 reached the 20 minutes without a file: the lead called a tool that is not offered six times in its first 15 requests and launched the builder only after 10 minutes, and the builder's one reply was still being written when the limit cut it. The cause is outside the program, and a first look needs programs, so runs 1103 and 1104 are recorded straight after run 1102, ahead of the other languages, with 40 minutes each. The other tasks keep 20 minutes.
+
 ## Figures so far
 
 ### Pong, for the figures beside (batches 2 to 4, read on 1 Jan 2027 at `f7de251b`)
@@ -121,3 +123,25 @@ These runs are recorded with LittleWhale's strict tools off, decided on 1 Jan 20
 | Other | 587 | 0.048 | 0.0001 | 0.11 | 1.21 | 1.0 % |
 
 The model is sure of most tokens: the median entropy is near zero, and fewer than two tokens in a hundred are drawn off the favourite. The doubt sits in names: they are 35 % of the tokens and 90 % of the five most uncertain tokens of a run. A failed game reads a little higher than a passed one over the whole write, with a mean of 0.095 against 0.089 and an upper tenth of 0.37 against 0.32. Scored as L6 scores whole runs, 30 failed against 179 passed games give 0.667 [0.539, 0.784] by entropy and 0.679 [0.549, 0.800] by surprisal, which are the figures of the second reading, so the new code gives that look again.
+
+### Python, the two obvious tasks (first pass, read on 1 Jan 2027 at `aeaf2fbb`)
+
+Two runs of each task, all four with a file that passes its check and one whole write each. With two runs these are figures to look at, not to judge.
+
+`hello-python` is the same seven tokens in both runs. No token is drawn off the favourite. The only doubt is at the first token, the name of the call, with an entropy of 0.39 and 0.57; the tokens of the string average 0.01 and 0.03.
+
+`fizzbuzz-python` has 150 and 206 tokens on 14 and 18 lines of code. Mean entropy of the tokens of each class, the two runs side by side, with Pong's median beside:
+
+| Tokens | Count | Run 1036 | Run 1037 | Pong |
+| --- | --- | --- | --- | --- |
+| Whole write | 206, 150 | 0.103 | 0.108 | 0.089 |
+| Names | 19, 19 | 0.046 | 0.054 | 0.139 |
+| Numbers | 13, 13 | 0.045 | 0.040 | 0.136 |
+| Keywords | 9, 9 | 0.136 | 0.080 | 0.126 |
+| Punctuation | 23, 23 | 0.024 | 0.036 | 0.046 |
+| String | 90, 44 | 0.165 | 0.268 | 0.077 |
+| Other | 52, 42 | 0.060 | 0.032 | 0.048 |
+
+- **The mean of a whole file does not tell an obvious program from a hard one.** It is 0.10 here and 0.09 in Pong.
+- **The names and numbers of an obvious program are about three times surer than Pong's.** Keywords and punctuation read about the same as Pong's.
+- **The doubt that is left sits in free text.** The five most uncertain tokens of each run are all words of the docstring at the head of the file, and the share of tokens drawn off the favourite, 4.4 % and 3.3 %, comes mostly from it. The script counts a docstring as a string and its lines as code, so the figures of the string class and of the lines of code hold that text; a docstring has to be set aside as a comment is before a line of code is compared with another.
