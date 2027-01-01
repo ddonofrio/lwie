@@ -131,6 +131,8 @@ The instrument is the most obvious program the model knows, with one rule change
 
 These runs take the place of the second run of the invented language with the mended agent, and come before the queue for many threads. They are recorded at LittleWhale `714243f1`, which adds the tasks, their check and their marks to the mended agent of `002916bc` and changes nothing of the agent; the queue for many threads may be recorded there too.
 
+The queue for many threads is not recorded for now, decided on 1 Jan 2027 at 23:20 on the maintainer's word to keep every step to the least that shows something: its runs take up to 40 minutes each, and the invented language showed what a hard task costs and gives with this model.
+
 ## Figures so far
 
 ### Pong, for the figures beside (batches 2 to 4, read on 1 Jan 2027 at `f7de251b`)
