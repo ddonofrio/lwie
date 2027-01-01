@@ -233,3 +233,16 @@ What had been seen when this was fixed: those figures and about 300 others compu
 - **The stop of the batch** stays as fixed: 30 failed games, run 550, or the Mac being needed.
 
 With these two, thirteen looks have been fixed in all. The chance of one false "visible" among looks that are all noise is about one in eight, and the report gives every one of them.
+
+## A sixth batch with the tools declared strict, read alone, fixed on 1 Jan 2027 while the fifth batch was recording and before any of its runs existed
+
+The maintainer asked for the looks to be confirmed once more with everything integrated. LittleWhale now declares each of its tools strict (its feature `strict-tools`, `adaptive` in every preset), and LWIE holds the name and the parameters of a call to a strict tool, so the first call of a tool that does not exist, which 152 of the 249 runs made, can no longer be written. The sixth batch repeats the fifth under that one change.
+
+- **The batch.** Runs from 601 on, each with its number as its seed, with the same task, model, settings, window, launcher and frozen outcome script as the fifth batch, and no replay. LittleWhale is at commit `a9793b5d` of the experiment's branch, which is its `main` at `80a220f7` merged into it. The recorder runs without its own `--strict`: the declaration is LittleWhale's.
+- **The probe.** Run 600 is recorded first and is no run of the batch. It is opened freely: every request that offers tools must carry `strict: true` on each tool LittleWhale describes, no request may be refused with a 400, the write of the game must be found and cut into lines by the analysis as before, and any token the rule of the call forced is counted with the place it lies in. When the probe is not strict, the batch does not start and the reason is reported.
+- **A strict run.** A run of the batch counts when every one of its requests that offers tools carried `strict: true` on each tool LittleWhale describes and none was refused with a 400. The other runs are a different condition: they are listed with their number and the reason, and left out of every look.
+- **When it stops.** When 30 games of this batch alone fail the checklist, or at run 900, or when the Mac is needed for other work. The stop looks at counts only. No value of the batch is read while it records.
+- **The marks.** Two fresh annotators mark each failed game blind, by the same instructions as in the fifth batch, and the marks are frozen before any value is opened.
+- **What is judged.** L6, T1 and T2, each once, on the sixth batch alone, with their definitions, parameters, unit and rule unchanged. "Visible" says that the look holds with the tools declared strict; the figures of the fifth batch stand beside it and the two batches are never pooled for a word.
+- **What is only counted.** L7 to L11 look at the wrong first call and the reply to its error, which a strict run cannot hold. The report gives how many first calls name each tool, and any call of a tool that is not offered, with its run.
+- **Beside the figures.** The share of runs that leave no file, the share of games that fail, and the runs per hour, each for the fifth and for the sixth batch, with no word.
