@@ -8,7 +8,10 @@ Place each implementation under `modules/<hardware>/<architecture>/`. Add the ha
 
 - [Apple M5 Pro](apple-m5-pro/README.md) · Metal inference on Apple Silicon
 
-[Declared output](grammar/README.md) is shared by the modules: it holds a reply to a JSON format or to the calls of its functions.
+Two libraries serve the modules.
+
+- [Checkpoints](checkpoint/README.md) · Loads MLX models and original weights as if they were a GGUF
+- [Declared output](grammar/README.md) · Holds a reply to a JSON format or to the calls of its functions
 
 Studies of other engines sit beside the modules. Each one gives its candidate techniques a verdict and a hypothesis record under the [research method](research.md).
 

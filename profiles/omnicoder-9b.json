@@ -3,6 +3,9 @@
   "model": "Tesslate/OmniCoder-9B",
   "architecture": "qwen35",
   "header_sha256": "e240aadf4fcc2154478aba4880ea411341e70fe33c2610e337b1b99075259e15",
+  "checkpoints": [
+    "687c1912d7c09de98b7c8600d56110b2df0de09e6241aec90916f9c781fab351"
+  ],
   "source": "https://huggingface.co/Tesslate/OmniCoder-9B#recommended-sampling-parameters",
   "template": "qwen35",
   "settings": {

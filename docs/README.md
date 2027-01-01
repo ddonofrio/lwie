@@ -7,6 +7,7 @@ Start with the question you need to answer.
 | How do I set up a Mac from a clean checkout? | [Build, installation and deployment](install.md) |
 | How do I get and use Qwen4-35B-A3B? | [Qwen4 guide](../modules/apple-m5-pro/qwen4/guide.md) |
 | How do I start a local model and chat? | [Terminal guide](../cli/README.md) |
+| Can I load an MLX model or the original weights? | [Other formats](../modules/checkpoint/README.md) |
 | How do I embed LWIE? | [Rust SDK](../sdk/README.md) |
 | Which models have profiles? | [Model profiles](../profiles/README.md) |
 | How does Lwie choose code and settings? | [Architecture decisions](architecture/README.md) |

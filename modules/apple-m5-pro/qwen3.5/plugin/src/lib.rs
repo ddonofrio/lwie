@@ -16,6 +16,11 @@ mod delivery;
 pub mod embeddings;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod metal;
+#[cfg_attr(
+    not(all(target_os = "macos", target_arch = "aarch64")),
+    allow(dead_code)
+)]
+mod source;
 pub mod template;
 pub mod tools;
 
@@ -137,8 +142,11 @@ fn settings(v: &Value) -> std::result::Result<Settings, String> {
     Ok(s)
 }
 
-/// The head beside the model, as named or behind a symbolic link.
+/// The head beside the model, as named or behind a symbolic link, or inside its folder.
 fn neighbor(model: &Path) -> Option<PathBuf> {
+    if model.is_dir() {
+        return Some(model.join(HEAD_FILE)).filter(|p| p.is_file());
+    }
     [Some(model.to_owned()), model.canonicalize().ok()]
         .into_iter()
         .flatten()
@@ -328,6 +336,10 @@ mod tests {
         assert_eq!(neighbor(&link), Some(real));
         std::fs::write(links.join(HEAD_FILE), b"").unwrap();
         assert_eq!(neighbor(&link), Some(links.join(HEAD_FILE)));
+        // A folder of safetensors holds its own head.
+        std::fs::remove_file(store.join(HEAD_FILE)).unwrap();
+        assert_eq!(neighbor(&links), Some(links.join(HEAD_FILE)));
+        assert_eq!(neighbor(&store), None);
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]

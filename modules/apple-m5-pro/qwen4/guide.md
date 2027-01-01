@@ -182,8 +182,8 @@ An output limit can still cut a reply short, and it then finishes with `length`.
 | --- | --- |
 | A long prompt cannot be stopped at once | The service notices that a client has left at the first token of the reply |
 | A message of a conversation reads all of it again | LWIE keeps one place to go on from, at the end of the last prompt. A new message after tool calls, another conversation in between, or a change in earlier messages can lead back to the start. `--set prefix-snapshots=3` keeps two places more |
-| `Install a profile for GGUF header …` | The first file is not the one of step 2. Check its sum |
-| `Multiple profiles match this GGUF header` | The folder of `LWIE_PROFILE_DIR` holds a copy of the profile. Run `lwie stop`, `unset LWIE_PROFILE_DIR`, and load again |
+| `Install a profile for model fingerprint …` | The first file is not the one of step 2. Check its sum |
+| `Multiple profiles match this model fingerprint` | The folder of `LWIE_PROFILE_DIR` holds a copy of the profile. Run `lwie stop`, `unset LWIE_PROFILE_DIR`, and load again |
 | `No compatible module for …` | The rest of the message says why, for example that the module targets another chip |
 | `Place dflash2 beside the model` in `lwie status` | The draft folder is missing. The model works without it. Repeat step 2 and load again |
 | `Open the first file of the model` | The path names the second part. Name the one with `00001` |

@@ -12,9 +12,19 @@ pub struct Profile {
     pub model: String,
     pub architecture: String,
     pub header_sha256: String,
+    /// Fingerprints of the same model in other formats.
+    #[serde(default)]
+    pub checkpoints: Vec<String>,
     pub template: String,
     pub source: String,
     pub settings: Value,
+}
+
+impl Profile {
+    /// Whether the profile is for the model with this fingerprint.
+    pub(crate) fn matches(&self, fingerprint: &Value) -> bool {
+        *fingerprint == self.header_sha256 || self.checkpoints.iter().any(|f| fingerprint == f)
+    }
 }
 
 pub fn profiles() -> Vec<Profile> {

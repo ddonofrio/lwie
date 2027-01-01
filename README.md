@@ -6,7 +6,7 @@ LWIE, pronounced *Louie*, is an inference optimization framework that combines a
 
 LWIE began as a small experiment to test a simple hypothesis: could a specialized inference engine extract more performance from a specific model and hardware combination than existing general-purpose engines? What started as an investigation into memory layout and GPU efficiency evolved into a framework for systematically discovering, implementing, and validating inference optimizations.
 
-**Beta · 0.59.27-beta.** [Build, install and verify LWIE on a Mac](docs/install.md). Try the [Rust SDK](sdk/README.md) on Apple M5 Pro. Explore the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
+**Beta · 0.60.0-beta.** [Build, install and verify LWIE on a Mac](docs/install.md). Try the [Rust SDK](sdk/README.md) on Apple M5 Pro. Explore the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
 
 ## Features
 
@@ -113,9 +113,19 @@ To run Qwen4-35B-A3B, follow [its guide](modules/apple-m5-pro/qwen4/guide.md). I
 
 Use `./lwie -m /path/to/model.gguf --help` to inspect model-specific controls. Use the [embedded SDK](sdk/README.md) when your application owns the model.
 
+### Other file formats
+
+GGUF is LWIE's format, and in principle it needs no other: it carries the weights, and arranging them in memory is work that the engine can do itself. To make your life easier, LWIE also loads Qwen3.5-9B and OmniCoder-9B directly from the folders that Hugging Face and MLX publish. Nothing is converted on disk.
+
+```sh
+./lwie -m /path/to/Qwen3.5-9B-MLX-4bit
+```
+
+[Which formats load, and what each one keeps of the weights](modules/checkpoint/README.md)
+
 ## How LWIE runs a model
 
-An application gives the SDK a GGUF file. LWIE checks the hardware and the actual tensors, then chooses a compatible module before loading the weights. The module owns everything from the layout of those weights to the last kernel dispatched to the GPU.
+An application gives the SDK a GGUF file, or a folder of safetensors that LWIE reads as one. LWIE checks the hardware and the actual tensors, then chooses a compatible module before loading the weights. The module owns everything from the layout of those weights to the last kernel dispatched to the GPU.
 
 At load time, the module arranges the model weights for the selected GPU. Each subsequent request reuses that layout.
 
@@ -156,6 +166,7 @@ LWIE pairs each supported model family with a specific chip. Each pair has its o
 | [profiles](profiles/README.md) | Choosing chat templates and generation defaults |
 | [control](control/README.md) | Managing a local service from an application |
 | [daemon](daemon/README.md) | Serving HTTP and configuring access |
+| [checkpoint](modules/checkpoint/README.md) | Loading MLX models and original weights without converting them |
 | [grammar](modules/grammar/README.md) | Holding a reply to a JSON format or to declared function calls |
 | [fan](fan/README.md) | Holding the fan at its maximum while the model works |
 | [benchmarks](benchmarks/README.md) | Recording and reproducing matched measurements |

@@ -60,7 +60,9 @@ lwie stop
 
 ## Local lookup
 
-A path containing a directory points to that file. A bare exact filename in the current directory wins. For all other queries, LWIE checks files in the current directory and recursively searches the following libraries.
+A model is a GGUF file, or [a folder of safetensors](../modules/checkpoint/README.md) as Hugging Face and MLX publish it. Name the folder itself, for example `lwie -m ~/Models/Qwen3.5-9B-MLX-4bit`.
+
+A path containing a directory points to that file or folder. A bare exact filename in the current directory wins. For all other queries, LWIE checks files in the current directory and recursively searches the following libraries.
 
 - `LWIE_MODEL_PATH` contains additional roots separated by colons.
 - Unsloth Studio and Hugging Face share a cache. Set `HF_HUB_CACHE` or `HF_HOME` to select its location. The usual path is `~/.cache/huggingface/hub`. LWIE also searches `models`, `library` and `exports` inside `~/.unsloth/studio`.
@@ -69,6 +71,8 @@ A path containing a directory points to that file. A bare exact filename in the 
 LWIE compares filenames, repository labels and available GGUF display names. It tests whole names before literal substrings. At each stage, it tries the original case first and then compares case-insensitively. A space, hyphen or underscore always keeps its meaning. Use quotes around a name containing spaces.
 
 A model in several parts, such as `name-00001-of-00002.gguf`, counts once, by its first part. Multiple links to the same file count once. One match selects it. Several matches prompt for a number in a terminal. Scripts receive the candidates and an instruction to specify a full path. The daemon always receives an absolute path.
+
+A GGUF comes first. A name selects a folder of safetensors only when no GGUF matches it. Give the path to load the folder when both are there.
 
 ## Launch settings
 
