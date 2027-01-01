@@ -97,6 +97,10 @@ The code is at commit `f7de251b` of the experiment's branch in LittleWhale (`tas
 - **Few programs.** A group of fewer than 20 programs gets its count and each program's own area, and no pooled area.
 - **The check of an obvious program** compares the output after trimming, so a missing last newline passes.
 
+## Cut to a first look, on 1 Jan 2027 at 18:29 and before any run of these tasks existed
+
+On the maintainer's order each task starts with two runs, the first two numbers of its block (`hello-python` 1001 and 1002, the next task 1006 and 1007, and so on; `zib` 1101 and 1102; `bqueue` 1201 and 1202), in place of the 5 and the 30 written above. The agent has the tools of all seven languages on its path alike. A task is given more runs only when its first figures show something; which tasks, how many runs and why is written here before those runs are recorded.
+
 ## Figures so far
 
 ### Pong, for the figures beside (batches 2 to 4, read on 1 Jan 2027 at `f7de251b`)
