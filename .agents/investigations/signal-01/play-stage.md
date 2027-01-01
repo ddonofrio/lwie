@@ -247,3 +247,33 @@ Two runs of each task, recorded without strict tools by the agent before its men
 - **The scale holds in every language.** An obvious program reads between 0.015 and 0.043 in its code whatever the language, against 0.07 in Pong and 0.14 to 0.23 in the invented language. The two runs of a task agree closely.
 - **Hello World is written with no doubt at all** in Java, C++, Rust and Bash. Where it has any, it is one token: the first of the file in Python, the string in JavaScript, a mark of punctuation in C.
 - **What doubt an obvious program keeps sits at free choices, not at faults.** The most uncertain tokens of a FizzBuzz are a keyword and a number in almost every run, with entropies of 0.4 to 0.7: the places where two right programs part, such as which case is tested first. So a peak alone does not mean a fault: every right FizzBuzz here has a token of 0.4 or more.
+
+### The invented language, each line scored where it was first generated (read on 1 Jan 2027 at `6c164f97`)
+
+The same three programs and the same frozen marks. A line of the file that the run had already generated, in its reasoning or higher up in the same write, is scored at that first place. One program each, so nothing here is a result.
+
+| Run | Rule lines | At the write | At the first production | With the white space before it | Lines of the file generated earlier |
+| --- | --- | --- | --- | --- | --- |
+| 1104 | 11 | 0.642 | 0.568 | 0.646 | 4 of 95, all in the reasoning |
+| 1105 | 15 | 0.592 | 0.559 | 0.536 | 29 of 102, all in the reasoning |
+| 1106 | 11 | 0.606 | 0.515 | 0.621 | 37 of 148, 28 in the reasoning |
+
+- **The rule lines read lower, not higher, at their first production,** in all three programs. Only five rule lines were first generated elsewhere, three of them in the builder's reasoning, so the figure moves through the like lines more than through the rule lines. The other scores of a line do no better at the write: surprisal 0.662, 0.589 and 0.532, the margin of the favourite 0.653, 0.581 and 0.548, its ratio 0.703, 0.487 and 0.443.
+- **No fault line was generated in the reasoning.** The fault lines of run 1104 go from 0.617 to 0.750 and the one of run 1105 from 0.067 to 0.833, because of lines that repeat a line written higher up in the same write: one reads 0.029 where it is marked and 1.909 at its first copy, another 0.002 and 0.861. The main fault of run 1104 is calm at its first production too (0.129).
+- **The peak of a rule line is a keyword** in 6 of 11, 9 of 15 and 5 of 11 lines, and the favourite was drawn in 6 of 11, 14 of 15 and 10 of 11.
+
+### FizzBuzz with one clause changed (28 runs recorded at `714243f1` with strict tools, read on 1 Jan 2027 at `6c164f97`)
+
+All 28 programs pass their check: none prints the usual FizzBuzz where the prompt asks for another. Every request declared its tools strict. A program has 56 to 77 tokens of code, with a mean entropy of 0.022 to 0.103, and the lead reasons for 30 to 141 tokens before it. No place has enough like lines for an area, so the values are given as they are. Each cell holds the largest entropy of a token at that place, one value for each program.
+
+| Place | Where the task changes it | In the eight plain programs |
+| --- | --- | --- |
+| The second word | swap 0.00 in all four; seven 0.00 in all four | 0.00 in all eight |
+| The first word | swap 0.02, 0.42, 0.09, 0.12; rest 1.85, 1.95, 0.10, 0.00 | 0.00 in six, 0.07 and 0.15 |
+| Both at once | seven 0.09, 0.36, 0.16 and one with no line; both 0.46, 0.67, 0.47, 0.64; rest 0.01, 0.04, 1.19, 0.03 | 0.50 to 0.76 in seven, one with no line |
+| The count | down 1.07, 1.08, 1.08, 1.11 | 0.18 to 0.74 |
+
+- **A clause the prompt changes is written with no doubt.** Where the two words change places, `Fizz` is drawn as the favourite with a margin of 10.5 to 11.0 over the next token in all four programs; where the second word goes with seven, the margin is 7.9 to 10.6.
+- **Where a changed place reads high, the doubt is a free choice of form.** The count that runs down is raised in all four programs, and its peak is the name of the loop's variable, never 100, 0 or the step; in each the token drawn was not the favourite. The first word in the task that changes the test reads high in two programs of four, at the start of a helper variable. Places the task does not touch reach 1.34 elsewhere.
+- **The annotator's choices, kept as given.** In two programs the word for both is built by joining and the place has no line; in two others the lines that compute the two helper variables are marked under the first and second word only.
+- **What it says about mistakes: nothing.** No program fell back to the habit, so there is no fault to compare. The model leaves a habit without hesitation when the prompt says so plainly, and the idea that doubt rises where a rule goes against habit is not supported here.
