@@ -101,6 +101,8 @@ The code is at commit `f7de251b` of the experiment's branch in LittleWhale (`tas
 
 On the maintainer's order each task starts with two runs, the first two numbers of its block (`hello-python` 1001 and 1002, the next task 1006 and 1007, and so on; `zib` 1101 and 1102; `bqueue` 1201 and 1202), in place of the 5 and the 30 written above. The agent has the tools of all seven languages on its path alike. A task is given more runs only when its first figures show something; which tasks, how many runs and why is written here before those runs are recorded.
 
+These runs are recorded with LittleWhale's strict tools off, decided on 1 Jan 2027 at 19:20 before any of them existed. The first run of the strict check went round 183 calls of an offered tool before it launched the subagent, which no run without strict tools did, so strict tools would add a second change to every task and many minutes to a run. Without them the runs are recorded as Pong's were, whose figures stand beside them. Each run has a limit of 20 minutes.
+
 ## Figures so far
 
 ### Pong, for the figures beside (batches 2 to 4, read on 1 Jan 2027 at `f7de251b`)
