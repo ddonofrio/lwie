@@ -96,4 +96,3 @@ The code is at commit `f7de251b` of the experiment's branch in LittleWhale (`tas
 - **By chance.** For "how many faults lie in the fifth of the lines with the largest peak", the number by chance is the sum over programs of the chance that at least one of the program's marked lines falls in the fifth.
 - **Few programs.** A group of fewer than 20 programs gets its count and each program's own area, and no pooled area.
 - **The check of an obvious program** compares the output after trimming, so a missing last newline passes.
-
