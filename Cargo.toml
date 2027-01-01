@@ -1,13 +1,17 @@
 [workspace]
 resolver = "2"
-members = ["cli", "scripts/fixture", "daemon", "control", "fan", "sdk", "module-api", "modules/grammar", "modules/apple-m5-pro/qwen3.5/plugin", "modules/apple-m5-pro/qwen4/plugin"]
+members = ["cli", "scripts/fixture", "daemon", "control", "fan", "sdk", "module-api", "modules/checkpoint", "modules/grammar", "modules/apple-m5-pro/qwen3.5/plugin", "modules/apple-m5-pro/qwen4/plugin"]
 exclude = ["modules/apple-m5-pro/qwen3.5/compute", "modules/apple-m5-pro/qwen4/compute"]
 
 [workspace.package]
-version = "0.59.27-beta"
+version = "0.60.0-beta"
 edition = "2021"
 license = "AGPL-3.0-only"
 publish = false
+
+# It converts whole models, so the builds of the tests optimize it too.
+[profile.dev.package.lwie-checkpoint]
+opt-level = 3
 
 [workspace.dependencies]
 serde_json = { version = "1", features = ["preserve_order"] }
@@ -15,3 +19,4 @@ serde = { version = "1", features = ["derive"] }
 lwie-module-api = { path = "module-api" }
 lwie-fan = { path = "fan" }
 lwie-grammar = { path = "modules/grammar" }
+lwie-checkpoint = { path = "modules/checkpoint" }

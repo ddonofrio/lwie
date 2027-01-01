@@ -5,8 +5,8 @@
     python3 -B scripts/prediction_head.py MODEL.gguf --donor Qwen3.5-9B-Q8_0.gguf
 
 Reads the 15 blk.32 tensors, 259 MB, from the pinned donor over HTTPS or from
-a local copy. Writes nextn-only.gguf in MODEL's folder after its SHA-256
-matches the identity record.
+a local copy. Writes nextn-only.gguf in MODEL's folder, or in MODEL if it is a
+folder of safetensors, after its SHA-256 matches the identity record.
 """
 import argparse
 import hashlib
@@ -115,9 +115,10 @@ def write_head(donor, out):
 
 
 def install(model, donor, expected=DIGEST):
-    if not model.is_file():
+    if not (model.is_file() or model.is_dir()):
         raise ValueError(f"{model} is missing")
-    target = model.parent / NAME
+    folder = model if model.is_dir() else model.parent
+    target = folder / NAME
     if target.exists():
         with target.open("rb") as f:
             digest = hashlib.sha256()
@@ -126,7 +127,7 @@ def install(model, donor, expected=DIGEST):
         if digest.hexdigest() == expected:
             return target
         raise ValueError(f"{target} has another digest. Move it away and run again")
-    handle, temporary = tempfile.mkstemp(dir=model.parent, prefix=NAME + ".")
+    handle, temporary = tempfile.mkstemp(dir=folder, prefix=NAME + ".")
     try:
         with os.fdopen(handle, "wb") as out:
             if write_head(donor, out) != expected:

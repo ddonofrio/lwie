@@ -1,6 +1,7 @@
 use super::{
     delivery::Delivery,
     embeddings::{Input, DIMENSIONS, POOLING},
+    source::Source,
     tools::Calls,
     Settings,
 };
@@ -12,7 +13,7 @@ use compute::{
     mtp::DraftVocab,
     native_model::{
         mtp::{stream_mtp, CatchUp, LoopStats, MtpHead},
-        NativeModel, Planned,
+        ModelSource, NativeModel, Planned,
     },
     qwen35,
     sample::{Params, Rule},
@@ -23,18 +24,35 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::fs::File;
-use std::io::{self, BufReader, Read, Seek};
+use std::io::{self, Read, Seek};
 use std::path::PathBuf;
 use std::sync::OnceLock;
+
+impl ModelSource for Source {
+    fn file(&self) -> Option<&File> {
+        match self {
+            Source::Gguf(file) => Some(file.get_ref()),
+            // Its token table is made in memory, and stays there.
+            Source::Checkpoint(_) => None,
+        }
+    }
+}
 
 /// Output rows every draft scores, before the request's own tokens.
 const DRAFT_ROWS: u32 = 16_384;
 
 pub fn probe(path: &str) -> io::Result<Value> {
-    let mut file = BufReader::new(File::open(path)?);
-    let len = file.get_ref().metadata()?.len();
+    let (mut file, len) = Source::open(path)?;
     let dir = gguf::inspect(&mut file, len)?;
     qwen35::bind(&dir).map_err(io::Error::other)?;
+    if let Source::Checkpoint(checkpoint) = &file {
+        let formats = checkpoint.formats().join(", ");
+        return Ok(
+            json!({"header_sha256":checkpoint.fingerprint()?,"tensor_count":dir.tensors.len(),
+            "bytes":len,"quantization":format!("Q8_0 made from {formats}"),
+            "rounded_again":checkpoint.rounds_again()}),
+        );
+    }
     file.rewind()?;
     let mut hash = Sha256::new();
     let bytes = io::copy(&mut file.take(dir.data_offset), &mut hash)?;
@@ -68,12 +86,11 @@ impl Rule for Held {
 impl Text {
     /// Read it alone, without a weight.
     pub fn open(path: &str) -> io::Result<Self> {
-        let mut reader = BufReader::new(File::open(path)?);
-        let len = reader.get_ref().metadata()?.len();
+        let (mut reader, len) = Source::open(path)?;
         Self::read(&mut reader, len)
     }
 
-    fn read(reader: &mut BufReader<File>, len: u64) -> io::Result<Self> {
+    fn read(reader: &mut Source, len: u64) -> io::Result<Self> {
         let data = gguf::read_tokenizer(reader, len)?;
         let specials = Specials::from_gguf(&data);
         let bpe = ByteBpe::from_gguf(data)?;
@@ -140,7 +157,7 @@ impl Text {
 /// A load whose settings, files and memory are checked. It holds no weight.
 pub struct Prepared {
     settings: Settings,
-    model: Planned<BufReader<File>>,
+    model: Planned<Source>,
     text: Text,
     /// The head's file, or why requests run plain steps.
     head: std::result::Result<PathBuf, String>,
@@ -152,8 +169,7 @@ impl Prepared {
         settings: Settings,
         mut head: std::result::Result<PathBuf, String>,
     ) -> io::Result<Self> {
-        let mut reader = BufReader::new(File::open(path)?);
-        let len = reader.get_ref().metadata()?.len();
+        let (mut reader, len) = Source::open(path)?;
         let text = Text::read(&mut reader, len)?;
         let model = Planned::new(reader, len, settings.context)?;
         if let Ok(file) = &head {

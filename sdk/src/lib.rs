@@ -283,17 +283,18 @@ impl Engine {
                 }
             };
             let mut compatible = self.profiles.iter().filter(|p| {
-                meta["header_sha256"] == p.header_sha256
-                    && manifest["architecture"] == p.architecture
+                p.matches(&meta["header_sha256"]) && manifest["architecture"] == p.architecture
             });
             let profile = compatible.next().ok_or_else(|| {
                 Fault::invalid(format!(
-                    "Install a profile for GGUF header {}",
+                    "Install a profile for model fingerprint {}",
                     meta["header_sha256"]
                 ))
             })?;
             if compatible.next().is_some() {
-                return Err(Fault::invalid("Multiple profiles match this GGUF header"));
+                return Err(Fault::invalid(
+                    "Multiple profiles match this model fingerprint",
+                ));
             }
             let mut config = configuration(&manifest, profile).map_err(Fault::internal)?;
             apply(&mut config, changes, "load").map_err(Fault::invalid)?;

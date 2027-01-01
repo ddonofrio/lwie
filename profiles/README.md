@@ -10,6 +10,8 @@ A profile selects the model's conversation format and generation settings. The [
 
 A profile matches two values, the model architecture and a SHA-256 fingerprint of the header region **inside the GGUF file**. The fingerprint covers every byte from the beginning of the file up to the first tensor data byte. This includes metadata, tokenizer and template information, the tensor directory and any alignment padding before the tensor data.
 
+`checkpoints` lists [fingerprints of the same model in other formats](../modules/checkpoint/README.md#identity), which select the profile too.
+
 The filename and parent folder are labels. Renaming or moving the file preserves the match. A new quantization, tokenizer or export can require a new profile. Use a separate whole-file checksum to verify the weights.
 
 The [SDK](../sdk/README.md) includes these profiles and reads extra JSON files from `LWIE_PROFILE_DIR` on discovery. A copy of an included profile there counts as a second match, and the SDK then refuses the model. Open the JSON to see every initial value including the seed and output budget. A profile can leave the seed out, as Qwen4's does. A request then has a random seed unless the application sends one. Application overrides can change generation settings per request.

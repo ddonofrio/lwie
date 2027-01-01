@@ -7,7 +7,7 @@ A call borrows a frame for its duration. Its operation is one JSON record. The o
 | Operation | Contract |
 | --- | --- |
 | `describe` | Hardware, architecture, identity and tunable settings |
-| `probe` | Inspect a GGUF path and report compatibility before loading weights |
+| `probe` | Inspect the path of a GGUF, or of a folder that the module reads, and report compatibility before loading weights |
 | `validate` | Check a load before the host replaces its resident model, and keep what the check read |
 | `load` | Create one instance from what `validate` kept |
 | `check` | Check the settings of a request without a prompt |

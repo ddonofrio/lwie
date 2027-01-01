@@ -3,6 +3,14 @@
   "model": "Qwen/Qwen3.5-9B",
   "architecture": "qwen35",
   "header_sha256": "4670886624562b3bbe96e3da47855e8014dffd4589757f5ccfa06ab3bd836cba",
+  "checkpoints": [
+    "59441ddbe896f402908c93125c7252233341805b1358b8ac59a9a0ccebd7fd8a",
+    "fd7dfc67b8f6de09ee6281fe26b05b2b29828f96146fa8b83cbafdad073efd3f",
+    "726af06fb79b0cf94b40fdaf96329911273c308728b43ad3fa21c254ccc4836f",
+    "8af54e2703a9614564ecfae0722e242c001c747b6a4007f4c8c9bb85f76be07d",
+    "3285b3775b4036cd25f815b6652c227b2bd20a960938d1c95b86265beafd5685",
+    "9b229af2f70651d1962ef1de2d8d2f130e897a192f4374def4d2f38ddacf298c"
+  ],
   "source": "https://huggingface.co/Qwen/Qwen3.5-9B#best-practices",
   "template": "qwen35-merged-system",
   "settings": {

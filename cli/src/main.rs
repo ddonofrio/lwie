@@ -18,14 +18,14 @@ use std::{
     name = "lwie",
     version,
     disable_help_flag = true,
-    about = "Run a local GGUF with lwie -m omnicoder",
+    about = "Run a local model with lwie -m omnicoder",
     after_help = "Examples:\n  lwie -m ./model.gguf            Load a model and watch requests\n  lwie -m omnicoder --help        Inspect the module and its defaults\n  lwie -m omnicoder --console     Load and chat\n  lwie --console                  Control the resident model\n  lwie eject omnicoder-9b         Free model memory\n  lwie stop                       Stop the local daemon\n\nCtrl+C closes this client. The daemon keeps serving the loaded model."
 )]
 struct Args {
     /// Show help. With -m, also describe model and module options
     #[arg(short, long)]
     help: bool,
-    /// GGUF path, model name or literal filename fragment
+    /// GGUF path, folder of safetensors, model name or literal filename fragment
     #[arg(short, long, value_name = "MODEL")]
     model: Option<String>,
     /// Open a command prompt for chat, settings and model control

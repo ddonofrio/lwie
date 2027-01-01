@@ -1,6 +1,6 @@
 # Execution modules and model profiles
 
-**Decision.** LWIE resolves two independent questions when a client opens a GGUF. Which implementation can execute these tensors on this device? Which conversation format and generation settings suit these weights?
+**Decision.** LWIE resolves two independent questions when a client opens a GGUF or [a folder of safetensors](../../modules/checkpoint/README.md). Which implementation can execute these tensors on this device? Which conversation format and generation settings suit these weights?
 
 ## One implementation can serve several models
 
@@ -14,7 +14,7 @@ For example, [OmniCoder-9B](https://huggingface.co/Tesslate/OmniCoder-9B#recomme
 
 1. The SDK discovers installed modules and inspects device capabilities, GGUF metadata and the tensor directory. File names serve as labels only.
 2. The module validates architecture, exact tensor names, shapes, layouts, quantization, tokenizer constraints, context capacity and available resources before reading weights. It reports the specific requirement on a mismatch.
-3. The SDK requires exactly one installed profile matching both the module architecture and the SHA-256 fingerprint of the GGUF header. It checks uniqueness before applying any overrides. If the SDK reports `Multiple profiles match this GGUF header`, keep a single match across the [bundled profiles](../../profiles/README.md) and `LWIE_PROFILE_DIR`, refresh the catalog and retry the load.
+3. The SDK requires exactly one installed profile matching both the module architecture and the SHA-256 fingerprint of the GGUF header, or [of the folder](../../modules/checkpoint/README.md#identity). It checks uniqueness before applying any overrides. If the SDK reports `Multiple profiles match this model fingerprint`, keep a single match across the [bundled profiles](../../profiles/README.md) and `LWIE_PROFILE_DIR`, refresh the catalog and retry the load.
 4. The SDK combines engine settings, the module's execution defaults and the model profile. Explicit load options take priority for their own fields. Each request can override supported generation settings for that request alone.
 5. The module prepares weights and pipelines once. It owns the full inference loop. Each loaded instance keeps its library alive through the last request and resource release.
 

@@ -478,6 +478,25 @@ fn a_declared_output_needs_a_module_that_holds_it() {
     }
 }
 
+#[test]
+fn a_profile_knows_its_model_in_other_formats() {
+    let mut profile = profiles().remove(0);
+    profile.checkpoints = vec!["folder".into(), "mlx".into()];
+    for known in [profile.header_sha256.as_str(), "folder", "mlx"] {
+        assert!(profile.matches(&json!(known)), "{known}");
+    }
+    assert!(!profile.matches(&json!("other")));
+    assert!(!profile.matches(&Value::Null));
+    // One fingerprint selects one of the bundled profiles.
+    let all: Vec<_> = profiles()
+        .into_iter()
+        .flat_map(|p| [vec![p.header_sha256], p.checkpoints].concat())
+        .collect();
+    let unique: std::collections::BTreeSet<_> = all.iter().collect();
+    assert_eq!(unique.len(), all.len());
+    assert!(all.iter().all(|f| f.len() == 64));
+}
+
 struct Other(TestModel);
 impl Module for Other {
     type Prepared = <TestModel as Module>::Prepared;

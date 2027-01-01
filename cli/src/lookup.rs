@@ -32,6 +32,7 @@ impl Candidate {
             names.push(repo);
         } else if let Some(parent) = path
             .parent()
+            .filter(|_| !path.is_dir())
             .and_then(Path::file_name)
             .and_then(|s| s.to_str())
         {
@@ -158,6 +159,16 @@ fn roots() -> Vec<(String, PathBuf)> {
 }
 
 fn is_model(path: &Path) -> bool {
+    is_gguf(path) || is_folder(path)
+}
+
+/// A folder of safetensors, as Hugging Face and MLX publish a model.
+fn is_folder(path: &Path) -> bool {
+    let has = |name: &str| path.join(name).is_file();
+    has("config.json") && (has("model.safetensors") || has("model.safetensors.index.json"))
+}
+
+fn is_gguf(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("gguf"))
@@ -200,10 +211,15 @@ fn find(query: &str, cwd: &Path, roots: &[(String, PathBuf)]) -> Result<Vec<Cand
         )]);
     }
     if query.contains('/') {
-        return Err(format!("Check the GGUF file at {}", path.display()));
+        return Err(format!(
+            "Check the path {}. A model is a GGUF file, or a folder with config.json and model.safetensors",
+            path.display()
+        ));
     }
+    // A GGUF comes before every folder, so that other copies of a model do not make its name
+    // ambiguous.
     let mut matches = BTreeMap::new();
-    let mut best = u8::MAX;
+    let mut best = (true, u8::MAX);
     let mut paths = vec![("Current directory".to_string(), cwd.to_owned())];
     paths.extend_from_slice(roots);
     for (i, (library, root)) in paths.iter().enumerate() {
@@ -214,20 +230,22 @@ fn find(query: &str, cwd: &Path, roots: &[(String, PathBuf)]) -> Result<Vec<Cand
             };
             for entry in entries.flatten() {
                 let path = entry.path();
-                if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                let folder = is_folder(&path);
+                if !folder && entry.file_type().is_ok_and(|t| t.is_dir()) {
                     if i != 0 && !entry.file_name().to_string_lossy().starts_with('.') {
                         dirs.push(path)
                     }
                     continue;
                 }
-                if !is_model(&path) || is_later_part(&path) {
+                if !folder && (!is_gguf(&path) || is_later_part(&path)) {
                     continue;
                 }
                 let Ok(meta) = path.metadata() else { continue };
                 let item = Candidate::new(path, library);
-                let Some(rank) = item.score(query) else {
+                let Some(score) = item.score(query) else {
                     continue;
                 };
+                let rank = (folder, score);
                 if rank < best {
                     matches.clear();
                     best = rank
@@ -342,6 +360,41 @@ mod tests {
         assert_eq!(query("bar").unwrap(), similar);
         // A path still names any file, so the module can say what is wrong with it.
         assert_eq!(query(second.to_str().unwrap()).unwrap(), second);
+        fs::remove_dir_all(folder).unwrap();
+    }
+    #[test]
+    fn a_name_selects_a_folder_when_no_gguf_has_it() {
+        let folder = std::env::temp_dir().join(format!("lwie-folders-{}", std::process::id()));
+        let cwd = folder.join("caller");
+        let root = folder.join("library");
+        let snapshot = root.join("models--Maker--Foo-9B-MLX/snapshots/abc");
+        let local = root.join("maker/Bar-9B-MLX");
+        for (path, weights) in [
+            (&snapshot, "model.safetensors.index.json"),
+            (&local, "model.safetensors"),
+            (&cwd.join("Here-MLX"), "model.safetensors"),
+        ] {
+            fs::create_dir_all(path).unwrap();
+            fs::write(path.join("config.json"), "{}").unwrap();
+            fs::write(path.join(weights), "").unwrap();
+        }
+        fs::create_dir_all(root.join("Foo-9B-MLX-unfinished")).unwrap();
+        let roots = [("test".into(), root.clone())];
+        let query = |q: &str| {
+            find(q, &cwd, &roots).map(|found| found.into_iter().map(|m| m.path).collect::<Vec<_>>())
+        };
+        assert_eq!(query("foo-9b").unwrap(), [snapshot]);
+        assert_eq!(query("bar-9b").unwrap(), std::slice::from_ref(&local));
+        assert_eq!(query(local.to_str().unwrap()).unwrap(), [local]);
+        assert_eq!(query("Here-MLX").unwrap(), [cwd.join("Here-MLX")]);
+        assert_eq!(query("here").unwrap(), [cwd.join("Here-MLX")]);
+        assert!(query("maker").is_ok_and(|found| found.len() == 1));
+        let error = query("./library").unwrap_err();
+        assert!(error.contains("config.json"), "{error}");
+        // The exact name of a folder gives way to a fragment of a GGUF.
+        let gguf = root.join("Foo-9B-MLX-Q8_0.gguf");
+        fs::write(&gguf, b"test").unwrap();
+        assert_eq!(query("Foo-9B-MLX").unwrap(), [gguf]);
         fs::remove_dir_all(folder).unwrap();
     }
     #[test]

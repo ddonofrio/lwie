@@ -108,6 +108,10 @@ class Head(unittest.TestCase):
         digest = hashlib.sha256(self.written(self.donor)).hexdigest()
         for _ in range(2):
             self.assertEqual(head.install(self.model, str(self.donor), digest), target)
+        folder = self.dir / "safetensors"
+        folder.mkdir()
+        inside = head.install(folder, str(self.donor), digest)
+        self.assertEqual(inside, folder / head.NAME)
         target.write_bytes(b"other")
         with self.assertRaisesRegex(ValueError, "another digest"):
             head.install(self.model, str(self.donor), digest)
