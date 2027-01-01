@@ -170,3 +170,30 @@ The first whole write has 179 lines, 119 of them code, and 1,307 tokens.
 - **The doubt is higher all over the file.** The lines of code average 0.25, against 0.07 in Pong and 0.12 and 0.14 in the two runs of `fizzbuzz-python`, and about five tokens in a hundred are drawn off the favourite, against fewer than two in Pong. The words of comments are counted as names, and the most uncertain tokens of the file are again words of a docstring and of comments, so the figure of the names holds free text.
 - **The lines of the rules read a little higher than like lines of the same file.** The annotator marked 16 lines for the six rules; 4 are in no whole write and 11 were compared. Inside this program the area is 0.642 by entropy and 0.662 by surprisal. A token that was not the favourite stands in 54.5 % of the rule lines and in 12.0 % of the like lines. By rule the area by entropy is 0.81 for R1, 0.57 for R2, 0.70 for R3, 0.29 for R4, 0.58 for R5 and 0.78 for R6. In five rule lines the most uncertain token was not the favourite, and in three of those the favourite was the start of a comment.
 - **The main fault was written without doubt.** The annotator of the fault marked 9 lines, and 6 could be scored: against like lines they give 0.617 by entropy and 0.505 by surprisal, on one program, and the number of tokens of a line does better than either, 0.725. The line of the main fault has the second smallest peak of the six, 0.13.
+
+### The invented language, its second program (run 1105, read on 1 Jan 2027 at `aeaf2fbb`)
+
+Written like the first, with strict tools by the agent before its mend, and also cut at 40 minutes. It gives 11 of the 24 hidden programs right: every program of R1, R5 and R6 comes out right and every program of R2, R3 and R4 wrong, but two base programs fail too, so the check again names no rule. Its faults are in how a block is closed and in the scan for the operator, which leaves expressions evaluated from left to right. The builder's longest reply went on for 10.9 minutes about the evaluation from right to left and was cut by its length.
+
+- **The lines of the rules against like lines:** 15 lines, all compared, 0.592 by entropy and 0.589 by surprisal. A token that was not the favourite stands in 6.7 % of the rule lines and in 9.2 % of the like lines, so the gap of the first program is not there. By rule the area by entropy is 0.65 for R1, 0.74 for R2, 0.79 for R3, 0.51 for R4, 0.50 for R5 and 0.56 for R6.
+- **The rule it gets wrong in both programs is written calmly.** The lines of R4, the evaluation from right to left, read 0.29 and 0.51 against like lines: the model writes what it is used to and does not doubt there.
+- **The faults:** the annotator marked two written lines as sure, one with a peak of 1.83 and one with a peak of 0.00, and two faults of missing code, which no line can show.
+
+### Free text set apart from code (read again on 1 Jan 2027 at `6bd5cad0`)
+
+The analysis was changed after the readings above showed the doubt of a file sitting in its docstrings and comments: a Python docstring is no longer a line of code, and the profile gives the tokens of the code and those of the free text apart. Each cell holds the two runs of a task; Pong's is the median of its 217 runs, whose lines of code were already counted without comments.
+
+| Mean entropy | `hello-python` | `fizzbuzz-python` | Invented language | Pong |
+| --- | --- | --- | --- | --- |
+| Tokens of code | 6, 6 | 72, 72 | 647, 797 | 1,172 |
+| Code | 0.112, 0.070 | 0.039, 0.035 | 0.234, 0.142 | 0.074 |
+| Names in code | 0.571, 0.386 | 0.048, 0.057 | 0.308, 0.204 | |
+| Numbers in code | | 0.048, 0.043 | 0.059, 0.022 | |
+| Keywords in code | | 0.136, 0.080 | 0.324, 0.210 | |
+| Punctuation in code | 0.001, 0.002 | 0.007, 0.012 | 0.143, 0.047 | |
+| Strings in code | 0.025, 0.008 | 0.001, 0.001 | 0.144, 0.087 | |
+| Free text | none | 0.180, 0.317 | 0.518, 0.529 | |
+
+- **The doubt in the code follows how well the model knows the program.** It is 0.04 in the obvious program, 0.07 in Pong and 0.14 and 0.23 in the interpreter of a language it has never seen. Names, keywords and punctuation all rise; numbers do not. Two runs a task: a scale to look at, not to judge.
+- **Free text is always less sure than code**, several times so, in the obvious program as in the hard one. A figure over a whole file mixes the two, which is why the whole-file means of the first readings did not separate the tasks.
+- **The looks at lines did not move.** Read again with docstrings set aside, the rule lines and the fault lines of both interpreters give the same figures to three decimals: no like line was a docstring.
