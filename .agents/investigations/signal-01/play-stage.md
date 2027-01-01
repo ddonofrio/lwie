@@ -149,3 +149,24 @@ Two runs of each task, all four with a file that passes its check and one whole 
 - **The mean of a whole file does not tell an obvious program from a hard one.** It is 0.10 here and 0.09 in Pong.
 - **The names and numbers of an obvious program are about three times surer than Pong's.** Keywords and punctuation read about the same as Pong's.
 - **The doubt that is left sits in free text.** The five most uncertain tokens of each run are all words of the docstring at the head of the file, and the share of tokens drawn off the favourite, 4.4 % and 3.3 %, comes mostly from it. The script counts a docstring as a string and its lines as code, so the figures of the string class and of the lines of code hold that text; a docstring has to be set aside as a comment is before a line of code is compared with another.
+
+### The invented language, its first program (run 1104, read on 1 Jan 2027 at `aeaf2fbb`)
+
+One program, written with strict tools by the agent as it was before its mend, so this is a first look and nothing more. The run reached its 40 minutes and left an interpreter that gives 1 of the 24 hidden programs right. Its main fault is in how an expression with an operator is evaluated, so the base programs fail and the check cannot say of any rule whether it was broken or followed.
+
+The first whole write has 179 lines, 119 of them code, and 1,307 tokens.
+
+| Tokens | Count | Entropy, mean | Off the favourite |
+| --- | --- | --- | --- |
+| Whole write | 1,307 | 0.279 | 5.4 % |
+| Lines of code | 717 | 0.253 | 4.9 % |
+| Names | 436 | 0.442 | 9.2 % |
+| Numbers | 61 | 0.051 | 0 % |
+| Keywords | 90 | 0.356 | 6.7 % |
+| Punctuation | 272 | 0.223 | 5.5 % |
+| String | 116 | 0.314 | 5.2 % |
+| Other | 332 | 0.118 | 1.2 % |
+
+- **The doubt is higher all over the file.** The lines of code average 0.25, against 0.07 in Pong and 0.12 and 0.14 in the two runs of `fizzbuzz-python`, and about five tokens in a hundred are drawn off the favourite, against fewer than two in Pong. The words of comments are counted as names, and the most uncertain tokens of the file are again words of a docstring and of comments, so the figure of the names holds free text.
+- **The lines of the rules read a little higher than like lines of the same file.** The annotator marked 16 lines for the six rules; 4 are in no whole write and 11 were compared. Inside this program the area is 0.642 by entropy and 0.662 by surprisal. A token that was not the favourite stands in 54.5 % of the rule lines and in 12.0 % of the like lines. By rule the area by entropy is 0.81 for R1, 0.57 for R2, 0.70 for R3, 0.29 for R4, 0.58 for R5 and 0.78 for R6. At three of the six rule lines whose first token was not the favourite, the favourite was the start of a comment.
+- **The main fault was written without doubt.** The annotator of the fault marked 9 lines, and 6 could be scored: against like lines they give 0.617 by entropy and 0.505 by surprisal, on one program, and the number of tokens of a line does better than either, 0.725. The line of the main fault has the second smallest peak of the six, 0.13.
