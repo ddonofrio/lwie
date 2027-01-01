@@ -96,3 +96,22 @@ The code is at commit `f7de251b` of the experiment's branch in LittleWhale (`tas
 - **By chance.** For "how many faults lie in the fifth of the lines with the largest peak", the number by chance is the sum over programs of the chance that at least one of the program's marked lines falls in the fifth.
 - **Few programs.** A group of fewer than 20 programs gets its count and each program's own area, and no pooled area.
 - **The check of an obvious program** compares the output after trimming, so a missing last newline passes.
+
+## Figures so far
+
+### Pong, for the figures beside (batches 2 to 4, read on 1 Jan 2027 at `f7de251b`)
+
+217 runs hold a whole write of the game; 2 of them hold several, and none holds an impossible value. The first whole write has, as medians over the runs, 287 lines, 132 of them code, and 2,320 tokens. Each figure below is the median over the runs of that figure of a run.
+
+| Tokens | Count | Entropy, mean | Median | Upper tenth | Largest | Off the favourite |
+| --- | --- | --- | --- | --- | --- | --- |
+| Whole write | 2,320 | 0.089 | 0.0003 | 0.32 | 2.35 | 1.8 % |
+| Lines of code | 1,172 | 0.074 | 0.0004 | 0.23 | 2.06 | 1.4 % |
+| Names | 832 | 0.139 | 0.0009 | 0.59 | 2.33 | 2.8 % |
+| Numbers | 137 | 0.136 | 0.0006 | 0.59 | 1.26 | 3.1 % |
+| Keywords | 54 | 0.126 | 0.0028 | 0.50 | 1.09 | 2.3 % |
+| Punctuation | 591 | 0.046 | 0.0001 | 0.07 | 1.33 | 1.0 % |
+| String | 123 | 0.077 | 0.0003 | 0.26 | 1.22 | 1.3 % |
+| Other | 587 | 0.048 | 0.0001 | 0.11 | 1.21 | 1.0 % |
+
+The model is sure of most tokens: the median entropy is near zero, and fewer than two tokens in a hundred are drawn off the favourite. The doubt sits in names: they are 35 % of the tokens and 90 % of the five most uncertain tokens of a run. A failed game reads a little higher than a passed one over the whole write, with a mean of 0.095 against 0.089 and an upper tenth of 0.37 against 0.32. Scored as L6 scores whole runs, 30 failed against 179 passed games give 0.667 [0.539, 0.784] by entropy and 0.679 [0.549, 0.800] by surprisal, which are the figures of the second reading, so the new code gives that look again.
