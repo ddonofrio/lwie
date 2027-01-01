@@ -15,14 +15,12 @@ import re
 import shutil
 import signal
 import subprocess
-import tarfile
 import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 from cases import (BASE, DEFAULT, EXACT, FOUND, LONG, LWIE, LWIE_MTP, OUTPUT, SERIES, STOCK, TRIES, schedule)
-from archive import member_name
 from measure import exclusion
 from preflight import CONFIG, GEN, capabilities
 from results import observe
@@ -130,19 +128,9 @@ def verify(work):
 # Inputs ---------------------------------------------------------------------
 
 def inputs(work):
-    """Restore the prompts and stock replies of the first study, and derive the prompts that it lacks."""
-    for package, prefixes in (("data", {"individual": "source/inputs/"}),
-                              ("parallel-data", {k: f"{k}/source/inputs/" for k in ("pair", "scale")})):
-        evidence = BASE / package / "evidence"
-        for item in read(evidence / "volumes.json")["volumes"]:
-            require(digest(evidence / item["name"]) == item["sha256"], "Published evidence volume")
-            with tarfile.open(evidence / item["name"], "r:xz") as archive:
-                for info in archive:
-                    for source, prefix in prefixes.items():
-                        if info.isfile() and info.name.startswith(prefix):
-                            target = work / "inputs" / source / Path(member_name(Path(info.name))).name
-                            target.parent.mkdir(parents=True, exist_ok=True)
-                            target.write_bytes(archive.extractfile(info).read())
+    """Copy the prompts and stock replies of the first study, and derive the prompts that it lacks."""
+    for source in EXPERIMENTS:
+        shutil.copytree(BASE / "inputs" / source, work / "inputs" / source, dirs_exist_ok=True)
     lanes = {}
     for source in EXPERIMENTS:
         for case in published(source)["cases"]:

@@ -1,10 +1,10 @@
 # Verify the two paired optimizations
 
-Read the [scope](README.md) first. Use the same checkout for the [benchmark dependencies](../../requirements.txt), controller and evidence. The first check runs on a CPU. A fresh measurement uses the native Apple M5 Pro implementation with one resident OmniCoder-9B Q8_0 and two independent 10,000-token lanes.
+Read the [scope](README.md) first. Use the same checkout for the [benchmark dependencies](../../requirements.txt) and the controller. A fresh measurement uses the native Apple M5 Pro implementation with one resident OmniCoder-9B Q8_0 and two independent 10,000-token lanes.
 
-## Replay the archive
+## Install the tools
 
-Run the following from the repository root with Python 3.13. The [archive reader](protocol/archive.py) checks each volume and restores regular files in an empty directory. The [verifier](protocol/qualify_pairs.py) checks the source hashes, two token fixtures, raw output, cache replacement decisions, host policy, visit timing, process order and statistics.
+Run the following from the repository root with Python 3.13.
 
 ```sh
 python3.13 -m venv .build/benchmark-venv
@@ -13,25 +13,11 @@ export BENCHPY="$PWD/.build/benchmark-venv/bin/python"
 export SERIES="$PWD/benchmarks/results/paired-0.0.1"
 export PROTO="$SERIES/protocol"
 export PYTHONPATH="$PROTO:$PWD/benchmarks"
-export REPLAY=$(mktemp -d)
 ( cd "$SERIES/data" && shasum -a 256 -c SHA256SUMS )
 "$BENCHPY" -B -m unittest discover -s "$PROTO"
-"$BENCHPY" -B - <<'PY'
-import os
-from pathlib import Path
-from archive import unpack
-
-data = Path(os.environ["SERIES"]) / "data"
-out = Path(os.environ["REPLAY"])
-unpack(data, out)
-for name in ("manifest.json", "visits.csv", "summary.json"):
-    if (out / "qualification" / name).read_bytes() != (data / name).read_bytes():
-        raise ValueError(f"Published {name} differs from the original")
-PY
-"$BENCHPY" -B "$PROTO/qualify_pairs.py" verify "$REPLAY"
 ```
 
-Expect 44 processes, 88 visits and eight matched rounds for each visit type. In the [visit table](data/visits.csv), `trial` selects `qualification/evidence/NN/`. The two rows for a trial refer to the first and second lines of `stdout.jsonl`. Each line contains both sequences. `start.json` and `end.json` record process metadata. `qualification/processes.jsonl` pins each file by digest. The [manifest](data/manifest.json) records the exact controller, harness, model, input and executable identities.
+The [manifest](data/manifest.json) records the exact controller, harness, model, input and executable identities. The [visit table](data/visits.csv) has 44 processes with two visits each, and eight matched rounds for each visit type.
 
 ## Prepare a fresh measurement
 
@@ -54,7 +40,7 @@ ln -s "${MODEL:?Set MODEL to an absolute GGUF path}" "$WORK/model.gguf"
 shasum -a 256 "$BINARY" "$WORK/model.gguf"
 ```
 
-A fresh build records its own executable digest. The [input builder](protocol/inputs.py) originally tokenized a fixed Rust corpus from commit `7dca923cfb1d4f71e8897e10d3e1e8323409f3c5` using the [stock tokenizer](protocol/tokenize.cpp). The two retained token lists reconstruct the exact JSON inputs for this run. Compare the reconstructed hashes with the original manifest.
+A fresh build records its own executable digest. The [input builder](protocol/inputs.py) originally tokenized a fixed Rust corpus from commit `7dca923cfb1d4f71e8897e10d3e1e8323409f3c5` using the [stock tokenizer](protocol/tokenize.cpp). The [first study](../omnicoder-m5-pro-v2/README.md#data-and-sources) keeps both token lists. Compare their hashes with the original manifest.
 
 ```sh
 "$BENCHPY" -B - <<'PY'
@@ -63,13 +49,14 @@ from pathlib import Path
 from inputs import REVISION
 from tools.validate import digest, read, write
 
-source = Path(os.environ["REPLAY"]) / "qualification"
+series = Path(os.environ["SERIES"])
+source = series.parent / "omnicoder-m5-pro-v2/inputs/scale"
 work = Path(os.environ["WORK"])
 cases = {}
-for pin in read(source / "manifest.json")["inputs"]:
-    path = source / pin["path"]
-    dest = work / "source" / "inputs" / (path.stem + ".json")
-    write(dest, [int(token) for token in path.read_text().split()], "xb")
+for pin in read(series / "data/manifest.json")["inputs"]:
+    path = source / (Path(pin["path"]).stem + ".json")
+    dest = work / "source" / "inputs" / path.name
+    write(dest, read(path), "xb")
     if digest(dest) != pin["json_sha256"]:
         raise ValueError(path.name)
     cases[path.stem] = {"tokens": {"sha256": digest(dest)}}

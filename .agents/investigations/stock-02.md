@@ -17,7 +17,7 @@ The prediction is a shorter request at every length for the ordinary load agains
 - [Method](../../benchmarks/results/omnicoder-m5-pro-v3/method.md) and [commands](../../benchmarks/results/omnicoder-m5-pro-v3/reproduce.md)
 - Development note: [preparation](../notes/2026-12-23-second-benchmark-study.md)
 - Parallel driver for later versions: [install.py](../../benchmarks/results/omnicoder-m5-pro-v3/parallel/install.py), written against the prefix reuse branch of pull request #33
-- [Report](../../benchmarks/results/omnicoder-m5-pro-v3/README.md) and [evidence](../../benchmarks/results/omnicoder-m5-pro-v3/data/evidence/release.json)
+- [Report](../../benchmarks/results/omnicoder-m5-pro-v3/README.md) and [summary](../../benchmarks/results/omnicoder-m5-pro-v3/data/results/summary.json)
 - **Missing.** llama.cpp and complete LWIE 0.0.1 values from the machine conditions of the new rounds.
 
 ## History

@@ -31,7 +31,7 @@ Follow it with these sections.
 | --- | --- |
 | Reason | The observation or request that raised the question, and who asked |
 | Explanation | The mechanism, the prediction and the [experiment record](../../modules/research.md#2-turn-a-clue-into-a-hypothesis) for a measured hypothesis |
-| Evidence | Links to code, tests, reports, raw data locations, issues and pull requests. Name each missing item |
+| Evidence | Links to code, tests, reports, issues and pull requests. Name each missing item |
 | History | One dated line for the opening and for every change of stage or status, with the reason |
 | Next step | The next decisive test and the condition for reopening |
 

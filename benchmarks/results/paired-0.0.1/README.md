@@ -4,7 +4,7 @@
 
 **Decision.** Both techniques, first-layer projection reuse and the five-bit vocabulary screen, preserved the sampled IDs and stay on by default. The maintainer approved this on 21 December 2026 knowing that the precision rule left their speed effects **inconclusive**. The decision applies to the eligible native pair.
 
-[Frozen manifest](data/manifest.json) · [Visit table](data/visits.csv) · [Statistics](data/summary.json) · [Raw traces](data/traces-001.tar.xz) · [Volume index](data/volumes.json) · [Checksums](data/SHA256SUMS) · [Reproduction](reproduce.md) · [PAIR-01](../../../.agents/investigations/pair-01.md)
+[Frozen manifest](data/manifest.json) · [Visit table](data/visits.csv) · [Statistics](data/summary.json) · [Checksums](data/SHA256SUMS) · [Reproduction](reproduce.md) · [PAIR-01](../../../.agents/investigations/pair-01.md)
 
 ## What ran
 

@@ -365,7 +365,7 @@ def report(root):
     if summary["commit"] in IN_MAIN:
         out += [f"The Mac built `{summary['commit'][:8]}`, whose tree equals `{commit[:8]}` in main.", ""]
     out += ["- [Summary](data/results/summary.json), [every value](data/results/cells.csv) and [every comparison](data/results/verdicts.json)",
-            "- [Records of every process](data/evidence/volumes.json), with the state of the machine and the memory samples, and [checksums](data/SHA256SUMS)", ""]
+            "- [Checksums](data/SHA256SUMS) of these files", ""]
     return "\n".join(out)
 
 

@@ -682,10 +682,7 @@ class Runs(unittest.TestCase):
         text = (to / "README.md").read_text()
         for name in ("README.md", "report.md"):
             self.assertIn("\n\nWhat this run measured.\n\n", (to / name).read_text())
-        published = (to / "processes.jsonl").read_text()
-        self.assertEqual(len(published.splitlines()), len(self.rows("processes.jsonl")))
-        for private in ("busiest", "disturbing", "engines", "vm_stat", "/Users/", str(self.out)):
-            self.assertNotIn(private, published)
+        self.assertFalse((to / "processes.jsonl").exists())  # The records of the run stay in its own folder
         self.assertIn("| depth-lwie-1 | LWIE |", text)
         self.assertIn("| 8265 |", text)
         self.assertEqual(len((to / "visits.tsv").read_text().splitlines()), len(visits) + 1)

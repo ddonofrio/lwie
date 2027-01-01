@@ -415,4 +415,4 @@ None.
 ## Evidence
 
 - [Summary](data/results/summary.json), [every value](data/results/cells.csv) and [every comparison](data/results/verdicts.json)
-- [Records of every process](data/evidence/volumes.json), with the state of the machine and the memory samples, and [checksums](data/SHA256SUMS)
+- [Checksums](data/SHA256SUMS) of these files

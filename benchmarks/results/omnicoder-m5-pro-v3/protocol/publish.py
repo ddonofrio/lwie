@@ -345,10 +345,10 @@ def report(root):
     lines += table(["Input × lanes", "MTP", "Visit", "Metric", "Published", "Measured", "Change", "Result"], rows, 4)
 
     lines += ["## Evidence", ""]
-    rows = [[TITLES[k], f"[Manifest](data/evidence/{v}/experiment.json)", f"[Ledger](data/evidence/{v}/runs.jsonl.gz)"] for k, v in STUDIES.items()]
-    lines += table(["Study", "Manifest", "Ledger"], rows, 3)
+    rows = [[TITLES[k], f"[Manifest](data/evidence/{v}/experiment.json)"] for k, v in STUDIES.items()]
+    lines += table(["Study", "Manifest"], rows, 2)
     lines += ["- [Summary](data/results/summary.json) and [every value by arm and visit](data/results/cells.csv)",
-              "- [Evidence volumes](data/evidence/volumes.json) and [checksums](data/SHA256SUMS)",
+              "- [Checksums](data/SHA256SUMS) of the published files",
               "- [Published v0.0.1 evidence](../omnicoder-m5-pro-v2/README.md#data-and-sources), source of the llama.cpp and v0.0.1 values",
               "- [Method](method.md) and [reproduction commands](reproduce.md)", ""]
     return "\n".join(lines)
@@ -423,13 +423,12 @@ def front(root, where="benchmarks/results/omnicoder-m5-pro-v3"):
         lines += figure(output, alt, tag, "compared-with-v001")
     lines += ["### Benchmark data and reproduction", "",
               f"The [{now} report]({rep}) covers first use and reset, [two 50K requests]({rep}#single-vs-parallel), [parallel prefill]({rep}#parallel-prefill), [requests per hour]({rep}#end-to-end-throughput), [scaling]({rep}#scalability), [memory efficiency]({rep}#memory-efficiency), [MTP acceptance]({rep}#mtp-acceptance), [output parity]({rep}#output-parity) and the [comparison with v{was}]({rep}#compared-with-v001). The [v{was} study](benchmarks/results/omnicoder-m5-pro-v2/README.md) holds the source of the llama.cpp values.", "",
-              f"[Measurement method]({where}/method.md) · [Offline reproduction]({where}/reproduce.md#rebuild-the-figures-offline) · [Evidence and checksums]({rep}#evidence)", "",
-              "<details>", "<summary>Source runs and evidence archives</summary>", ""]
+              f"[Measurement method]({where}/method.md) · [Offline reproduction]({where}/reproduce.md#package-and-publish) · [Evidence and checksums]({rep}#evidence)", "",
+              "<details>", "<summary>Source runs</summary>", ""]
     old = "benchmarks/results/omnicoder-m5-pro-v2"
-    rows = [[TITLES[k], f"[Manifest]({where}/data/evidence/{v}/experiment.json)", f"[JSONL]({where}/data/evidence/{v}/runs.jsonl.gz)",
-             f"[Summary]({where}/data/results/summary.json)"] for k, v in STUDIES.items()]
-    lines += table(["Study", "Settings", "Runs (gzip)", "Results"], rows, 4)
-    lines += [f"- LWIE {now} · [Archive index]({where}/data/evidence/volumes.json) · [Checksums]({where}/data/SHA256SUMS)",
+    rows = [[TITLES[k], f"[Manifest]({where}/data/evidence/{v}/experiment.json)", f"[Summary]({where}/data/results/summary.json)"] for k, v in STUDIES.items()]
+    lines += table(["Study", "Settings", "Results"], rows, 3)
+    lines += [f"- LWIE {now} · [Checksums]({where}/data/SHA256SUMS)",
               f"- llama.cpp and LWIE {was} · [Single requests]({old}/data/SHA256SUMS) · [Parallel requests]({old}/parallel-data/SHA256SUMS)", "",
               "</details>", ""]
     return "\n".join(lines)

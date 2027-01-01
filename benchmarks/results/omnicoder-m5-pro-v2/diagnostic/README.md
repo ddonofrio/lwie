@@ -2,16 +2,16 @@
 
 The unscored replay and the score probe both use the original 10,000 prompt IDs, 131,072-position capacity and 1,024-token greedy budget. The stock and LWIE probes read the two candidate rows after the engines select token 770. The next input is still determined by each engine's original greedy selection. Compare scores only after the instrumented build reproduces both original streams and both engines share the 770 preceding output IDs.
 
-## Verify the archived replay
+## Verify the replay
 
-Run this from the repository root with the archived evidence unpacked and the child ledger restored.
+Run this from the repository root. `WORK` is the workspace of the [measured study](../reproduce.md), with its child ledger.
 
 ```sh
 export PYTHONPATH="$PWD/benchmarks"
 "$BENCHPY" -B "$DIAGNOSTIC/verify_replay.py" "$WORK" --runner "$DIAGNOSTIC/conversation.py"
 ```
 
-The input and output checks use files in the release. They require no model weights, executables or GPU. The offline checks link the original attempt to the short ledger, verify the replay job and raw evidence by digest, and recompute the token and byte differences. The original host paths are provenance strings. The verifier resolves the corresponding prompt and reference from the restored bundle.
+The input and output checks use files of the workspace. They require no model weights, executables or GPU. The offline checks link the original attempt to the short ledger, verify the replay job and raw evidence by digest, and recompute the token and byte differences. The original host paths are provenance strings. The verifier resolves the corresponding prompt and reference from the restored bundle.
 
 ## Prepare and run the score probe
 
@@ -37,10 +37,10 @@ The stock wrapper reads the same output row its unchanged sampler used. LWIE rec
 
 If either engine changes its outputs or the readback disagrees with a finite LWIE kept logit, keep the raw attempt and leave the score comparison unqualified. The two score rows can establish the margin on this shared prefix. A layer-level cause requires additional evidence.
 
-Verify the archived score probe after restoring the benchmark ledgers:
+Verify the score probe:
 
 ```sh
 "$BENCHPY" -B "$DIAGNOSTIC/verify_scores.py" "$WORK" --runner "$DIAGNOSTIC/conversation.py"
 ```
 
-The check matches each diagnostic stream to its original, compares the generated prefixes, decodes the recorded IEEE 754 score bits and verifies every receipt. Publish the evidence selected by `verify_replay.replay_files` and `verify_scores.score_files`. Both accept the restored work directory and the optional path to the exact original `conversation.py`. Call their companion validators after restoring the release.
+The check matches each diagnostic stream to its original, compares the generated prefixes, decodes the recorded IEEE 754 score bits and verifies every receipt. The package takes the evidence selected by `verify_replay.replay_files` and `verify_scores.score_files`. Both accept the restored work directory and the optional path to the exact original `conversation.py`. Call their companion validators after restoring the release.

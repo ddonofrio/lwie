@@ -1111,16 +1111,6 @@ def tabulated(rows):
     return "\n".join(["\t".join(COLUMNS), *("\t".join(shown(row.get(name)) for name in COLUMNS) for row in rows)]) + "\n"
 
 
-def published(notes):
-    """The lines of `processes.jsonl` that name neither the programs nor the folders of the Mac."""
-    for note in notes:
-        before, testbed, identity = note["before"], note.get("testbed") or {}, note.get("identity")
-        yield json.dumps({name: note[name] for name in ("event", "process", "engine", "stage", "after", "wall", "wired_before_bytes", "load_s", "swap_after_bytes", "checked", "reason") if name in note} | {
-            "before": {name: before[name] for name in ("free_disk_bytes", "swap_bytes")},
-            "testbed": {name: testbed[name] for name in ("waited_s", "rested_s", "gpu_c", "rpm", "rpm_max", "held", "system_w", "energy_mode") if name in testbed},
-        } | ({"identity": {name: identity[name] for name in ("lwied_sha256", "module_sha256", "serve_sh_sha256", "verify_rows", "uses_sha256") if name in identity}} if identity else {}))
-
-
 def options(parser):
     parser.add_argument("out", type=Path, help="folder of a run")
     parser.add_argument("--plan", type=Path, required=True)
@@ -1148,8 +1138,6 @@ def report(args):
     args.to.mkdir(parents=True, exist_ok=True)
     (args.to / "README.md").write_text(write(found, args.title, warning, about), encoding="utf-8")
     (args.to / "visits.tsv").write_text(tabulated(rows), encoding="utf-8")
-    if (args.out / "processes.jsonl").exists():
-        (args.to / "processes.jsonl").write_text("".join(f"{line}\n" for out in (args.out, args.turns) if out for line in published(lines(out / "processes.jsonl"))), encoding="utf-8")
     for goal, (mark, notes) in found["goals"].items():
         print(f"{goal}: {MARK[mark]}. {'; '.join(notes)}")
     print(f"The version: {MARK[found['result']]}")

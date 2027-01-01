@@ -2,7 +2,7 @@
 
 [Return to the index](README.md) · [Method](method.md)
 
-Install the benchmark packages as described for the [first study](../omnicoder-m5-pro-v2/reproduce.md#rebuild-the-figures-offline). Run every command from the repository root.
+Install the benchmark packages as described for the [first study](../omnicoder-m5-pro-v2/reproduce.md#install-the-tools). Run every command from the repository root.
 
 ```sh
 export BENCHPY="$PWD/.build/benchmark-venv/bin/python"
@@ -45,10 +45,12 @@ alone "$BENCHPY" -B "$PROTO/judge.py" "$WORK" /tmp/teacher "$MODEL" "$PWD/benchm
 
 ```sh
 export SERIES="$PWD/benchmarks/results/omnicoder-m5-pro-v6"
-"$BENCHPY" -B "$PROTO/publish.py" package "$WORK" "$SERIES/data"
-"$BENCHPY" -B "$PROTO/publish.py" reproduce "$SERIES/data" /tmp/omnicoder-m5-pro-v6
+"$BENCHPY" -B "$PROTO/publish.py" package "$WORK" "$WORK/release"
+"$BENCHPY" -B "$PROTO/publish.py" reproduce "$WORK/release" /tmp/omnicoder-m5-pro-v6
+rm -rf "$SERIES/data/results" && cp -R "$WORK/release/results" "$SERIES/data/"
+grep -v ' evidence/' "$WORK/release/SHA256SUMS" > "$SERIES/data/SHA256SUMS"
 "$BENCHPY" -B "$PROTO/publish.py" report "$SERIES" "$SERIES/report.md"
 "$BENCHPY" -B "$PROTO/publish.py" readme "$SERIES" README.md
 ```
 
-`package` leaves out the names of the other programs of the Mac. `reproduce` checks every published byte and rebuilds the values and charts from the records.
+`package` leaves out the names of the other programs of the Mac. `reproduce` checks every byte of the package and rebuilds the values and charts from its records. The repository takes the results and leaves the records out.

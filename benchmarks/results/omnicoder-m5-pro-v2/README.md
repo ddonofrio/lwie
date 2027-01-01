@@ -2,7 +2,7 @@
 
 This folder holds the measurements of OmniCoder-9B Q8_0 on Apple M5 Pro through the LWIE Rust SDK and stock llama.cpp: the individual matrix, the 50K and 10K parallel studies, fixed-depth MTP and the earlier LWIE revision. Its speed report was [withdrawn](../README.md#speed-is-being-measured-again) on 25 December 2026. The repeated measurement takes its prompts, reference outputs and drivers from here.
 
-Read the [method](method.md) for the weights, controls and timing boundaries, the [reproduction guide](reproduce.md) to verify the evidence, and the [development guide](DEVELOPMENT.md) to maintain it.
+Read the [method](method.md) for the weights, controls and timing boundaries, the [reproduction guide](reproduce.md) to run it again, and the [development guide](DEVELOPMENT.md) to maintain it.
 
 ## Output checks
 
@@ -22,7 +22,7 @@ Metal allocation of LWIE 0.0.1 after the first request, GB. The stock adapter re
 
 - [Individual cell table](data/results/cells.csv) and [summary](data/results/summary.json)
 - [Parallel coverage index](parallel-data/results/coverage.json), [50K pair summary](parallel-data/results/pair/summary.json) and [10K scaling summary](parallel-data/results/scale/summary.json)
-- [Individual release index](data/evidence/release.json), [evidence volumes](data/evidence/volumes.json) and [checksums](data/SHA256SUMS)
-- [Parallel release index](parallel-data/evidence/release.json), [evidence volumes](parallel-data/evidence/volumes.json) and [checksums](parallel-data/SHA256SUMS)
+- Checksums of the [individual](data/SHA256SUMS) and the [parallel](parallel-data/SHA256SUMS) results
+- [Prompts and stock replies](inputs/README.md) as token IDs, for every later study with the same workloads
 - [Weight identity](../../omnicoder-mtp.md), [paired default qualification](../paired-0.0.1/README.md) and [benchmark protocol](../../README.md)
 - [Parallel measurement tools](parallel/README.md)

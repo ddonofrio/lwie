@@ -2,7 +2,7 @@
 
 [Development log](README.md) · [Benchmark results](../../benchmarks/results/README.md)
 
-The repository was read as a visitor sees it after the tag of the beta. The links and images of every page work, and each commit that a link names is in `main`, in `benchmark-raw-data` or in a pull request. Some pages still spoke of the work instead of its result.
+The repository was read as a visitor sees it after the tag of the beta. The links and images of every page work, and each commit that a link names is in `main`, in a branch or in a pull request. Some pages still spoke of the work instead of its result.
 
 - Commands and data locations name `$HOME` or the checkout, and no home folder of one Mac.
 - The journal and the notes say who decided by role: the maintainer or the project. The decisions, dates and figures are the same.

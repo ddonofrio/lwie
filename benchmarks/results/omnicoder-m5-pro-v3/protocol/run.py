@@ -3,13 +3,11 @@
 import argparse
 import fcntl
 import shutil
-import tarfile
 import time
 from pathlib import Path
 
 from study import (AGAIN, BASE, CANDIDATE, MTP, PAST, PLAIN, REPEATED, REST_S, SERVED, SPARES, STUDIES, Study, cases,
                    groups, manifest, repeated, round_events, rounds_of)
-from archive import member_name
 from measure import exclusion
 from preflight import CONFIG, GEN, capabilities
 from tools.ledger import Ledger
@@ -90,23 +88,10 @@ def pin(work):
 # Published inputs -----------------------------------------------------------
 
 def inputs(work):
-    """Restore the prompts and stock references published with v0.0.1."""
+    """Copy the prompts and stock references published with v0.0.1."""
     lanes = {}
-    for package, prefixes in (("data", {"individual": "source/inputs"}),
-                              ("parallel-data", {k: f"{k}/source/inputs" for k in ("pair", "scale")})):
-        evidence = BASE / package / "evidence"
-        for item in read(evidence / "volumes.json")["volumes"]:
-            volume = evidence / item["name"]
-            require(digest(volume) == item["sha256"], "Published evidence volume")
-            with tarfile.open(volume, "r:xz") as archive:
-                for info in archive:
-                    for study, prefix in prefixes.items():
-                        if info.isfile() and info.name.startswith(prefix + "/"):
-                            name = Path(member_name(Path(info.name))).name
-                            dest = work / "source" / study / "inputs" / name
-                            dest.parent.mkdir(parents=True, exist_ok=True)
-                            with archive.extractfile(info) as src:
-                                dest.write_bytes(src.read())
+    for study in ("individual", "pair", "scale"):
+        shutil.copytree(BASE / "inputs" / study, work / "source" / study / "inputs", dirs_exist_ok=True)
     shutil.copytree(work / "source/individual/inputs", work / "source/served/inputs", dirs_exist_ok=True)
     published = dict(individual="data/evidence/m5-omnicoder-v2",
                      pair="parallel-data/evidence/m5-omnicoder-v2-parallel-51200",

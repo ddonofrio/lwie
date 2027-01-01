@@ -6,7 +6,7 @@ LWIE, pronounced *Louie*, is an inference optimization framework that combines a
 
 LWIE began as a small experiment to test a simple hypothesis: could a specialized inference engine extract more performance from a specific model and hardware combination than existing general-purpose engines? What started as an investigation into memory layout and GPU efficiency evolved into a framework for systematically discovering, implementing, and validating inference optimizations.
 
-**Beta · 0.60.0-beta.** [Build, install and verify LWIE on a Mac](docs/install.md). Try the [Rust SDK](sdk/README.md) on Apple M5 Pro. Explore the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
+**Beta · 0.60.1-beta.** [Build, install and verify LWIE on a Mac](docs/install.md). Try the [Rust SDK](sdk/README.md) on Apple M5 Pro. Explore the [design](docs/README.md) or the [contributor guide](DEVELOPMENT.md).
 
 ## Features
 
@@ -38,7 +38,7 @@ Performance evaluation is an integral part of LWIE's development methodology. Ev
 
 [Research methodology](modules/research.md) · [Qwen4 fidelity protocol](benchmarks/qwen4-fidelity.md)
 
-Selected examples from the published benchmarks on Apple M5 Pro (Mac mini, 24 GiB unified memory). The full reports contain all results, measurement conditions, raw data and limitations.
+Selected examples from the published benchmarks on Apple M5 Pro (Mac mini, 24 GiB unified memory). The full reports contain all results, measurement conditions and limitations.
 
 ### Qwen4-35B-A3B — LWIE vs. Splash
 

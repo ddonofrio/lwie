@@ -7,7 +7,7 @@ This folder holds the second OmniCoder-9B Q8_0 study on Apple M5 Pro. It repeats
 - [Method](method.md): what was measured, what was reused and how the reused values were checked
 - [Reproduction](reproduce.md): the commands for the device run and the offline rebuild
 - [Maintenance](DEVELOPMENT.md): how to change and test the scripts
-- [Summary](data/results/summary.json), [cell table](data/results/cells.csv), [evidence volumes](data/evidence/volumes.json) and [checksums](data/SHA256SUMS)
+- [Summary](data/results/summary.json), [cell table](data/results/cells.csv) and [checksums](data/SHA256SUMS)
 - [STOCK-02](../../../.agents/investigations/stock-02.md): the journal entry
 
 ## Output checks

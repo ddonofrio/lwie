@@ -274,3 +274,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Give the raw measurements a permanent branch](2026-12-31-raw-data-home.md)
 - [Take leftovers of the work out of the public pages](2026-12-31-public-leftovers.md)
 - [Load MLX models and original weights without converting them](2027-01-01-other-formats.md)
+- [Keep raw measurements out of the repository](2027-01-01-no-raw-data.md)

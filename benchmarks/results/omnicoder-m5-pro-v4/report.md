@@ -500,13 +500,13 @@ These joint processes broke a rule, left the results with both of their requests
 
 ## Evidence
 
-| Study | Manifest | Ledger |
-| --- | --- | --- |
-| Single request | [Manifest](data/evidence/m5-omnicoder-v4/experiment.json) | [Ledger](data/evidence/m5-omnicoder-v4/runs.jsonl.gz) |
-| Single request · ordinary load | [Manifest](data/evidence/m5-omnicoder-v4-served/experiment.json) | [Ledger](data/evidence/m5-omnicoder-v4-served/runs.jsonl.gz) |
-| 50K · 1 or 2 requests | [Manifest](data/evidence/m5-omnicoder-v4-parallel-51200/experiment.json) | [Ledger](data/evidence/m5-omnicoder-v4-parallel-51200/runs.jsonl.gz) |
-| 10K · 1 to 8 requests | [Manifest](data/evidence/m5-omnicoder-v4-scaling-12288/experiment.json) | [Ledger](data/evidence/m5-omnicoder-v4-scaling-12288/runs.jsonl.gz) |
+| Study | Manifest |
+| --- | --- |
+| Single request | [Manifest](data/evidence/m5-omnicoder-v4/experiment.json) |
+| Single request · ordinary load | [Manifest](data/evidence/m5-omnicoder-v4-served/experiment.json) |
+| 50K · 1 or 2 requests | [Manifest](data/evidence/m5-omnicoder-v4-parallel-51200/experiment.json) |
+| 10K · 1 to 8 requests | [Manifest](data/evidence/m5-omnicoder-v4-scaling-12288/experiment.json) |
 
 - [Summary](data/results/summary.json) and [every value by arm and visit](data/results/cells.csv)
-- [Evidence volumes](data/evidence/volumes.json), with the state of the machine around each process, and [checksums](data/SHA256SUMS)
+- [Checksums](data/SHA256SUMS) of the published files
 - [Method](method.md) and [reproduction commands](reproduce.md)

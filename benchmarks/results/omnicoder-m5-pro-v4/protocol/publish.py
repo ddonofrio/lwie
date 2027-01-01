@@ -407,10 +407,10 @@ def report(root):
     lines += memory_section(summary)
 
     lines += ["## Evidence", ""]
-    rows = [[TITLES[k], f"[Manifest](data/evidence/{v}/experiment.json)", f"[Ledger](data/evidence/{v}/runs.jsonl.gz)"] for k, v in STUDIES.items()]
-    lines += table(["Study", "Manifest", "Ledger"], rows, 3)
+    rows = [[TITLES[k], f"[Manifest](data/evidence/{v}/experiment.json)"] for k, v in STUDIES.items()]
+    lines += table(["Study", "Manifest"], rows, 2)
     lines += ["- [Summary](data/results/summary.json) and [every value by arm and visit](data/results/cells.csv)",
-              "- [Evidence volumes](data/evidence/volumes.json), with the state of the machine around each process, and [checksums](data/SHA256SUMS)",
+              "- [Checksums](data/SHA256SUMS) of the published files",
               "- [Method](method.md) and [reproduction commands](reproduce.md)", ""]
     return "\n".join(charts_first(lines))
 

@@ -22,10 +22,11 @@ from rehearse import BROKEN, FASTER, build
 from study import (CANDIDATE, ROUNDS, SERIES, SERVED, STOCK, STUDIES, Study, attempts, groups, process_count,
                    round_events)
 from tools.metrics import require
-from tools.validate import read
+from tools.validate import HOME, read
 
 SHORT = "code-10000-1024-x1"
 ROOT = Path(__file__).resolve().parents[4]
+RECORDED = (HOME / "results/omnicoder-m5-pro-v2/data/evidence/m5-omnicoder-v2/runs.jsonl.gz").is_file()
 
 
 class Schedule(unittest.TestCase):
@@ -312,6 +313,7 @@ class Evidence(unittest.TestCase):
             self.assertEqual(run.read(copy / "a/judged.json"), dict(rule=None, start=dict(gpu_c=60)))
 
 
+@unittest.skipUnless(RECORDED, "The records of the first study are not in the repository")
 class Values(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

@@ -617,8 +617,7 @@ def overview(series, dialogue):
         "",
         "The report keeps "
         "both engines' dialogue visits as parity evidence and withholds their performance and MTP acceptance "
-        f"comparisons. [Replay and trace references]({DIALOGUE_REPLAY}) · "
-        f"[Original short ledger](data/evidence/{CHILD}/runs.jsonl.gz)",
+        f"comparisons. [Replay and trace references]({DIALOGUE_REPLAY})",
         "",
     ])
     return lines
@@ -672,11 +671,10 @@ def sources(series):
         "",
         "Each published point’s CSV identifies its source experiment, manifest and run IDs. The summaries retain "
         "per-arm sample counts, available intervals, paired effects and original qualification decisions. "
-        "The ledgers retain control, warm-up, scored and unsupported visits. The checksummed evidence volumes "
-        "supply the raw output, observations and individual lane clocks named by the ledgers.",
+        "The ledgers of the run retain control, warm-up, scored and unsupported visits.",
         "",
-        "| Study | Manifest | Full ledger | Summary |",
-        "| --- | --- | --- | --- |",
+        "| Study | Manifest | Summary |",
+        "| --- | --- | --- |",
     ]
     for key, label, name in (
         ("individual", "Original individual schedule", PARENT),
@@ -686,14 +684,14 @@ def sources(series):
     ):
         group = series[key]
         path = f"{group['evidence']}/{name}"
-        lines.append(f"| {label} | [Manifest]({path}/experiment.json) | [Ledger]({path}/runs.jsonl.gz) | "
+        lines.append(f"| {label} | [Manifest]({path}/experiment.json) | "
                      f"[Summary]({group['summary_path']}) |")
     lines.extend([
         "",
         "- [Original matrix cell table](data/results/cells.csv) and [figure index](data/results/index.md)",
         "- [Parallel chart coverage inventory](parallel-data/results/coverage.json)",
-        "- [Original evidence volumes](data/evidence/volumes.json) and [checksums](data/SHA256SUMS)",
-        "- [Parallel evidence volumes](parallel-data/evidence/volumes.json) and [checksums](parallel-data/SHA256SUMS)",
+        "- [Original checksums](data/SHA256SUMS)",
+        "- [Parallel checksums](parallel-data/SHA256SUMS)",
         "- [Pilot records](data/results/pilot/pilot-10k.csv) and [paired default qualification](data/results/qualification/summary.json)",
         f"- [Conversation parity replay]({DIALOGUE_REPLAY})",
         "- [Timing definitions and limits](method.md#timing-definitions) and [offline and native commands](reproduce.md)",
