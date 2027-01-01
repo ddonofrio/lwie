@@ -227,3 +227,21 @@ The first run of the mended agent (`002916bc`, strict tools): the lead launched 
 The lines of the rules against like lines give 0.606 by entropy and 0.532 by surprisal on 11 lines; a token that was not the favourite stands in 9.1 % of the rule lines and 20.9 % of the like lines. By rule the area by entropy is 0.89 for R1, 0.92 for R2, 0.71 for R3, 0.23 for R4, 0.48 for R5 and 0.65 for R6. Two fault lines could be scored, 0.701 by entropy against like lines; the line of the main fault is in no whole write.
 
 Over the three programs the area of the rule lines is 0.642, 0.592 and 0.606. R1 and R3 are above a half in all three, R4 at or below it in all three.
+
+### The obvious programs in seven languages (first pass, read on 1 Jan 2027 at `6bd5cad0`)
+
+Two runs of each task, recorded without strict tools by the agent before its mend. Of the 28 runs 27 left a file and every file passes its check; one run of `fizzbuzz-java` left none, its lead having called a tool that is not offered and then written the program into its answer. A run took between 0.6 and 2.3 minutes. Each cell holds the mean entropy of the tokens of code in the two runs.
+
+| Language | Hello World, tokens | Hello World | FizzBuzz, tokens | FizzBuzz |
+| --- | --- | --- | --- | --- |
+| Python | 6 | 0.112, 0.070 | 72 | 0.039, 0.035 |
+| JavaScript | 7 | 0.165, 0.148 | 62 | 0.035, 0.041 |
+| Java | 21 | 0.001, 0.001 | 80 | 0.027 (one run) |
+| C | 20 | 0.032, 0.026 | 91, 93 | 0.018, 0.024 |
+| C++ | 25 | 0.001, 0.001 | 114, 115 | 0.015, 0.017 |
+| Rust | 10 | 0.003, 0.005 | 65 | 0.027, 0.031 |
+| Bash | 6 | 0.001, 0.001 | 59 | 0.043, 0.040 |
+
+- **The scale holds in every language.** An obvious program reads between 0.015 and 0.043 in its code whatever the language, against 0.07 in Pong and 0.14 to 0.23 in the invented language. The two runs of a task agree closely.
+- **Hello World is written with no doubt at all** in Java, C++, Rust and Bash. Where it has any, it is one token: the first of the file in Python, the string in JavaScript, a mark of punctuation in C.
+- **What doubt an obvious program keeps sits at free choices, not at faults.** The most uncertain tokens of a FizzBuzz are a keyword and a number in almost every run, with entropies of 0.4 to 0.7: the places where two right programs part, such as which case is tested first. So a peak alone does not mean a fault: every right program here has a token above 0.4.
