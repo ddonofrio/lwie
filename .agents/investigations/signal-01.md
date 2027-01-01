@@ -46,7 +46,21 @@ This entry asks only the first question: **is anything visible?** A yes earns a 
   - Generated values against the same text read again: equal for a prompt of 12 tokens. For the text of 600 tokens the median distance was 0.00002 nats and the farthest 0.002, against limits of 0.02 and 0.5 fixed before the run.
   - Phases seen: `thinking`, `text`, `tool_call` and `end`, with one tool call.
   - One request through HTTP: 40 tokens written with 40 complete records, and 15 values for a prompt of 16 tokens.
-- **Missing.** The full check and the speed of ordinary requests on the Mac, steps 2 and 6 of the runbook, which come before any merge. The runs, the markings and the report. Found on the way and still to be settled in the products: LittleWhale sends a custom provider no reply limit and no seed, Mini Coder does not expect a Qwen3.5 thought without its opening mark, and LWIE's model list names no input kinds.
+- **Runs, 2026-12-31 and 2027-01-01, same machine and model, LWIE at `76a6d73`.** 150 runs in two batches, 30 and 120, each about three minutes, all answered and with no failed check of the recorder. No recording is published.
+  - The two sides: in the 12 runs replayed so far, the value of a token when written and when read again differ by a median of about 0.0001 nats, against a limit of 0.05, and the positive control is between 0.93 and 1.00, against 0.8.
+  - What the agent did: in 93 of the 150 runs the lead's first reply calls a tool named after the subagent, which does not exist, and gets an error. 18 of those runs never reach the subagent and end without the file; every run without a file is one of these. Of the 132 games written, 111 pass the six items of the checklist, 18 fail one and 3 are undecided. No agent ever runs the game, and the broken ones are reported as ready.
+  - First reading of the looks at whole runs, analysis at LittleWhale `6113acee`. Each look has 18 events, so by the rule each has the word "not enough events". Area with its 95 % interval and the shared p:
+
+    | Look | Events and controls | Surprisal | Entropy | Number of tokens alone |
+    | --- | --- | --- | --- | --- |
+    | L6, the game fails | 18 and 111 | 0.638 [0.475, 0.788], p 0.035 | 0.620 [0.452, 0.768], p 0.056 | 0.604 [0.457, 0.753] |
+    | L7, no file, reply to the error | 18 and 75 | 0.718 [0.580, 0.838], p 0.004 | 0.717 [0.592, 0.836], p 0.005 | 0.183 [0.072, 0.314] |
+    | L8, no file, first reply | 18 and 75 | 0.467 [0.329, 0.600], p 0.82 | 0.523 [0.396, 0.652], p 0.54 | 0.500 [0.350, 0.644] |
+
+  - L8 shows nothing: the uncertainty of the first reply does not tell which runs will end without the file.
+  - L7 is explained by the length of the reply. The replies that take the wrong turn are short, and length alone separates the two sides better than either signal, at 0.817 in the opposite direction. Free exploration, not a look: among the replies of fewer than 160 tokens, 15 events and 14 controls, the area of the surprisal is 0.50.
+  - L6 leans the expected way and is not beyond chance by the rule, with the length of the file close behind. Free exploration, not a look: six runs are scored on a late write that copies the file and has a surprisal near zero, two failed and four passed; without them the area is 0.70 with a p of 0.003, and the length gives 0.64.
+- **Missing.** The full check and the speed of ordinary requests on the Mac, steps 2 and 6 of the runbook, which come before any merge. The rest of the replay, the five looks on the marked batch, the second reading of the looks at whole runs, and the report. Found on the way and still to be settled in the products: LittleWhale sends a custom provider no reply limit and no seed, Mini Coder does not expect a Qwen3.5 thought without its opening mark, and LWIE's model list names no input kinds.
 
 ## History
 
@@ -54,6 +68,7 @@ This entry asks only the first question: **is anything visible?** A yes earns a 
 - 2026-12-31: The device code of the Qwen3.5 module and its checks were written on Linux, where the Apple parts were checked for types only. The stage stays Implementation until they run on the Mac.
 - 2026-12-31: The device code built on the Mac without a change and passed steps 1 to 5 of the runbook, so the values are taken as correct and the stage becomes Measurement. The recording of the three runs started.
 - 2026-12-31: The three runs ended in about three minutes each and became a pilot. It showed a flaw in the check that compares the two sides, which matched tokens by position. [The procedure](signal-01/analysis-procedure.md) records that correction and the batch of 30 runs that followed, both made before any marking existed. A sixth look, at whole runs with the outcome that the checklist gives, was fixed there the same evening, before any value of the second batch was read. The outcomes of the second batch then showed that a broken game is rare and that a run fails more often by never getting the file written, and two looks at that failure were fixed, again before any value was read.
+- 2027-01-01: The third batch of 120 runs was recorded. Each look at whole runs had 18 of the 30 events it needs, so a fourth batch was fixed before any value was read, and the looks are read twice. The first reading found nothing in the first reply, a difference in the reply to the error that its length explains, and a lean in the write of the game that is not beyond chance. The flag that compares the length with the signals looked upward only and was corrected after that reading; no figure changed.
 
 ## Next step
 
