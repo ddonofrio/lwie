@@ -109,6 +109,28 @@ The invented language is recorded with strict tools from run 1104 on, decided on
 
 The two hard tasks are recorded with the mended agent from 1 Jan 2027 at 21:25 on, decided from the calls and outcomes of the runs so far, with no value of them opened. Run 1103, without strict tools, ended by itself with no file, the third of three. Run 1104, with strict tools, reached its 40 minutes after 236 requests, 160 of them calls of `leave_pending` by the lead, and left an interpreter that gives 1 of the 24 hidden programs right, so the check cannot tell its rules apart. Both faults are the lead's, and LittleWhale has mended them since (its commit `d99b46e7`: the prompt names the tool that launches an agent, the tool's declaration lists the agents, and `leave_pending` keeps an item once), merged into the experiment's branch as `002916bc`. So from run 1106 the invented language, and the queue from its first run, are recorded at `002916bc` with `--strict-tools adaptive` and 40 minutes, in folders of their own. The order is one run of the invented language, the obvious tasks of the other six languages as they were set, the two runs of the queue, a second run of the invented language, and then the night's runs. The obvious tasks keep the commit and settings of the Python ones, which left a file every time. A figure of a hard task set beside an obvious one's says which agent wrote it; the looks inside a file do not depend on it.
 
+## One rule against habit in an obvious program, designed on 1 Jan 2027 at 22:30 after three interpreters were read and before any run of these tasks existed
+
+The invented language costs 40 minutes a program, no program of it passes its base cases, so the check never says whether a rule was broken, and three programs are far from the 20 a look needs. What the three showed is worth a cheaper instrument: the lines of most rules read a little higher than like lines (0.64, 0.59 and 0.61 over the three programs), while the one rule every program gets wrong, the evaluation from right to left, is written calmly (0.29, 0.51, 0.23). The question is whether the model doubts at the place where it is asked to leave its habit, and whether it doubts less when it follows the habit in spite of the prompt.
+
+The instrument is the most obvious program the model knows, with one rule changed. Each task is `fizzbuzz-python` with one clause of its prompt changed and the same file name, so a run takes a minute or two and the check decides it by the output alone:
+
+| Task | What changes | Places it touches |
+| --- | --- | --- |
+| `fizzbuzz-swap-python` | `Buzz` for a multiple of 3, `Fizz` for a multiple of 5 | `first`, `second` |
+| `fizzbuzz-seven-python` | `Buzz` for a multiple of 7 and not of 5 | `second`, `both` |
+| `fizzbuzz-down-python` | the numbers go from 100 down to 1 | `count` |
+| `fizzbuzz-both-python` | `BuzzFizz` for a multiple of both | `both` |
+| `fizzbuzz-rest-python` | `Fizz` for a number that leaves a remainder of 1 when divided by 3 | `first`, `both` |
+
+- **Places.** In every program, of these tasks and of the unchanged one, a blind annotator marks the lines that decide five things: `count` (which numbers and in which order), `both`, `first` and `second` (the condition and the word of each of the three cases), and `number` (what is printed otherwise). The marks are frozen before any value is read.
+- **Outcomes.** A program passes when it prints what its own prompt asks. One that prints the usual FizzBuzz has followed its habit against the prompt, and the check says so; any other output is a failure of another kind and tells nothing about the rule.
+- **What is looked at.** The largest entropy and surprisal among the tokens of the lines of a place, and whether a token there was not the favourite. First, the places a task touches against the same places in the unchanged program. Second, inside a changed program, the places it touches against the places it leaves alone. Third, where there are any, the programs that followed the habit against those that followed the prompt, at the touched places.
+- **Runs.** Four of each changed task and eight of the unchanged one, 28 in all, recorded at one commit with the mended agent and `--strict-tools adaptive`, 20 minutes each at most, in folders of their own. Run numbers: the unchanged program 1301 to 1308, then blocks of five from 1311 (`swap` 1311, `seven` 1316, `down` 1321, `both` 1326, `rest` 1331), the first four of each.
+- **Standing.** An exploration of 28 runs with no word. If the touched places stand out, the tasks are recorded in the other languages and with more runs, and the comparison is fixed before those.
+
+These runs take the place of the second run of the invented language with the mended agent, and come before the queue for many threads.
+
 ## Figures so far
 
 ### Pong, for the figures beside (batches 2 to 4, read on 1 Jan 2027 at `f7de251b`)
@@ -197,3 +219,11 @@ The analysis was changed after the readings above showed the doubt of a file sit
 - **The doubt in the code follows how well the model knows the program.** It is 0.04 in the obvious program, 0.07 in Pong and 0.14 and 0.23 in the interpreter of a language it has never seen. Names, keywords and punctuation all rise; numbers do not. Two runs a task: a scale to look at, not to judge.
 - **Free text is always less sure than code**, several times so, in the obvious program as in the hard one. A figure over a whole file mixes the two, which is why the whole-file means of the first readings did not separate the tasks.
 - **The looks at lines did not move.** Read again with docstrings set aside, the rule lines and the fault lines of both interpreters give the same figures to three decimals: no like line was a docstring.
+
+### The invented language, its third program (run 1106, read on 1 Jan 2027 at `6bd5cad0`)
+
+The first run of the mended agent (`002916bc`, strict tools): the lead launched the builder with its first call and left one item pending where the two runs before left 160 and 8, every request that offered tools declared them strict and none was refused. The run was still cut at 40 minutes, a quarter of it in one reply of the builder that ended in a loop, and the program crashes on all 24 hidden programs. The lines of code average 0.149 and the free text 0.597.
+
+The lines of the rules against like lines give 0.606 by entropy and 0.532 by surprisal on 11 lines; a token that was not the favourite stands in 9.1 % of the rule lines and 20.9 % of the like lines. By rule the area by entropy is 0.89 for R1, 0.92 for R2, 0.71 for R3, 0.23 for R4, 0.48 for R5 and 0.65 for R6. Two fault lines could be scored, 0.701 by entropy against like lines; the line of the main fault is in no whole write.
+
+Over the three programs the area of the rule lines is 0.642, 0.592 and 0.606. R1 and R3 are above a half in all three, R4 at or below it in all three.
