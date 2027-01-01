@@ -290,7 +290,7 @@ Everything below is read on runs whose values were already opened: runs 251 to 3
 
 **What it would be.** A measure of how risky a written file is, not of where its fault lies. The look at the line stays as written, and its second reading on the whole batch still carries its own word.
 
-## A sixth exploration, of whole lines drawn again, fixed on 1 Jan 2027 at 23:40 before any such line was drawn
+## A sixth exploration, of whole lines drawn again, fixed on 1 Jan 2027 at 23:25 before any such line was drawn
 
 **Why.** Every value of a single token has now been tried at the line of the fault, and none does better than entropy: the values of tokens measure a risk and do not point at the fault. Two more readings came the same evening. Scored where they were first generated, the rule lines of the three interpreters read lower, not higher (0.57, 0.56 and 0.52 against 0.64, 0.59 and 0.61), so the doubt was not hidden in the reasoning. And in the 28 programs with one clause changed, all of which are right, the changed place is written without doubt: told to leave its habit, the model does so with margins of ten nats. What a token cannot show is whether the alternatives to a line mean the same thing or something else. Drawing the whole line again several times from the same point shows how much the model agrees with itself about the line, and that is still a value of the model while it generates.
 
@@ -299,3 +299,16 @@ Everything below is read on runs whose values were already opened: runs 251 to 3
 - **Also read the same night, on the same runs:** T1 with every line scored at its first production, which for Pong means the first of two equal lines in the same write, after two calm fault lines of the interpreters turned out to repeat a line written higher up with much doubt; and T1 by the values of a line together with the line before and the line after it, since the first probe found both neighbours raised alike.
 
 All of it is exploration on runs whose values are open, and no run from 360 on is touched.
+
+## A seventh exploration, the favourite in place of the token drawn, fixed on 1 Jan 2027 at 23:50 before any such continuation was drawn
+
+**What the sixth gave.** Three failed games, 7 marked lines, 39 lines and 312 draws in all. The marked lines do not stand apart from their like lines in all three games: by how few of the 8 draws repeat the written line the areas are 0.688, 0.688 and 0.625, and by the number of different texts 0.292, 0.688 and 0.594, against 0.667, 0.688 and 0.875 for entropy on the same lines. So by its rule the sixth exploration stops at three games, and drawing a line again tells no more than the token values did. What the draws show is two kinds of marked line. In three of the seven the run wrote a token that was not the favourite, with a probability of 0.15, 0.30 and 0.40, and the draws give another line 8, 8 and 5 times of 8. In three others all 8 draws repeat the marked line: the model is sure of it, and no value of its distribution can tell such a line from a right one. The chain was held for 14 minutes for the draws; run 362, cut by the hold as it started, was set aside and recorded again with its own seed, and the service that made the draws went on serving the recording.
+
+**Why a seventh.** The first kind is a fault of the draw, and the earlier looks count it: a third of the marked lines hold a token off the favourite against an eighth of their like lines. If the favourite in its place mends the game, a harness could avoid that kind of fault while the file is written, which is worth more than pointing at it afterwards.
+
+- **E7, events.** The lines of failed games among runs 251 to 359 that the first annotator marked as sure and written and that hold, in the first whole write, a token that was not the model's favourite; for each line the first such token. At most 8 lines, by run number.
+- **Two arms.** From the same point, the model is given exactly what it had before that token, followed in one arm by its favourite there and in the other by the token the run drew, and it continues to the end of the reply under the sampling settings of the run, with seeds 1 to 3. The file that each continuation writes is tested with the checklist of the batch; a continuation that writes no file counts as failed.
+- **What is read.** For each line, how many of the three files pass in each arm. The token is taken as a cause that the favourite mends where the favourite's arm passes at least twice and the other arm at most once. Counts only, with no word.
+- **Beside it, from values already computed:** how many of the 17 lines of T1 have a peak of entropy below the median of their like lines, as the share of marked lines that are written calmly.
+
+No run from 360 on is touched, and the chain is held between two runs for the continuations.
