@@ -3,6 +3,7 @@
 //! directory of that file in memory and makes the bytes of each tensor when they are read.
 
 mod layout;
+mod position;
 pub mod qwen35;
 mod safetensors;
 mod tokenizer;

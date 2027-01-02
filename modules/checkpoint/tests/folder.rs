@@ -8,9 +8,8 @@ use compute::{
 use lwie_checkpoint::{is_checkpoint, qwen35, Checkpoint};
 use serde_json::{json, Map, Value};
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom};
-use std::os::unix::fs::FileExt;
-use std::path::PathBuf;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 const SPLIT: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
@@ -42,6 +41,20 @@ fn bf16(value: f32) -> [u8; 2] {
     let bits = value.to_bits();
     assert_eq!(bits & 0xffff, 0, "{value} has to fit BF16");
     ((bits >> 16) as u16).to_le_bytes()
+}
+
+/// A file of this length that takes space only for what is written.
+fn sparse(path: &Path, length: u64) -> File {
+    let file = File::create(path).unwrap();
+    // NTFS gives a file its whole length on the disk unless it is marked first.
+    #[cfg(windows)]
+    {
+        let mut mark = std::process::Command::new("fsutil");
+        let mark = mark.args(["sparse", "setflag"]).arg(path).output().unwrap();
+        assert!(mark.status.success(), "{mark:?}");
+    }
+    file.set_len(length).unwrap();
+    file
 }
 
 impl Folder {
@@ -141,11 +154,11 @@ impl Folder {
             .values()
             .map(|e| e["data_offsets"][1].as_u64().unwrap());
         self.data = 8 + header.len() as u64;
-        let file = File::create(self.path.join("model.safetensors")).unwrap();
-        file.set_len(self.data + ends.max().unwrap()).unwrap();
-        file.write_all_at(&(header.len() as u64).to_le_bytes(), 0)
+        let length = self.data + ends.max().unwrap();
+        let mut file = sparse(&self.path.join("model.safetensors"), length);
+        file.write_all(&(header.len() as u64).to_le_bytes())
             .unwrap();
-        file.write_all_at(header.as_bytes(), 8).unwrap();
+        file.write_all(header.as_bytes()).unwrap();
     }
 
     /// Writes bytes into the tensor of the trunk with this name.
@@ -157,11 +170,12 @@ impl Folder {
         let start = self.header[&format!("{model}.{name}")]["data_offsets"][0]
             .as_u64()
             .unwrap();
-        let file = File::options()
+        let mut file = File::options()
             .write(true)
             .open(self.path.join("model.safetensors"))
             .unwrap();
-        file.write_all_at(bytes, self.data + start + at).unwrap();
+        file.seek(SeekFrom::Start(self.data + start + at)).unwrap();
+        file.write_all(bytes).unwrap();
     }
 
     fn open(&self) -> (Checkpoint, Directory) {

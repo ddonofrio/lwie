@@ -321,6 +321,8 @@ mod tests {
         assert!(settings(&json!({"prefill_width":1100})).is_err());
         assert!(settings(&json!({"chunked_reader":"unknown"})).is_err());
     }
+    // Windows lets only some accounts create a link.
+    #[cfg(unix)]
     #[test]
     fn the_head_is_found_beside_the_model_and_behind_a_link() {
         let dir = std::env::temp_dir().join(format!("lwie-head-{}", std::process::id()));

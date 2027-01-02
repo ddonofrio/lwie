@@ -6,7 +6,7 @@ Follow the [module workflow](../DEVELOPMENT.md). The crate reads files and makes
 cargo test --locked -p lwie-checkpoint
 ```
 
-[The tests](tests/folder.rs) write sparse folders with the full directory of the model and a few numbers that say where they come from. The GGUF reader and the binder of the [compute library](../apple-m5-pro/qwen3.5/compute/README.md) have to accept the result.
+[The tests](tests/folder.rs) write sparse folders with the full directory of the model and a few numbers that say where they come from. On Windows the tests mark the files as sparse with `fsutil`, so the temporary folder has to be on NTFS. The GGUF reader and the binder of the [compute library](../apple-m5-pro/qwen3.5/compute/README.md) have to accept the result.
 
 ## The rule
 

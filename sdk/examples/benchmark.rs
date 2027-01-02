@@ -5,6 +5,13 @@ use std::fmt::Write;
 use std::io::Read;
 use std::path::PathBuf;
 
+/// The clock of `now`, which other processes of the host can read too.
+#[cfg(unix)]
+const CLOCK: &str = "CLOCK_MONOTONIC";
+#[cfg(windows)]
+const CLOCK: &str = "QueryPerformanceCounter";
+
+#[cfg(unix)]
 fn now() -> u64 {
     let mut t = libc::timespec {
         tv_sec: 0,
@@ -16,6 +23,22 @@ fn now() -> u64 {
         0
     );
     t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
+}
+
+#[cfg(windows)]
+fn now() -> u64 {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn QueryPerformanceCounter(count: *mut i64) -> i32;
+        fn QueryPerformanceFrequency(frequency: *mut i64) -> i32;
+    }
+    let (mut count, mut frequency) = (0, 0);
+    // SAFETY: the OS writes one integer to each valid local variable.
+    let read = unsafe {
+        QueryPerformanceFrequency(&mut frequency) != 0 && QueryPerformanceCounter(&mut count) != 0
+    };
+    assert!(read);
+    (i128::from(count) * 1_000_000_000 / i128::from(frequency)) as u64
 }
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -86,7 +109,7 @@ fn main() -> Result<()> {
     // The standard module drafts by default when it finds a head.
     let adaptive = !mtp && info["device"]["speculation"]["enabled"] == true;
     let observed = json!({"options":options,"decoding":"greedy","generation":generation,"draft_model":job["draft_model"],"draft_depth":if mtp {4} else {0},
-        "clock":"CLOCK_MONOTONIC","selection":if explicit {"explicit"} else {"automatic"},
+        "clock":CLOCK,"selection":if explicit {"explicit"} else {"automatic"},
         "configuration":job["configuration"],"settings":info["settings"],"module":info["module"],"ready":info["device"],
         "dispatch":{"batch":"module-selected","microbatch":"module-selected","threads":1,"cache_precision":"f16","prefill":info["settings"]["prefill"],"prefix_reuse":false,"lookup":adaptive,"speculation":if adaptive {"adaptive"} else {"off"}}});
     for reset in [false, true] {
@@ -136,10 +159,18 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn the_clock_counts_nanoseconds_forward() {
+        let (start, elapsed) = (now(), std::time::Instant::now());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let (measured, reference) = (now() - start, elapsed.elapsed().as_nanos() as u64);
+        assert!(measured.abs_diff(reference) < 10_000_000);
+    }
+    #[test]
     fn rejects_multiple_sequences_and_draft_requests_before_loading() {
         for (c, m) in [(2, false), (1, true)] {
             assert!(input(&json!({"concurrency":c,"mtp":m,"decoding":"greedy"}))
                 .unwrap_err()
+                .to_string()
                 .contains("one greedy sequence"));
         }
     }
