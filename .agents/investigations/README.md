@@ -29,7 +29,7 @@ Follow it with these sections.
 
 | Section | What belongs here |
 | --- | --- |
-| Reason | The observation or request that raised the question, and who asked |
+| Reason | The observation or need that raised the question |
 | Explanation | The mechanism, the prediction and the [experiment record](../../modules/research.md#2-turn-a-clue-into-a-hypothesis) for a measured hypothesis |
 | Evidence | Links to code, tests, reports, raw data locations, issues and pull requests. Name each missing item |
 | History | One dated line for the opening and for every change of stage or status, with the reason |
@@ -45,7 +45,7 @@ Change the status line, the History section and the index row in the same commit
 | Inconclusive | The instrument, sample or coverage leaves the question open |
 | Unrecorded | The work predates the journal, its record of method or outcome is missing, and the entry is closed as it stands |
 
-The research method [defines Confirmed, Rejected and Inconclusive](../../modules/research.md#6-close-the-loop). Unrecorded applies only to entries backfilled from code. The maintainer closed those entries on 23 December 2026: the missing record stays missing and the technique stands as shipped. Leave such an entry as it is. To measure its technique, open a new entry and link both ways.
+The research method [defines Confirmed, Rejected and Inconclusive](../../modules/research.md#6-close-the-loop). Unrecorded applies only to entries backfilled from code. Those entries were closed on 23 December 2026: the missing record stays missing and the technique stands as shipped. Leave such an entry as it is. To measure its technique, open a new entry and link both ways.
 
 ## Index
 

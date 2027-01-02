@@ -120,7 +120,7 @@ For `--reference`, serve the same GGUF with the pinned stock `llama-server`, sta
 
 [SDK and service, 20 December 2026](results/sdk-2026-12-20/README.md) records the output checks and the memory of the standalone Metal, embedded and HTTP paths for OmniCoder at 102,400 capacity.
 
-[Paired generation, 21 December 2026](results/paired-0.0.1/README.md) records the output checks of the first projection cache and the five-bit vocabulary screen on one native two-sequence session, and the maintainer's decision to keep both defaults.
+[Paired generation, 21 December 2026](results/paired-0.0.1/README.md) records the output checks of the first projection cache and the five-bit vocabulary screen on one native two-sequence session, and the decision to keep both defaults.
 
 ## Power of the machine
 

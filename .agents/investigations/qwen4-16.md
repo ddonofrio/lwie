@@ -18,7 +18,7 @@
 | Invariants | Both drafts score the same starts against the same target odds. Tokens outside the target's odds stay close to zero |
 | Falsifier | For the block: its tokens per pass, at every depth and tree, do not cover its extra cost over DFlash2 |
 | Measurement | The [protocol](../../benchmarks/qwen4-drafts.md). Expected passes along the text, with intervals from blocks of 128 tokens |
-| Decision | The maintainer chooses the draft with the result in front of them |
+| Decision | The draft is chosen from the result |
 
 ## Evidence
 
@@ -36,4 +36,4 @@
 
 ## Next step
 
-The maintainer chooses the draft. The figures favor incoai's DFlash2. Once LWIE can time one block, time the block's first guess beside DFlash2 and decide whether to build it.
+The draft is still to be chosen. The figures favor incoai's DFlash2. Once LWIE can time one block, time the block's first guess beside DFlash2 and decide whether to build it.

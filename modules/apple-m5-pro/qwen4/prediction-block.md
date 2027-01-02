@@ -4,7 +4,7 @@
 
 [Back to the module](README.md) · Investigation [QWEN4-16](../../../.agents/investigations/qwen4-16.md) · [How the guesses are counted](../../../benchmarks/qwen4-drafts.md)
 
-Qwen4-35B-A3B carries its own prediction block, `blk.40`. The maintainer's Splash launch uses another draft, RadixArk's DFlash2. [Issue #50](https://github.com/ddonofrio/lwie/issues/50) asks which one gives more tokens per pass and at what cost. A third one is incoai's fine-tune of that DFlash2. **incoai's draft gives the most tokens per pass.** The block guesses the first token better and the later ones much worse. The [guesses kept](#guesses-kept) are measured. The [effect on speed](#what-it-means-in-time) is an estimate. [The block beside DFlash2](#the-block-beside-dflash2) stays open.
+Qwen4-35B-A3B carries its own prediction block, `blk.40`. The reference Splash launch uses another draft, RadixArk's DFlash2. [Issue #50](https://github.com/ddonofrio/lwie/issues/50) asks which one gives more tokens per pass and at what cost. A third one is incoai's fine-tune of that DFlash2. **incoai's draft gives the most tokens per pass.** The block guesses the first token better and the later ones much worse. The [guesses kept](#guesses-kept) are measured. The [effect on speed](#what-it-means-in-time) is an estimate. [The block beside DFlash2](#the-block-beside-dflash2) stays open.
 
 The costs of a guess are computed from tensor sizes and from reading code, not timed. MB is 10⁶ bytes. Splash is read at `4250b8664936b2cfb21d556bea517c9dfe1961a8`.
 
@@ -155,4 +155,4 @@ The time of one block in an engine of LWIE settles it. The first engine does not
 | RadixArk's DFlash2 | The launch already uses it, so nothing changes against the baseline | 2% fewer tokens per pass when sampling. The same memory |
 | The model's own block | Nothing else to download: the model's file holds it | About 8% fewer tokens per second with 96,064 head rows, by the estimate that favors it. 189 MB more memory than DFlash2 |
 
-The figures favor incoai's draft. The choice is the maintainer's.
+The figures favor incoai's draft. The choice is open.

@@ -133,7 +133,7 @@ Accept the run when these hold. Otherwise report the figure without a verdict.
 
 ### Results on the M5 Pro
 
-Taken on 2026-12-24 at commit `9ebc85d`, whose engine is that of 0.5.0-alpha, with OmniCoder-9B Q8_0, the prediction head off and prefix reuse off. The logs are in `.build/stage-profile-evidence` in the maintainer's checkout.
+Taken on 2026-12-24 at commit `9ebc85d`, whose engine is that of 0.5.0-alpha, with OmniCoder-9B Q8_0, the prediction head off and prefix reuse off. The logs are in `.build/stage-profile-evidence` in the checkout on the Mac mini.
 
 **Acceptance.** Two criteria failed, and the readings below respect that.
 

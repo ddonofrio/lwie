@@ -4,7 +4,7 @@ Captured on 24 December 2026 for [issue #43](https://github.com/ddonofrio/lwie/i
 
 ## Read first
 
-**Splash disagrees with itself on more than 2% of the positions when it reads the same text by another route.** A plain 98% would reject Splash itself, so the pass mark is 98% of its agreement with itself. The maintainer approved that mark on 24 December 2026.
+**Splash disagrees with itself on more than 2% of the positions when it reads the same text by another route.** A plain 98% would reject Splash itself, so the pass mark is 98% of its agreement with itself. That mark was set on 24 December 2026.
 
 | Count | Splash against itself | LWIE passes from |
 | --- | ---: | ---: |

@@ -27,7 +27,7 @@ A process starts when the available memory covers the model, its lanes, the pred
 
 The published llama.cpp values are reused because the engine revision, the model, the prompts and the machine are the same. The control points check whether the machine still gives the same times. LWIE 0.0.1 runs again inside the new rounds at four points: 10K and 100K with one request, 50K with two, and 10K with eight. Each point runs with MTP off and on, and checks request time, prefill rate and generation rate on both visits.
 
-A control point passes within 3% of its published value with MTP off and 5% with MTP on. The wider MTP limit is a planning choice for its larger spread. When a point fails, the report and the README state the size of the shift beside the values. This rule replaced the original one, which kept the README unchanged, after the results were known. The maintainer chose to publish the measured rounds.
+A control point passes within 3% of its published value with MTP off and 5% with MTP on. The wider MTP limit is a planning choice for its larger spread. When a point fails, the report and the README state the size of the shift beside the values. This rule replaced the original one, which kept the README unchanged, after the results were known. The measured rounds are published.
 
 ## Repeated values
 

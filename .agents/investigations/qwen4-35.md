@@ -30,7 +30,7 @@ The device is idle before each request, so its clock may be lower than in a pass
 - Code: [the store](../../modules/apple-m5-pro/qwen4/compute/src/expert_store/mod.rs) and [the program that times it](../../modules/apple-m5-pro/qwen4/compute/examples/expert_store/main.rs)
 - Tests: [the account and the reads](../../modules/apple-m5-pro/qwen4/compute/tests/expert_store.rs) and [the device part](../../modules/apple-m5-pro/qwen4/compute/tests/expert_slots.rs)
 - Guide: [the expert store](../../modules/apple-m5-pro/qwen4/expert-store.md)
-- Commit measured: `da2af73`, on the Mac mini with macOS 27.2.1 and 47 GiB of free disk. Swap in use stayed at 1,206 MB. The raw output is on the maintainer's Mac in `~/lwie-expert-store-results`
+- Commit measured: `da2af73`, on the Mac mini with macOS 27.2.1 and 47 GiB of free disk. Swap in use stayed at 1,206 MB. The raw output is on the Mac mini in `~/lwie-expert-store-results`
 - Commit of the second protocol: `2a0399c`, with 44 GiB of free disk and swap in use at 765 MB before and after
 - **Missing.** The same comparison inside a pass, and beside reads of n-gram rows.
 

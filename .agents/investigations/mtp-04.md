@@ -10,7 +10,7 @@ The adaptive loop of the module starts with an empty head cache, so the head dra
 - The first token comes 0.35 to 0.5 s later on every text.
 - Code loses 0.6 to 1.0 s. Nearly every draft is accepted there without the prompt, and a fed head drafts more slowly, since its attention reads the prompt too.
 
-The coordinator asked for a form that feeds the head during the reply, once few drafts are accepted. The first token then stays where it is, and code pays nothing.
+The form studied here feeds the head during the reply, once few drafts are accepted. The first token then stays where it is, and code pays nothing.
 
 ## Explanation
 

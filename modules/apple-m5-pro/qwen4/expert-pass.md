@@ -298,6 +298,6 @@ cargo test --release --locked --test expert_forms -- --nocapture | tee "$OUT/for
 "$OUT/expert_pass" compare src/expert_pass.metal "$OUT/fixture" SPLASH/build/splash.metallib --only forms | tee "$OUT/forms-2.txt"
 ```
 
-Each layout named takes a store of 1,536 experts, 2.6 GB. The last line uses one store of 6,000, 10.2 GB, close to the size that the engine will hold. The raw logs of 2026-12-24 stay on the maintainer's Mac, in `.build/qwen4-expert-evidence`. Swap did not grow in any run.
+Each layout named takes a store of 1,536 experts, 2.6 GB. The last line uses one store of 6,000, 10.2 GB, close to the size that the engine will hold. The raw logs of 2026-12-24 stay on the Mac mini, in `.build/qwen4-expert-evidence`. Swap did not grow in any run.
 
 `beside` and `compare` check every output against the scalar decoders before they time it. `SPLASH` is the folder of a built Splash at `4250b866`. `probe` asks the compiler which operand types the matrix product takes from registers.

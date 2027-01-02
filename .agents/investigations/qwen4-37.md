@@ -10,7 +10,7 @@
 
 | Field | Record |
 | --- | --- |
-| Observation | The status record of the maintainer's Splash launch shows 57% of rows found in its cache of 208,683,008 bytes while generating (issue #41) |
+| Observation | The status record of the reference Splash launch shows 57% of rows found in its cache of 208,683,008 bytes while generating (issue #41) |
 | Mechanism | Two or three tokens choose eight rows together, so a cache by groups of eight answers the same questions with fewer look-ups. A group takes 588 bytes with its index, so that size holds 354,896 groups, those of 177,448 new tokens. A context of 131,072 tokens cannot fill it. Competing explanation for the 57%: the misses are n-grams that never occurred before, which no size avoids |
 | Prediction | On the recorded texts the share found is the same from 32 MiB to 208,683,008 bytes. A fetch for 4 new tokens with every row absent takes less than 0.5 ms with 16 readers |
 | Limit of the gain | Each 1,703,936 bytes that the cache gives back hold one more expert |

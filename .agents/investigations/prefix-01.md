@@ -20,7 +20,7 @@ The Splash study [SPLASH-01](splash-01.md) found that the plugin resets the mode
 | Noise budget | Follow-up: at most 1 s at 10K, one fifth of the predicted saving of about 5 s. First token of an unshared prompt and generation speed: the largest absolute deviation of paired differences in the control run is at most 0.5%, about 38 ms at 10K, and the median paired difference of the comparison stays inside the figure that the control run records. |
 | Falsifier | Any differing bit or ID, or a follow-up at 10K that saves under half of the full time to first token |
 | Measurement | [The SDK example](../../sdk/examples/prefix.rs), ten mirrored pairs after a control-against-control run, greedy and sampled, on an idle machine. Lengths 600 to 900, 10,000 to 10,500, 1,800 to 2,600 and 100,000 to 100,500. Peak memory with the served head and three copies loaded, against stock llama.cpp with its prediction head on the same model and context |
-| Memory budget | At most about 1 GB above that comparison, a limit the maintainer set on 2026-12-23. The served head reports about 0.84 GB and the copies add up to 0.16 GB over earlier LWIE, so the margin needs a measurement. A prompt that [shares weight expansions](splash-02.md) also holds its scratch while it runs, so measure the peak during a long prompt, with the instrument and lengths of that entry. It reports 0.84 GB above llama.cpp at 9,313 tokens without copies, so 1.00 GB is expected with three. If a length passes the limit, share between two blocks there and report the time it costs. |
+| Memory budget | At most about 1 GB above that comparison, a limit set on 2026-12-23. The served head reports about 0.84 GB and the copies add up to 0.16 GB over earlier LWIE, so the margin needs a measurement. A prompt that [shares weight expansions](splash-02.md) also holds its scratch while it runs, so measure the peak during a long prompt, with the instrument and lengths of that entry. It reports 0.84 GB above llama.cpp at 9,313 tokens without copies, so 1.00 GB is expected with three. If a length passes the limit, share between two blocks there and report the time it costs. |
 | If a case loses | Look for a cheaper copy first: fewer points, or fewer bytes per point. If prompts of some lengths still lose more than they gain, take copies only from the length where the gain repeats. Reject the line only when neither works. |
 | Decision | Three copies by default. A resumed 10,500-token prompt reaches its first token in 25% of the full time with equal outputs. With the head loaded, the peak stays under 1 GB above llama.cpp at every length measured, because fewer prompt blocks share an expansion. |
 
@@ -34,7 +34,7 @@ Two limits follow from the single sequence. A short unrelated request between tw
 - Plan and tests: [prefix.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/prefix.rs)
 - Session: [native_prefix.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/native_prefix.rs) with two ignored device checks
 - Encoded blocks: the trace tests in [prefill.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/prefill.rs)
-- Raw data of the M5 Pro runs: `.build/prefix-evidence` in the maintainer's checkout
+- Raw data of the M5 Pro runs: `.build/prefix-evidence` in the checkout on the Mac mini
 - **Missing.** The cause of the few milliseconds on unshared prompts, and a time for three blocks above 12,200 tokens that is free of drift.
 
 ## History

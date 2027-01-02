@@ -22,4 +22,4 @@ Unit tests of the choice and a type check for macOS, on Linux. On a Mac, `hidden
 
 ## Open
 
-The maintainer approved the change on 29 December 2026, when one of three replies was known to part. The device tests on the M5 Pro at the final commit come before the merge.
+The change was approved on 29 December 2026, when one of three replies was known to part. The device tests on the M5 Pro at the final commit come before the merge.
