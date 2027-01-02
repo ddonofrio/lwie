@@ -8,7 +8,7 @@ The benchmark plan of issue [#8](https://github.com/ddonofrio/lwie/issues/8) inc
 
 ## Explanation
 
-The maintainer withdrew figure 9 after an instrument review. The available component counters covered a different measurement domain from the request being timed, so no energy claim could be tied to a visit. The ledgers keep the energy fields as unavailable with their reasons, and the report keeps the remaining figure numbers.
+Figure 9 was withdrawn after an instrument review. The available component counters covered a different measurement domain from the request being timed, so no energy claim could be tied to a visit. The ledgers keep the energy fields as unavailable with their reasons, and the report keeps the remaining figure numbers.
 
 ## Evidence
 

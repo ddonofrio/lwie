@@ -1,6 +1,6 @@
 # Share between fewer blocks when prefix copies fill the memory allowance
 
-The maintainer allows about 1 GB above llama.cpp. With the prediction head, three prefix copies and the default sharing of prompt blocks, LWIE peaked 1.02 GB above it at 9,313 tokens and 1.11 GB at 97,452.
+The limit is about 1 GB above llama.cpp. With the prediction head, three prefix copies and the default sharing of prompt blocks, LWIE peaked 1.02 GB above it at 9,313 tokens and 1.11 GB at 97,452.
 
 llama.cpp maps its weights, so its peak depends on the file cache. After a run of another program it holds about 9.66 GB of the file, and after a run of its own 9.81 GB. The comparison uses the first state, which gives llama.cpp the lower peak. The earlier figure of 0.96 GB at 97,452 tokens came from the second.
 

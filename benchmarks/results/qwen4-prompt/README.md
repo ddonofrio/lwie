@@ -124,7 +124,7 @@ First token against the default at that commit, two visits but for the lists. [T
 | `four_lists` | 171 | 32,000 | +18.3%, one visit | off |
 | `state_sums` | [172](https://github.com/ddonofrio/lwie/issues/172) | 4,000 | -1.7% | on |
 | `state_pairs` | 172 | 4,000 | -0.1% | off |
-| `state_blocks` | 172 | 4,000 | -4.7% | off until the maintainer decides, because it changes a numerical condition |
+| `state_blocks` | 172 | 4,000 | -4.7% | off until it is decided, because it changes a numerical condition |
 
 ### Attention in tiles
 

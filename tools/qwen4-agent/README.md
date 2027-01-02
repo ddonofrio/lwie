@@ -1,6 +1,6 @@
 # Qwen4 on LWIE as a coding agent
 
-A development tool for one machine, the Mac mini with M5 Pro of the maintainer. It lives on its own branch and does not go to `main`. [The ticket](https://github.com/ddonofrio/lwie/issues/305) has the functional test.
+A development tool for one machine, a Mac mini with M5 Pro. It lives on its own branch and does not go to `main`. [The ticket](https://github.com/ddonofrio/lwie/issues/305) has the functional test.
 
 LWIE serves the model. Kilo 7.11, a fork of [OpenCode](https://opencode.ai), gives it the tools of an agent: read, edit and run. The script takes the Kilo that the VS Code extension brings, so nothing has to be installed.
 

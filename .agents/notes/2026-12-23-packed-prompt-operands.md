@@ -6,7 +6,7 @@ The measurements showed that expanding the weights costs about 12% of a 10,000-t
 
 Two layouts exist because memory decides. Short prompts give each further block a workspace of its own. Longer ones hold the tensors of a whole layer and keep only 64 MB per further block. The planner takes the smaller.
 
-Sharing is on by default, because the maintainer asks that whatever improves is. The kernels that lost are removed, and commit 1b45e0c keeps them.
+Sharing is on by default, because whatever improves is. The kernels that lost are removed, and commit 1b45e0c keeps them.
 
 The peer review found no output defect. It asked for the module setting `prefill_shared_blocks`, a check that no projection leaves the shared route, and a count that respects the memory allowance. Four blocks keep most of the gain and leave room for the prefix copies of issue 30.
 

@@ -24,7 +24,7 @@
 ## Evidence
 
 - [Device program](../../modules/apple-m5-pro/qwen4/compute/tests/expert_pass_metal.swift), mode `compare`, arms `little dispatches` and `free`
-- [Results](../../modules/apple-m5-pro/qwen4/expert-pass.md#where-the-opening-is), two runs of 12 rounds. Raw logs stay on the maintainer's Mac, in `.build/qwen4-expert-evidence`
+- [Results](../../modules/apple-m5-pro/qwen4/expert-pass.md#where-the-opening-is), two runs of 12 rounds. Raw logs stay on the Mac mini, in `.build/qwen4-expert-evidence`
 
 ## History
 

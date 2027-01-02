@@ -4,7 +4,7 @@
 
 ## Reason
 
-[Issue #165](https://github.com/ddonofrio/lwie/issues/165). The expert products take about what their bytes need, so only fewer experts shorten them. The result is a decision for the maintainer, and the engine does not change here.
+[Issue #165](https://github.com/ddonofrio/lwie/issues/165). The expert products take about what their bytes need, so only fewer experts shorten them. The result is a figure to decide from, and the engine does not change here.
 
 ## Explanation
 

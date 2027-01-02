@@ -55,4 +55,4 @@ The scores of that choice grow with the history, and every row of a prompt pays 
 
 ## Next step
 
-Find the 2.6 s that are missing at 100,000 tokens. The recurrent state is the largest gap by stage, and `state_rounded` ([QWEN4-76](qwen4-76.md)), about 6% of a prompt, waits for the maintainer. The choice of blocks and the router come next. Find what sets the two levels of the processes before the next run, because their distance is as large as the gap. Then repeat the run with more pairs, on main.
+Find the 2.6 s that are missing at 100,000 tokens. The recurrent state is the largest gap by stage, and `state_rounded` ([QWEN4-76](qwen4-76.md)), about 6% of a prompt, waits for a decision. The choice of blocks and the router come next. Find what sets the two levels of the processes before the next run, because their distance is as large as the gap. Then repeat the run with more pairs, on main.

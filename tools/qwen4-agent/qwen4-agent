@@ -1,5 +1,5 @@
 #!/bin/bash
-# Qwen4 on LWIE as a coding agent, on Diego's Mac. See README.md.
+# Qwen4 on LWIE as a coding agent, on a Mac mini. See README.md.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd -P)

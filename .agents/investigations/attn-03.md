@@ -25,7 +25,7 @@ The split reader launches one threadgroup for each row, chunk and K/V head, so a
 ## History
 
 - 2026-12-29 · Opened. Kernels, dispatch and checks written. `Auto` does not select the reader, so the dispatches and outputs of the served engine stay as they were. A load compiles five more pipelines, whose time is not measured.
-- 2026-12-29 · The maintainer decided to merge the pending work first and measure afterwards. The code goes in with the reader off, and the choice to switch it on stays with the times.
+- 2026-12-29 · The pending work is merged first and measured afterwards. The code goes in with the reader off, and the choice to switch it on stays with the times.
 - 2026-12-29 · The kernels compile on the M5 Pro and keep every bit in the Swift check.
 
 ## Next step

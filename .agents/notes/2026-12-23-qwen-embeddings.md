@@ -1,6 +1,6 @@
 # Return embeddings from the Qwen3.5 module
 
-Diego asked to carry out what remained of [issue 23](https://github.com/ddonofrio/lwie/issues/23): the Qwen3.5 half of the [embeddings decision](../../docs/architecture/embeddings.md). The [previous change](2026-12-23-embeddings.md) shipped the host side and a plan. The investigation is [EMBED-01](../investigations/embed-01.md).
+This change carries out what remained of [issue 23](https://github.com/ddonofrio/lwie/issues/23): the Qwen3.5 half of the [embeddings decision](../../docs/architecture/embeddings.md). The [previous change](2026-12-23-embeddings.md) shipped the host side and a plan. The investigation is [EMBED-01](../investigations/embed-01.md).
 
 The plan was checked against the code at `930c5bf` and held, with three changes:
 
@@ -8,7 +8,7 @@ The plan was checked against the code at `930c5bf` and held, with three changes:
 - `hidden` records its IDs in the sampler history. The plan skipped that call. Keeping it preserves the rule that the history equals the IDs the session holds.
 - Agreement with llama.cpp is measured against the stock server over HTTP. That server already pools the last token and applies the same normalization, so the stock C++ adapter needs no extension.
 
-The [plugin](../../modules/apple-m5-pro/qwen3.5/plugin/src/metal.rs) reports 4,096 dimensions with last-token pooling and checks every input before the first device call. Five of the six open decisions were settled from the repository's rules, and the decision record lists each reason. The tolerance against the reference stays with the maintainer.
+The [plugin](../../modules/apple-m5-pro/qwen3.5/plugin/src/metal.rs) reports 4,096 dimensions with last-token pooling and checks every input before the first device call. Five of the six open decisions were settled from the repository's rules, and the decision record lists each reason. The tolerance against the reference is still to be approved.
 
 This change is version 0.4.0-alpha. It also adds the [device checks](../../modules/apple-m5-pro/qwen3.5/compute/src/hidden_check.rs), an [SDK example](../../sdk/examples/embeddings.rs), a [service comparison](../../benchmarks/embeddings.py) with [tests](../../benchmarks/tests/test_embeddings.py) and an embeddings call in the [OpenAI client check](../../scripts/openai_client.py).
 

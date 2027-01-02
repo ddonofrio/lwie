@@ -20,7 +20,7 @@ The path is exact by construction, and the checks compare tokens, logits and sta
 
 ## History
 
-- 2026-12-23 · Backfilled from code. Closed as Unrecorded by maintainer decision: the missing record stays missing and the technique stands as shipped.
+- 2026-12-23 · Backfilled from code. Closed as Unrecorded: the missing record stays missing and the technique stands as shipped.
 
 ## Next step
 
