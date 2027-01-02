@@ -336,3 +336,10 @@ No run from 360 on is touched.
 - **What is read.** For each game the passes along its points; the tokens of the last stretch with their entropy, the probability of the token drawn and the favourite; how many lines lie between that stretch and the marked line; and the place of its most doubtful token among all tokens of the write by entropy. If the three games show a stretch of a few tokens with a doubtful one in it, the other games of the list follow; if the chances fall away little by little, that is what is reported.
 
 Counts only, with no word. No run from 360 on is touched; the continuations are made once the fifth batch has reached its stop.
+
+## The fifth batch at its stop, written on 2 Jan 2027 at 03:49 before any value of a run from 360 on was opened
+
+The batch reached its stop, 24 failed games with a line the first annotator marks as sure and written, at run 426, and ended after run 428. Its 178 runs gave 118 games that pass, 35 that fail, 22 runs with no file and 3 games the check could not decide; runs 360 to 428 gave 45, 14, 7 and 3. The new failed games have one annotator, so the freeze of the whole batch holds the first annotator alone, and the marks of the 21 games of the first reading are unchanged in it. Four holds for the explorations cut a run that had just started each time; each was set aside and recorded again with its own seed.
+
+- **The second reading** is made now, as fixed above: the same looks at the same commit on runs 251 to 428, with the figures of runs 360 to 428 alone beside it.
+- **L12 is read now, on 14 failed games,** and so ends as "not enough events" by its own rule, with its figures and counts. The batch is not taken up a third time to give it 20: the maintainer's rule is that a first look at the right size comes before a test at full size, and a third stretch decided at this point would have to be read by every look again. If its figures on these runs agree with the two sets it came from, a test at full size is proposed for later.
