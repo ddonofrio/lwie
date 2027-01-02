@@ -1,6 +1,6 @@
 # Define the version stages
 
-The [development guide](../../DEVELOPMENT.md#version-stages) named the `-alpha` suffix without saying what it promised. The maintainer defined four stages: alpha, beta, release candidate and stable. The guide now states the meaning of each one and that only the maintainer changes the stage. The [agent rules](../../AGENTS.md) repeat that limit, because agents raise the version in every change.
+The [development guide](../../DEVELOPMENT.md#version-stages) named the `-alpha` suffix without saying what it promised. The guide now has four stages: alpha, beta, release candidate and stable. It states the meaning of each one and that only Diego changes the stage. The [agent rules](../../AGENTS.md) repeat that limit, because agents raise the version in every change.
 
 The suffixes use a hyphen, as in `-beta`, because Semantic Versioning and Cargo require it before a prerelease name. The project stays in alpha.
 

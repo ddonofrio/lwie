@@ -6,7 +6,7 @@ The list of supported models in the [README](../../README.md) named Qwen3.5 alon
 
 ## Change
 
-The first item names Qwen3.5 and its family, with OmniCoder-9B Q8_0 as the example that was used for the tests, as the maintainer asked.
+The first item names Qwen3.5 and its family, with OmniCoder-9B Q8_0 as the example that was used for the tests.
 
 ## Validation
 

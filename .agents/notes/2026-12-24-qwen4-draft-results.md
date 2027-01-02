@@ -1,6 +1,6 @@
 # Measure the drafts of Qwen4
 
-The [comparison of drafts](2026-12-24-qwen4-drafts.md) had tools and no figures. This change adds [the first ones](../../modules/apple-m5-pro/qwen4/prediction-block.md#guesses-kept), for the model's own prediction block, for RadixArk's DFlash2, which the maintainer's launch uses, and for incoai's, which Splash now ships. incoai's gives the most tokens per pass. The block wins only the first guess. The investigation is [QWEN4-16](../investigations/qwen4-16.md).
+The [comparison of drafts](2026-12-24-qwen4-drafts.md) had tools and no figures. This change adds [the first ones](../../modules/apple-m5-pro/qwen4/prediction-block.md#guesses-kept), for the model's own prediction block, for RadixArk's DFlash2, which the reference launch uses, and for incoai's, which Splash now ships. incoai's gives the most tokens per pass. The block wins only the first guess. The investigation is [QWEN4-16](../investigations/qwen4-16.md).
 
 ## Decisions
 

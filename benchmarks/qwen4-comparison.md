@@ -1,6 +1,6 @@
 # Compare LWIE with Splash on Qwen4
 
-This protocol decides whether the first version meets its goal: faster than Splash on the maintainer's Mac mini, with 98% fidelity and inside the memory ceiling. It comes from [issue #95](https://github.com/ddonofrio/lwie/issues/95) and repeats the [Splash baseline](results/qwen4-splash-baseline/README.md) with both engines in one session. The investigation is [QWEN4-47](../.agents/investigations/qwen4-47.md). A first series ran on 26 and 27 December 2026 ([its report](results/qwen4-m5-pro/report.md)).
+This protocol decides whether the first version meets its goal: faster than Splash on the Mac mini, with 98% fidelity and inside the memory ceiling. It comes from [issue #95](https://github.com/ddonofrio/lwie/issues/95) and repeats the [Splash baseline](results/qwen4-splash-baseline/README.md) with both engines in one session. The investigation is [QWEN4-47](../.agents/investigations/qwen4-47.md). A first series ran on 26 and 27 December 2026 ([its report](results/qwen4-m5-pro/report.md)).
 
 ## The plan
 

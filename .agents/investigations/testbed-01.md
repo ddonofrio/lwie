@@ -4,7 +4,7 @@
 
 ## Reason
 
-The same binary gave different times on the same Mac. With Qwen4 at 32,000 tokens, LWIE took 12.6 s to the first token after a rest and 15.0 s right after a Splash process, with the GPU at a lower clock. The maintainer asked for a testbed that can be relied on before any further timing.
+The same binary gave different times on the same Mac. With Qwen4 at 32,000 tokens, LWIE took 12.6 s to the first token after a rest and 15.0 s right after a Splash process, with the GPU at a lower clock. Further timing needs a testbed that can be relied on.
 
 ## Explanation
 

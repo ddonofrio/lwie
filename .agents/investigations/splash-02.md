@@ -17,7 +17,7 @@ FP16 prefill expands each Q8_0 tensor into a device buffer per block, about 28 G
 - Check: [prefill_shared_check.rs](../../modules/apple-m5-pro/qwen3.5/compute/src/prefill_shared_check.rs) compares outputs, live state, memory and time on the loaded model
 - The refuted kernels and their checks are in [commit 1b45e0c](https://github.com/ddonofrio/lwie/tree/1b45e0cd37719add9baa7c8dc81ae2c6df74c4cd/modules/apple-m5-pro/qwen3.5/compute/src). The [scalar reference](../../modules/apple-m5-pro/qwen3.5/compute/src/int8_operands.rs) for 02b stays.
 - Issue [#28](https://github.com/ddonofrio/lwie/issues/28)
-- Raw data of the M5 Pro runs: `.build/int8-prefill-evidence` in the maintainer's checkout
+- Raw data of the M5 Pro runs: `.build/int8-prefill-evidence` in the checkout on the Mac mini
 
 ## History
 
@@ -25,7 +25,7 @@ FP16 prefill expands each Q8_0 tensor into a device buffer per block, about 28 G
 - 2026-12-23 · Moved to Prototype. Both variants run for the feed-forward projections behind an explicit choice, and the default stays `prefill-fp16`. The recheck of the plan against the code changed four points, listed in the [study note](../../modules/splash/prefill.md#what-the-device-showed). Device measurements are pending.
 - 2026-12-23 · A review of [pull request 32](https://github.com/ddonofrio/lwie/pull/32) tightened the protocol: an unchanged control arm, eight matched rounds, sampled fixtures and Metal allocation. It also set the consequence of a 02a result that is not bit-equal and raised the scope question below.
 - 2026-12-23 · macOS CI compiled the kernel source. Its GPU could not build the pipelines, so the scalar comparison waits for the M5 Pro. The output comparison now covers 1,024 tokens and runs apart from the timing.
-- 2026-12-23 · The maintainer asked for a verdict per prompt length and for better approaches before any rejection. The checks now cover prompts from 256 tokens and blocks from 64 positions.
+- 2026-12-23 · Each prompt length gets its own verdict, and better approaches are tried before any rejection. The checks now cover prompts from 256 tokens and blocks from 64 positions.
 - 2026-12-23 · On the M5 Pro both kernels matched the scalar references in the three layouts, after a fix to the test's own FP16 decoder.
 - 2026-12-23 · Product rates of the first kernels, two runs of eight rounds. 02a is bit-equal in all eight shapes. In blocks of 2,048 positions the staged product takes 7.9 to 8.2 ms plus 0.54 ms of expansion, 02a takes 12.9 to 13.8 ms and the int8 product 51 to 58 ms. 02a wins only in blocks of 64. The int8 kernel runs at 3 to 5 TFLOP/s against 24 to 26 for FP16, so this kernel is refuted and the reason is open.
 - 2026-12-23 · Weight staging takes 11.6% to 11.9% of the stage time of a 10K prompt, not the 2% that would refute the idea. The expansion moves about 280 GB/s for 0.54 ms, while the product reads its weights at about 13 GB/s. That suggested **02c**, below.

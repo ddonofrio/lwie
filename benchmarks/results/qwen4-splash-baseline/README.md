@@ -2,7 +2,7 @@
 
 > **Speeds on this page are provisional.** [Why](../README.md#speed-is-being-measured-again)
 
-Measured on 24 December 2026 for [issue #42](https://github.com/ddonofrio/lwie/issues/42). Splash 1.9.1 ran with the maintainer's launch settings on a Mac mini with Apple M5 Pro and 24 GiB. The [investigation](../../../.agents/investigations/qwen4-10.md) holds the experiment record and the plan fixed before the main visits.
+Measured on 24 December 2026 for [issue #42](https://github.com/ddonofrio/lwie/issues/42). Splash 1.9.1 ran with the reference launch settings on a Mac mini with Apple M5 Pro and 24 GiB. The [investigation](../../../.agents/investigations/qwen4-10.md) holds the experiment record and the plan fixed before the main visits.
 
 > **Correction of 24 December 2026.** The version merged with [pull request 70](https://github.com/ddonofrio/lwie/pull/70) gave wrong figures for tokens per cycle and milliseconds per cycle. They were too high, by about a fifth in series L, because they divided by a counter of Splash that leaves some cycles out. This version [counts every cycle](#what-a-cycle-is). The rates, the memory and the times to the first token are unaffected.
 
@@ -155,7 +155,7 @@ Row (b) is the highest `current_bytes` among the `/status` samples of the visit.
 
 The native engine alone holds 17.43, 17.79 and 18.52 GB of (a). The Python server holds the rest, 0.3 to 0.8 GB, and gives part of it back with use: later short requests of the main visits peak near 17.75 GB. The K/V cache accounts for the growth with length: 0.10, 0.46 and 1.18 GB allocated. Swap went from 280.69 MB before the main visits to 254.94 MB after them.
 
-**The ceiling the project works with is option A of the ticket:** Splash's process footprint at the 100,000-token request plus 1 GB, which is 19.03 + 1 = **20.03 GB**, provided system swap does not grow. The 19.03 GB is the median of three processes. The lowest read 18.96 GB, so the ceiling lies 1.07 GB above that one. The maintainer was asked, did not pick an option, and answered that the documentation already settles it. Option A is the project's reading of the documented allowance of up to 1 GB above the competitor, and the ticket's own suggestion. The answer is of 24 December 2026.
+**The ceiling the project works with is option A of the ticket:** Splash's process footprint at the 100,000-token request plus 1 GB, which is 19.03 + 1 = **20.03 GB**, provided system swap does not grow. The 19.03 GB is the median of three processes. The lowest read 18.96 GB, so the ceiling lies 1.07 GB above that one. Option A is the project's reading of the documented allowance of up to 1 GB above the competitor, and the ticket's own suggestion.
 
 ## Noise
 
@@ -266,7 +266,7 @@ Idle caches do not enter this figure for this launch. The room is the free bytes
 
 ## Evidence
 
-The raw data stay on the maintainer's Mac in `.build/qwen4-baseline-evidence` of its checkout.
+The raw data stay on the Mac mini in `.build/qwen4-baseline-evidence` of its checkout.
 
 | Path | Content |
 | --- | --- |

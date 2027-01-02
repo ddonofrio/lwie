@@ -35,7 +35,7 @@ Both predictions held. A repeated run is identical in every bit, so the referenc
 
 - 2026-12-24 · Opened from issue #43. The tool and protocol were written without the Mac.
 - 2026-12-24 · Confirmed. The capture ran on the Mac. Runs with the whole reply decoded and with BF16 K/V were added after the comparison of window sizes showed the difference.
-- 2026-12-24 · The maintainer approved the relative pass mark.
+- 2026-12-24 · The relative pass mark is set.
 
 ## Next step
 

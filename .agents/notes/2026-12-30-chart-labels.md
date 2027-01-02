@@ -2,7 +2,7 @@
 
 ## Problem
 
-The maintainer found the label of LWIE with adaptive MTP in the README charts unclear. The legend read "llama.cpp", "LWIE" and "LWIE, default load". It named neither the four drafts of the first two nor the adaptive drafts of the third, and no chart spelled out MTP. In the charts of several requests LWIE also chooses its drafts, and the legend and the tables said only "LWIE · MTP".
+The label of LWIE with adaptive MTP in the README charts was unclear. The legend read "llama.cpp", "LWIE" and "LWIE, default load". It named neither the four drafts of the first two nor the adaptive drafts of the third, and no chart spelled out MTP. In the charts of several requests LWIE also chooses its drafts, and the legend and the tables said only "LWIE · MTP".
 
 ## Change
 

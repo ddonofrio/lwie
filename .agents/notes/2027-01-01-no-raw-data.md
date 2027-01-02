@@ -4,7 +4,7 @@
 
 ## Problem
 
-The repository held 45 MB of raw records of the benchmark studies, and a second branch held 42 MB more. Every clone paid for files that the published tools and method can produce again. The maintainer decided that the repository holds no raw benchmark data.
+The repository held 45 MB of raw records of the benchmark studies, and a second branch held 42 MB more. Every clone paid for files that the published tools and method can produce again. The repository holds no raw benchmark data.
 
 ## Change
 

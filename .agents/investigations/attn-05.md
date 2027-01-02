@@ -4,7 +4,7 @@
 
 ## Reason
 
-[Issue #63](https://github.com/ddonofrio/lwie/issues/63). The FP16 matrix reader shortens drafted replies by 4% to 26%, but [one of three code requests](https://github.com/ddonofrio/lwie/issues/63#issuecomment-8197729205) leaves the reply of the chunked reader at output token 459. The maintainer accepted that, and the reader is on with a head from 3,000 positions ([ATTN-04](attn-04.md)). [ATTN-03](attn-03.md) had tried one exact reader and lost.
+[Issue #63](https://github.com/ddonofrio/lwie/issues/63). The FP16 matrix reader shortens drafted replies by 4% to 26%, but [one of three code requests](https://github.com/ddonofrio/lwie/issues/63#issuecomment-8197729205) leaves the reply of the chunked reader at output token 459. That is accepted, and the reader is on with a head from 3,000 positions ([ATTN-04](attn-04.md)). [ATTN-03](attn-03.md) had tried one exact reader and lost.
 
 ## Explanation
 
@@ -38,7 +38,7 @@ Changes 1 and 2 also serve plain steps and sessions without a head. The gain of 
 | --- | --- |
 | Prediction | Change 1 keeps every bit and shortens a pass of 5 rows at 100,000 positions. The reader with two pairs gives the plain reply in all of SPLASH-04's requests |
 | Falsifier | Change 1: a different bit, or no less time at 10,000 and 100,000. Two pairs: a request that parts, or 5 rows at 10,000 no faster than the chunked reader |
-| Decision | An exact reader needs no approval and goes in where it gains. The reader with two pairs changes last bits, so it returns to the maintainer with the count of replies that part |
+| Decision | An exact reader needs no approval and goes in where it gains. The reader with two pairs changes last bits, so it needs approval, with the count of replies that part |
 
 ## Results
 

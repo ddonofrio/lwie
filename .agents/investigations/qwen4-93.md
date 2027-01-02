@@ -18,7 +18,7 @@
 | Invariants | The same bits from the embedding. The host adds the links of the draft's guesses in another order, so a guess can differ and a token cannot |
 | Falsifier | A longer cycle in paired visits, beyond the spread of equal processes |
 | Measurement | Peak footprint of each request, time of a cycle, first token, missing experts, swap |
-| Decision | On by default if no length loses. If one does, the maintainer gets both figures |
+| Decision | On by default if no length loses. If one does, both figures go into the decision |
 
 ## Evidence
 

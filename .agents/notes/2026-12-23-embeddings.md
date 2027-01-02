@@ -1,6 +1,6 @@
 # Evaluate embeddings from the resident model and ship the host side
 
-The maintainer asked for an evaluation of [issue 23](https://github.com/ddonofrio/lwie/issues/23): serve embeddings on a separate port from the model that serves generation. The Mac was in use, so the work ran on Linux. No model was loaded and no inference, benchmark or device check ran. The maintainer then asked to build the parts that need no model and to document the rest for later implementers.
+This change evaluates [issue 23](https://github.com/ddonofrio/lwie/issues/23): serve embeddings on a separate port from the model that serves generation. The Mac was in use, so the work ran on Linux. No model was loaded and no inference, benchmark or device check ran. The parts that need no model were then built, and the rest was documented for later implementers.
 
 The [embeddings decision](../../docs/architecture/embeddings.md) records the evaluation. Reading the code at `ea92652` showed that the decode schedule already leaves the output-normalized hidden state in the workspace on every token, at the point the pinned llama.cpp commit uses for embeddings. Last-token pooling needs a prompt pass that ends before the vocabulary selection. The plugin resets the model for every request, so an embedding request between two generation requests shares no state with them. The decision lists the module plan, the two-sequence alternative with its memory and default-path costs, the device measurements and six open decisions.
 

@@ -4,7 +4,7 @@
 
 ## Reason
 
-The GPU clock of the test Mac falls under sustained work and recovers with rest. [STOCK-01](stock-01.md) and [STOCK-02](stock-02.md) left this uncontrolled, and STOCK-02 compared values of different days. The maintainer asked in issue [#210](https://github.com/ddonofrio/lwie/issues/210) for the whole set again.
+The GPU clock of the test Mac falls under sustained work and recovers with rest. [STOCK-01](stock-01.md) and [STOCK-02](stock-02.md) left this uncontrolled, and STOCK-02 compared values of different days. Issue [#210](https://github.com/ddonofrio/lwie/issues/210) asks for the whole set again.
 
 ## Explanation
 

@@ -41,7 +41,7 @@ The cause of issue #63 is confirmed by the same runs. A pass of five rows at 100
 ## History
 
 - 2026-12-29 · Opened. Kernels, dispatch and checks written. `Auto` does not select the reader, so the dispatches and outputs of the served engine stay as they were. A load compiles five more pipelines, whose time is not measured.
-- 2026-12-29 · The maintainer decided to merge the pending work first and measure afterwards. The code goes in with the reader off, and the choice to switch it on stays with the times.
+- 2026-12-29 · The pending work is merged first and measured afterwards. The code goes in with the reader off, and the choice to switch it on stays with the times.
 - 2026-12-29 · The kernels compile on the M5 Pro and keep every bit in the Swift check.
 - 2026-12-29 · Timed. Rejected.
 - 2026-12-29 · [An independent review](https://github.com/ddonofrio/lwie/issues/63#issuecomment-8190711442) found the evidence sufficient. Register spills were not looked at, so the runs show that this kernel loses. An exact reader that streams its keys would be other code.
