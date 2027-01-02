@@ -388,3 +388,33 @@ No new run of the agent is made, and the Mac is released at once if other work a
 - **The invented language, 12 pairs.** The mean score is 1.75 of 24 under sampling and 1.42 with the favourite; each arm does better in three pairs and six are equal at nothing. Every file of both arms fails the base cases. Three sampled replies and four of the favourite's run to the limit of tokens repeating themselves, which no reply of either arm did in Pong.
 - **The queue for many threads.** The six runs of the agent gave three that pass and three that fail, in a median of 4.0 minutes, so its prompts were used. At the stop of 96 pairs, 29 files pass under sampling and 33 with the favourite; only the sampled file passes in 9 pairs and only the favourite's in 13, p 0.52. One fault fills both arms, 50 files of 96 in each: a method declared constant locks a mutex that is not declared mutable, so the file does not compile. The favourite does not reduce it, and the recorded first writes of two runs hold it too. The other errors of compiling are 10 under sampling and 3 with the favourite, a count looked at afterwards. Most of the information comes from four of the six prompts: one always passes and one almost never.
 - **Two notes on the method.** The continuations ran without the strict form of the tools that the recorded requests had, in both arms. And in the tenth exploration the token that opens the call was drawn by each arm: one sampled reply never opened it, so that loss did not happen inside the call, and without that game the pairs are 14 to 4, p 0.031.
+
+## A review trial, the first use of the signal, fixed on 2 Jan 2027 at 12:23 before any review was run
+
+**Why.** Every look so far asks whether a value tells where a fault is. None asks whether telling the agent changes what it delivers, and that is a different hypothesis: a pointer of modest accuracy may still direct the agent's attention, and an accurate one may change nothing. This trial gives the agent that wrote a file a notice about that file and counts the files that pass afterwards, failed ones mended and right ones broken.
+
+**An analysis from outside, checked.** The figures of runs 251 to 428, by line and by file and with no text of code, were analysed outside this entry by one script that uses nothing but the standard library. Run again here on the same figures it gives its own results byte for byte, and T1 at 0.705 over 21 games. What it adds was found on the files it is counted on, so it is exploration:
+
+- Of the 143 decided files whose first whole write is the final file, 33 fail and 23 hold a mark that is sure and written.
+- Five lines a file, those with the largest peak of entropy, name a marked line in 5 of the 23, against 1.8 expected of lines of the same kinds and lengths.
+- The first three registrations of an event handler and then assignments in the order of the text, five lines in all, name one in 10, against 7.5.
+- The same registrations and then the assignments with the largest peak name one in 12, against 7.4, and against 7.3 to 7.8 when the registrations are held and only the assignments are drawn. The last two rules differ in six files, four to two, p 0.69.
+- The mean entropy of the code multiplied by the tokens in a line of code separates failed from passed files at 0.725 in each stretch of the batch, beside 0.703 and 0.671 for the mean entropy alone.
+
+**The unit.** A job is one independent session of review on a fresh copy of the workspace of a recorded run, holding the file as the builder left it. The reviewer is that builder: the model, prompt, tools and sampling of the batch, with the seed of the run. The notice arrives as a message of the user after the recorded conversation that wrote the file. If that conversation cannot be continued, a fresh session of the builder alone receives the text of its task and then the notice. For one file every job sees the same messages before the notice. A session ends when the agent ends its turn or is cut at 10 minutes, and the file it leaves is the one tested.
+
+**The arms.** The notice never says that a fault exists. It reads: "Review the saved file against the original requirements. Start at pong.html:104, pong.html:108 [five locations in the order of the text]. Each location may already be correct. Check the relevant behavior and its dependencies with a focused test or a concrete counterexample. If you demonstrate a defect, make the smallest justified fix and rerun the checks. Otherwise leave the file unchanged. Report the evidence and any unverified behavior."
+
+- **none:** the file as the builder left it.
+- **generic:** the notice with no location.
+- **entropy:** the five lines with the largest peak of entropy.
+- **structure:** the first three registrations and assignments in the order of the text, up to five lines.
+- **hybrid:** the same registrations and the assignments with the largest peak.
+- **matched:** the same registrations and assignments drawn at random from the same bins of length as those of hybrid. It is the control for naming lines at all.
+- **marked:** only for failed files with a sure written mark: the marked lines, and locations of the matched notice up to five. It reads the annotation, so it is no candidate. It measures what a notice does when it names the line of the fault, which is the most any pointer can do.
+
+**The test.** The hidden check of the batch, unchanged, on the file before and after, twice each; a third run decides when the two differ, and the job is flagged. The workspace holds only what the builder's held. Every call of a tool is logged, and a job whose agent read or wrote outside its workspace is flagged and kept.
+
+**The pilot.** Drawn before any review existed: of the 143 files, the failed ones with a sure written mark and the passed ones were each shuffled with the seed 20270102 and the first six of each taken, in turn: runs 414, 402, 385, 254, 403, 299, 408, 352, 350, 343, 383 and 416, 66 jobs. The first two files check the mechanics, and the other ten follow with no new file started after three hours. The ten failed files with no written mark wait for an enlargement, because no location can name their fault.
+
+**What is read.** For each arm the files mended, the files broken, the files changed, and the tokens and seconds spent. Among the jobs on failed files, the files mended when the notice named a marked line and when it did not. Counts, with no word. At this size the pilot shows whether a review mends or breaks anything and whether naming the line of the fault matters. It cannot separate the candidate arms, whose notices name a marked line in two or three of the six failed files each. An enlargement is decided on these counts and written here before it runs.
