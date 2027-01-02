@@ -276,3 +276,4 @@ Add the note and its index entry with the change. Preserve previous decisions an
 - [Load MLX models and original weights without converting them](2027-01-01-other-formats.md)
 - [Keep raw measurements out of the repository](2027-01-01-no-raw-data.md)
 - [State decisions without recounting who asked](2027-01-02-decisions-without-who-asked.md)
+- [Run the documentation check on Windows](2027-01-02-docs-check-windows.md)
