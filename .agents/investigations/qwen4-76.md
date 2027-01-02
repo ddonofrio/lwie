@@ -148,7 +148,7 @@
 
 - The replies pass at both lengths. Paired, over 8,192 positions, first choices move by +0.38 points (-0.04 to +0.79) and the odds by +0.06 (-0.11 to +0.23), so no loss was found
 - At 32,000 tokens the first choices of the prompt pass are just under the mark with and without the form
-- The maintainer decides whether it becomes the default, because it changes numerical behavior
+- Whether it becomes the default is open, because it changes numerical behavior
 
 At `2c7115c4` the 13 library tests of the prompt and the 8 of `tests/prompt.rs` pass on the Mac mini, `the_ends_of_the_chunks_change_no_bit` among them.
 
@@ -233,7 +233,7 @@ On the Mac mini, `305662c2`, medians of a chunk of 2,048 rows, two runs. The lib
 - Intervals are 98.75% for one route and 97.5% for the mean
 - The report is in [pull request 213](https://github.com/ddonofrio/lwie/pull/213). The prompt pass at 8,000 tokens stays open ([issue #214](https://github.com/ddonofrio/lwie/issues/214))
 - Small losses of several forms could add up. When `rounded_blocks` joins the default, a run of both forms against neither is still owed
-- **Decision.** `state_joined` is the default. The maintainer approved that an improvement which only changes rounding stays on by default if it passes fidelity
+- **Decision.** `state_joined` is the default. An improvement which only changes rounding stays on by default if it passes fidelity
 
 **`state_joined` in short prompts**, Mac mini, `589598a6`, fan at its maximum, High Power. First token in ms, two processes with the arms in opposite order, 16 visits each. The testbed accepted every run, and shows no clock for prompts under a second:
 
@@ -259,7 +259,7 @@ On the Mac mini, `305662c2`, medians of a chunk of 2,048 rows, two runs. The lib
 - 2026-12-25 · Timed Splash's kernels beside ours, and wrote `state_rounded`, off, checked in the emulation.
 - 2026-12-25 · `state_rounded` won on the Mac mini and passed the usual gate. It is off until it passes after long prompts and copies of the state work with it.
 - 2026-12-25 · Timed the arms of the scan. None that keeps the bits wins, and the cause of the gap to Splash stays open.
-- 2026-12-25 · `state_rounded` passed after prompts of 8,000 and 32,000 tokens. Asked the maintainer whether it becomes the default.
+- 2026-12-25 · `state_rounded` passed after prompts of 8,000 and 32,000 tokens. Whether it becomes the default is open.
 - 2026-12-25 · Took out the limits that `state_rounded` had of its own.
 - 2026-12-25 · A second fidelity run left `state_rounded` open. Wrote `state_joined`, off, and proved it in the emulation.
 - 2026-12-25 · `state_joined` won on the Mac mini, with a scan slower than predicted. Wrote two arms of the scan that keep its bits.

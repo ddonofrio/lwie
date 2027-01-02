@@ -6,7 +6,7 @@ The [README](../../README.md) named the supported models inside a paragraph, as 
 
 ## Change
 
-The paragraph says how LWIE pairs a model family with a chip, and a list below it names the supported pairs. A new model adds one line to the list. The maintainer approved the wording.
+The paragraph says how LWIE pairs a model family with a chip, and a list below it names the supported pairs. A new model adds one line to the list.
 
 ## Validation
 

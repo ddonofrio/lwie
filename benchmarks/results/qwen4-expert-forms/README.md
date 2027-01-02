@@ -82,4 +82,4 @@ The timing program at the same commit, 40 blocks in a command, every expert in m
 
 Splash's kernel led from 3 rows on. Now ours is 4% to 9% faster at every size. Two runs before this one, with one form at a time, agree on the order: `narrow` saves 0.04 to 0.21 ms at every size, `wide` 0.14 to 0.29 from 3 rows on, `shared-tiles` 0.06 to 0.11 at 1 and 2 rows and nothing above, and `rounded` nothing alone. `turns2` costs 0.08 to 0.33 ms and went out too.
 
-[The test of the forms](../../../modules/apple-m5-pro/qwen4/compute/tests/expert_forms.rs) passed on the device. Every form but `rounded` kept the bits, `wide` included. Swap stood at 1,346 MB before and after. The raw tables stay on the maintainer's Mac.
+[The test of the forms](../../../modules/apple-m5-pro/qwen4/compute/tests/expert_forms.rs) passed on the device. Every form but `rounded` kept the bits, `wide` included. Swap stood at 1,346 MB before and after. The raw tables stay on the Mac mini.

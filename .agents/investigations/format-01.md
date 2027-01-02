@@ -4,7 +4,7 @@
 
 ## Reason
 
-The maintainer asked that the engine load MLX models and other popular formats directly, besides GGUF. The question is which of them LWIE can compute with, and which change the weights.
+The engine is to load MLX models and other popular formats directly, besides GGUF. The question is which of them LWIE can compute with, and which change the weights.
 
 ## Explanation
 

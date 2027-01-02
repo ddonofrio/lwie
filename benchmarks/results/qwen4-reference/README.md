@@ -13,7 +13,7 @@ The four texts hold 4,096 scored positions, half code and half prose. Splash was
 | int8 | `run-4` | 95.63% | 96.18% | 0.0229 | 97.66% | 93.60% |
 | int8 | `run-1` | 96.04% | 96.19% | 0.0226 | 97.66% | 94.43% |
 
-- **The reference passes the mark.** The maintainer set it on 24 December 2026 at 98% of Splash's agreement with itself: 94.51% of the first choices or 95.07% of the odds. Splash's two captures agree with each other at 96.4% and 97.0%.
+- **The reference passes the mark.** It was set on 24 December 2026 at 98% of Splash's agreement with itself: 94.51% of the first choices or 95.07% of the odds. Splash's two captures agree with each other at 96.4% and 97.0%.
 - **A plain 98% is not reached**, on either measure.
 - **Prose alone falls below the mark.** Its first choices agree at 93.6% to 94.4% and its odds at 94.3% to 94.4%. The rule counts all positions together, so a comparison on prose only would look like a failure.
 - **Neither capture is nearer to the exact calculation.** The figures for both differ by at most 0.4 points.

@@ -12,7 +12,7 @@ The first projection cache restores exact layer-zero rows when both lanes hit on
 
 Forty-four serialized processes compared both on, each alone and both off. All 88 visits and 176 lane outputs matched their references. Median joint generation fell from 35.911 s with both off to 34.637 s with both on. The paired savings were 1.297 s for both, 1.102 s for the screen alone and 0.219 s for the cache alone on first use.
 
-The precision rule failed: measured noise reached 0.419 s against a 0.259 s limit for the combined change, and the cache-only comparison reversed direction in one round. The maintainer approved retaining both defaults on 21 December 2026 with the uncertainty recorded. Both lanes generated the same output sequence, which favors the cache unusually.
+The precision rule failed: measured noise reached 0.419 s against a 0.259 s limit for the combined change, and the cache-only comparison reversed direction in one round. Both defaults were retained on 21 December 2026 with the uncertainty recorded. Both lanes generated the same output sequence, which favors the cache unusually.
 
 ## Evidence
 
@@ -23,9 +23,9 @@ The precision rule failed: measured noise reached 0.419 s against a 0.259 s limi
 
 ## History
 
-- 2026-12-21 · Measured. Inconclusive on precision. Defaults retained by maintainer decision.
+- 2026-12-21 · Measured. Inconclusive on precision. Defaults retained.
 - 2026-12-23 · Backfilled into the journal as PAIR-01.
-- 2026-12-25 · The maintainer withdrew the speed report, because the GPU clock depends on what ran before a process. [Withdrawal](../notes/2026-12-25-withdraw-speed-reports.md) The decision about the defaults stays.
+- 2026-12-25 · The speed report was withdrawn, because the GPU clock depends on what ran before a process. [Withdrawal](../notes/2026-12-25-withdraw-speed-reports.md) The decision about the defaults stays.
 
 ## Next step
 

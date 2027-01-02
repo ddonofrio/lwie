@@ -1,6 +1,6 @@
 # The prompt Splash feeds Qwen4-35B-A3B
 
-This note answers [issue #45](https://github.com/ddonofrio/lwie/issues/45): the exact token sequence that the maintainer's Splash launch gives the model for a chat request, and the rules that produce it. The Qwen4 module reproduces these rules so that both engines are compared on the same input. The record is [QWEN4-13](../../../.agents/investigations/qwen4-13.md).
+This note answers [issue #45](https://github.com/ddonofrio/lwie/issues/45): the exact token sequence that the reference Splash launch gives the model for a chat request, and the rules that produce it. The Qwen4 module reproduces these rules so that both engines are compared on the same input. The record is [QWEN4-13](../../../.agents/investigations/qwen4-13.md).
 
 **Evidence.** The rules were read in Splash 1.9.1, commit `4250b8664936b2cfb21d556bea517c9dfe1961a8`, and in the header of the launch's GGUF. The texts and token IDs in [`fixtures/prompts.json`](fixtures/prompts.json) come from running Splash's own request preparation on Linux, without an engine, over the tokenizer Splash derived from that GGUF on the Mac. The run printed the same template line as the launch's log. It gives 49 tokens for the `code` prompt of `splash/measure.py`, and the log records `input 49` for that prompt. On 2026-12-24 the running server on the Mac agreed on all 21 cases, with the [device check](#device-check). It leaves the IDs of one case, the quoted control token, unconfirmed.
 

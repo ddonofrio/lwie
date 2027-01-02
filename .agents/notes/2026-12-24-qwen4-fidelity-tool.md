@@ -4,7 +4,7 @@
 
 ## Decisions
 
-- **Both counts in one report.** The maintainer asked for the most lenient counting. The tool computes the first choice and the shared odds from the same logits and passes when either reaches 98%.
+- **Both counts in one report.** The tool computes the first choice and the shared odds from the same logits and passes when either reaches 98%.
 - **Full logits.** Any other count can be computed later without another run.
 - **Short windows.** Splash's tool keeps a window's logits in memory, about 1 MB per position, beside a model that already fills the Mac. Windows of 256 positions keep that near 250 MB.
 - **Every reply position once.** The tool accepts multiples of eight positions, so the first window starts up to seven tokens inside the prompt and those rows are dropped. Neighbouring windows share one position. The decode row stays and the prompt row measures the difference between both paths.

@@ -5,7 +5,7 @@ The [reference](../../benchmarks/results/qwen4-splash-baseline/reference.md) tha
 ## Decisions
 
 - **The serving route is the reference.** Splash prefills the prompt and decodes the whole reply. The capture's default is now one window of 1,024 positions. The [first design](2026-12-24-qwen4-fidelity-tool.md) used 256 to save memory, and the capture showed that each new prefill changes the predictions.
-- **The mark is relative.** Splash agrees with itself on 96.4% of the first choices and 97.0% of the odds between two routes. LWIE passes at 98% of either figure. The maintainer approved it, with the plain figures always reported.
+- **The mark is relative.** Splash agrees with itself on 96.4% of the first choices and 97.0% of the odds between two routes. LWIE passes at 98% of either figure. The plain figures are always reported.
 - **`--own` carries the mark.** `compare` reads it from the committed report, so the rule needs no constant in the code. Without the option the mark stays a plain 98%.
 
 ## Validation

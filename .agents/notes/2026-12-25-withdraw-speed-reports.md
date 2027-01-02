@@ -1,6 +1,6 @@
 # Withdraw the speed reports of Qwen3.5
 
-The maintainer asked on 25 December 2026 to delete the speed reports and to take the charts out of the README. The GPU of the Mac mini runs at a different clock depending on what ran before, so the same binary gives different speeds. [Measured values](../../benchmarks/results/README.md#speed-is-being-measured-again)
+The speed reports were deleted on 25 December 2026, and the charts were taken out of the README. The GPU of the Mac mini runs at a different clock depending on what ran before, so the same binary gives different speeds. [Measured values](../../benchmarks/results/README.md#speed-is-being-measured-again)
 
 Removed: the written reports of the v0.0.1 and 0.5.0-alpha studies, of the paired generation and of the SDK check, one figure index and 193 charts. The README keeps one paragraph in place of its performance section.
 

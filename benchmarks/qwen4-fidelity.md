@@ -1,6 +1,6 @@
 # Compare Qwen4 with Splash's predictions
 
-LWIE has to reproduce Splash with 98% fidelity on Qwen4-35B-A3B. Splash's server returns text only, and its replies differ from run to run in the maintainer's launch. This protocol therefore compares predictions: both engines read the same fixed texts, and each position counts what they expect next. The investigation is [QWEN4-11](../.agents/investigations/qwen4-11.md), from [issue #43](https://github.com/ddonofrio/lwie/issues/43).
+LWIE has to reproduce Splash with 98% fidelity on Qwen4-35B-A3B. Splash's server returns text only, and its replies differ from run to run in the reference launch. This protocol therefore compares predictions: both engines read the same fixed texts, and each position counts what they expect next. The investigation is [QWEN4-11](../.agents/investigations/qwen4-11.md), from [issue #43](https://github.com/ddonofrio/lwie/issues/43).
 
 ## The rule
 
@@ -13,7 +13,7 @@ LWIE has to reproduce Splash with 98% fidelity on Qwen4-35B-A3B. Splash's server
 
 The tool sums the odds in FP64 and Splash's sampler in FP32, so a token exactly at the 0.95 limit can fall on either side. That touches single positions and leaves the mean as it is.
 
-The maintainer asked for the most lenient way of counting, and approved the relative mark on 24 December 2026. That either count is enough is the project's reading of that request. The report also gives the KL divergence of the candidate from the reference, each kind and text apart, and the first position where the first choice differs.
+Either count is enough to pass. The relative mark was set on 24 December 2026. The report also gives the KL divergence of the candidate from the reference, each kind and text apart, and the first position where the first choice differs.
 
 ## Write a dump that the tool accepts
 
