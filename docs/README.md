@@ -5,6 +5,7 @@ Start with the question you need to answer.
 | Question | Guide |
 | --- | --- |
 | How do I set up a Mac from a clean checkout? | [Build, installation and deployment](install.md) |
+| How do I prepare Windows for development, and what works there? | [Windows development](windows.md) |
 | How do I get and use Qwen4-35B-A3B? | [Qwen4 guide](../modules/apple-m5-pro/qwen4/guide.md) |
 | How do I start a local model and chat? | [Terminal guide](../cli/README.md) |
 | Can I load an MLX model or the original weights? | [Other formats](../modules/checkpoint/README.md) |

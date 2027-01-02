@@ -16,5 +16,5 @@ lwie-control = { path = "../control", optional = true }
 [features]
 service = ["dep:lwie-control"]
 
-[dev-dependencies]
+[target.'cfg(unix)'.dev-dependencies]
 libc = "0.2"

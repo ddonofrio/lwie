@@ -77,4 +77,5 @@ The downloads are those of the most used repository of Qwen3.5-9B in the format 
 | [`qwen35`](src/qwen35.rs) | Checks the configuration, and says which tensor becomes which, in what order |
 | [`values`](src/values.rs) | Decodes the numbers of each format and quantizes them as ggml does |
 | [`tokenizer`](src/tokenizer.rs) | Writes the tokenizer as the metadata of a GGUF |
+| [`position`](src/position.rs) | Reads at an offset of a shared file on each system |
 | [`layout`](src/layout.rs) | Holds the header, makes the bytes and gives the fingerprint |

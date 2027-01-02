@@ -3,10 +3,7 @@
 use compute::gguf::{inspect, read_tokenizer, TensorType};
 use lwie_checkpoint::qwen35;
 use std::io::{Read, Seek, SeekFrom};
-use std::{
-    collections::HashMap, env, fs::File, io::BufReader, os::unix::fs::FileExt, path::PathBuf,
-    time::Instant,
-};
+use std::{collections::HashMap, env, fs::File, io::BufReader, path::PathBuf, time::Instant};
 
 fn path(name: &str) -> PathBuf {
     env::var_os(name)
@@ -83,15 +80,14 @@ fn a_published_checkpoint_gives_the_bytes_of_its_gguf() {
             tensor.name
         );
         ours.seek(SeekFrom::Start(tensor.offset)).unwrap();
+        (&theirs).seek(SeekFrom::Start(other.offset)).unwrap();
         let (mut done, mut wrong, mut error, mut power) = (0, 0, 0f64, 0f64);
         while done < tensor.bytes {
             let part = (tensor.bytes - done).min(a.len() as u64) as usize;
             let start = Instant::now();
             ours.read_exact(&mut a[..part]).unwrap();
             reading += start.elapsed().as_secs_f64();
-            theirs
-                .read_exact_at(&mut b[..part], other.offset + done)
-                .unwrap();
+            (&theirs).read_exact(&mut b[..part]).unwrap();
             wrong += a[..part]
                 .iter()
                 .zip(&b[..part])

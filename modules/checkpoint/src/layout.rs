@@ -3,13 +3,13 @@
 
 use crate::{
     invalid,
+    position::read_exact_at,
     safetensors::{Dtype, Entry},
     values::{affine, quantize, widen, BLOCK, BLOCK_BYTES},
 };
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::os::unix::fs::FileExt;
 use std::thread;
 
 const ALIGNMENT: u64 = 32;
@@ -245,7 +245,7 @@ impl Checkpoint {
             hash.update(tensor.source.name());
             for part in tensor.source.parts() {
                 let sample = &mut sample[..part.bytes.min(SAMPLE) as usize];
-                self.files[part.file].read_exact_at(sample, part.offset)?;
+                read_exact_at(&self.files[part.file], sample, part.offset)?;
                 hash.update(part.bytes.to_le_bytes());
                 hash.update(sample);
             }
@@ -312,7 +312,7 @@ impl Rows {
     ) -> io::Result<()> {
         self.raw.resize(out.len() * dtype.bytes() as usize, 0);
         let offset = entry.offset + at as u64 * dtype.bytes();
-        files[entry.file].read_exact_at(&mut self.raw, offset)?;
+        read_exact_at(&files[entry.file], &mut self.raw, offset)?;
         widen(dtype, &self.raw, out);
         Ok(())
     }
@@ -347,8 +347,8 @@ impl Rows {
                 }
                 let row_codes = width * bits / 8;
                 self.raw.resize(rows * row_codes, 0);
-                files[codes.file]
-                    .read_exact_at(&mut self.raw, codes.offset + (row * row_codes) as u64)?;
+                let offset = codes.offset + (row * row_codes) as u64;
+                read_exact_at(&files[codes.file], &mut self.raw, offset)?;
                 let parts = numbers[0]
                     .chunks_exact(groups)
                     .zip(numbers[1].chunks_exact(groups));

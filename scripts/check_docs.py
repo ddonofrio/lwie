@@ -4,7 +4,7 @@ import posixpath
 import re
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from urllib.parse import unquote, urlsplit
 
 NOTE = re.compile(r'\.agents/notes/\d{4}-\d{2}-\d{2}-[a-z0-9-]+\.md$')
@@ -58,8 +58,8 @@ def validate(files):
             errors.append(f'Add {folder}/README.md')
 
     for path in files:
-        p = Path(path)
-        if p.parent == Path('.github') and p.stem.casefold() == 'readme':
+        p = PurePosixPath(path)
+        if p.parent == PurePosixPath('.github') and p.stem.casefold() == 'readme':
             errors.append(f'{path}: use the root README.md for the repository homepage')
         if p.name == 'README.md' and len(p.parts) > 1:
             require(str(p.parent.parent / 'README.md'), path)
@@ -79,7 +79,7 @@ def validate(files):
 
 
 def git(*args):
-    return subprocess.check_output(['git', *args], text=True)
+    return subprocess.check_output(['git', *args], encoding='utf-8')
 
 
 def main():
@@ -92,7 +92,7 @@ def main():
         if path:
             files[path] = ''
             if path.endswith('.md'):
-                files[path] = git('show', ':' + path) if args.staged else Path(path).read_text()
+                files[path] = git('show', ':' + path) if args.staged else Path(path).read_text(encoding='utf-8')
     errors = validate(files)
     for required in ['README.md', 'AGENTS.md', 'DEVELOPMENT.md', '.agents/notes/README.md']:
         if required not in files:
