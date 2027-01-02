@@ -300,7 +300,7 @@ Everything below is read on runs whose values were already opened: runs 251 to 3
 
 All of it is exploration on runs whose values are open, and no run from 360 on is touched.
 
-## A seventh exploration, the favourite in place of the token drawn, fixed on 1 Jan 2027 at 23:50 before any such continuation was drawn
+## A seventh exploration, the favourite in place of the token drawn, fixed on 1 Jan 2027 at 23:45 before any such continuation was drawn
 
 **What the sixth gave.** Three failed games, 7 marked lines, 39 lines and 312 draws in all. The marked lines do not stand apart from their like lines in all three games: by how few of the 8 draws repeat the written line the areas are 0.688, 0.688 and 0.625, and by the number of different texts 0.292, 0.688 and 0.594, against 0.667, 0.688 and 0.875 for entropy on the same lines. So by its rule the sixth exploration stops at three games, and drawing a line again tells no more than the token values did. What the draws show is two kinds of marked line. In three of the seven the run wrote a token that was not the favourite, with a probability of 0.15, 0.30 and 0.40, and the draws give another line 8, 8 and 5 times of 8. In three others all 8 draws repeat the marked line: the model is sure of it, and no value of its distribution can tell such a line from a right one. The chain was held for 14 minutes for the draws; run 362, cut by the hold as it started, was set aside and recorded again with its own seed, and the service that made the draws went on serving the recording.
 
@@ -312,3 +312,15 @@ All of it is exploration on runs whose values are open, and no run from 360 on i
 - **Beside it, from values already computed:** how many of the 17 lines of T1 have a peak of entropy below the median of their like lines, as the share of marked lines that are written calmly.
 
 No run from 360 on is touched, and the chain is held between two runs for the continuations.
+
+## An eighth exploration, the whole write made again, fixed on 2 Jan 2027 at 01:55 before any such write was made
+
+**What the seventh gave.** Six marked lines in five games hold a token off the favourite, so 36 continuations were made, and every one wrote a file. One game, run 285, is set aside: both arms pass all three times, and its own recorded file, tested again, passed where the batch had failed it, so its outcome turns on chance in the check. In the four other games the arm that keeps the token the run drew passes 1 time in 12 and the arm with the favourite 7 times in 12. By the rule the favourite mends two of the six lines. One of the two is mended for the checklist only: the favourite there makes the code agree with a wrong line above it, and the check does not see the difference. So a fault of the draw is real and can be avoided, in part, and it accounts for four or five of the 21 failed games. Of the 17 lines of T1, 11 hold no token off the favourite, and 4 have a peak below the median of their like lines. The chain was held for 20 minutes between two runs.
+
+**Why an eighth.** The maintainer holds that a failed game is decided before the write. The seventh shows the other end, a game decided by one draw inside the write. Making the whole write again from the same point tells the two apart for every failed game, the 8 whose fault is code left out included.
+
+- **E8.** For each of the 21 failed games of runs 251 to 359, and for the first 8 passed games by run number, the model is given exactly the prompt of the request that made the first whole write and generates the whole reply again, its reasoning included: twice under the sampling settings of the run, with seeds 1 and 2, and once taking the favourite at every token. Each file is tested with the checklist of the batch; no file counts as failed.
+- **What is read.** The share of the new files that pass, for the failed games and for the passed ones, under sampling, and the same for the files of favourites; and the failed games whose three new files all fail. If the new writes of failed games pass about as often as those of passed games, the failure came from the draws of the write. If they fail clearly more often, it was set before the write, in what the request was given, and that is where a signal would have to be looked for. Counts only, with no word.
+- **Beside it, the noise of the check.** The recorded files of the 21 failed games and of the first 21 passed games are tested twice more each, and the outcomes that change are counted. The frozen outcomes stay as they are for every look.
+
+No run from 360 on is touched.
