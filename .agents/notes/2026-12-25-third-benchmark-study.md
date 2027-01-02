@@ -1,6 +1,6 @@
 # Measure Qwen3.5 beside llama.cpp on the steady testbed
 
-The GPU clock of the test Mac falls under sustained work, so the earlier Qwen3.5 speed figures depended on what ran before. The maintainer asked for the whole set again, with the current version and llama.cpp only ([#210](https://github.com/ddonofrio/lwie/issues/210)).
+The GPU clock of the test Mac falls under sustained work, so the earlier Qwen3.5 speed figures depended on what ran before. The whole set is measured again, with the current version and llama.cpp only ([#210](https://github.com/ddonofrio/lwie/issues/210)).
 
 The [new study](../../benchmarks/results/omnicoder-m5-pro-v4/README.md) kept the inputs and points of the first one. Both engines run in every case of both rounds, with the starting arm rotated and the second round reversed. A [measuring rule](../../benchmarks/results/omnicoder-m5-pro-v4/protocol/conditions.py) prepares, records and judges each process, and a refused process repeats its case in the same order. The report shows the refused values beside the accepted ones. The rule is the steady testbed, [steady.py](../../benchmarks/tools/steady.py), in the form that its author handed over for this run. The run can stop between processes and continue. The report gained a side by side table and the distance between rounds, and lost every comparison with values of another day.
 
@@ -10,9 +10,9 @@ The study tests passed on Linux, and the rehearsal produced the report, the figu
 
 The replay of the v0.0.1 packages stopped at a summary whose numbers were equal, because it also compared the digests of the tools. It now compares the values apart from those digests. The README command of the second study stops, because its report and charts are gone.
 
-The [report](../../benchmarks/results/omnicoder-m5-pro-v4/report.md) followed the same day, and its review narrowed what the text claims. The README links it without charts, because the maintainer had withdrawn them. [STOCK-03](../investigations/stock-03.md) follows it.
+The [report](../../benchmarks/results/omnicoder-m5-pro-v4/report.md) followed the same day, and its review narrowed what the text claims. The README links it without charts, because they had been withdrawn. [STOCK-03](../investigations/stock-03.md) follows it.
 
-The maintainer found charts that misled. The parallel driver verified the drafts of one LWIE request at a time, while the engine has a loop that puts every request in the same pass. The [new driver](../../benchmarks/results/omnicoder-m5-pro-v4/parallel/install.py) uses that loop, and [joint.py](../../benchmarks/results/omnicoder-m5-pro-v4/protocol/joint.py) measures it beside one llama.cpp process.
+Some charts misled. The parallel driver verified the drafts of one LWIE request at a time, while the engine has a loop that puts every request in the same pass. The [new driver](../../benchmarks/results/omnicoder-m5-pro-v4/parallel/install.py) uses that loop, and [joint.py](../../benchmarks/results/omnicoder-m5-pro-v4/protocol/joint.py) measures it beside one llama.cpp process.
 The memory efficiency charts are gone: they divided by the resident memory, which leaves out most of what LWIE holds on the GPU. The conversation now counts its drafts over the 770 tokens that both engines share, so its point is no longer missing.
 The report now opens with the charts and leaves out the paragraphs around them. [memory.py](../../benchmarks/results/omnicoder-m5-pro-v4/protocol/memory.py) reads the wired memory of the whole Mac, the same measure for both engines.
 The scalability charts show completed requests per hour beside the generation rate.

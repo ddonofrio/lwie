@@ -1,6 +1,6 @@
 # SIGNAL-01: other programs, an exploration
 
-The looks of [the procedure](analysis-procedure.md) were made on one task, Pong in one HTML file. The maintainer asked what the values show on other programs: obvious ones in several languages, and hard ones. This stage is step 5 of the procedure, free exploration: it gives no verdict word, every figure is labelled as seen after looking, and whatever stands out is fixed as a look and judged on new runs. It is written before any of its runs exists, so that what is looked at first is known.
+The looks of [the procedure](analysis-procedure.md) were made on one task, Pong in one HTML file. The open question is what the values show on other programs: obvious ones in several languages, and hard ones. This stage is step 5 of the procedure, free exploration: it gives no verdict word, every figure is labelled as seen after looking, and whatever stands out is fixed as a look and judged on new runs. It is written before any of its runs exists, so that what is looked at first is known.
 
 All runs use Mini Coder under LittleWhale with the tools declared strict, the model, settings and recorder of the sixth batch, one run after another, each with its number as its seed. One job runs on the Mac at a time, so the stage starts when the sixth batch has stopped.
 
@@ -99,7 +99,7 @@ The code is at commit `f7de251b` of the experiment's branch in LittleWhale (`tas
 
 ## Cut to a first look, on 1 Jan 2027 at 18:29 and before any run of these tasks existed
 
-On the maintainer's order each task starts with two runs, the first two numbers of its block (`hello-python` 1001 and 1002, the next task 1006 and 1007, and so on; `zib` 1101 and 1102; `bqueue` 1201 and 1202), in place of the 5 and the 30 written above. The agent has the tools of all seven languages on its path alike. A task is given more runs only when its first figures show something; which tasks, how many runs and why is written here before those runs are recorded.
+Each task starts with two runs, the first two numbers of its block (`hello-python` 1001 and 1002, the next task 1006 and 1007, and so on; `zib` 1101 and 1102; `bqueue` 1201 and 1202), in place of the 5 and the 30 written above. The agent has the tools of all seven languages on its path alike. A task is given more runs only when its first figures show something; which tasks, how many runs and why is written here before those runs are recorded.
 
 These runs are recorded with LittleWhale's strict tools off, decided on 1 Jan 2027 at 19:20 before any of them existed. The first run of the strict check went round 183 calls of an offered tool before it launched the subagent, which no run without strict tools did, so strict tools would add a second change to every task and many minutes to a run. Without them the runs are recorded as Pong's were, whose figures stand beside them. Each run has a limit of 20 minutes.
 
@@ -131,7 +131,7 @@ The instrument is the most obvious program the model knows, with one rule change
 
 These runs take the place of the second run of the invented language with the mended agent, and come before the queue for many threads. They are recorded at LittleWhale `714243f1`, which adds the tasks, their check and their marks to the mended agent of `002916bc` and changes nothing of the agent; the queue for many threads may be recorded there too.
 
-The queue for many threads is not recorded for now, decided on 1 Jan 2027 at 23:20 on the maintainer's word to keep every step to the least that shows something: its runs take up to 40 minutes each, and the invented language showed what a hard task costs and gives with this model.
+The queue for many threads is not recorded for now, decided on 1 Jan 2027 to keep every step to the least that shows something: its runs take up to 40 minutes each, and the invented language showed what a hard task costs and gives with this model.
 
 ## Figures so far
 

@@ -51,4 +51,4 @@ Every reply is compared token by token with the stock reply of the first study. 
 
 ## Reading the values
 
-Each point is the midpoint of two rounds, and its line joins both. The arm that starts rotates from case to case, and the second round mirrors the first. A comparison is level when the ranges of the two engines meet. The rule of this Mac asks for four processes of each arm in a comparison. This study keeps two for each point, the number that the maintainer chose, and covers many points instead.
+Each point is the midpoint of two rounds, and its line joins both. The arm that starts rotates from case to case, and the second round mirrors the first. A comparison is level when the ranges of the two engines meet. The rule of this Mac asks for four processes of each arm in a comparison. This study keeps two for each point, the number chosen for it, and covers many points instead.

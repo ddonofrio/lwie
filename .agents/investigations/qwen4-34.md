@@ -26,7 +26,7 @@
 - Code: [the kernels](../../modules/apple-m5-pro/qwen4/compute/src/attention.metal) and [their Rust side](../../modules/apple-m5-pro/qwen4/compute/src/attention.rs)
 - Tests: [on synthetic rows](../../modules/apple-m5-pro/qwen4/compute/tests/attention.rs) and [on the real model](../../modules/apple-m5-pro/qwen4/compute/examples/stage_check/checks/attention.rs)
 - [The note](../../modules/apple-m5-pro/qwen4/attention.md) with the layout
-- [Times and distances](../../modules/apple-m5-pro/qwen4/attention.md#times). Full output stays on the maintainer's Mac, in `~/lwie-attention-results`
+- [Times and distances](../../modules/apple-m5-pro/qwen4/attention.md#times). Full output stays on the Mac mini, in `~/lwie-attention-results`
 
 ## History
 

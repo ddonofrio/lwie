@@ -4,7 +4,7 @@
 
 ## Reason
 
-The maintainer asked in [issue #209](https://github.com/ddonofrio/lwie/issues/209) that LWIE puts the Mac in its fastest state by itself while it serves, and gives back what it changed. On 2026-12-29 the maintainer added that it is on by default, with the fan at its maximum during any inference on M5.
+[issue #209](https://github.com/ddonofrio/lwie/issues/209) proposes that LWIE puts the Mac in its fastest state by itself while it serves, and gives back what it changed. Since 2026-12-29 it is on by default, with the fan at its maximum during any inference on M5.
 
 ## Explanation
 

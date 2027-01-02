@@ -14,14 +14,14 @@ The cache reader moves 238 to 249 GB/s, so halving the bytes bounds the gain at 
 
 - Record and plan: [Splash study, kv-cache.md](../../modules/splash/kv-cache.md)
 - Issue [#29](https://github.com/ddonofrio/lwie/issues/29)
-- [Shares of a plain step on the M5 Pro](../../modules/splash/baseline.md#results-on-the-m5-pro). Raw logs: `.build/stage-profile-evidence` in the maintainer's checkout.
+- [Shares of a plain step on the M5 Pro](../../modules/splash/baseline.md#results-on-the-m5-pro). Raw logs: `.build/stage-profile-evidence` in the checkout on the Mac mini.
 - **Missing.** The rate of an int8 score kernel, the share in passes that draft, and any output comparison.
 
 ## History
 
 - 2026-12-23 · Opened from the Splash study with the record written before implementation.
 - 2026-12-23 · Protocol prepared for issue #29. No device run yet.
-- 2026-12-23 · The maintainer asked that a technique is discarded only where it cannot gain, and only after looking for a better approach. The protocol now measures 10K, 50K and 100K, and a closure covers only the measured range.
+- 2026-12-23 · A technique is discarded only where it cannot gain, and only after looking for a better approach. The protocol now measures 10K, 50K and 100K, and a closure covers only the measured range.
 - 2026-12-24 · Measured at 9ebc85d. Reading the cache takes 1.38 ms of a 31.08 ms plain step at 10K (4.4%), 6.59 of 36.38 at 50K (18.1%) and 13.14 of 42.93 at 100K (30.6%). The rest of the step does not change with the context. The share passes the 10% of the rule from about 25,000 tokens, by interpolation, so the question opens for longer contexts. Issue #29 ends here.
 
 ## Next step

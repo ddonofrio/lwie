@@ -1,6 +1,6 @@
 # Time engines on a Mac that keeps its speed
 
-The maintainer asked for a reliable way to measure after the same binary gave different times on one Mac. [TESTBED-01](../investigations/testbed-01.md) found the cause: the GPU slows down at about 101 °C before the automatic fan speeds up, and macOS gives no warning.
+Measuring needed a reliable method, because the same binary gave different times on one Mac. [TESTBED-01](../investigations/testbed-01.md) found the cause: the GPU slows down at about 101 °C before the automatic fan speeds up, and macOS gives no warning.
 
 Added [steady.py](../../benchmarks/tools/steady.py) and its helper [steady.c](../../benchmarks/tools/steady.c). They hold the fan at its maximum for a session, record the GPU clock, power, temperature and fan during each process, and refuse the runs that slowed down. The [guide](../../benchmarks/steady.md) states the rule, and the standing orders, the research method and the benchmark guides now require it.
 

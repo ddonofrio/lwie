@@ -20,7 +20,7 @@ The only published numbers are those of [PARALLEL-01](parallel-01.md): at 50K, t
 
 ## History
 
-- 2026-12-23 · Backfilled from code. Closed as Unrecorded by maintainer decision: the missing record stays missing and the technique stands as shipped.
+- 2026-12-23 · Backfilled from code. Closed as Unrecorded: the missing record stays missing and the technique stands as shipped.
 
 ## Next step
 

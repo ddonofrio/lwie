@@ -21,7 +21,7 @@ Three checks over the whole tree:
 
 ## The series starts with open rows
 
-Decided on 2026-12-30, because the date of the beta leaves no time to settle them first. **The rows marked open do not stop the series.** Each names what is missing. A form that wins later goes in after the beta, or goes in and both series run again: the maintainer decides then.
+Decided on 2026-12-30, because the date of the beta leaves no time to settle them first. **The rows marked open do not stop the series.** Each names what is missing. A form that wins later goes in after the beta, or goes in and both series run again: that is decided then.
 
 ## Open when this list was written, 2026-12-29
 

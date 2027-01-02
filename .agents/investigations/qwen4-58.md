@@ -81,7 +81,7 @@ On 2026-12-25 on the same machine, commit `11dffa66`, 9,348 experts, three round
 
 - 2026-12-25 · Confirmed with the repeated request, which goes on by default.
 
-- 2026-12-31 · The end after 10 minutes is out. The coordinator of the work passed on the maintainer's decision for all of LWIE: the memory of a loaded model stays resident until it unloads, and `LWIE_KEEP_RESIDENT_SECONDS` sets a limit. So the 6% to 7% of a core go on for as long as the model is loaded, which gives the slower request under Next step more worth.
+- 2026-12-31 · The end after 10 minutes is out. For all of LWIE, the memory of a loaded model stays resident until it unloads, and `LWIE_KEEP_RESIDENT_SECONDS` sets a limit. So the 6% to 7% of a core go on for as long as the model is loaded, which gives the slower request under Next step more worth.
 
 ## Next step
 

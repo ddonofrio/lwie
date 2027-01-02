@@ -13,7 +13,7 @@ The [device code](../../../modules/apple-m5-pro/qwen3.5/plugin/README.md#token-s
 | [5](#5-one-request-through-http) | The values reach a client | 5 min |
 | [6](#6-ordinary-requests-are-as-fast-as-before) | Before a merge only: a request that asks for nothing is the same and as fast | 50 min with the build of the control |
 
-**The tolerance of step 4 is fixed before the run.** A reply that was written after a long prompt is read again in plain steps, and the two values of a token are close but not equal. [The check](../../../sdk/examples/token_scores.rs) holds in `NEAR` a median of 0.02 nats and 0.5 nats for the farthest token, set on 2026-12-31 before any run, and tighter than the 0.05 nats that the analysis of the recordings allows. Leave them alone after the run: a result outside them is reported, and the maintainer decides.
+**The tolerance of step 4 is fixed before the run.** A reply that was written after a long prompt is read again in plain steps, and the two values of a token are close but not equal. [The check](../../../sdk/examples/token_scores.rs) holds in `NEAR` a median of 0.02 nats and 0.5 nats for the farthest token, set on 2026-12-31 before any run, and tighter than the 0.05 nats that the analysis of the recordings allows. Leave them alone after the run: a result outside them is reported and decided on.
 
 ## 1. Prepare
 
@@ -89,7 +89,7 @@ unset LWIE_MODULE_PATH
 - *`first other token at`, with `plain` too:* asking changes the reply. Stop.
 - *`other drafts after`, `other device memory after` or `the request after`:* asking leaves something for the next request. Stop.
 - *`first wrong one`:* a record does not belong to its token. Read that record in a request of its own, and compare its row with step 3.
-- *`read again ... nats apart`:* for 12 tokens the two have to be equal, so step 3 has a gap. For 600 tokens the tolerance was wrong or the values are. Report the numbers, keep the tolerance and ask the maintainer.
+- *`read again ... nats apart`:* for 12 tokens the two have to be equal, so step 3 has a gap. For 600 tokens the tolerance was wrong or the values are. Report the numbers, keep the tolerance and ask Diego.
 - *No line for minutes:* reading a prompt takes one step and one row for each token, about 35 to 40 ms by estimate. The first text has about 1,000 tokens.
 
 ## 5. One request through HTTP

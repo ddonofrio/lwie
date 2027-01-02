@@ -24,7 +24,7 @@ The [continuous integration workflow](.github/workflows/check.yml) runs the [con
 3. Implement the smallest change that satisfies the test. Protect the reference behavior. For inference work, pin the sources, tools, weights, flags and expected outputs before editing.
 4. Run the focused check, full relevant suite and documentation checks. Report commands, actual counts and outcomes separately for passed, failed and pending work. A pending required check keeps acceptance open.
 5. Update [current documentation](docs/DEVELOPMENT.md), the parent index and a [dated development note](.agents/notes/README.md) with the change. For an investigation, update its journal entry and index row with every change of stage or status. Use affirmative English. State mandatory rules with precise conditions.
-6. Submit one independently reviewable change with an imperative title. Complete the [pull request template](.github/PULL_REQUEST_TEMPLATE.md) with risks, evidence, approval requirements and rollback. Every pull request gets a [peer review](#design-implementation-and-review). Merge only after the required checks pass and the maintainer authorizes it.
+6. Submit one independently reviewable change with an imperative title. Complete the [pull request template](.github/PULL_REQUEST_TEMPLATE.md) with risks, evidence, approval requirements and rollback. Every pull request gets a [peer review](#design-implementation-and-review). Merge only after the required checks pass and Diego authorizes it.
 
 Keep model weights, user prompts, credentials and machine-specific logs in local storage. Publish small synthetic fixtures and reviewed evidence summaries. Match every dependency's license to its distribution and retain attribution and notices.
 
@@ -36,7 +36,7 @@ When agents do the development, the work is divided by role:
 2. The general-purpose model, for example Gemini Flash, Opus or Sol, writes the code, the documentation and everything else, and opens the pull request.
 3. The pull request goes back to the same model that wrote the ticket, so that it keeps the context. It approves the work or leaves its notes.
 
-This development is sensitive, so every pull request gets a peer review, with or without a prior ticket. When the maintainer is available, an agent can ask them for it. When the maintainer is away, the most capable model approves the pull request or leaves its notes.
+This development is sensitive, so every pull request gets a peer review, with or without a prior ticket. Diego can give it. Otherwise the most capable model approves the pull request or leaves its notes.
 
 ## Commit attribution
 
@@ -58,7 +58,7 @@ LWIE has one version across its components, currently `0.59.18-beta`. Increment 
 
 ### Version stages
 
-The suffix of the version states what a user can expect from it. Only the maintainer changes the stage. Agents and other contributors keep the current one.
+The suffix of the version states what a user can expect from it. Only Diego changes the stage. Agents and other contributors keep the current one.
 
 | Suffix | Stage | Meaning |
 | --- | --- | --- |
@@ -69,4 +69,4 @@ The suffix of the version states what a user can expect from it. Only the mainta
 
 ### Publication
 
-Published versions follow [Semantic Versioning](https://semver.org/). A maintainer can choose a release candidate or proceed directly to `1.0.0`. Pin the source, fixtures, features and supported combinations. Confirm the public contract and run correctness, device, integration, documentation and performance acceptance. On explicit release approval, update version metadata, create an annotated `v<version>` tag and publish matching GitHub release notes with evidence and limitations. Protect published tags. From the stable API onward, increment patch for compatible fixes, minor for compatible features and major for breaking changes.
+Published versions follow [Semantic Versioning](https://semver.org/). Diego can choose a release candidate or proceed directly to `1.0.0`. Pin the source, fixtures, features and supported combinations. Confirm the public contract and run correctness, device, integration, documentation and performance acceptance. On explicit release approval, update version metadata, create an annotated `v<version>` tag and publish matching GitHub release notes with evidence and limitations. Protect published tags. From the stable API onward, increment patch for compatible fixes, minor for compatible features and major for breaking changes.

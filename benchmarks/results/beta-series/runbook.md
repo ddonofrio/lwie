@@ -88,6 +88,6 @@ alone "$BENCHPY" -B "$PROTO/battery.py" "$BATTERY" measure
 ## 5. After
 
 1. Write both reports: `publish.py` of [the Qwen3.5 study](../omnicoder-m5-pro-v5/reproduce.md#publish-and-rebuild-offline), and `versus report` as [the method of the comparison](../../qwen4-comparison.md) shows.
-2. List every point where LWIE is behind, and every level one. **A point behind:** the maintainer gets the list, the cause is fixed, and the series runs again on the new commit.
+2. List every point where LWIE is behind, and every level one. **A point behind:** the list is reported, the cause is fixed, and the series runs again on the new commit.
 3. No point behind: commit the reports and the README sections to the pull request of the tools, close the issues of [the checklist](checklist.md#close-with-the-series-and-do-not-stop-it), and point the install guides to the tag.
-4. The maintainer decides about the tag and its publication.
+4. The tag and its publication need approval.

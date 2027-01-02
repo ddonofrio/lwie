@@ -61,4 +61,4 @@ Milliseconds of the stages of a prompt of 4,000 tokens:
 
 ## Next step
 
-A norm that moves fewer bytes, such as streams kept in another format, would change numerical conditions, so it needs a decision of the maintainer first.
+A norm that moves fewer bytes, such as streams kept in another format, would change numerical conditions, so it needs approval first.

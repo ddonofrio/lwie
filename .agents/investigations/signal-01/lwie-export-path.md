@@ -55,7 +55,7 @@ All stages run on the host over exact raw scores. The device row is never modifi
 - **Read.** A verification pass computes the full score row of every column: `Pass::Archive` projects the whole vocabulary (`C/speculate.rs:949-954, 1193-1208`). The rows are readable through `spec.logits(i)` (`C/speculate.rs:681`) until the next command. The device check `C/sampling_check.rs:97-168` compares such a row with a plain step's selection bit for bit.
 - **Read.** The rows are not available where tokens are emitted. `stream_mtp` hands the caller only `emit(token)` (`C/mtp_session.rs:1415-1541`, emit loop at 1504-1508). Reaching the rows, or which token was a draft, means editing that loop.
 - **Read.** What the draft knows on the host: token IDs only (`read_drafts`, `C/mtp_session.rs:747-755`). Its scores cover a vocabulary subset and stay in device scratch. Acceptance is known per cycle inside the loop (`keep`, `carried`, `use_lookup`); the result carries totals only (`result["speculation"]`, `P/metal.rs:522-524`).
-- **Conclusion.** Draft acceptance per token is a host-only follow-up of about 30 lines inside `mtp_session.rs`; it changes no arithmetic but touches fast-path code, so it needs maintainer approval and a device check. The draft's own score is not cheap. Neither is in the MVP.
+- **Conclusion.** Draft acceptance per token is a host-only follow-up of about 30 lines inside `mtp_session.rs`; it changes no arithmetic but touches fast-path code, so it needs Diego's approval and a device check. The draft's own score is not cheap. Neither is in the MVP.
 - **Read.** Speculation arithmetic is switched on once at load when a head is found (`P/metal.rs:289`; `C/native_model.rs:540-548`: from then on plain steps read attention with the pass's arithmetic). The plugin README states that verified tokens are the ones plain steps select. **Inferred:** a request that skips drafting emits the same token IDs as one that drafts. This needs a device check.
 
 ### A4. Simplest exact whole-vocabulary log-softmax
@@ -124,7 +124,7 @@ Limits of option 1: records are lost when a request fails, and a streaming clien
 
 - **Design.** The plugin reads the fields once in `State::run` into an `Option`. When it is `None` the request runs today's statements: same `begin`, `prompt`, drafted or plain loop. The pattern exists: a rule is `None` unless the request declares output (`P/metal.rs:88-99, 408-418`). The compute crate gains a method that a normal request never calls; no kernel, pipeline, buffer or setting changes. The daemon adds two field lookups per request and nothing per token; `Event` and the token queue are unchanged.
 - **Proof on Linux.** Tests that a request without the fields produces the same engine request and the same HTTP body as before, and that `"logprobs":false` or `null` is still accepted (`daemon/src/tests.rs:159`).
-- **Proof on the Mac.** With the change built in and the fields absent: the same token IDs, the same `sampling_counts()` and the same `speculation` totals as `main` on the reference prompts; then an A/A time comparison on the steady testbed if the maintainer asks for a speed claim (`AGENTS.md` rule 6).
+- **Proof on the Mac.** With the change built in and the fields absent: the same token IDs, the same `sampling_counts()` and the same `speculation` totals as `main` on the reference prompts; then an A/A time comparison on the steady testbed if a speed claim is needed (`AGENTS.md` rule 6).
 
 ## 5. D. Tests and operations
 
@@ -163,8 +163,8 @@ Limits of option 1: records are lost when a request fails, and a streaming clien
 
 ### D14. Repository rules for the branch
 
-- **Read (`AGENTS.md`).** State scope, acceptance tests and risks; write the failing test first; keep reference inputs and numerical behavior, with maintainer approval before changing any (rule 3). One reviewable change; the most capable model designs and approves, the general-purpose model implements, every pull request gets a peer review (rule 4). English documentation, guides, parent index and a dated note in `.agents/notes/` in the same commit (rule 5). Hardware claims need evidence on the device, times on the steady testbed (rule 6).
-- **Read (`modules/DEVELOPMENT.md`).** "Changes that could affect output or speed require explicit maintainer approval before implementation." Agree on any numerical tolerance before testing.
+- **Read (`AGENTS.md`).** State scope, acceptance tests and risks; write the failing test first; keep reference inputs and numerical behavior, with Diego's approval before changing any (rule 3). One reviewable change; the most capable model designs and approves, the general-purpose model implements, every pull request gets a peer review (rule 4). English documentation, guides, parent index and a dated note in `.agents/notes/` in the same commit (rule 5). Hardware claims need evidence on the device, times on the steady testbed (rule 6).
+- **Read (`modules/DEVELOPMENT.md`).** "Changes that could affect output or speed require Diego's explicit approval before implementation." Agree on any numerical tolerance before testing.
 - **Read (`DEVELOPMENT.md`, Releases).** Raise the minor version for a feature in the change merged to `main`, keeping `-beta`; update the workspace and compute manifests, lock files and README together. Nothing is needed while the work stays on a branch.
 - **Read (`.agents/investigations/README.md`).** An investigation gets a journal entry with status Open before implementation. I found no earlier entry on token probabilities, entropy or uncertainty. PARITY-01 and QWEN4-11 are the nearest precedents (score probes, teacher-forced logits).
 - **Rule 1, "Performance by default".** It governs what a module does with its defaults: every measured gain with the same output is on by default. A per-request diagnostic that is off by default and leaves the default path untouched does not conflict, provided C10 is shown. A slower mode that changes a default would conflict.
@@ -197,7 +197,7 @@ Kept in mind, not designed: greedy only inside a tool call. The hooks exist: sam
 2. Every Mac row of D12, with `LWIE_TEST_GGUF` and `LWIE_MTP_GGUF` on an idle machine.
 3. The zero-cost proof of C10 (same IDs and counters; A/A times on the steady testbed if required).
 4. Real per-token cost of both sides, to size the runs and the harness timeouts.
-5. The llama.cpp comparison, if the maintainer wants an outside reference.
+5. The llama.cpp comparison, if an outside reference is needed.
 6. The three agent runs.
 
 ## 8. Risks and unknowns

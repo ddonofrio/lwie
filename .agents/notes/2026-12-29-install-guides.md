@@ -10,4 +10,4 @@ On Linux, a fresh clone at the pinned commit built with the launcher, and the Qw
 
 Both guides then ran from start to finish on the Mac mini at that commit, with links to model files that were already there. No command failed. `brew install` in section 8 stopped at a question of Homebrew 7, so the guide now sets `HOMEBREW_NO_ASK=1`. That line itself has not run on the Mac. Both guides now name port 8081, which the service opens for embeddings.
 
-At a release, the guides pin its tag. The tag and the release wait for the maintainer's approval.
+At a release, the guides pin its tag. The tag and the release wait for approval.

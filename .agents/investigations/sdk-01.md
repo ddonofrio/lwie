@@ -23,7 +23,7 @@ The latency question stays open. The two A/A controls differed by 1,051.886 ms o
 
 - 2026-12-20 · Parity confirmed. Latency inconclusive at 1 ms.
 - 2026-12-23 · Backfilled into the journal.
-- 2026-12-25 · The maintainer withdrew the speed report, because the GPU clock depends on what ran before a process. [Withdrawal](../notes/2026-12-25-withdraw-speed-reports.md) Parity stays confirmed.
+- 2026-12-25 · The speed report was withdrawn, because the GPU clock depends on what ran before a process. [Withdrawal](../notes/2026-12-25-withdraw-speed-reports.md) Parity stays confirmed.
 
 ## Next step
 

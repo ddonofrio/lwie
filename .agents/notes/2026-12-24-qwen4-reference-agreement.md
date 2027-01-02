@@ -4,7 +4,7 @@
 
 ## Result
 
-[The report](../../benchmarks/results/qwen4-reference/README.md) has every figure. The f32 reference chooses Splash's first token at 95.80% and 96.02% of 4,096 positions, against the two captures of [issue #43](https://github.com/ddonofrio/lwie/issues/43). This passes the maintainer's mark of 94.51% and misses a plain 98%. [QWEN4-14](../investigations/qwen4-14.md) records the verdict.
+[The report](../../benchmarks/results/qwen4-reference/README.md) has every figure. The f32 reference chooses Splash's first token at 95.80% and 96.02% of 4,096 positions, against the two captures of [issue #43](https://github.com/ddonofrio/lwie/issues/43). This passes the mark of 94.51% and misses a plain 98%. [QWEN4-14](../investigations/qwen4-14.md) records the verdict.
 
 ## Decisions
 
